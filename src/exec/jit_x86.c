@@ -957,9 +957,11 @@ static void emit_fop_call(uam_jit *j, const uam_block *blk, uint32_t i, const ji
  *      width (no RF32), FCVT binary64 to binary32 (with WIDEN too: the binary32 result
  *      widened again is exact and raises nothing), FFROMI (but from an unsigned 64-bit
  *      integer, which SSE2 cannot convert);
- *   2. env is the host's default: its bits 0 to 7 zero (the rest is ignored), a test of
- *      its low byte; the host thread's MXCSR is the default (round to nearest, no flush,
- *      no denormals-are-zero, every exception masked) when the block is compiled;
+ *   2. env's rounding field (bits 0 to 2) is round to nearest, a test of those bits; its
+ *      flush, denormals-are-zero and wrap fields (bits 3 to 7) and the ignored bits 8 to 31
+ *      are what they may be (below); the host thread's MXCSR is the default (round to
+ *      nearest, no flush, no denormals-are-zero, every exception masked) when the block is
+ *      compiled;
  *   3. no report: none of REPORT, REPORT_OR, RCLASS, RCMP;
  *   4. the result's exponent field (in the result's format) is neither 0, 1 nor all ones;
  *   5. the hart's accumulator already holds INEXACT and ROUNDED_UP. Of the core's flags
@@ -984,6 +986,24 @@ static void emit_fop_call(uam_jit *j, const uam_block *blk, uint32_t i, const ji
  * the other operand (a sum) or the addend (a fused sum): rule 4 sends each of these to the
  * core but the last kind, which is exact on both. MIPS's legacy NaNs and Xtensa's ones are
  * NaNs to the host too, so their results go cold.
+ * Why rule 2 needs only the rounding field: the host computes without flush, wrap or
+ * denormals-are-zero, and rule 4 tests the host's result. A kept result r has an exponent
+ * field of 2 or more, so r >= 2^(emin+1); rounding is monotonic and 2^emin is a value of
+ * the format, so the exact result is at least 2^emin (were it below, r would be at most
+ * 2^emin): not tiny under tininess before rounding nor after it (rounded with an unbounded
+ * exponent it is still at least 2^emin), and r is not subnormal. A kept r is finite, so
+ * nothing overflowed (round to nearest overflows only to an infinity). In the core
+ * (uam_fpi_round, uam_fpi_round_short) the flush rules act only on a tiny result
+ * (UAM_FP_FTZ_TINY) or one rounded to a nonzero subnormal (UAM_FP_FTZ_SUBNORMAL: MIPS's
+ * FS), a flush field of 3 is neither, the underflow wrap only on a tiny one and the
+ * overflow wrap only on an overflow; denormals-are-zero only reads a subnormal operand
+ * (unpack; uam_fp_compare's and the conversions' reads), which rule 6 excludes for the
+ * float operands (FCVT's subnormal binary64 is a zero result in binary32, FFROMI's operand
+ * an integer), and so does SSE's denormal rule (DEN_YIELD's "not under daz" concerns a
+ * subnormal operand only); bits 8 to 31 the core never reads (ctx_of). So on a kept op
+ * every value of bits 3 to 31 gives the core's env-0 result and flags. Where the core does
+ * flush or wrap, the host's result (a zero, a subnormal, the smallest normal binade or an
+ * infinity) is one rule 4 sends cold.
  */
 static bool fn_low(uint64_t v, unsigned w)   /* rule 6's test of an immediate operand */
 {
@@ -1032,7 +1052,7 @@ static bool fop_native(const uam_jit *j, const uam_block *blk, uint32_t i, const
     default:
         return false;
     }
-    if (uam_ref_is_imm(f->env) && (blk->imm[uam_ref_index(f->env)] & 0xFF))
+    if (uam_ref_is_imm(f->env) && (blk->imm[uam_ref_index(f->env)] & 7))
         return false;
     const uam_ref ops[3] = { f->a, f->b, f->c };
     for (unsigned k = 0; floats && k < 3; k++)
@@ -1146,13 +1166,13 @@ static void emit_fop_native(uam_jit *j, const uam_block *blk, uint32_t i, int rd
     const unsigned W = in->width;
     size_t cold[8];
     unsigned nc = 0;
-    /* rule 2 at run time: env's low byte zero */
+    /* rule 2 at run time: env's rounding field zero */
     if (!uam_ref_is_none(f->env) && !uam_ref_is_imm(f->env)) {
         const opnd e = opnd_of(j, blk, f->env, 32);
         if (e.kind == O_REG) {
-            rex_rb(j, 0, e.reg, true); g8(j, 0xF6); modrm_reg(j, 0, e.reg); g8(j, 0xFF);
+            rex_rb(j, 0, e.reg, true); g8(j, 0xF6); modrm_reg(j, 0, e.reg); g8(j, 0x07);
         } else {
-            g8(j, 0xF6); modrm_mem(j, 0, RBP, e.disp); g8(j, 0xFF);  /* test byte [env], 0xff */
+            g8(j, 0xF6); modrm_mem(j, 0, RBP, e.disp); g8(j, 0x07);  /* test byte [env], 7 */
         }
         cold[nc++] = jcc_fwd(j, 0x85);                               /* jnz cold */
     }

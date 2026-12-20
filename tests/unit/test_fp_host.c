@@ -12,13 +12,15 @@
  * at several scales), at both widths, and a few ops it must leave on the reference path
  * (a reporting one, RF32, FFROMI from an unsigned 64-bit integer), each as a block of two
  * such ops: R1 = op(A, B, C), R2 = op(D, E, F), with env from the register file or an
- * immediate (0, and 0 with junk in its ignored bits), and in some blocks a helper between
+ * immediate (0; round to nearest with every other field set and junk in its ignored bits;
+ * each other rounding mode), and in some blocks a helper between
  * the two whose C computes in the host's floating point. Each case draws its operands
  * aimed at results whose exponent field is 0, 1, 2, 3, max-2, max-1, max or in between
  * (sums cancelling, products and quotients at each edge, fused sums cancelling, binary64
  * values at binary32's rounding edges, integers at each power of two), with zeros,
  * infinities, NaNs quiet and signalling, subnormals and the smallest normal among them;
- * env 0 (with junk in its ignored bits by turns) or any other environment; the hart's
+ * env 0 (with junk in its ignored bits by turns) or any other environment (every rounding
+ * mode, flush rule, denormals-are-zero and wrap setting); the hart's
  * accumulator holding INEXACT and ROUNDED_UP or not; one of the four rule sets the F ops
  * have (SSE, MIPS, PowerPC, Xtensa). Some cases also run as a block with immediate
  * operands. Each case runs on the JIT and on the interpreter, and both must give the core's
@@ -26,9 +28,10 @@
  * them, called directly.
  *
  * The fallback: for every op the test also says whether the native path keeps it or
- * sends it to the core (the rules of jit_x86.c: env's low byte 0, the accumulator holding
- * INEXACT and ROUNDED_UP, no subnormal float operand nor the smallest normal of zero
- * fraction, the result's exponent field neither 0, 1 nor all ones), and the JIT's count of
+ * sends it to the core (the rules of jit_x86.c: env's rounding field nearest, the
+ * accumulator holding INEXACT and ROUNDED_UP, no subnormal float operand nor the smallest
+ * normal of zero fraction, the exponent field of the host's result, which is the core's
+ * under env's rounding field alone, neither 0, 1 nor all ones), and the JIT's count of
  * cold paths taken (uam_jit_fp_cold) must move by exactly the ops it says go cold: the
  * fallback fires where it must and nowhere else, and the ops counted as kept ran natively.
  * On a host without the native path (uam_jit_fnative 0: AArch64, UAM_JIT_FNATIVE=0) the
@@ -191,8 +194,12 @@ static unsigned a_width(const variant *v)
 
 /* ---- the blocks ---------------------------------------------------------------------------- */
 
-enum { ENV_REG, ENV_ZERO, ENV_JUNK, N_ENVFORMS };
-static const uint32_t env_junk = 0x5A5A1200u;   /* bits 8..31 only */
+/* env from the register file (ENV_REG) or one of these immediates: 0; round to nearest with
+ * flush 3, daz, both wraps and junk in the ignored bits; each other rounding mode with junk */
+enum { ENV_REG, N_ENVFORMS = 7 };
+static const uint32_t env_imm[N_ENVFORMS] = {
+    0, 0, 0x5A5A12F8u, 0x5A5A1201u, 0x5A5A12CAu, 0x5A5A1213u, 0x5A5A1224u,
+};
 
 /* R1 = op(A, B, C), [helper], R2 = op(D, E, F); operands from the register file or (imm)
  * the immediates ops[6]. */
@@ -203,7 +210,7 @@ static uam_block *make_block(uam_builder *b, const variant *v, unsigned envform,
     uam_builder_begin(b, PC0);
     uam_imark(b, PC0, 4);
     uam_ref env = envform == ENV_REG ? uam_get(b, 32, OFF_ENV)
-                : uam_imm(b, envform == ENV_ZERO ? 0 : env_junk);
+                : uam_imm(b, env_imm[envform]);
     for (unsigned half = 0; half < 2; half++) {
         uam_ref o[3] = { NONE, NONE, NONE };
         for (unsigned k = 0; k < n; k++) {
@@ -489,13 +496,17 @@ static outcome reference(const variant *v, const uint64_t *o, uint32_t env, uam_
             out.r1 = r;
         if (!static_ok[half])
             continue;
-        bool go_cold = (env & 0xFF) != 0
+        bool go_cold = (env & 7) != 0
                     || (acc0 & (UAM_FP_INEXACT | UAM_FP_ROUNDED_UP)) != (UAM_FP_INEXACT | UAM_FP_ROUNDED_UP);
         if (floats_in(v))
             for (unsigned k = 0; k < n_operands(v); k++)
                 go_cold |= low(v->w, x[k] & uam_mask(v->w));
+        /* rule 4 tests the host's result, which has no flush, wrap or denormals-are-zero:
+         * the core's under env's rounding field alone */
+        uam_cpu_fp hh = h;
+        const uint64_t rh = fn(&hh, env & 7, a, b, c, v->aux) & uam_mask(dw);
         const unsigned rmax = v->op == UAM_OP_FCVT || v->w == 32 ? 0xFF : 0x7FF;
-        const unsigned f = result_field(v, r);
+        const unsigned f = result_field(v, rh);
         go_cold |= f < 2 || f == rmax;
         *cold += go_cold;
         *kept += !go_cold;
@@ -537,7 +548,8 @@ static uint32_t draw_env(void)
 {
     if (rn(10) < 7)
         return rn(3) ? 0 : (uint32_t)rnd() & 0xFFFFFF00u;
-    return UAM_F_ENV(rn(5), rn(3), rn(2), rn(4)) | (chance(30) ? (uint32_t)rnd() & 0xFFFFFF00u : 0);
+    return UAM_F_ENV(rn(3) ? 0 : rn(5), rn(4), rn(2), rn(4))
+         | (chance(30) ? (uint32_t)rnd() & 0xFFFFFF00u : 0);
 }
 static uint32_t draw_acc(void)
 {
@@ -552,10 +564,12 @@ static uint32_t draw_acc(void)
 static void one_case(const variant *v, unsigned vi, const uam_block *blk, unsigned envform,
                      const uint64_t *o, bool imm)
 {
-    uint32_t env = envform == ENV_REG ? draw_env() : envform == ENV_ZERO ? 0 : env_junk;
+    uint32_t env = envform == ENV_REG ? draw_env() : env_imm[envform];
     const uam_cpu_fp h = { archs[rn(4)], draw_acc(), chance(50) ? UAM_FP_LAST_SET | UAM_FP_INV_REM : 0,
                            chance(50) ? UAM_FP_RES_CLASS_SET | UAM_FP_C_INF : 0 };
-    bool static_ok[2] = { v->eligible, v->eligible };
+    /* an immediate env rule 2 sends cold: the call, compiled so */
+    const bool env_ok = envform == ENV_REG || (env & 7) == 0;
+    bool static_ok[2] = { v->eligible && env_ok, v->eligible && env_ok };
     if (imm && floats_in(v))   /* an immediate rule 4 sends cold: the call, compiled so */
         for (unsigned k = 0; k < 6; k++)
             if (k % 3 < n_operands(v))
@@ -610,7 +624,7 @@ static void differential(unsigned long cases)
             memcpy(o + 3, o, 3 * sizeof *o);
         else
             operands(v, o + 3);
-        const unsigned envform = rn(4) == 0 ? 1 + rn(2) : ENV_REG;
+        const unsigned envform = rn(4) == 0 ? 1 + rn(N_ENVFORMS - 1) : ENV_REG;
         /* the operands as immediates, a block compiled per case: at most 8000 of them, so
          * that the code arena never fills (its recycling would free the blocks above) */
         if (n % 64 == 0 && n / 64 < 8000) {
