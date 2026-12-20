@@ -331,6 +331,29 @@ sees, so the result is deterministic and the same on the interpreter and the JIT
   wired in its own machine (a fan-out brick takes both), naming both ends.
   Neither machine's reset touches the wire; what is in flight is in the
   receiving machine's snapshots (the record `state/cross-wires`).
+- **Remote windows.** A range of one machine's space (the reader's) may be the
+  memory of another (the owner's): `uam_space_map_remote(reader, name, base,
+  size, owner, owner_base, attrs)` (`uam/space.h`), before sealing. The window is
+  a device region of the reader (a brick of kind device, type `remote-window`,
+  named `name`), so it is never on the inline path, and a fetch from it faults:
+  data only. Each access first brings the owner up to the access's world time
+  (a run of the owner from inside the access, on the same thread, the owner's
+  instructions and events at that tick excluded: an access at a tick comes before
+  the owner's own timers, cross-wire changes and messages due there), then is
+  made in the owner's space as a tool's access: a write marks the owner's pages
+  dirty and drops its translations of them. A device of the reader moves a block
+  with one catch-up (`uam_remote_read`, `uam_remote_write`);
+  `uam_remote_get_stats` counts accesses and catch-ups. In the lookahead graph
+  the window is an edge of latency 0 from reader to owner, so the owner never
+  passes its reader's time, and the reader's grant is bounded by whatever bounds
+  the owner. Sealing refuses (naming both bricks) a range that is not wholly RAM
+  or ROM of the owner, two machines with windows onto one owner, and windows that
+  form a cycle; the call refuses a window onto its own machine or onto a machine
+  of another world. Refused at run time: a catch-up of a machine that is in a run
+  of its own (the access faults, logged once), and running, or taking or
+  restoring a snapshot of, a reader in the middle of an access. Each machine's
+  memory stays in its own snapshots; a reset of either touches nothing of the
+  other.
 - An arbitrated bus settles what it holds for a time once every machine on it
   has passed that time, which the runner tells the hub; until then no machine on
   it passes the message's time.
