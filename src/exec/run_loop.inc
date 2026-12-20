@@ -85,17 +85,28 @@
 #if UAM_RUN_CYCLES
         if (!smp)
 #endif
-        if (uam_sched_run_due(x->sched) == UAM_SCHED_MAX_FIRE
-            && uam_sched_next(x->sched) <= uam_sched_now(x->sched)) {
-            /* No host input is delivered in here: a storm is stuck either way. */
-            c->stall = stall_rounds(c) + 1;
-            if (stalled(c))
-                return UAM_STOP_LIVELOCK;
-            continue;
+        {
+            const unsigned fired = uam_sched_run_due(x->sched);
+            if (fired) {
+                if (fired == UAM_SCHED_MAX_FIRE
+                    && uam_sched_next(x->sched) <= uam_sched_now(x->sched)) {
+                    /* No host input is delivered in here: a storm is stuck either way. */
+                    c->stall = stall_rounds(c) + 1;
+                    if (stalled(c))
+                        return UAM_STOP_LIVELOCK;
+                    continue;
+                }
+                /* A timer asked for a stop: seen here, at its tick, before the hart runs,
+                 * waits or skips a spin's passes. */
+                if (c->stop_request)
+                    return UAM_STOP_REQUEST;
+            }
         }
         if (c->host.poll && ++c->blocks_since_poll >= c->host.poll_interval) {
             c->blocks_since_poll = 0;
             c->host.poll(c->host.ctx);
+            if (c->stop_request)   /* a host event asked for a stop: seen at its tick */
+                return UAM_STOP_REQUEST;
         }
         cpu->exit_request = false;
 
@@ -235,6 +246,10 @@
                 && (k = spin_passes(cpu, blk, x->temps, room)) != 0
 #endif
                 ) {
+                /* A stop asked since the loop's first look (a timer fired in 1, the host
+                 * poll) is seen here, before the passes move the clock. */
+                if (c->stop_request)
+                    return UAM_STOP_REQUEST;
                 *spin = SPIN_CAND;
                 cpu->icount += k * blk->n_guest;
 #if UAM_RUN_CYCLES

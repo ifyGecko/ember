@@ -1029,9 +1029,14 @@ static bool stalled(const uam_run *r)
 }
 
 /* Every hart is idle: advance virtual time (never past tlimit, which is above
- * now), or block on host input. Returns UAM_STOP_NONE to keep running. */
+ * now), or block on host input. Returns UAM_STOP_NONE to keep running.
+ * A stop requested since the run loop last looked (a timer that fired just before, a
+ * host event, a signal) is seen here, where it was asked: time does not move. One
+ * requested while the host waited (host.idle) is seen where the wait began. */
 static uam_stop_reason idle(uam_run *x, uint64_t tlimit)
 {
+    if (x->stop_request)
+        return UAM_STOP_REQUEST;
     uint64_t next = uam_sched_next(x->sched), now = uam_sched_now(x->sched);
     uint64_t ticks = next == UINT64_MAX ? UINT64_MAX : (next > now ? next - now : 0);
     uint64_t skip = ticks;
@@ -1043,13 +1048,17 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit)
          * since the input may need them to reach the hart. With nothing that
          * could deliver input this is a livelock, decided in virtual time. */
         if (!x->host.idle || !x->host.idle(x->host.ctx, UINT64_MAX, &skip))
-            return UAM_STOP_LIVELOCK;
+            return x->stop_request ? UAM_STOP_REQUEST : UAM_STOP_LIVELOCK;
+        if (x->stop_request)
+            return UAM_STOP_REQUEST;
         x->stall = 0;
         if (skip > ticks)
             skip = ticks;
     } else if (x->host.idle) {
         if (!x->host.idle(x->host.ctx, ticks, &skip))
-            return UAM_STOP_DEADLOCK;
+            return x->stop_request ? UAM_STOP_REQUEST : UAM_STOP_DEADLOCK;
+        if (x->stop_request)
+            return UAM_STOP_REQUEST;
         if (skip > ticks)
             skip = ticks;
     } else if (ticks == UINT64_MAX) {
