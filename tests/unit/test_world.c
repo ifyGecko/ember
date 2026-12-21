@@ -251,7 +251,12 @@ static void test_runner(void)
     CHECK(!uam_world_runner(w) && !uam_world_next(w, NULL), "no runner before sealing");
     CHECK(uam_world_seal(w) == UAM_OK, "sealed");
     uam_brick *r = uam_world_runner(w);
-    CHECK(r && uam_brick_kind(r) == UAM_KIND_RUNNER && !strcmp(uam_brick_type_name(r), "turn-runner")
+#ifdef UAM_TEST_THREADED   /* (tests/unit/threaded.h placed it) */
+    const char *runner_type = "threaded-runner";
+#else
+    const char *runner_type = "turn-runner";
+#endif
+    CHECK(r && uam_brick_kind(r) == UAM_KIND_RUNNER && !strcmp(uam_brick_type_name(r), runner_type)
           && !strcmp(uam_brick_name(r), "runner") && !uam_brick_machine(r),
           "sealing made the turn runner, of no machine");
     CHECK(uam_world_next(w, NULL) == r && !uam_world_next(w, r), "the world lists it, alone");
@@ -366,6 +371,9 @@ static void test_backend_needs(void)
     char sock[64];
     snprintf(sock, sizeof(sock), "unix:/tmp/uam-test-world-%d.sock", (int)getpid());
     uam_world *w = uam_world_new();
+#ifdef UAM_TEST_THREADED
+    uam_world_add_turn_runner(w, "runner");   /* a live backend is the turn runner's */
+#endif
     uam_machine *m = uam_machine_new(w, "main");
     CHECK(uam_machine_add_hart(m, "hart0", &uam_isa_rv32), "a hart");
     log_capture();
@@ -826,6 +834,7 @@ static void tp_tick(void *ctx)
 {
     tprobe *p = ctx;
     uint64_t now = uam_clock_now(p->clock);
+#ifndef UAM_TEST_THREADED   /* (other machines run on other threads: their times not read) */
     if (!p->fired) {
         p->fired = true;
         size_t l = strlen(first_fired);
@@ -843,6 +852,7 @@ static void tp_tick(void *ctx)
     if (p->last0 != UINT64_MAX && t0 != p->last0)
         p->moves0++;
     p->last0 = t0;
+#endif
     if (p->send_at && now >= p->send_at && p->out) {
         const uint8_t f[2] = { (uint8_t)p->id, 1 };
         uam_link_send(p->out, 0, 0, UAM_LINK_DATA, f, sizeof(f));
@@ -950,7 +960,9 @@ static void test_grants(void)
         CHECK(uam_machine_world_time(uam_world_machine(w, i)) == 20000000, "machine %u at 20 us", i);
     CHECK(uam_world_time(w) == 20000000, "and so the world");
     /* The most each stood ahead of a machine it hears from, seen by a probe every 10 ns:
-     * within the latency, and within a probe period of it. */
+     * within the latency, and within a probe period of it. (How the turns went: the
+     * threaded runner's are its own, its results the same.) */
+#ifndef UAM_TEST_THREADED
     CHECK(b->ahead[0] <= 100000 && b->ahead[0] >= 90000, "b ahead of a: %lld ps", (long long)b->ahead[0]);
     CHECK(a->ahead[1] <= 300000 && a->ahead[1] >= 290000, "a ahead of b: %lld ps", (long long)a->ahead[1]);
     CHECK(c->ahead[1] <= 1000000 && c->ahead[1] >= 990000, "c ahead of b: %lld ps",
@@ -960,6 +972,7 @@ static void test_grants(void)
           (long long)a->ahead[2], (long long)c->ahead[0]);
     CHECK(d->ahead[0] > 10000000 && d->moves0 == 0,
           "d ran ahead of everyone (%lld ps), in one turn", (long long)d->ahead[0]);
+#endif
     pub_check(w, NULL);
     uam_world_free(w);
 
@@ -972,8 +985,10 @@ static void test_grants(void)
         CHECK(tp_port(p, "x", "x", 100000) && tp_port(q, "x", "x", 100000), "ports");
         CHECK(uam_world_seal(w) == UAM_OK, "sealed");
         uam_world_run(w, 1000000);
+#ifndef UAM_TEST_THREADED
         CHECK(!strcmp(first_fired, order ? "az" : "za"), "the first created ran first: %s",
               first_fired);
+#endif
         pub_check(w, NULL);
     uam_world_free(w);
     }
@@ -1000,8 +1015,12 @@ static void test_stops(void)
                   (unsigned long long)uam_machine_world_time(b->m));
         } else {
             CHECK(ended && uam_world_ended_by(w) == 0, "the first stop ended the run");
-            CHECK(uam_machine_world_time(b->m) <= 1100000 + 10000, "b stands where its turn "
-                  "left it: %llu", (unsigned long long)uam_machine_world_time(b->m));
+            CHECK(uam_machine_world_time(b->m) <= 1100000 + 10000
+#ifdef UAM_TEST_THREADED
+                  || uam_world_ahead(w, 1)   /* where host timing left it, marked */
+#endif
+                  , "b stands where its turn left it: %llu",
+                  (unsigned long long)uam_machine_world_time(b->m));
             CHECK(!uam_world_run(w, 20000000) && uam_world_ended_by(w) == -1
                   && uam_machine_world_time(b->m) == 20000000,
                   "run again, a stays stopped and b runs on to the bound");
@@ -1029,14 +1048,32 @@ static void test_stops(void)
                   && uam_machine_world_time(b->m) >= 500000 && uam_machine_world_time(b->m) <= 510000,
                   "b's stop at 500 ns, before a's in world time, is the first: ended by %d, b "
                   "at %llu", uam_world_ended_by(w), (unsigned long long)uam_machine_world_time(b->m));
+#ifndef UAM_TEST_THREADED
             CHECK(uam_world_reason(w, 0) == UAM_STOP_REQUEST
                   && uam_machine_world_time(a->m) >= 800000 && uam_machine_world_time(a->m) <= 810000,
                   "a stopped too, at its 800 ns: %llu", (unsigned long long)uam_machine_world_time(a->m));
+#else       /* a ran on beside b as host timing had it (REDESIGN 22.6, decision 5): stopped
+             * at its 800 ns, or not stopped at or past b's stop, ahead if past it */
+            const uint64_t ta = uam_machine_world_time(a->m), tb = uam_machine_world_time(b->m);
+            CHECK(uam_world_reason(w, 0) == UAM_STOP_REQUEST ? ta >= 800000 && ta <= 810000
+                                                             : ta >= tb && uam_world_ahead(w, 0) == (ta > tb),
+                  "a stopped at its 800 ns, or stands at or ahead of b's stop: %llu", (unsigned long long)ta);
+#endif
         } else {
+#ifndef UAM_TEST_THREADED
             CHECK(uam_world_ended_by(w) == 0 && uam_world_reason(w, 1) == UAM_STOP_NONE
                   && uam_machine_world_time(b->m) == uam_machine_world_time(a->m),
                   "a's stop is the first; b ran up to it and stands there: ended by %d, b at %llu",
                   uam_world_ended_by(w), (unsigned long long)uam_machine_world_time(b->m));
+#else       /* b ran up to a's stop, or past it as host timing had it (stopped at its 900 ns or
+             * not), standing ahead */
+            const uint64_t ta = uam_machine_world_time(a->m), tb = uam_machine_world_time(b->m);
+            CHECK(uam_world_ended_by(w) == 0
+                  && (tb == ta ? uam_world_reason(w, 1) == UAM_STOP_NONE && !uam_world_ahead(w, 1)
+                               : tb > ta && uam_world_ahead(w, 1)),
+                  "a's stop is the first; b stands at it or ahead of it: ended by %d, b at %llu",
+                  uam_world_ended_by(w), (unsigned long long)tb);
+#endif
         }
         pub_check(w, NULL);
     uam_world_free(w);
@@ -1169,8 +1206,13 @@ int main(void)
     test_waiting();
     test_sixteen();
     test_new_after_seal();
+#ifdef UAM_TEST_THREADED
+    CHECK(pub_looks > 10 && !pub_wrong, "published times: %u looks, %u wrong", pub_looks,
+          pub_wrong);
+#else
     CHECK(pub_looks > 1000 && !pub_wrong, "published times: %u looks, %u wrong", pub_looks,
           pub_wrong);
+#endif
     printf("test_world: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

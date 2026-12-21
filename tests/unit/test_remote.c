@@ -1011,6 +1011,9 @@ static uint64_t tool_run(int hook_in, unsigned steps, bool jit, bool *caught)
     uint64_t h = 0;
     *caught = false;
     tool_hits = 0;
+#ifdef UAM_TEST_THREADED   /* a tool's world: the turn runner (the tools refuse the threaded) */
+    uam_world_add_turn_runner(w, "runner");
+#endif
     if (!a.m || !b.m || win(&b, WINDOW, &a, 0, 0x1000, "win") != UAM_OK
         || uam_world_seal(w) != UAM_OK)
         goto out;

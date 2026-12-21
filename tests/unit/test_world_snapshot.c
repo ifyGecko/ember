@@ -16,6 +16,7 @@
  * format. A world of one machine: its file is a machine's, byte for byte, its digest the
  * machine's, and it takes a machine of another name. The interpreter and the JIT alike.
  */
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -93,14 +94,14 @@ typedef struct ev {
 } ev;
 
 static ev       evs[EV_MAX];
-static unsigned n_ev;
+static _Atomic unsigned n_ev;   /* (the threaded runner's workers add events side by side) */
 static uint64_t ev_hz[3];   /* each machine's clock rate, by index */
 
 static void ev_add(unsigned m, uint64_t tick, char kind, uint32_t val)
 {
-    if (n_ev < EV_MAX)
-        evs[n_ev] = (ev){ m, tick, kind, val };
-    n_ev++;
+    const unsigned k = n_ev++;
+    if (k < EV_MAX)
+        evs[k] = (ev){ m, tick, kind, val };
 }
 
 /* ---- a node: a timer that changes a line and sends a message; what reaches it, kept ------ */

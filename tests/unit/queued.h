@@ -13,6 +13,8 @@
 #ifndef TEST_QUEUED_H
 #define TEST_QUEUED_H
 
+#include "threaded.h"   /* the -threaded builds (tests/unit/threaded.h) */
+
 #ifdef UAM_TEST_QUEUED
 #include <stdio.h>
 #include <stdlib.h>

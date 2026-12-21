@@ -447,6 +447,20 @@ test('tester-reference-queued', dtester_queued, args: ['check'], suite: 'unit', 
 test('threaded', executable('test_threaded', 'unit/test_threaded.c', dependencies: uam_dep),
   suite: 'unit', timeout: 300, workdir: src_root)
 
+# The world tests again on the threaded runner (tests/unit/threaded.h, REDESIGN 22.12, step
+# 9's T3): every world sealed without a runner of its own runs on the threaded runner, a
+# worker a thread group; and once more on perturbed schedules of a fixed seed. The same
+# logs, digests and records as on the turn runner.
+foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot']
+  test(n + '-threaded', executable('test_' + n + '_threaded', 'unit/test_' + n + '.c',
+      c_args: '-DUAM_TEST_THREADED', dependencies: core_dep),
+    suite: 'unit', timeout: 300, workdir: src_root)
+  test(n + '-threaded-seeded', executable('test_' + n + '_threaded_seeded',
+      'unit/test_' + n + '.c', c_args: ['-DUAM_TEST_THREADED', '-DUAM_TEST_THREADED_SEED=0x5eed'],
+      dependencies: core_dep),
+    suite: 'unit', timeout: 300, workdir: src_root)
+endforeach
+
 # The JIT differential test: default length, and two more seeds on the baseline code
 # generator and with register allocation forced.
 test_jitdiff = executable('test_jitdiff', 'unit/test_jitdiff.c', dependencies: core_dep)
