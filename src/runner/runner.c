@@ -697,6 +697,20 @@ static void usage(FILE *out)
         "  --realtime, --max-ticks, --monitor-script, --monitor-log, --max-time with --gdb\n"
         "  or --monitor, and outside a fuzz run the options it takes (-n: --max-time\n"
         "  instead) (docs/world.md)\n"
+        "      --threads[=K]       run a board of several machines on K host threads (the\n"
+        "                          threaded runner; default: the least of its thread groups\n"
+        "                          and the online processors), with the result of one thread:\n"
+        "                          the same lines, digests, snapshots and exit status, but\n"
+        "                          two machines' lines in the order the host wrote them. A\n"
+        "                          remote window's two machines share a thread. A run ended\n"
+        "                          by a machine's stop marks the machines ahead of it (where\n"
+        "                          host timing left them): no -d of theirs, no state digest,\n"
+        "                          no --save-snapshot there. Not with --gdb, --monitor, a fuzz\n"
+        "                          run, consoles or --nic reading the host, an arbitrated bus,\n"
+        "                          a board of one; K at most the processors (docs/threads.md)\n"
+        "      --threads-group TIME  with --threads, machines joined by a link bus or cross\n"
+        "                          wire of a latency below TIME share a thread (default: only\n"
+        "                          a remote window joins them)\n"
         "  -t, --trace LIST        comma list (all off by default; repeatable) of:\n"
         "                          blocks  every block executed (also with --jit, which does\n"
         "                                  not chain blocks while tracing)\n"
@@ -1841,6 +1855,10 @@ typedef struct world_opts {
     bool         console_plain;          /* a --console SPEC with no machine part */
     bool         have_image;             /* the IMAGE operand */
     uint64_t     max_time_ps;            /* --max-time (0: none) */
+    bool         threads;                /* --threads[=K]: the threaded runner (REDESIGN 22.9) */
+    unsigned     threads_k;              /* its K (0: the runner's default) */
+    bool         group_given;            /* --threads-group TIME */
+    uint64_t     group_ps;               /* ... its TIME */
     const char  *gdb_specs[MAX_LIST];    /* --gdb MACHINE/PORT */
     unsigned     n_gdb;
     const char *const *monitor_specs;    /* --monitor SPEC */
@@ -2158,6 +2176,135 @@ static bool fuzz_world_setup(world_opts *o, uam_world *w, const char *board, con
     return true;
 }
 
+/* --threads beside an option the threaded runner does not take (REDESIGN 22.9, decision
+ * 8): one line naming both, and that the turn runner takes it with the same result. */
+static void threads_refused(const char *other, const char *why)
+{
+    fprintf(stderr, "uam-run: --threads: not with %s: %s; without --threads (the turn runner) "
+            "the run is the same and takes it\n", other, why);
+}
+
+/* --stats on threads (REDESIGN 22.9): the workers and thread groups, what each worker
+ * did, and the late events of every link port and cross-wire inbox (0, or a defect). */
+static void threads_stats(uam_world *w)
+{
+    const unsigned nm = uam_world_nmachines(w), workers = uam_world_workers(w);
+    const unsigned groups = uam_world_thread_groups(w);
+    uint64_t late = 0;
+    for (unsigned k = 0; k < nm; k++) {
+        uam_machine *m = uam_world_machine(w, k);
+        const uam_link_node *n = uam_machine_link_node(m);
+        for (unsigned p = 0; n && p < uam_link_node_ports(n); p++)
+            late += uam_link_port_stats(uam_link_node_port(n, p))->late;
+        late += uam_machine_cross_late(m);
+    }
+    fprintf(stderr, "stats: threads: workers=%u thread groups=%u late events=%llu%s\n", workers,
+            groups, (unsigned long long)late,
+            workers < 2 ? " (one worker: the turn runner's code on this thread)" : "");
+    for (unsigned g = 0; g < groups; g++) {
+        char list[512];
+        size_t at = 0;
+        list[0] = 0;
+        for (unsigned k = 0; k < nm && at < sizeof(list); k++)
+            if (uam_world_thread_group(w, k) == (int)g)
+                at += (size_t)snprintf(list + at, sizeof(list) - at, "%s%s", at ? ", " : "",
+                                       uam_machine_name(uam_world_machine(w, k)));
+        fprintf(stderr, "stats: thread group %u: %s (worker %u)\n", g, list,
+                workers ? g % workers : 0);
+    }
+    for (unsigned k = 0; k < workers; k++) {
+        uam_threaded_stats st;
+        if (uam_world_worker_stats(w, k, &st))
+            fprintf(stderr, "stats: worker %u: turns=%llu waits=%llu sleeps=%llu runs=%llu\n", k,
+                    (unsigned long long)st.turns, (unsigned long long)st.waits,
+                    (unsigned long long)st.sleeps, (unsigned long long)st.runs);
+    }
+}
+
+/* The world's unit in Hz before sealing: its hub's (made by the first link port of a
+ * machine), else the picosecond. */
+static uint64_t world_unit_unsealed(uam_world *w)
+{
+    for (unsigned i = 0; i < uam_world_nmachines(w); i++)
+        if (uam_machine_link_node(uam_world_machine(w, i))) {
+            const uint64_t hz = uam_link_hub_get_config(uam_world_link_hub(w))->unit_hz;
+            return hz ? hz : UAM_LINK_UNIT_HZ;
+        }
+    return UAM_LINK_UNIT_HZ;
+}
+
+/* A backend the host feeds as the machines run (a terminal, a pty, a socket, a host
+ * network interface): what the threaded runner does not take (REDESIGN 22.9). Scripted
+ * input (string:, script:, file:,in=) has no descriptor. */
+static bool backend_reads_host(uam_backend *be, int fd)
+{
+    const uam_backend_ops *ops = (const uam_backend_ops *)(const void *)be->brick.type;
+    return fd >= 0 || (ops->brick.flags & UAM_BRICK_NONDETERMINISTIC);
+}
+
+/* --threads: what the world would take into its run that the threaded runner does not
+ * (host input), refused naming the option; then the threaded runner placed before
+ * sealing, K its threads and --threads-group its group_below. false after saying why. */
+static bool threads_place(world_opts *o, uam_world *w)
+{
+    for (unsigned k = 0; k < o->nm; k++) {
+        uam_chardev *cd = o->wm[k].console;
+        if (cd && backend_reads_host(&cd->backend, uam_chardev_fd(cd))) {
+            const char *spec = "";
+            for (unsigned i = 0; i < o->n_cons; i++)
+                if (o->cons[i].cd == cd)
+                    spec = o->cons[i].spec;
+            char other[UAM_NAME_MAX + 300];
+            snprintf(other, sizeof(other), "--console %s/%.256s", o->wm[k].name, spec);
+            threads_refused(other, "a console that reads the host feeds its machine as the "
+                            "machines run, which several host threads do not take (scripted "
+                            "consoles do: string:, script:, file:OUT,in=FILE)");
+            return false;
+        }
+    }
+    for (size_t i = 0; i < o->cfg->n_netdevs; i++) {
+        uam_netdev *nd = o->cfg->netdevs[i].nd;
+        if (nd && backend_reads_host(&nd->backend, uam_netdev_fd(nd))) {
+            char other[UAM_NAME_MAX * 2 + 16];
+            snprintf(other, sizeof(other), "--nic %s", o->cfg->netdevs[i].name);
+            threads_refused(other, "a network port that reads the host feeds its machine as "
+                            "the machines run, which several host threads do not take");
+            return false;
+        }
+    }
+    uam_threaded_runner_config tc = { .threads = o->threads_k };
+    if (o->group_given) {
+        tc.group_below = ps_to_units(o->group_ps, world_unit_unsealed(w));
+        if (!tc.group_below)
+            tc.group_below = 1;
+    }
+    if (!uam_world_add_threaded_runner(w, "runner", &tc)) {
+        fprintf(stderr, "uam-run: --threads: the threaded runner could not be placed (logged "
+                "above)\n");
+        return false;
+    }
+    return true;
+}
+
+/* --threads, once the world is sealed: a line when its workers are more than the host's
+ * processors left idle by the load it has (an oversubscribed host runs a world on threads
+ * many times slower than the turn runner, REDESIGN 22.15). Once, before the run; a host
+ * with room says nothing. */
+static void threads_warn(uam_world *w)
+{
+    const unsigned workers = uam_world_workers(w);
+    const long procs = sysconf(_SC_NPROCESSORS_ONLN);
+    double load = 0;
+    if (workers < 2 || procs <= 0 || getloadavg(&load, 1) != 1)
+        return;
+    const double idle = (double)procs - load;
+    if ((double)workers <= idle)
+        return;
+    fprintf(stderr, "uam-run: --threads: warning: %u threads where the host has %ld processors "
+            "and a load of %.1f: threads that wait for a processor run a world many times "
+            "slower (--threads=K fewer, or without --threads)\n", workers, procs, load);
+}
+
 static int run_world(world_opts *o, uam_world *w, uam_host *host)
 {
     const char *board = o->board_name;
@@ -2235,11 +2382,15 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
             if (for_machine(&o->quant[i].m, x->name) && o->quant[i].quantum)
                 uam_machine_set_quantum(m, o->quant[i].quantum);
     }
+    if (o->threads && !threads_place(o, w))
+        return 2;
     if ((st = uam_world_seal(w)) != UAM_OK) {
         fprintf(stderr, "uam-run: board '%s': sealing its world failed: %s\n", board,
                 uam_status_str(st));
         return 2;
     }
+    if (o->threads)
+        threads_warn(w);
     for (size_t i = 0; i < o->cfg->n_netdevs; i++)
         if (!o->cfg->netdevs[i].nd->receive)
             fprintf(stderr, "uam-run: board '%s' has no network port '%s'; --nic %s=... is unused\n",
@@ -2459,7 +2610,9 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         if (o->wm[k].console)
             uam_host_add_chardev(host, o->wm[k].console);
     uam_host_set_pacing(host, UAM_PACE_VIRTUAL, 0, 0);
-    if (uam_host_attach(host, w) != UAM_OK)
+    /* On threads no host loop: what it polls (host input) is refused above, and what is
+     * left (scripted input, output) needs none. */
+    if (!o->threads && uam_host_attach(host, w) != UAM_OK)
         return 2;
     for (unsigned k = 0; k < nm; k++)
         if (o->wm[k].console)
@@ -2631,6 +2784,20 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
                         "not be carried out (-v names the first)\n", x->name, ri.name,
                         (unsigned long long)ri.failed);
     }
+    /* On threads, a run ended by a machine's stop leaves the machines ahead of it where host
+     * timing left them (REDESIGN 22.6, decision 5): marked in their closing lines, their -d
+     * and --dump-mem left out, no state digest and no snapshot (a machine behind holds what
+     * they sent it, 22.17), each said in a line. */
+    bool ahead[MAX_LIST] = { false };
+    char ahead_list[512] = "";
+    unsigned n_ahead = 0;
+    for (unsigned k = 0, at = 0; o->threads && k < nm && k < MAX_LIST; k++)
+        if ((ahead[k] = uam_world_ahead(w, k)) && at < sizeof(ahead_list)) {
+            at += (unsigned)snprintf(ahead_list + at, sizeof(ahead_list) - at, "%s%s",
+                                     n_ahead ? ", " : "", o->wm[k].name);
+            n_ahead++;
+        }
+    const char *ahead_mark = " (ahead of the stop: where host timing left it)";
     /* The closing lines: every other machine where it stands, then the one that ended the
      * run (last, as a board of one's closing line), each with its world time. */
     for (unsigned j = 0; j <= nm; j++) {
@@ -2641,17 +2808,19 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         const uam_stop_reason why = uam_world_reason(w, k);
         if (why == UAM_STOP_NONE)
             fprintf(stderr, "uam-run: %s: %s at pc=0x%llx after %llu instructions, world time "
-                    "%llu\n", x->name, uam_hart_waiting(uam_machine_default_hart(x->m)) ? "waiting" : "running",
+                    "%llu%s\n", x->name, uam_hart_waiting(uam_machine_default_hart(x->m)) ? "waiting" : "running",
                     (unsigned long long)uam_hart_pc(uam_machine_default_hart(x->m)),
                     (unsigned long long)uam_machine_icount(x->m),
-                    (unsigned long long)uam_machine_world_time(x->m));
+                    (unsigned long long)uam_machine_world_time(x->m),
+                    k < MAX_LIST && ahead[k] ? ahead_mark : "");
         else
             fprintf(stderr, "uam-run: %s: %s (status %lld) at pc=0x%llx after %llu instructions, "
-                    "world time %llu\n", x->name, uam_stop_reason_str(why),
+                    "world time %llu%s\n", x->name, uam_stop_reason_str(why),
                     (long long)uam_machine_stop_status(x->m),
                     (unsigned long long)uam_hart_pc(uam_machine_default_hart(x->m)),
                     (unsigned long long)uam_machine_icount(x->m),
-                    (unsigned long long)uam_machine_world_time(x->m));
+                    (unsigned long long)uam_machine_world_time(x->m),
+                    k < MAX_LIST && ahead[k] ? ahead_mark : "");
     }
     if (by < 0)
         fprintf(stderr, "uam-run: world: %s at world time %llu\n",
@@ -2685,10 +2854,17 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         fprintf(stderr, "stats: time=%.3fs instructions=%llu MIPS=%.1f world time=%llu\n", secs,
                 (unsigned long long)total, secs > 0 ? (double)total / secs / 1e6 : 0.0,
                 (unsigned long long)uam_world_time(w));
+        if (o->threads)
+            threads_stats(w);
     }
     for (unsigned k = 0; o->dump && k < nm; k++) {
         wmach *x = &o->wm[k];
         fflush(stderr);
+        if (k < MAX_LIST && ahead[k]) {
+            fprintf(stderr, "uam-run: %s: no -d: it stands ahead of the stop that ended the run, "
+                    "where host timing left it (--threads; REDESIGN 22.6)\n", x->name);
+            continue;
+        }
         for (unsigned i = 0, n = uam_machine_ncpus(x->m); i < n; i++) {
             uam_hart *h = uam_machine_hart(x->m, i);
             if (n > 1)
@@ -2699,11 +2875,26 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         }
     }
     for (unsigned i = 0; i < o->n_mem_dumps; i++) {
+        unsigned k = 0;
+        while (k < nm && strcmp(o->wm[k].name, o->mem_mach[i].name))
+            k++;
+        if (k < nm && k < MAX_LIST && ahead[k]) {
+            fprintf(stderr, "uam-run: %s: no --dump-mem: it stands ahead of the stop that ended "
+                    "the run, where host timing left it (--threads; REDESIGN 22.6)\n",
+                    o->wm[k].name);
+            continue;
+        }
         fprintf(stderr, "uam-run: %s: --dump-mem\n", o->mem_mach[i].name);
         if (!dump_memory(&mem_where[i], &o->mem_dumps[i]) && rc == 0)
             rc = 2;
     }
-    if (o->state_digest) {
+    if (o->state_digest && n_ahead) {
+        fprintf(stderr, "uam-run: no state digest: %s %s ahead of the stop that ended the run, "
+                "where host timing left %s, and what %s sent the machines behind it is in "
+                "theirs (--threads; REDESIGN 22.6, 22.17); --max-time short of the stop gives the "
+                "turn runner's digests\n", ahead_list, n_ahead == 1 ? "stands" : "stand",
+                n_ahead == 1 ? "it" : "them", n_ahead == 1 ? "it" : "they");
+    } else if (o->state_digest) {
         uam_world_snapshot *ws = NULL;
         if (uam_world_snapshot_take(w, &ws) == UAM_OK) {
             for (unsigned k = 0; k < nm; k++)
@@ -2725,6 +2916,15 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
                         || uam_world_reason(w, k) == UAM_STOP_FAULT_LOOP;
         if (internal)
             fprintf(stderr, "uam-run: not saving a snapshot after an internal error\n");
+        else if (n_ahead) {
+            fprintf(stderr, "uam-run: not saving a world snapshot to %s: %s %s ahead of the stop "
+                    "that ended the run, where host timing left %s (--threads; REDESIGN 22.6, "
+                    "decision 5); --max-time short of the stop, or the run without --threads, "
+                    "saves one\n", o->save_snap, ahead_list, n_ahead == 1 ? "stands" : "stand",
+                    n_ahead == 1 ? "it" : "them");
+            if (rc == 0)
+                rc = 2;
+        }
         else if ((st = uam_world_save_snapshot(w, o->save_snap)) == UAM_OK)
             fprintf(stderr, "uam-run: world snapshot saved to %s\n", o->save_snap);
         else {
@@ -2750,7 +2950,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_DUMP_MEM, OPT_PERF_MAP, OPT_JIT_OPMAP, OPT_JIT_CODE, OPT_TRACE_MMIO_RANGE,
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
            OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
-           OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_MAX_TIME, OPT_EXT_BASE = 1000 };
+           OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_MAX_TIME, OPT_THREADS, OPT_THREADS_GROUP,
+           OPT_EXT_BASE = 1000 };
     static const struct option opts[] = {
         { "board", required_argument, NULL, 'b' },
         { "raw-base", required_argument, NULL, OPT_RAW_BASE },
@@ -2760,6 +2961,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "max-insns", required_argument, NULL, 'n' },
         { "max-ticks", required_argument, NULL, OPT_MAX_TICKS },
         { "max-time", required_argument, NULL, OPT_MAX_TIME },
+        { "threads", optional_argument, NULL, OPT_THREADS },
+        { "threads-group", required_argument, NULL, OPT_THREADS_GROUP },
         { "max-stall", required_argument, NULL, OPT_MAX_STALL },
         { "quantum", required_argument, NULL, OPT_QUANTUM },
         { "ram", required_argument, NULL, OPT_RAM },
@@ -3122,6 +3325,26 @@ static int run_main(int argc, char **argv, const ext_set *es)
                         optarg);
                 return 2;
             }
+            break;
+        case OPT_THREADS: {
+            char *end = NULL;
+            const unsigned long k = optarg ? strtoul(optarg, &end, 10) : 0;
+            if (optarg && (!*optarg || *end || k == 0 || k > 1000000)) {
+                fprintf(stderr, "uam-run: bad --threads=%s (a count of host threads from 1; "
+                        "--threads alone: the default)\n", optarg);
+                return 2;
+            }
+            wo.threads = true;
+            wo.threads_k = (unsigned)k;
+            break;
+        }
+        case OPT_THREADS_GROUP:
+            if (!uam_link_parse_time(optarg, &wo.group_ps) || !wo.group_ps) {
+                fprintf(stderr, "uam-run: bad --threads-group '%s' (a number with ps, ns, us, ms "
+                        "or s)\n", optarg);
+                return 2;
+            }
+            wo.group_given = true;
             break;
         case OPT_MAX_STALL: max_stall = strtoull(optarg, NULL, 0); break;
         case OPT_QUANTUM: {
@@ -3654,6 +3877,39 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 fuzzing ? "fuzzing" : "--gdb");
         return 2;
     }
+    /* --threads (REDESIGN 22.9): what the threaded runner does not take, refused before
+     * anything is built, a line each naming the option; the turn runner takes each. */
+    if (wo.group_given && !wo.threads) {
+        fprintf(stderr, "uam-run: --threads-group: only with --threads (it groups the machines "
+                "of the threaded runner's threads)\n");
+        return 2;
+    }
+    if (wo.threads) {
+        const char *other = fuzzing ? (have_begin ? "a fuzz run (--fuzz-begin)" : "a fuzz run")
+                          : gdb_port ? "--gdb" : monitor_asked ? "--monitor" : NULL;
+        const char *why = fuzzing ? "the fuzz harness runs its world on one host thread (an exec "
+                                    "is one machine's work: threads gain it nothing)"
+                        : gdb_port ? "the gdb stub stops the world all at once, between two turns "
+                                     "of one thread"
+                        : "the monitor stops and steps the world all at once, between two turns "
+                          "of one thread";
+        if (other) {
+            threads_refused(other, why);
+            return 2;
+        }
+        const long procs = sysconf(_SC_NPROCESSORS_ONLN);
+        if (wo.threads_k > 64 || (procs > 0 && wo.threads_k > (unsigned long)procs)) {
+            char why_k[160] = "at most 64 host threads";
+            if (wo.threads_k <= 64)
+                snprintf(why_k, sizeof(why_k), "more than the host's %ld online processors (a "
+                         "thread each, never more: more threads than processors run many times "
+                         "slower)", procs);
+            fprintf(stderr, "uam-run: --threads=%u: %s; the threaded runner takes K from 1 to "
+                    "the least of 64 and the processors (--threads alone: the default)\n",
+                    wo.threads_k, why_k);
+            return 2;
+        }
+    }
     /* --monitor stdio beside a console on stdio: refused. A plain --console is a board of
      * one's (refused on a board of several); the default one is decided once the board is
      * built, as a board of several machines does not use it (its machines' consoles are
@@ -3858,6 +4114,16 @@ static int run_main(int argc, char **argv, const ext_set *es)
             rc = 2;
             goto out_world;
         }
+    /* --threads on a board of one: refused (REDESIGN 22.9); it runs on one thread, by
+     * uam_machine_run, with no world runner. */
+    if (wo.threads && uam_world_nmachines(w) == 1) {
+        fprintf(stderr, "uam-run: --threads: board '%s' has one machine (%s): the threaded "
+                "runner runs the machines of a board of several, each machine on one host "
+                "thread; a board of one runs on one already (drop --threads)\n", board_name,
+                uam_machine_name(uam_world_machine(w, 0)));
+        rc = 2;
+        goto out_world;
+    }
     /* --monitor stdio with the default console: on a board of one it is on stdio; on a board
      * of several, refused only where a machine's console is. */
     if (monitor_stdio && !console_plain && uam_world_nmachines(w) == 1
