@@ -103,6 +103,8 @@ typedef struct tr_worker {
     bool      *vpark;            /* by machine: seen parked with nothing in flight */
     uint64_t   bound;            /* the bound of its last look */
     uint64_t   rng;              /* perturbation (cfg.perturb_seed) */
+    uint64_t   draws[UAM_THREADED_DRAW_KINDS];   /* what it drew (machine_core.h) */
+    uint64_t   dlog[UAM_THREADED_DRAW_LOG];      /* its first draws */
     bool       caught;           /* a catch-up ran in the turn */
     int        end_pending;      /* an owner stopped in a catch-up under END_FIRST (-1) */
     uint32_t   gen;              /* the last run it took part in */
@@ -319,8 +321,9 @@ static unsigned groups_make(const uam_world *w, uint64_t below, unsigned *g)
 }
 
 /* The workers a world of `groups` thread groups gets: the least of the groups, the online
- * processors, `threads` and 64; with a perturbation seed, drawn from 1 to that (threads
- * aside). */
+ * processors, `threads` and 64; with a perturbation seed and no `threads`, drawn from 1 to
+ * the least of the groups, the processors and 64 (a seed with `threads` draws the rest of
+ * its choices on that many). */
 static unsigned workers_of(const tr *t, unsigned groups, uint64_t *seed)
 {
     unsigned procs = uam_host_processors();
@@ -329,7 +332,7 @@ static unsigned workers_of(const tr *t, unsigned groups, uint64_t *seed)
         most = TR_MAX_WORKERS;
     if (!most)
         most = 1;
-    if (t->cfg.perturb_seed)
+    if (t->cfg.perturb_seed && !t->cfg.threads)
         return 1 + (unsigned)(rnd(seed) % most);
     if (t->cfg.threads)
         return t->cfg.threads < groups ? t->cfg.threads : (groups ? groups : 1);
@@ -930,16 +933,23 @@ static void wait_look(tr_worker *k, uint32_t s0, bool blocked)
 }
 
 /* The perturbation of a look (22.10): a yield one look in eight, a sleep of up to 63 us one
- * in 256. */
+ * in 256 (the word's other choices: machine_core.h); each counted. */
 static uint64_t perturb(tr_worker *k)
 {
     if (!k->rng)
         return 0;
     const uint64_t x = rnd(&k->rng);
-    if (!(x & 7))
+    if (k->draws[UAM_THREADED_DRAW_LOOKS] < UAM_THREADED_DRAW_LOG)
+        k->dlog[k->draws[UAM_THREADED_DRAW_LOOKS]] = x;
+    k->draws[UAM_THREADED_DRAW_LOOKS]++;
+    if (UAM_THREADED_YIELDS(x)) {
+        k->draws[UAM_THREADED_DRAW_YIELDS]++;
         sched_yield();
-    if (!(x >> 3 & 255))
-        usleep((unsigned)(x >> 11 & 63));
+    }
+    if (UAM_THREADED_SLEEPS(x)) {
+        k->draws[UAM_THREADED_DRAW_SLEEPS]++;
+        usleep(UAM_THREADED_SLEEP_US(x));
+    }
     return x;
 }
 
@@ -963,8 +973,10 @@ static void turn(tr_worker *k, unsigned i, uint64_t x)
     }
     if (saved && saved < limit)
         limit = saved;
-    if (k->rng && !(x >> 20 & 3) && limit != UINT64_MAX && limit > tt->now + 1)
-        limit = tt->now + 1 + (x >> 24) % (limit - tt->now);   /* a cut: never seen */
+    if (k->rng && UAM_THREADED_CUTS(x) && limit != UINT64_MAX && limit > tt->now + 1) {
+        limit = tt->now + 1 + UAM_THREADED_CUT_AT(x, limit - tt->now);   /* a cut: never seen */
+        k->draws[UAM_THREADED_DRAW_CUTS]++;
+    }
     atomic_store_explicit(&k->running, (int)i, memory_order_relaxed);
     uam_host_fence_light(t->asym);
     if (atomic_load_explicit(&r->stop, memory_order_relaxed)) {
@@ -1169,8 +1181,10 @@ static void work_looks(tr_worker *k)
         }
         /* 2, 3 */
         look_read(k);
-        if (k->rng && !(x >> 14 & 7))
+        if (k->rng && UAM_THREADED_READ_YIELDS(x)) {
+            k->draws[UAM_THREADED_DRAW_READ_YIELDS]++;
             sched_yield();   /* between the read and the take-in: where an order matters */
+        }
         take_in(k);
         /* 4 */
         bool blocked;
@@ -1465,6 +1479,35 @@ void uam_threaded_restored(uam_world *w)
     t->any_ahead = false;
     for (unsigned i = 0; i < t->n; i++)
         t->m[i].ahead = false;
+}
+
+bool uam_world_threaded_draws(const uam_world *w, uint64_t count[UAM_THREADED_DRAW_KINDS])
+{
+    const tr *t = uam_world_threaded(w) ? w->runner->thr : NULL;
+    memset(count, 0, UAM_THREADED_DRAW_KINDS * sizeof(*count));
+    for (unsigned k = 0; t && t->wk && k < t->n_workers; k++)
+        for (unsigned d = 0; d < UAM_THREADED_DRAW_KINDS; d++)
+            count[d] += t->wk[k].draws[d];
+    return t && t->wk;
+}
+
+unsigned uam_world_threaded_draw_log(const uam_world *w, unsigned k, uint64_t *x, unsigned max)
+{
+    const tr *t = uam_world_threaded(w) ? w->runner->thr : NULL;
+    if (!t || !t->wk || k >= t->n_workers)
+        return 0;
+    const uint64_t have = t->wk[k].draws[UAM_THREADED_DRAW_LOOKS];
+    unsigned n = have < UAM_THREADED_DRAW_LOG ? (unsigned)have : UAM_THREADED_DRAW_LOG;
+    if (n > max)
+        n = max;
+    memcpy(x, t->wk[k].dlog, n * sizeof(*x));
+    return n;
+}
+
+int uam_world_threaded_worker(const uam_world *w, unsigned i)
+{
+    const tr *t = uam_world_threaded(w) ? w->runner->thr : NULL;
+    return t && t->sealed && i < t->n ? (int)t->m[i].worker : -1;
 }
 
 unsigned uam_world_workers(const uam_world *w)

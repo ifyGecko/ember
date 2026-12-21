@@ -207,9 +207,10 @@ typedef struct uam_threaded_runner_config {
                             * share a thread group; 0: windows only */
     uint32_t spin_ns;      /* how long a waiting worker spins before it sleeps; 0: 50 000 */
     uint64_t perturb_seed; /* the determinism tester's (REDESIGN 22.10): 0 none. Draws
-                            * yields, sleeps, cuts of turns, the workers (1 to the groups,
-                            * `threads` ignored) and the order of groups on workers from
-                            * the seed; a diagnostic, changes no result, off by default */
+                            * yields, sleeps, cuts of turns, the workers (1 to the groups
+                            * and processors; with `threads`, that many) and the order of
+                            * groups on workers from the seed; a diagnostic, changes no
+                            * result, off by default */
 } uam_threaded_runner_config;
 
 uam_brick   *uam_world_add_threaded_runner(uam_world *w, const char *name,

@@ -735,6 +735,27 @@ bool        uam_world_turns_run(uam_world *w, uint64_t until_time);
  * is the same every time). Costs a branch a run of the threaded runner, nothing elsewhere. */
 enum { UAM_THREADED_TAKE_IN_FIRST = 1u };
 void        uam_world_threaded_test_hooks(uam_world *w, unsigned hooks);
+/* What perturb_seed drew (REDESIGN 22.10), for the determinism tester: each worker draws one
+ * word x a look from its own generator (seeded by the seed and the worker's number), and
+ * the word decides that look's choices (the macros below); the workers and the deal of
+ * groups to workers are drawn at sealing (uam_world_threaded_worker). The counts, summed
+ * over the workers since sealing: looks drawn, yields, sleeps, turns cut, yields between
+ * the read and the take-in. uam_world_threaded_draw_log: worker k's first draws (at most
+ * UAM_THREADED_DRAW_LOG), their number. Nothing is counted without a seed. */
+enum { UAM_THREADED_DRAW_LOOKS, UAM_THREADED_DRAW_YIELDS, UAM_THREADED_DRAW_SLEEPS,
+       UAM_THREADED_DRAW_CUTS, UAM_THREADED_DRAW_READ_YIELDS, UAM_THREADED_DRAW_KINDS };
+#define UAM_THREADED_DRAW_LOG 16u
+#define UAM_THREADED_YIELDS(x)      (((x) & 7) == 0)                     /* one look in 8 */
+#define UAM_THREADED_SLEEPS(x)      (((x) >> 3 & 255) == 0)              /* one in 256 */
+#define UAM_THREADED_SLEEP_US(x)    ((unsigned)((x) >> 11 & 63))         /* 0 to 63 us */
+#define UAM_THREADED_READ_YIELDS(x) (((x) >> 14 & 7) == 0)               /* one in 8 */
+#define UAM_THREADED_CUTS(x)        (((x) >> 20 & 3) == 0)               /* one turn in 4 */
+#define UAM_THREADED_CUT_AT(x, n)   (((x) >> 24) % (n))                  /* where, of n */
+bool        uam_world_threaded_draws(const uam_world *w, uint64_t count[UAM_THREADED_DRAW_KINDS]);
+unsigned    uam_world_threaded_draw_log(const uam_world *w, unsigned k, uint64_t *x,
+                                        unsigned max);
+/* The worker that runs machine i (-1: not sealed on the threaded runner). */
+int         uam_world_threaded_worker(const uam_world *w, unsigned i);
 
 /*
  * Remote windows (space.h, uam_space_map_remote; remote.c): a brick of the reader's
