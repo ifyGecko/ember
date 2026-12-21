@@ -194,7 +194,8 @@ $M $S -c "quit"
 - `run-for TIME` takes world time in **picoseconds** (no `us` suffix).
 - `snap save`/`snap load` are the world's snapshot; `--save-snapshot` files load too.
 - Refused on such a board: `--monitor-script`, `--monitor-log`, `--max-time` together with
-  the monitor, `--monitor stdio` when a machine's console is on stdio, and Ctrl-A m.
+  the monitor, `--monitor stdio` when a machine's console is on stdio, Ctrl-A m, and
+  `--threads` (drop it to debug; the run is the same).
 - `lines M/BRICK` names every end with its machine: `b/bell:ring out 0 -> a/bell:in` is a
   cross wire into machine `a`.
 - gdb instead: one stub per machine (`--gdb a/1234 --gdb b/1235`); the world runs only when

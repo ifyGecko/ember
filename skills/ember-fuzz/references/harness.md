@@ -548,7 +548,8 @@ option naming another machine is refused, but `--mmio-rule`, `--caches` and `--q
   time (what `--fuzz-iter-insns` takes on the target's clock) is a timeout while the
   target runs, a hang while it waits.
 - Refused while fuzzing such a board: a console with host input (`--console M/stdio`; keep
-  `null`, `stdout`, `file:PATH`), `--nic`, `--gdb`, the monitor.
+  `null`, `stdout`, `file:PATH`), `--nic`, `--gdb`, the monitor, `--threads` (a bring-up
+  command that had it: drop it, the run is the same).
 
 ember's test board `pair-test` (two RV32 machines, `a` under test, `b` its peer, in the
 ember checkout's `build/tests/`) shows it:

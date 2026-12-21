@@ -127,8 +127,9 @@ IMAGE=fw.bin ./fuzz-lists.sh --jit --fuzz-net 127.0.0.1:7000 \
 python3 $EMBER/fuzz/tools/status_tui.py fuzz/run/status.jsonl   # live status (--once: one frame)
 ```
 
-**Parallel workers.** One brain drives one ember, and ember runs a machine on one thread
-(ember's `docs/threads.md`): use the cores with `fuzz_launch.py`, which runs N brain + ember pairs that share their queues through
+**Parallel workers.** One brain drives one ember, and ember fuzzes on one thread (ember's
+`docs/threads.md`; a fuzz run of a board of several machines refuses `uam-run --threads`:
+drop it): use the cores with `fuzz_launch.py`, which runs N brain + ember pairs that share their queues through
 one directory, each with its own seed and the next of `--schedules` (round robin), and
 restarts a worker that dies. The firmware boots once: the first worker saves the begin
 snapshot (`--fuzz-snapshot DIR/begin.snap`) and the others, and every restart, start from it

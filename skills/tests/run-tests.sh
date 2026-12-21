@@ -41,7 +41,8 @@
 #   6. a board of several machines (ember's test board pair-test, through its test runner):
 #      the run's closing lines, a name without its machine refused, log_summary.py on one
 #      machine's lines, a world snapshot saved at --max-time and loaded, the monitor's world
-#      commands; fuzzing one machine: crash-peer (exit 27), replay_summary.py grouping it,
+#      commands, --threads (several-machines.md's worked command: the digests of the run
+#      without it, late events 0; --gdb with it refused); fuzzing one machine: crash-peer (exit 27), replay_summary.py grouping it,
 #      triage.py naming the machine under test, minimize.py on a crash-peer input, the
 #      peer's stop as a plain run from the begin snapshot; every SKILL.md description at
 #      most 1024 characters, every reference a SKILL.md names present
@@ -518,7 +519,7 @@ grep -q "user work" "$T/wc/meson.build" && ok "working copy untouched" || bad "w
 # ember-fuzz-triage's "crash-peer"), on ember's test board pair-test
 WR="${EMBER_BUILD:-$UP/build}/tests/uam-test-run"; WF="$FW/firmware"
 MON="${EMBER_BUILD:-$UP/build}/uam-mon"
-if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" ]]; then
+if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" && -f "$WF/linktest.elf" ]]; then
     W=("$WR" -b pair-test --image "a=$WF/pairtest-a.elf" --image "b=$WF/pairtest-b.elf")
     rc=0; timeout 60 "${W[@]}" --console a/null --console b/null -t exc,machine=a < /dev/null \
         > /dev/null 2> "$T/w.log" || rc=$?
@@ -541,6 +542,22 @@ if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" ]]; then
     [[ $rc -eq 124 && $rc2 -eq 0 ]] && grep -q 'resumed the world from' "$T/wl.log" \
         && ok "world: snapshot at --max-time (124), loaded, runs to the end" \
         || bad "world: snapshot at --max-time (124), loaded, runs to the end"
+    # --threads: several-machines.md's worked command (two thread groups that talk)
+    TH=("$WR" -b pair-test -o join=none --image "a=$WF/linktest.elf" --image "b=$WF/linktest.elf"
+        -o a/net0.bus=wire -o a/net0.latency=50us -o b/net0.bus=wire -o b/net0.latency=50us
+        -o a/net0.mac=02:00:00:64:00:01 -o b/net0.mac=02:00:00:64:00:02 --console a/null
+        --console b/null --max-time 3ms --state-digest -s)
+    rc=0; timeout 60 "${TH[@]}" < /dev/null > /dev/null 2> "$T/wt0.log" || rc=$?
+    rc2=0; timeout 60 "${TH[@]}" --threads < /dev/null > /dev/null 2> "$T/wt1.log" || rc2=$?
+    [[ $rc -eq 124 && $rc2 -eq 124 ]] && grep -q 'state digest' "$T/wt0.log" \
+        && [[ "$(grep 'state digest' "$T/wt0.log")" == "$(grep 'state digest' "$T/wt1.log")" ]] \
+        && grep -q '^stats: threads: workers=2 thread groups=2 late events=0$' "$T/wt1.log" \
+        && ok "world: --threads gives the digests of the run without it, late events 0" \
+        || bad "world: --threads gives the digests of the run without it, late events 0"
+    rc=0; timeout 30 "${W[@]}" --gdb a/1234 --threads < /dev/null > /dev/null 2> "$T/wtg.log" || rc=$?
+    [[ $rc -eq 2 ]] && grep -q '^uam-run: --threads: not with --gdb' "$T/wtg.log" \
+        && ok "world: --threads with --gdb refused, the switch named" \
+        || bad "world: --threads with --gdb refused, the switch named"
     S="$T/wm.sock"
     timeout -k 5 60 "${W[@]}" --console a/null --console b/null --monitor "unix:$S" --monitor-wait \
         --monitor-hold < /dev/null > /dev/null 2>&1 &

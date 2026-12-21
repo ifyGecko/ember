@@ -145,8 +145,9 @@ when all stand at TIME), then a new hub and `--load-snapshot FILE` on each.
 **Several machines in one process.** A board may make several machines itself
 (`uam_machine_new(w, "a")`, `uam_machine_new(w, "b")`), each with link ports on the world's
 buses (`uam_machine_add_link_port(m, name, bus, latency)`; the world's hub is
-`uam_world_link_hub(w)`). `uam-run` runs such a board in one process on one thread, with
-exact time between its machines kept by the world's runner: the hub's `free` and `loose`
+`uam_world_link_hub(w)`). `uam-run` runs such a board in one process, on one host thread
+or with `--threads` on several (the same result), with exact time between its machines
+kept by the world's runner: the hub's `free` and `loose`
 modes are refused there, and so is `--link` (a world machine on a hub of another process
 is not built). Such a board also joins its machines with cross wires and remote windows:
 `references/several-machines.md`, and `docs/world.md` in the ember checkout.

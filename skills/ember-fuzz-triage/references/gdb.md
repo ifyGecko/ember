@@ -58,7 +58,9 @@ or in one line: `gdb-multiarch fw.elf -ex 'target remote :1234'`.
   the stubs you need. A breakpoint, watchpoint or Ctrl-C in any machine stops every
   machine; the other gdbs see their machine stopped with signal 0. `kill` in one ends the
   run for all; `detach` lets that machine go. A stub per machine works the same on a plain
-  run loaded from the fuzz harness's begin snapshot (SKILL.md, "crash-peer").
+  run loaded from the fuzz harness's begin snapshot (SKILL.md, "crash-peer"). `--gdb` (and
+  `--monitor`) refuse `--threads` (`uam-run: --threads: not with --gdb`): a command copied
+  from a bring-up run that had it, drop the switch; the run is the same without it.
 
 When you are done: `kill` ends the emulation; `detach` lets it run on without gdb.
 

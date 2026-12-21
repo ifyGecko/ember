@@ -99,6 +99,43 @@ uam-run -b BOARD --image a=a.elf --image b=b.elf --console a/stdio --console b/f
   `--state-digest` give a line per machine and one for the world.
 - One machine's console at most on stdio.
 
+### On several host threads: `--threads`
+
+`--threads[=K]` runs the machines on K host threads (default: as many as there are thread
+groups, at most the processors) with the same result as without: the same digests,
+snapshots and exit status; only two machines' lines may come in another order.
+
+- **It helps** when several machines are busy (running code, not asleep in a wait loop) and
+  the latencies between them are long: a machine runs at most the least latency of its
+  joins ahead of the machines it hears from, then waits for them. Two busy machines 4 us apart
+  run about 1.75 times faster, eight about 6 times (a fast guest, a quiet host).
+- **It cannot** when the machines form one thread group: a remote window always puts its
+  reader and owner on one thread, and `--threads-group TIME` puts machines joined below
+  TIME together. Nor with `--gdb`, `--monitor`, a fuzz run, a console or `--nic` that reads
+  the host (`stdio`, a pty, a socket, a tap), an arbitrated bus, or a board of one machine:
+  each is refused with a line; drop `--threads` for those (the result is the same).
+- At a run's end by a machine's stop, a machine that ran **ahead** of the stop is marked
+  `(ahead of the stop: where host timing left it)`, and no state digest or snapshot is
+  given: bound the run with `--max-time` for those.
+
+A worked command, ember's test board `pair-test` with its window left out and the frame
+test firmware on both machines, each machine's `net0` on one bus at 50 us (two thread
+groups that talk); it prints the same digests with and without `--threads`:
+
+```sh
+F=build/tests/firmware   # in the ember checkout
+build/tests/uam-test-run -b pair-test -o join=none --image a=$F/linktest.elf \
+    --image b=$F/linktest.elf -o a/net0.bus=wire -o a/net0.latency=50us \
+    -o b/net0.bus=wire -o b/net0.latency=50us -o a/net0.mac=02:00:00:64:00:01 \
+    -o b/net0.mac=02:00:00:64:00:02 --console a/null --console b/null \
+    --max-time 3ms --state-digest -s --threads
+```
+
+`-s` adds `stats: threads: workers=2 thread groups=2 late events=0` (late events must be
+0), which machine is on which worker, and each worker's turns and waits: many waits against
+turns mean the machines mostly wait for each other, and threads gain little.
+`docs/threads.md` in the ember checkout is the guide.
+
 ## Snapshots, the monitor, gdb
 
 - `--save-snapshot FILE` / `--load-snapshot FILE`: the world's snapshot, every machine and
@@ -127,6 +164,10 @@ uam-run -b BOARD --image a=a.elf --image b=b.elf --console a/stdio --console b/f
 | sealing refuses a window (not RAM or ROM, two readers, a cycle) | a window onto a device, or two machines reading one owner | window onto RAM only; give the second reader a link port instead |
 | the run never ends, every machine `waiting` (exit 125) | every machine waits for another | a peer that never answers: look at its console and `-t exc,machine=M` |
 | a peer's machine prints nothing | no `--console M/...` for it | its output is dropped without one |
+| `--threads: not with --gdb` (or `--monitor`, a fuzz run, a console reading the host) | those run the world on one thread | drop `--threads`: the run is the same |
+| `fit: /runner (threaded-runner): bus B of the world's hub is arbitrated` | an arbitrated bus on two threads | drop `--threads`, or `--threads=1` |
+| `--threads` and no faster | the machines wait on each other (short latencies, machines asleep), or one thread group, or a loaded host | `-s`: compare waits to turns; `uptime` |
 
 Not built: a reset of the whole world in one call, a window onto a device, a world machine
-on a hub of another process. `docs/world.md` lists the rest.
+on a hub of another process; on threads, the monitor, gdb, host input and fuzzing.
+`docs/world.md` lists the rest.

@@ -31,7 +31,8 @@ processors with firmware of their own** (a coprocessor, a second controller, a m
 processor reading main memory) read `references/several-machines.md`: one process or
 several, a machine per firmware (`uam_machine_new`), link buses, cross wires and remote
 windows between them, the machine part in every option, world snapshots, the monitor and
-gdb per machine, and what is refused. Once the emulation is functional, fuzzing it
+gdb per machine, running the machines on several host threads (`--threads`), and what is
+refused. Once the emulation is functional, fuzzing it
 is a separate step: the **ember-fuzz** skill.
 
 Script paths are relative to this skill's directory, `skills/ember-dev-build/` in the ember
