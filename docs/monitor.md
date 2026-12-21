@@ -183,6 +183,10 @@ stdio already`). The names `lines` and `reset` give carry their machine: `lines 
 prints `b/bell:ring out 0 -> a/bell:in` (the cross wire's far end is `a`'s), `reset
 hart=b/hart0` answers `hart: b/hart0`.
 
+The monitor and gdb refuse `uam-run --threads` (the world on several host threads,
+[`threads.md`](threads.md)): they stop and step the world between two turns of one thread.
+Drop `--threads` to debug; the run is the same.
+
 ## Protocol
 
 One command per line: `[#ID ]COMMAND [ARG...]`.

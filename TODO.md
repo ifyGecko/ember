@@ -1,10 +1,10 @@
 # TODO
 
-What is left after step 8 of the redesign (2026-12-20, tree at `653ad3b`, ABI 72). The
+What is left after step 9 of the redesign (2026-12-21, tree at `518f6f4`, ABI 74). The
 fix round of 2026-12-06 (`git log 9c79d26..f952ea2`; measurements in `docs/jit-perf.md`,
 "Changes of translation"), step 3 (`REDESIGN.md` 16.12), step 5 (`REDESIGN.md` 18.7),
-step 6 (`REDESIGN.md` 19.17), step 7 (`REDESIGN.md` 20.13) and step 8 (`REDESIGN.md` 21.12)
-are the record of what was closed. The design work is in `REDESIGN.md`.
+step 6 (`REDESIGN.md` 19.17), step 7 (`REDESIGN.md` 20.13), step 8 (`REDESIGN.md` 21.12)
+and step 9 (`REDESIGN.md` 22.13) are the record of what was closed. The design work is in `REDESIGN.md`.
 
 Every item says how it is known:
 
@@ -154,12 +154,6 @@ sees.
 Boards of several machines (`REDESIGN.md` 21.17 has the detail; `docs/world.md` is the
 guide). Nothing here changes what a guest sees on a board of one machine.
 
-- **A stop requested from a device timer while the machine's harts wait** either parks the
-  machine with the stop pending (no later timer: the world does not end there under
-  `UAM_WORLD_END_FIRST`, it runs on to its bound or to 125) or lets its clock skip to its
-  grant before the stop is seen (a later timer). Reproduced with `test_world`'s probe
-  machines; no board in the tree stops a machine from a timer. Kin to the step 6 item
-  above. The owner's call. *(seen)*
 - **Remote windows:** one reader per owner; no window onto a device, ROMD or MMIO region;
   no cycles; the owner's range checked at sealing only; a device of the owner that resets
   the reader inside a catch-up not made safe. *(read)*
@@ -178,8 +172,50 @@ guide). Nothing here changes what a guest sees on a board of one machine.
   replay of the others. *(read)*
 - **`UAM_NEED_ONE_MACHINE`** stays in the public enum with no user but `test_seal`.
   *(read)*
-- **Versioned pages and request-and-reply windows** wait for step 9's threaded runner.
-  *(read)*
+- **Request-and-reply windows** (a window answered by timed messages, so that its reader
+  and owner can run on two threads) are not built; versioned pages were measured in step 9
+  and not taken (`REDESIGN.md` 22.5). *(read)*
+
+## Left open by step 9
+
+The threaded runner (`REDESIGN.md` 22.17 has the detail; `docs/threads.md` is the guide).
+Nothing here changes what a guest sees on a board of one machine or on a world under the
+turn runner, but the first item's fix.
+
+- **Machines on cost tables overrun their grant by one instruction.** A hart on a cycle
+  clock with a cost table stops before an instruction that starts at or past its time
+  limit, so an instruction of several cycles begun just before a turn's end carries the
+  machine past its grant, and an event due in that stretch arrives late: where a run is cut
+  changes the result, on the turn runner as on threads. Pinned: `tester-cycle-costs`, an
+  expected failure (`dtester check --world cycle-costs`). Fixing it changes where a board
+  of one machine stands at a time limit: the owner's decision, pending. *(seen)*
+- **At a run ended by the first stop, the machines behind the stop are the turn runner's
+  in their own state only,** not in their snapshots' bytes or digests (what machines ahead
+  sent them is in flight to them at host timing). `uam-run --threads` prints no digest and
+  saves no snapshot there. The stricter contract is open. *(seen)*
+- **Several harts on cycle clocks keep the old stall count** (`7ac9ae3`): on threads such a
+  machine, woken by a message due at the tick its turn ended on, can count a stall round
+  fewer than on the turn runner. No test has one. The owner's to decide. *(read)*
+- **`uam_world_stop` from another thread is safe only on two workers or more:** a threaded
+  runner on one worker, or a world of one thread group, runs the turn runner's code, whose
+  stop writes the running machine's run state without atomics. *(read)*
+- **The determinism tester cannot see two orders:** END_FIRST's bound read again after the
+  slots, and the heavy fence after a park's store (a store buffer's window, unreachable on
+  x86-64). Planted by hand, both were missed; they rest on the reasoning in
+  `src/machine/threaded_runner.c`. *(seen)*
+- **Not run on an AArch64 host:** the AArch64 build passed the tester, `world-threads` and
+  `world-run` only under user-mode emulation on x86-64, whose ordering is stronger. *(seen)*
+- **Refused on threads:** an arbitrated or custom bus on two workers or more (decision 7's
+  per-group condition is not built); the monitor, the gdb stub, host input, the fuzz
+  harness and `uam_world_step`, `_step_until`, `_resume`. *(read)*
+- **The bars of `tools/xbench.sh --threads` read 30 to 40 % lower on a loaded host** (eight
+  machines exchanging messages 2.7 to 3.2 against 4.13 quiet and a bar of 4.0; a crossing
+  event 160 to 176 ns against 97 quiet and a bar of 150). The figures of record are
+  `REDESIGN.md` 22.11's, on a quiet host. *(seen)*
+- **`--stats`' blocks translated and executed follow where turns are cut,** so they differ
+  between runs on threads (the guest's counts do not). *(seen)*
+- **No process-wide budget of workers:** a program running several threaded worlds at once
+  can oversubscribe the host. *(read)*
 
 ## Build and tools
 
@@ -191,11 +227,10 @@ guide). Nothing here changes what a guest sees on a board of one machine.
 
 ## Redesign
 
-`REDESIGN.md` section 12 is the order of work. Steps 1 to 8 are done (2026-12-06,
-2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17, 2026-12-19, 2026-12-20; step 7
-for the F profile, V deferred). What step 4 left open is in `REDESIGN.md` 17.27, what step
+`REDESIGN.md` section 12 is the order of work. Steps 1 to 9 are done (2026-12-06,
+2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17, 2026-12-19, 2026-12-20,
+2026-12-21; step 7 for the F profile, V deferred). What step 4 left open is in `REDESIGN.md` 17.27, what step
 5 left open (kept caches, several translations per pc, the refill path) in 18.12, what
 step 6 left open (the cycle clock) in 19.22, what step 7 left open (the F profile) in
-20.17, what step 8 left open (boards of several machines) in 21.17. Step 9, the threaded
-runner, is under way (section 22: T0 and T1 landed; T1 fixed the run-loop quirk and the
-idle's stall count, and step 6's stop followed by a spin skip with them).
+20.17, what step 8 left open (boards of several machines) in 21.17, what step 9 left open
+(the threaded runner) in 22.17.

@@ -252,12 +252,13 @@ A program that holds the hub itself declares a bus with
 The machines of one world (`uam/world.h`), made by a board of several machines, talk over
 the world's own hub: each machine's link ports (`uam_machine_add_link_port(m, PORT, BUS,
 latency_ps)`) are on its buses (`uam_world_link_hub(w)`, `uam_link_hub_add_bus`). That hub
-routes and grants nothing: the world's runner keeps exact time between the machines, on
-one thread, from a lookahead graph made at sealing, and the hub's `free` and `loose`
-settings are refused there. Beside link buses the machines of a world are joined by cross
-wires and remote windows. [`world.md`](world.md) is the guide to all of it: declaring the
-machines, time and turns, link buses, cross wires, remote windows, `uam-run`, snapshots,
-the monitor, gdb, fuzzing and what is refused.
+routes and grants nothing: the world's runner keeps exact time between the machines, from
+a lookahead graph made at sealing (on one thread, or on several with the threaded runner,
+[`threads.md`](threads.md)), and the hub's `free` and `loose` settings are refused there.
+Beside link buses the machines of a world are joined by cross wires and remote windows.
+[`world.md`](world.md) is the guide to all of it: declaring the machines, time and turns,
+link buses, cross wires, remote windows, `uam-run`, snapshots, the monitor, gdb, fuzzing
+and what is refused.
 
 What this guide says of a port (its device side, messages, media, `--trace link`) holds for
 a port of a world's machine. A machine's node in its world and a node of the caller's own
@@ -419,8 +420,8 @@ Not built yet (in `TODO.md`):
 - fuzzing emulations of several processes together over a hub (the machines of one
   process fuzz together on a board of several machines; between processes, the port as
   the input, from a snapshot taken after the peers' handshake, covers the usual cases);
-- the machines of one world on several host threads (a world of linked machines runs on
-  one thread; [`threads.md`](threads.md));
+- an arbitrated or custom bus of a world's hub on the threaded runner's two workers or
+  more (the hub holds and settles such a bus on one thread; [`threads.md`](threads.md));
 - a machine of a world of several machines on a hub of another process (`--link` on such
   a board);
 - a machine on more than one hub that keeps time (several buses on one hub

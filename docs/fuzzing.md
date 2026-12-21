@@ -600,8 +600,10 @@ exception the harness stopped on is in the replay line, not in the history).
 
 A board of several machines ([`world.md`](world.md), REDESIGN 21) fuzzes one of them, the machine
 under test, with the others running beside it in exact time, as the world runs them without
-a harness. The machine part of `--fuzz-begin ...,hart=MACHINE/HART` names it (or, with a
-boundary file, `--fuzz-input MACHINE/ROUTE`); a board of one takes no machine part, as before.
+a harness, on one host thread (`uam-run --threads` is refused with a fuzz run: an exec is
+one machine's work, which threads cannot share; [`threads.md`](threads.md)). The machine
+part of `--fuzz-begin ...,hart=MACHINE/HART` names it (or, with a boundary file,
+`--fuzz-input MACHINE/ROUTE`); a board of one takes no machine part, as before.
 `pair-test` with `tests/firmware/fuzzpair.c`, machine a under test and b answering it:
 
 ```

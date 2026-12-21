@@ -2,10 +2,12 @@
 
 A **world** (`uam/world.h`) holds the machines a board makes. Most boards make one. A board
 of several machines makes more: each its own harts, memory, clock and devices, joined by
-link buses, cross wires and remote windows, run in one process on one thread with exact
-time between them. This is the guide to such a board: how to declare it, how its time is
-kept, what joins machines, how `uam-run`, snapshots, the monitor, gdb and the fuzz harness
-treat it, and what is refused. The design and its measurements are `REDESIGN.md` section 21.
+link buses, cross wires and remote windows, run in one process with exact time between
+them: on one thread by default, or on several with the threaded runner (`uam-run
+--threads`; [`threads.md`](threads.md)), with the same result. This is the guide to such a
+board: how to declare it, how its time is kept, what joins machines, how `uam-run`,
+snapshots, the monitor, gdb and the fuzz harness treat it, and what is refused. The design
+and its measurements are `REDESIGN.md` section 21, and section 22 for threads.
 
 Machines in **separate processes** (another `uam-run`, real hardware, a tool) talk over a
 hub of their own: [`link.md`](link.md). A link port of a world's machine and a link port to
@@ -118,7 +120,9 @@ least of its grant, `until` and its own limits. Where a machine is cut changes n
 guest sees: the run is deterministic and the same on the interpreter and the JIT. A turn
 costs some 20 to 25 ns; two busy machines a thousand instructions of lookahead apart run
 at 1.13 of one machine running the same instructions, four thousand apart at 1.04
-(`tools/xbench.sh --world`).
+(`tools/xbench.sh --world`). This is the **turn runner**, the world's default runner,
+which runs one machine at a time on the calling thread; the **threaded runner** runs the
+same turns on several host threads, with the same result ([`threads.md`](threads.md)).
 
 - `uam_world_run` returns true when every machine has stopped or waits for what cannot
   come, or the run was ended; false when every machine that runs reached `until` (world
@@ -130,7 +134,8 @@ at 1.13 of one machine running the same instructions, four thousand apart at 1.0
   why machine `i` stopped.
 - `uam_world_stop(w, status)` ends a run between two turns, from a device, a hook or a
   signal handler (`uam_world_stopped`); asked between runs it ends the next at once
-  (`uam_world_stop_pending`).
+  (`uam_world_stop_pending`). On the threaded runner with two workers or more it may also
+  be asked from any other thread.
 - For tools: `uam_world_resume(w, i)` lets a machine stopped by a tool (a breakpoint, a
   watchpoint, a guard) take part again; `uam_world_step(w, i, n, &done)` runs until
   machine `i` has retired `n` instructions more, the others taking their turns as in any
@@ -275,7 +280,7 @@ hart=[MACHINE/]NAME       space=[MACHINE/]NAME       machine=NAME   (the runner'
 
 A console or network port the host reads from a descriptor (`stdio`, a pty, a socket, a
 host interface, `udp:`) feeds its machine only from that machine's own run, at its time. A
-machine that waits with no timer parks instead of blocking the world's one thread; the
+machine that waits with no timer parks instead of blocking the thread that runs the world; the
 runner wakes it when its input comes, and when every machine waits, it waits for host input
 itself. The woken machine first skips to the time of the machine furthest on (input comes
 from outside world time). A run fed that way is as deterministic as its input's arrival;
@@ -302,6 +307,7 @@ a board of one machine runs as it always has.
 | `--monitor SPEC`, `--monitor-wait`, `--monitor-hold` | one monitor over the world ([below](#the-monitor-and-gdb)) |
 | `--gdb MACHINE/PORT` | a stub for that machine ([below](#the-monitor-and-gdb)) |
 | `--fuzz-*`, `--cov-*`, an extension's options | the fuzz harness on one machine ([below](#fuzzing)) |
+| `--threads[=K]`, `--threads-group TIME` | the world on K host threads (the threaded runner; [`threads.md`](threads.md)); refused on a board of one machine |
 | everything else that names one machine's counts | refused ([below](#what-is-refused-and-why)) |
 
 **Closing lines and status.** Every machine but the one that ended the run says where it
@@ -320,7 +326,11 @@ uam-run: state digest c9ed6f2805131d4e
 
 At the end the machines behind the one that stopped stand at its time; those ahead, or
 waiting, where their turns left them. `-d` and `--state-digest` of a machine that was still
-running are of a point on its way.
+running are of a point on its way. With `--threads`, where a machine ahead stands is host
+timing: its closing line ends `(ahead of the stop: where host timing left it)`, its `-d`
+and `--dump-mem` are left out, no state digest is printed and `--save-snapshot` is refused
+([`threads.md`](threads.md), "Running it"); at `--max-time` everything is the turn
+runner's.
 
 ## Snapshots
 
@@ -467,6 +477,7 @@ rest.
 | a cross wire below one tick, within one machine, into a driven input | sealing names both ends |
 | a window onto a device or MMIO, two readers of one owner, a cycle | a catch-up must reach memory and end |
 | `uam_machine_new` after sealing; one machine's snapshot restored alone | the graph and the turns are the world's |
+| with `--threads`: `--gdb`, `--monitor`, a fuzz run, a console or `--nic` that reads the host, a board of one machine; on two threads or more an arbitrated or custom bus | the tools, host input and the hub's arbitration run a world from one thread ([`threads.md`](threads.md)); drop `--threads`, the result is the same |
 
 ## The test boards and tests
 
@@ -477,47 +488,56 @@ rest.
   message port `msg0` on the bus `words` at 20 us; a doorbell `bell` at `0x10020000`
   whose output rings the other machine's over a cross wire of 1 us each way; `b`'s 64 KiB
   window `win` at `0x40000000` onto `a`'s RAM at `0x80F00000`. `-o join=none` leaves every
-  join out, `-o only=a` builds `a` alone. Firmware: `tests/firmware/pairtest.c`
+  join out, `-o only=a` builds `a` alone, `-o arbitrated=BUS` makes the world's bus BUS
+  arbitrated (which `--threads` refuses). Firmware: `tests/firmware/pairtest.c`
   (`pairtest-a.elf`, `pairtest-b.elf`), `fuzzpair.c` (the fuzz target and its peer),
   `echotest.c` (asleep until console input comes), or `linktest.elf` on both.
 - `rv32-mips-pair-test`: an RV32 `rv` and a big-endian MIPS32 `mips` at 80 MHz, joined as
   `pair-test`'s (`tests/firmware-mips/pairtest.c`).
 
 Tests: `tests/unit/test_world.c` (grants, turns, ends), `test_cross_wire.c`,
-`test_remote.c` (windows, the tools' calls), `test_world_snapshot.c`;
-the `world` suite: `world-run`, `world-hub` (one process against two on an exact
-`uam-link-hub`, the same record), `world-input`, `world-monitor`, `world-gdb`,
-`world-fuzz` (`test_world_fuzz`), `world-fuzz-run`; `world-smoke` (16 machines); the bench `tests/bench/wbench.c`, run by
-`tools/xbench.sh --world`.
+`test_remote.c` (windows, the tools' calls), `test_world_snapshot.c`, each built again on
+the threaded runner (`-threaded`, `-threaded-seeded`); `test_threaded.c` (the threaded
+runner's own); the determinism tester `tests/threads/dtester.c` (`tester-*`, the
+`threads-long` suite; [`threads.md`](threads.md)); the `world` suite: `world-run`,
+`world-hub` (one process against two on an exact `uam-link-hub`, the same record),
+`world-input`, `world-monitor`, `world-gdb`, `world-fuzz` (`test_world_fuzz`),
+`world-fuzz-run`, `world-threads` (`uam-run --threads` against the turn runner);
+`world-smoke` (16 machines); the bench `tests/bench/wbench.c`, run by `tools/xbench.sh
+--world` and `--threads`.
 
 ## Not built
 
 - A world reset in one call; a `turns` command of the monitor; `--trace link` lines for a
   cross-wire change or a window access; the world's turns and catch-ups in `--stats`.
-- Windows onto devices, several readers of one owner, versioned pages or windows answered
-  by a request and a reply (for the threaded runner); plain shared stores across machines.
+- Windows onto devices, several readers of one owner, windows answered by a request and a
+  reply; plain shared stores across machines. (Versioned pages and windows whose reader and
+  owner run on two threads were measured for the threaded runner and not taken: a window's
+  two machines share a thread.)
 - A world machine on a hub of another process; free or loose time between machines of one
   process.
 - One coverage map over several machines; input routes into another machine; fuzzing with
   the other machines replayed.
 - Rules whose action reaches another machine; gdb's multiple inferiors on one connection;
-  plugging a machine in at run time; the machines of a world on several host threads
-  ([`threads.md`](threads.md)).
+  plugging a machine in at run time.
+- On threads: the monitor, gdb, host input and the fuzz harness; an arbitrated or custom
+  bus on two workers ([`threads.md`](threads.md)).
 
-`REDESIGN.md` 21.17 and `TODO.md` ("Left open by step 8") list what is open, with the
-defects known.
+`REDESIGN.md` 21.17 and 22.17 and `TODO.md` ("Left open by step 8", "Left open by step 9")
+list what is open, with the defects known.
 
 ## API map
 
 | Header | What |
 |---|---|
-| `uam/world.h` | `uam_world_new`, `_seal`, `_free`, `uam_machine_new`, `uam_world_machine`, `_nmachines`, `_find`; time: `uam_machine_world_time`, `uam_world_time`, `uam_machine_world_span`; the runner: `uam_world_run`, `_reason`, `_set_end`, `_stop`, `_stopped`, `_stop_pending`, `_ended_by`, `_caught_stop`, `_resume`, `_step`, `_step_until`; links: `uam_machine_add_link_port`, `uam_world_link_hub`, `_unlink`, `_relink` |
+| `uam/world.h` | `uam_world_new`, `_seal`, `_free`, `uam_machine_new`, `uam_world_machine`, `_nmachines`, `_find`; time: `uam_machine_world_time`, `uam_world_time`, `uam_machine_world_span`; the runner: `uam_world_run`, `_reason`, `_set_end`, `_stop`, `_stopped`, `_stop_pending`, `_ended_by`, `_caught_stop`, `_resume`, `_step`, `_step_until`; the threaded runner: `uam_world_add_threaded_runner`, `uam_world_workers`, `_thread_groups`, `_thread_group`, `_ahead`, `_worker_stats`; links: `uam_machine_add_link_port`, `uam_world_link_hub`, `_unlink`, `_relink` |
 | `uam/wire.h` | `uam_wire_cross`, `uam_wire_cross_named`, `uam_line_latency` |
 | `uam/space.h` | `uam_space_map_remote`, `uam_remote_read`, `uam_remote_write`, `uam_remote_get_stats` |
 | `uam/snapshot.h` | `uam_world_snapshot_take`, `_restore`, `_restore_changed`, `_save`, `_load`, `_digest`, `_free`, `_forget`, `_nmachines`, `_machine`, `_time`; `uam_world_save_snapshot`, `uam_world_load_snapshot` |
 | `uam/monitor.h`, `uam/gdbstub.h` | `uam_monitor_create_world`, `uam_gdb_serve_world` |
 | `uam/fuzz.h` | `uam_fuzz_create` on the machine under test, `UAM_FUZZ_CRASH_PEER`, `UAM_FUZZ_PEER_DETAIL`, `uam_fuzz_config.iter_time` |
 
-Sources: `src/machine/turn_runner.c` (the graph, grants, turns), `src/machine/wire.c`
+Sources: `src/machine/turn_runner.c` (the graph, grants, turns),
+`src/machine/threaded_runner.c` and `src/machine/crossing.c` (threads), `src/machine/wire.c`
 (cross wires), `src/machine/remote.c` (windows), `src/machine/snapshot.c` (format 5),
 `src/runner/runner.c` (`run_world`), `src/runner/prefix.c` (the `MACHINE: ` heads).
