@@ -1092,6 +1092,7 @@ static uam_hook_action log_pc_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     log_pc_ctx *l = ctx;
     char tag[UAM_NAME_MAX + 4];
     l->hits++;
+    flockfile(stderr);   /* the line whole beside another machine's thread (--threads) */
     if (l->mach)
         fprintf(stderr, "uam-run: %s: ", l->mach);
     fprintf(stderr, l->mach ? "pc 0x%llx reached (hit %llu, icount %llu%s)"
@@ -1109,6 +1110,7 @@ static uam_hook_action log_pc_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
             fprintf(stderr, " %s=?", l->name[i]);
     }
     fputc('\n', stderr);
+    funlockfile(stderr);
     return UAM_HOOK_CONTINUE;
 }
 
@@ -1407,11 +1409,13 @@ static uam_hook_action snapshot_at_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 static uam_hook_action break_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
     char tag[UAM_NAME_MAX + 4];
+    flockfile(stderr);   /* the line whole beside another machine's thread (--threads) */
     if (ctx)   /* a world of several machines: the machine's name */
         fprintf(stderr, "uam-run: %s: ", (const char *)ctx);
     fprintf(stderr, ctx ? "breakpoint at 0x%llx (icount %llu%s)\n"
                         : "uam-run: breakpoint at 0x%llx (icount %llu%s)\n", (unsigned long long)pc,
             (unsigned long long)cpu->icount, cpu_tag(cpu, tag, sizeof(tag)));
+    funlockfile(stderr);
     return UAM_HOOK_STOP;
 }
 
