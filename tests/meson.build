@@ -1,4 +1,5 @@
-# ember's tests: `meson test -C build` runs all of them, `--suite NAME` one group:
+# ember's tests: `meson test -C build` runs all of them but threads-long (below), `--suite
+# NAME` one group:
 #
 #   unit          the unit tests (tests/unit: one test_<arch>.c per ISA among them; the
 #                 device pins, against tests/unit/device_pins.txt; the register table
@@ -8,7 +9,7 @@
 #                 test, the fuzz tools' self-tests, what the installed headers show outside
 #                 the core (tests/headers), sixteen machines in one world (world-smoke),
 #                 step 9's bench shapes (world-threads-shapes), the determinism tester's
-#                 reference (tester-reference), a stop asked while the harts wait (stop-wait*)
+#                 short mode (tester-*), a stop asked while the harts wait (stop-wait*)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
 #   mips arm x86 ppc avr avr32 pic mcs51 pic32 6502 z80 xtensa
 #                 each ISA's firmware self-test on its reference board, every model,
@@ -37,6 +38,11 @@
 #   link-throughput  what a message between two emulations costs in each of a hub's modes,
 #                    against tests/link/throughput.ref
 #
+# Suites run only when named (meson test -C build --suite NAME), not by the default run:
+#   threads-long  the determinism tester's long mode (REDESIGN 22.10): 200 perturbed seeds
+#                 a world on the threaded runner, every route, a test a world, about a
+#                 minute (docs/threads.md)
+#
 # Targets outside the test run (`meson compile -C build NAME`):
 #   firmware                 every test firmware image
 #   net-check                boot the network test on rv32-test against a real tap and tun
@@ -60,9 +66,10 @@
 #                            shapes are the world-smoke and world-threads-shapes tests):
 #                            tools/xbench.sh --world, and --threads for step 9's bars
 #   dtester                  the determinism tester (its check is the tester-reference test,
-#                            its threaded half tester-threaded and tester-planted):
-#                            dtester ref [WORLD [ROUTE]] prints the records; dtester
-#                            threaded 200 is the threaded half's long mode
+#                            its threaded half tester-threaded, tester-planted and
+#                            tester-draws, its long mode the threads-long suite):
+#                            dtester ref [WORLD [ROUTE]] prints the records; dtester replay
+#                            WORLD SEED reruns the run a failing test printed
 #
 # The firmware is built with each guest's toolchain (meson_options.txt); a toolchain that is
 # not found leaves its images and the tests that run them out, and the configure summary
@@ -147,9 +154,9 @@ if have_arm
 endif
 readelf_names += ['llvm-readelf', '/opt/homebrew/opt/llvm/bin/llvm-readelf', '/usr/local/opt/llvm/bin/llvm-readelf']
 readelf = find_program(readelf_names, required: false)
-if readelf.found()
-  add_test_setup('default', env: {'READELF': readelf.full_path()}, is_default: true)
-endif
+# The default run leaves out the suites run only when named (--suite NAME): threads-long.
+add_test_setup('default', env: readelf.found() ? {'READELF': readelf.full_path()} : {},
+  exclude_suites: ['threads-long'], is_default: true)
 
 summary({
   'readelf': readelf.found() ? readelf.full_path() : 'not found (the fuzz and runner checks need one)',
@@ -422,17 +429,42 @@ test('world-threads-shapes', wbench, args: ['tsmoke'], suite: 'unit', kwargs: st
 # worlds run on the turn runner to pause points bounded in world time, the records (world
 # and machine snapshot digests, each machine's event order) equal over repeated runs, runs
 # cut at other bounds and a restored run. From T3 the threaded runs are compared with it.
-dtester = executable('dtester', 'threads/dtester.c',
-  include_directories: include_directories('unit'), dependencies: uam_dep)
-test('tester-reference', dtester, args: ['check'], suite: 'unit', kwargs: std)
-# Its threaded half (step 9's T3), short mode: every world on the threaded runner on its
-# default workers, on two, restored, and on 4 perturbed seeds a world, against the
-# reference at every pause point; and the planted race (queues taken in before the grants
-# are read) found. The long mode is `dtester threaded 200` (docs/threads.md).
-test('tester-threaded', dtester, args: ['threaded', '4'], suite: 'unit', timeout: 120,
-  workdir: src_root)
+dtester = executable('dtester', 'threads/dtester.c', 'boards/test_boards.c',
+  'boards/heap_hooks.c', include_directories: include_directories('unit'),
+  dependencies: core_dep)
+# The test boards' worlds (pair-test, rv32-mips-pair-test) take their firmware.
+dtester_images = []
+if have_rv
+  dtester_images += ['--image-a', fw_rv['pairtest-a'], '--image-b', fw_rv['pairtest-b']]
+  if have_mips
+    dtester_images += ['--image-mips', fw_mips['pairtest']]
+  endif
+endif
+test('tester-reference', dtester, args: ['check'] + dtester_images, suite: 'unit', kwargs: std)
+# Its threaded half, short mode (REDESIGN 22.10): every world on the threaded runner on its
+# default workers, on two, restored, and on 8 perturbed seeds a world, against the reference
+# at every pause point; the planted race (queues taken in before the grants are read) found;
+# perturb_seed's draws, each kind taken and a seed drawing the same choices twice. The long
+# mode is the threads-long suite (below).
+test('tester-threaded', dtester, args: ['threaded', '8'] + dtester_images, suite: 'unit',
+  timeout: 120, workdir: src_root)
 test('tester-planted', dtester, args: ['planted', '16'], suite: 'unit', timeout: 120,
   workdir: src_root)
+test('tester-draws', dtester, args: ['draws', '4'] + dtester_images, suite: 'unit',
+  timeout: 120, workdir: src_root)
+# A known defect, pinned (REDESIGN 22.15): machines that take events in while their harts run
+# on cycle costs are not exact under cuts (an instruction of several cycles carries a machine
+# past its grant), on the turn runner as on threads. Expected to fail until it is fixed.
+test('tester-cycle-costs', dtester, args: ['check', '--world', 'cycle-costs'], suite: 'unit',
+  should_fail: true, kwargs: std)
+# The long mode (REDESIGN 22.10): 200 perturbed seeds a world on every route, restored runs
+# among them; a test a world, one at a time. Not in the default run:
+# meson test -C build --suite threads-long
+foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles']
+  test('tester-long-' + w, dtester,
+    args: ['threaded', '200', '--long', '--draws', '--world', w] + dtester_images,
+    suite: 'threads-long', timeout: 600, is_parallel: false, workdir: src_root)
+endforeach
 
 # The world tests again on the crossing queues' path (tests/unit/queued.h, REDESIGN 22.4,
 # step 9's T2): every world sealed with its crossing events between thread groups through
@@ -448,9 +480,11 @@ wbench_queued = executable('wbench_queued', 'bench/wbench.c', 'boards/test_board
   include_directories: include_directories('unit'), dependencies: core_dep)
 test('world-smoke-queued', wbench_queued, args: ['smoke'], suite: 'unit', kwargs: std)
 test('world-threads-shapes-queued', wbench_queued, args: ['tsmoke'], suite: 'unit', kwargs: std)
-dtester_queued = executable('dtester_queued', 'threads/dtester.c', c_args: '-DUAM_TEST_QUEUED',
+dtester_queued = executable('dtester_queued', 'threads/dtester.c', 'boards/test_boards.c',
+  'boards/heap_hooks.c', c_args: '-DUAM_TEST_QUEUED',
   include_directories: include_directories('unit'), dependencies: core_dep)
-test('tester-reference-queued', dtester_queued, args: ['check'], suite: 'unit', kwargs: std)
+test('tester-reference-queued', dtester_queued, args: ['check'] + dtester_images, suite: 'unit',
+  kwargs: std)
 
 # The threaded runner's own (tests/unit/test_threaded.c, REDESIGN 22.12): workers 1 to N,
 # groups, cuts, UAM_WORLD_END_FIRST, stops from another thread and a signal handler, world
