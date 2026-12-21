@@ -741,7 +741,7 @@ void        uam_world_threaded_test_hooks(uam_world *w, unsigned hooks);
  * groups to workers are drawn at sealing (uam_world_threaded_worker). The counts, summed
  * over the workers since sealing: looks drawn, yields, sleeps, turns cut, yields between
  * the read and the take-in, pauses between the reads of the acts and of the parks, pauses
- * of a machine parking between its publish and its park, pauses after a turn's publish.
+ * of a machine parking before its park is set, pauses after a turn's publish.
  * uam_world_threaded_draw_log: worker k's first draws (at most UAM_THREADED_DRAW_LOG),
  * their number. Nothing is counted without a seed. */
 enum { UAM_THREADED_DRAW_LOOKS, UAM_THREADED_DRAW_YIELDS, UAM_THREADED_DRAW_SLEEPS,

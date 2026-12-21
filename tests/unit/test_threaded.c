@@ -10,6 +10,9 @@
  *   groups     group_below: machines joined by a fast edge share a group (and so a worker),
  *              the result the same; a window chain is one group; a machine asleep woken by
  *              a mate of its group
+ *   takeback   a machine that parks while a message is already queued to it takes its park
+ *              back: no reader may take it asleep meanwhile (T4b: one did, and the machine
+ *              after it ran past what it passed on, late)
  *   cuts       a run cut at many bounds: one run's result
  *   first      UAM_WORLD_END_FIRST: the first stop in world time ends the run, the machines
  *              behind it stand at its time, those ahead are marked (uam_world_ahead) and a
@@ -489,6 +492,79 @@ static void test_group_wake(void)
     }
 }
 
+/* A relay asleep in wfi (m2, 700 MHz) hearing two senders on one bus (m0 every 397 ticks at
+ * 1 GHz, m1 every 461 at 500 MHz: messages often queued to it as it parks) and passing each
+ * on (600 ns) to m3, folding, each machine a group of its own. A parking machine that finds
+ * something queued to it takes its park back; before the fix the state PARKED was published
+ * first, and a reader that saw a sender's act from after its send with park 1 took the
+ * relay asleep, the message in flight unseen: m3 ran past what the relay passed on (late,
+ * m3's digest not the turn runner's). Compared: m3's own digest at every pause point and
+ * every late count (the relay's stall count is not: REDESIGN 22.17, a stall round's count
+ * under cuts). */
+static void takeback_points(const uam_threaded_runner_config *thr, uint64_t *dg, uint64_t *late)
+{
+    tw x = { .w = uam_world_new() };
+    if (thr)
+        uam_world_add_threaded_runner(x.w, "runner", thr);
+    mk(&x, 1000000000u, 397);
+    mk(&x, 500000000u, 461);
+    mk(&x, 700000000u, 0);
+    mk(&x, 800000000u, 0);
+    x.d[0]->port = port(x.d[0], "net", "net", 800000);
+    x.d[1]->port = port(x.d[1], "net", "net", 900000);
+    port(x.d[2], "net", "net", 1000000);
+    x.d[2]->fwd = port(x.d[2], "y", "y", 600000);
+    port(x.d[3], "y", "y", 600000);
+    bool ok = uam_world_seal(x.w) == UAM_OK;
+    for (unsigned i = 0; ok && i < x.n; i++) {
+        put_guest(uam_world_machine(x.w, i), i == 2);
+        uam_machine_set_jit(uam_world_machine(x.w, i), true);
+    }
+    *late = 0;
+    for (unsigned p = 0; p < PTS; p++) {
+        uam_world_snapshot *ws = NULL;
+        if (ok)
+            uam_world_run(x.w, points[p]);
+        dg[p] = ok && uam_world_snapshot_take(x.w, &ws) == UAM_OK
+                    ? uam_snapshot_digest(uam_world_snapshot_machine(ws, 3)) : 0;
+        if (ws) {
+            uam_world_snapshot_forget(x.w, ws);
+            uam_world_snapshot_free(ws);
+        }
+    }
+    for (unsigned i = 0; ok && i < x.n; i++) {
+        const uam_link_node *node = uam_machine_link_node(uam_world_machine(x.w, i));
+        for (unsigned k = 0; node && k < uam_link_node_ports(node); k++)
+            *late += uam_link_port_stats(uam_link_node_port(node, k))->late;
+    }
+    uam_world_free(x.w);
+}
+
+static void test_takeback(void)
+{
+    uint64_t ref[PTS], got[PTS], late = 0;
+    takeback_points(NULL, ref, &late);
+    CHECK(ref[0] && !late, "the turn runner's reference");
+    unsigned bad = 0, runs = 0;
+    for (unsigned v = 0; v < 24; v++) {
+        const uam_threaded_runner_config c = { .threads = v < 8 ? 0 : 2 + v % 3,
+                                               .perturb_seed = v % 8 ? 0x2545F491u * v : 0 };
+        if (c.threads > procs())
+            continue;
+        takeback_points(&c, got, &late);
+        runs++;
+        bool eq = !late;
+        for (unsigned p = 0; p < PTS; p++)
+            eq &= got[p] == ref[p];
+        bad += !eq;
+        if (!eq)
+            fprintf(stderr, "takeback: seed %llu, threads %u: %llu late\n",
+                    (unsigned long long)c.perturb_seed, c.threads, (unsigned long long)late);
+    }
+    CHECK(!bad, "a relay that takes its park back: %u of %u runs late or not the turn "
+          "runner's", bad, runs);
+}
+
 static void test_cuts(void)
 {
     const shape sh = { 0 };
@@ -802,6 +878,7 @@ int main(void)
     test_workers();
     test_groups();
     test_group_wake();
+    test_takeback();
     test_cuts();
     test_first();
     test_stop();

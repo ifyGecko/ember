@@ -44,17 +44,22 @@
  *                  act sees what its machine queued before it (and the park its sends
  *                  cleared). Publisher: act, light fence, sleepers loaded; a waiting
  *                  worker: its sleepers bit, heavy fence, the acts looked at again.
- *   park           1 by its worker when it parks the machine, then (heavy fence) its
- *                  queues' flag looked at; a sender stores the flag (release), light fence,
- *                  then looks at park: one of the two sees the other (the machine stays
- *                  counted, or the sender wakes it: park 1 -> 0 by exchange, counting it
- *                  in). The parker then (after the same heavy fence) loads sleepers and
- *                  kicks them: a waiting reader set its bit, heavy fence, then loads park.
- *                  A reader reads park after the acts (acquire both): one that read a
- *                  sender's act from after a send reads the park that send cleared, and one
- *                  that reads park 1 read the sender's act from before the send, which with
- *                  its latency bounds the parked machine's earliest action (the relaxation
- *                  in grants), so no due time of what is in flight needs keeping.
+ *   park, state    park 1 by its worker when it parks the machine, then (heavy fence) its
+ *                  queues' flag looked at, and only if nothing is in them its state PARKED
+ *                  published (that publish kicks the slot's sleepers); a sender stores the
+ *                  flag (release), light fence, then looks at park: one of the two sees the
+ *                  other (the parker takes its park back, the machine counted still, or the
+ *                  sender wakes it: park 1 -> 0 by exchange, counting it in). A reader
+ *                  takes a machine as parked only from park 1 and then state PARKED, read
+ *                  after the acts (acquire all). A park taken back is never published with
+ *                  PARKED (its state stays RUNNING), so a reader that read a sender's act
+ *                  from after a send never takes the machine parked with that send in
+ *                  flight: sent before the park, the parker saw the flag; after it, the
+ *                  sender cleared park before its act. And one that reads both read every
+ *                  sender's act from before its send, which with its latency bounds the
+ *                  parked machine's earliest action (the relaxation in grants), so no due
+ *                  time of what is in flight needs keeping. (T4b: the state was published
+ *                  PARKED before park was set, and a park taken back was seen meanwhile.)
  *   inj, running   uam_world_stop: the stop, heavy fence, then each worker's running
  *                  machine; a worker stores running, light fence, then looks at the stop: a
  *                  turn begun after the stop is not run, one begun before is asked to end.
@@ -586,8 +591,6 @@ static void lower_first(tr *t, uint64_t time)
         }
 }
 
-/* Machine i, parked by its worker (its turn ended waiting with nothing armed): published
- * parked, then counted out unless something reached it meanwhile (the orders: above). */
 /* A drawn pause of a perturbed run (cfg.perturb_seed): spun, counted as kind d. */
 static void pause_drawn(tr_worker *k, unsigned d, unsigned us)
 {
@@ -597,31 +600,29 @@ static void pause_drawn(tr_worker *k, unsigned d, unsigned us)
         uam_host_pause();
 }
 
+/* Machine i, parked by its worker (its turn ended waiting with nothing armed): park set,
+ * then unless something reached it meanwhile published parked and counted out; else its
+ * park taken back, published running at its time, counted still (the orders: above). */
 static void park(tr_worker *k, unsigned i)
 {
     tr *t = k->t;
     uam_runner *r = t->w->runner;
     uam_pub *p = &r->pub[i];
-    publish(t, i, r->turns[i].time, UAM_PUB_PARKED);
     if (k->rng && UAM_THREADED_PARK_PAUSES(k->look_x))   /* perturbed: a sender's push and
                                                         * its look at park meanwhile */
         pause_drawn(k, UAM_THREADED_DRAW_PARK_PAUSES, UAM_THREADED_PARK_PAUSE_US(k->look_x));
     atomic_store_explicit(&p->park, 1, memory_order_seq_cst);
     uam_host_fence_heavy(t->asym);
-    /* park is a slot its readers wait on: those asleep since the publish above (they read
-     * PARKED with park 0) are kicked (their bit, heavy fence, park loaded: one of the two
-     * sees the other) */
-    for (uint64_t mask = atomic_load_explicit(&p->sleepers, memory_order_relaxed); mask;
-         mask &= mask - 1)
-        kick(t, (unsigned)__builtin_ctzll(mask));
     if (atomic_load_explicit(&r->turns[i].m->xin_dirty, memory_order_acquire)) {
         uint32_t one = 1;
         if (!atomic_compare_exchange_strong_explicit(&p->park, &one, 0, memory_order_seq_cst,
                                                      memory_order_relaxed))
             atomic_fetch_sub_explicit(&t->active, 1, memory_order_acq_rel);   /* a sender
                                                                                * counted it */
+        publish(t, i, r->turns[i].time, UAM_PUB_RUNNING);
         return;   /* counted still: woken at the next look */
     }
+    publish(t, i, r->turns[i].time, UAM_PUB_PARKED);   /* (its sleepers kicked) */
     count_out(t, i);
 }
 
