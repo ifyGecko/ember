@@ -828,7 +828,9 @@ const uam_board test_board_rv32_domain = {
  * of one). The fuzz bench compares those (tests/bench/wbench.c, fuzz). A slot is
  * plugged by --nic M/netN=SPEC, or onto a link port of the world called netN by
  * -o M/netN.bus=BUS (and -o M/netN.latency=TIME, default 0): frames between the machines,
- * as --nic netN=link:PORT between processes.
+ * as --nic netN=link:PORT between processes. With join=none and net0 of both on one bus,
+ * a and b are two thread groups that talk (uam-run --threads, tests/world/world-threads.sh);
+ * -o arbitrated=BUS declares the world's bus BUS arbitrated, which --threads refuses.
  *
  * "rv32-mips-pair-test": machine rv as a's above, and machine mips, a big-endian MIPS32
  * at 80 MHz (rv at 100 MHz): 1 MiB of RAM at physical 0, the finisher at 0x00100000, the
@@ -1082,11 +1084,18 @@ static uam_status pair_test_build(uam_world *w, const uam_board_config *cfg)
     uam_machine *a, *b;
     bell *ba, *bb;
     const char *join = uam_board_config_option(cfg, "join"), *only = uam_board_config_option(cfg, "only");
+    /* -o arbitrated=BUS: the world's bus BUS arbitrated (uam-run --threads refuses it) */
+    const char *arb = uam_board_config_option(cfg, "arbitrated");
     const bool apart = join && !strcmp(join, "none");
-    if ((join && !apart) || (only && strcmp(only, "a"))) {
-        uam_log(UAM_LOG_ERROR, "pair-test", "-o join=none and -o only=a are the options");
+    if ((join && !apart) || (only && strcmp(only, "a")) || (arb && !arb[0])) {
+        uam_log(UAM_LOG_ERROR, "pair-test", "-o join=none, -o only=a and -o arbitrated=BUS are "
+                "the options");
         return UAM_ERR_INVALID;
     }
+    uam_status ast = arb ? uam_link_hub_add_bus(uam_world_link_hub(w), arb, UAM_LINK_ARBITRATED, 0)
+                         : UAM_OK;
+    if (ast != UAM_OK)
+        return ast;
     uam_status st = pair_rv32(w, cfg, "pair-test", "a", &a, &ba, apart ? "words-a" : "words");
     if (st != UAM_OK || only)
         return st;
