@@ -31,7 +31,8 @@
  *   restored   the restored run on the threaded runner
  *   seeds      perturbed schedules (uam_threaded_runner_config.perturb_seed): the workers
  *              and the deal of groups drawn, yields and sleeps of up to 63 us between a
- *              look's steps, turns cut short at random; short mode on the whole and events
+ *              look's steps, pauses between its reads of the acts and the parks, of a
+ *              machine parking and after a turn's publish, turns cut short at random; short mode on the whole and events
  *              routes, long mode on every route and restored runs among them; one run in
  *              four with some of the world's machines in thread groups (group_below)
  * A run that differs prints the line that replays it (`dtester replay`).
@@ -1222,7 +1223,9 @@ static void draws_add(const dt_record *rec)
 static void draws_print(void)
 {
     static const char *const kinds[UAM_THREADED_DRAW_KINDS] = {
-        "looks drawn", "yields", "sleeps", "turns cut", "yields between read and take-in" };
+        "looks drawn", "yields", "sleeps", "turns cut", "yields between read and take-in",
+        "pauses between the slot reads", "pauses of a machine parking",
+        "pauses after a turn's publish" };
     printf("dtester: draws over %u seeded runs:\n", seeded_runs);
     for (unsigned d = 0; d < UAM_THREADED_DRAW_KINDS; d++)
         printf("dtester:   %-32s %llu\n", kinds[d], (unsigned long long)tot_draws[d]);
@@ -1338,7 +1341,10 @@ static int planted(unsigned seeds)
 }
 
 /* One draw as text: y yield, sN a sleep of N us, r a yield between the read and the take-in,
- * c a cut (taken when the look runs a turn that can be cut), - none. */
+ * c a cut (taken when the look runs a turn that can be cut), pN a pause of N us between the
+ * reads of the acts and the parks (when the look reads them), kN a pause of N us of a
+ * machine parking (when one parks in the look), aN a pause of N us after a turn's publish
+ * (when the look runs one), - none. */
 static void draw_text(uint64_t x, char *buf, size_t n)
 {
     size_t k = 0;
@@ -1350,6 +1356,12 @@ static void draw_text(uint64_t x, char *buf, size_t n)
         k += (size_t)snprintf(buf + k, n - k, "r");
     if (UAM_THREADED_CUTS(x))
         k += (size_t)snprintf(buf + k, n - k, "c");
+    if (UAM_THREADED_SLOT_PAUSES(x))
+        k += (size_t)snprintf(buf + k, n - k, "p%u", UAM_THREADED_SLOT_PAUSE_US(x));
+    if (UAM_THREADED_PARK_PAUSES(x))
+        k += (size_t)snprintf(buf + k, n - k, "k%u", UAM_THREADED_PARK_PAUSE_US(x));
+    if (UAM_THREADED_PUBLISH_PAUSES(x))
+        k += (size_t)snprintf(buf + k, n - k, "a%u", UAM_THREADED_PUBLISH_PAUSE_US(x));
     if (!k)
         snprintf(buf, n, "-");
 }
@@ -1360,12 +1372,16 @@ static void choices_print(const dt_spec *spec, const dt_record *g)
     for (unsigned i = 0; i < g->n; i++)
         printf(" m%u:%d", i, g->worker_of[i]);
     printf("%s\n", g->dealt ? " (groups dealt out of order)" : "");
-    printf("dtester: %s: looks %llu, yields %llu, sleeps %llu, cuts %llu, read yields %llu\n",
-           spec->name, (unsigned long long)g->draws[UAM_THREADED_DRAW_LOOKS],
+    printf("dtester: %s: looks %llu, yields %llu, sleeps %llu, cuts %llu, read yields %llu, "
+           "slot pauses %llu, park pauses %llu, publish pauses %llu\n", spec->name,
+           (unsigned long long)g->draws[UAM_THREADED_DRAW_LOOKS],
            (unsigned long long)g->draws[UAM_THREADED_DRAW_YIELDS],
            (unsigned long long)g->draws[UAM_THREADED_DRAW_SLEEPS],
            (unsigned long long)g->draws[UAM_THREADED_DRAW_CUTS],
-           (unsigned long long)g->draws[UAM_THREADED_DRAW_READ_YIELDS]);
+           (unsigned long long)g->draws[UAM_THREADED_DRAW_READ_YIELDS],
+           (unsigned long long)g->draws[UAM_THREADED_DRAW_SLOT_PAUSES],
+           (unsigned long long)g->draws[UAM_THREADED_DRAW_PARK_PAUSES],
+           (unsigned long long)g->draws[UAM_THREADED_DRAW_PUBLISH_PAUSES]);
     for (unsigned k = 0; k < g->workers && k < DT_MACHINES; k++) {
         printf("dtester: %s: worker %u's first draws:", spec->name, k);
         for (unsigned j = 0; j < g->n_log[k]; j++) {

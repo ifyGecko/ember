@@ -103,6 +103,7 @@ typedef struct tr_worker {
     bool      *vpark;            /* by machine: seen parked with nothing in flight */
     uint64_t   bound;            /* the bound of its last look */
     uint64_t   rng;              /* perturbation (cfg.perturb_seed) */
+    uint64_t   look_x;           /* the draw of its look */
     uint64_t   draws[UAM_THREADED_DRAW_KINDS];   /* what it drew (machine_core.h) */
     uint64_t   dlog[UAM_THREADED_DRAW_LOG];      /* its first draws */
     bool       caught;           /* a catch-up ran in the turn */
@@ -587,11 +588,24 @@ static void lower_first(tr *t, uint64_t time)
 
 /* Machine i, parked by its worker (its turn ended waiting with nothing armed): published
  * parked, then counted out unless something reached it meanwhile (the orders: above). */
-static void park(tr *t, unsigned i)
+/* A drawn pause of a perturbed run (cfg.perturb_seed): spun, counted as kind d. */
+static void pause_drawn(tr_worker *k, unsigned d, unsigned us)
 {
+    k->draws[d]++;
+    const uint64_t until = uam_host_now_ns() + 1000u * us;
+    while (uam_host_now_ns() < until)
+        uam_host_pause();
+}
+
+static void park(tr_worker *k, unsigned i)
+{
+    tr *t = k->t;
     uam_runner *r = t->w->runner;
     uam_pub *p = &r->pub[i];
     publish(t, i, r->turns[i].time, UAM_PUB_PARKED);
+    if (k->rng && UAM_THREADED_PARK_PAUSES(k->look_x))   /* perturbed: a sender's push and
+                                                        * its look at park meanwhile */
+        pause_drawn(k, UAM_THREADED_DRAW_PARK_PAUSES, UAM_THREADED_PARK_PAUSE_US(k->look_x));
     atomic_store_explicit(&p->park, 1, memory_order_seq_cst);
     uam_host_fence_heavy(t->asym);
     /* park is a slot its readers wait on: those asleep since the publish above (they read
@@ -676,7 +690,7 @@ static void ran(tr_worker *k, unsigned i, uam_stop_reason res, uint64_t saved)
     case UAM_STOP_DEADLOCK:
         tt->parked = true;
         tt->seen = m->link_node ? uam_link_node_received(m->link_node) : 0;
-        park(t, i);
+        park(k, i);
         return;
     default:
         done = true;
@@ -689,11 +703,17 @@ static void ran(tr_worker *k, unsigned i, uam_stop_reason res, uint64_t saved)
         if (r->end == UAM_WORLD_END_FIRST)   /* before the act: a reader that sees NEVER */
             lower_first(t, tt->time);         /* sees the bound (work_looks) */
         publish(t, i, NEVER, UAM_PUB_RUNNING);
+        if (k->rng && UAM_THREADED_PUBLISH_PAUSES(k->look_x))   /* perturbed: readers of the
+                                                               * act meanwhile */
+            pause_drawn(k, UAM_THREADED_DRAW_PUBLISH_PAUSES,
+                        UAM_THREADED_PUBLISH_PAUSE_US(k->look_x));
         if (t->m[i].counted)
             count_out(t, i);
         return;
     }
     publish(t, i, tt->time, UAM_PUB_RUNNING);
+    if (k->rng && UAM_THREADED_PUBLISH_PAUSES(k->look_x))
+        pause_drawn(k, UAM_THREADED_DRAW_PUBLISH_PAUSES, UAM_THREADED_PUBLISH_PAUSE_US(k->look_x));
     if (t->m[i].counted && tt->time >= k->bound)
         count_out(t, i);
 }
@@ -764,6 +784,9 @@ static void read_slots(tr_worker *k)
         const unsigned j = k->deps[d];
         k->rd_act[j] = atomic_load_explicit(&pub[j].act, memory_order_acquire);
     }
+    if (k->rng && UAM_THREADED_SLOT_PAUSES(k->look_x))   /* perturbed: a pause between the
+                                                        * two, where their order matters */
+        pause_drawn(k, UAM_THREADED_DRAW_SLOT_PAUSES, UAM_THREADED_SLOT_PAUSE_US(k->look_x));
     for (unsigned d = 0; d < k->n_deps; d++) {
         const unsigned j = k->deps[d];
         k->rd_park[j] = atomic_load_explicit(&pub[j].park, memory_order_acquire);
@@ -804,7 +827,7 @@ static void take_in(tr_worker *k)
             if (tt->time >= k->bound)
                 count_out(t, i);
         } else {
-            park(t, i);   /* woken by what it had already taken in */
+            park(k, i);   /* woken by what it had already taken in */
         }
     }
 }
@@ -938,7 +961,7 @@ static uint64_t perturb(tr_worker *k)
 {
     if (!k->rng)
         return 0;
-    const uint64_t x = rnd(&k->rng);
+    const uint64_t x = k->look_x = rnd(&k->rng);
     if (k->draws[UAM_THREADED_DRAW_LOOKS] < UAM_THREADED_DRAW_LOG)
         k->dlog[k->draws[UAM_THREADED_DRAW_LOOKS]] = x;
     k->draws[UAM_THREADED_DRAW_LOOKS]++;
