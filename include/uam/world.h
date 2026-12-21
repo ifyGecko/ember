@@ -161,6 +161,75 @@ uam_brick   *uam_world_find(uam_world *w, const char *path);
  */
 uam_brick   *uam_world_add_turn_runner(uam_world *w, const char *name);
 uam_brick   *uam_world_runner(uam_world *w);
+
+/*
+ * The threaded runner (type "threaded-runner", REDESIGN 22): the world's machines on
+ * several host threads, with the turn runner's result. Sealing makes THREAD GROUPS: the
+ * reader and the owner of every remote window share one (a chain of windows joins every
+ * machine on it); with `group_below` set, so do two machines joined by an edge (a bus of
+ * the world's hub both are on, a cross wire) of a latency below it; every other machine
+ * is a group of its own. Groups are dealt round robin, in the order of their first
+ * machines, to WORKERS: the least of the groups, the online processors and `threads`, the
+ * calling thread being worker 0 (the others are started at the first run, sleep between
+ * runs and are joined when the world is freed). A worker runs its machines by the turn
+ * runner's rule, each machine's grant made from what the machines of other groups publish
+ * after each turn (their world time), a turn ending at half the least latency of the
+ * machine's edges from other groups; link messages and cross-wire changes between groups
+ * go through queues taken in by the receiver's thread. A world in one group, or on one
+ * worker, runs on the turn runner's code on the calling thread.
+ *
+ * What a run gives is the turn runner's: a run bounded in world time (uam_world_run
+ * returned false), or one ended by every machine stopping or waiting, ends at a pause
+ * point whose world state, its snapshot included, is byte for byte the turn runner's. A
+ * run ended under UAM_WORLD_END_FIRST: the stopped machine and every machine at or behind
+ * its time are the turn runner's; the machines ahead of it stand where host timing left
+ * them (uam_world_ahead), and a world snapshot there is refused. A run ended by
+ * uam_world_stop: every machine where host timing left it. Ties: of two machines stopping
+ * at one world time under UAM_WORLD_END_FIRST, the one created first ends the run.
+ *
+ * Refused at sealing, each naming the runner and the other brick: `threads` above the
+ * online processors (or above 64); on two workers or more, a bus of the world's hub with
+ * an arbitrated or custom medium (it holds and settles in the hub, which the workers do
+ * not share); a live backend (input read from the host) taken by a device of a machine
+ * (scripted input is taken). The fuzz harness,
+ * the monitor, the gdb stub and the host loop refuse a world with this runner, and so do
+ * uam_world_step, _step_until and _resume (a line each). Devices of one machine reach
+ * another only through a link port, a cross wire or a remote window: nothing else of a
+ * machine may be touched from another machine's devices (docs/threads.md).
+ *
+ * uam_world_add_threaded_runner places it, named `name`, before sealing (cfg NULL: the
+ * defaults); NULL with the reason logged as for the turn runner.
+ */
+typedef struct uam_threaded_runner_config {
+    unsigned threads;      /* workers, the calling thread one of them; 0: the least of the
+                            * world's thread groups and the online processors */
+    uint64_t group_below;  /* world units: machines joined by an edge of a latency below this
+                            * share a thread group; 0: windows only */
+    uint32_t spin_ns;      /* how long a waiting worker spins before it sleeps; 0: 50 000 */
+    uint64_t perturb_seed; /* the determinism tester's (REDESIGN 22.10): 0 none. Draws
+                            * yields, sleeps, cuts of turns, the workers (1 to the groups,
+                            * `threads` ignored) and the order of groups on workers from
+                            * the seed; a diagnostic, changes no result, off by default */
+} uam_threaded_runner_config;
+
+uam_brick   *uam_world_add_threaded_runner(uam_world *w, const char *name,
+                                           const uam_threaded_runner_config *cfg);
+/* The threaded runner's workers and thread groups once sealed (0: another runner, or not
+ * sealed), and machine i's thread group (-1: none). */
+unsigned     uam_world_workers(const uam_world *w);
+unsigned     uam_world_thread_groups(const uam_world *w);
+int          uam_world_thread_group(const uam_world *w, unsigned i);
+/* Whether machine i stands ahead of the stop that ended a run under UAM_WORLD_END_FIRST on
+ * the threaded runner: where host timing left it. The mark holds over later runs while the
+ * machine stands past their bound, and goes with a run whose bound reaches it or a
+ * restore (always false on the turn runner). */
+bool         uam_world_ahead(const uam_world *w, unsigned i);
+/* What worker k of the threaded runner did, every run since sealing: turns run, waits (no
+ * machine of its own could run), of them sleeps, and runs taken part in. */
+typedef struct uam_threaded_stats {
+    uint64_t turns, waits, sleeps, runs;
+} uam_threaded_stats;
+bool         uam_world_worker_stats(const uam_world *w, unsigned k, uam_threaded_stats *out);
 /* The world's own bricks, of no machine, in the order placed (its runner and its backends,
  * backend.h): the first after `after` (NULL: the first), NULL after the last. A name is
  * unique among them: placing a runner of a backend's name is refused. */
@@ -187,6 +256,8 @@ enum uam_world_need {
                                         * a persistent store a device took notes itself) */
     UAM_NEED_SNAPSHOT      = 1u << 2,  /* every device saves and restores (or is stateless) */
     UAM_NEED_ONE_MACHINE   = 1u << 3,  /* the world has one machine */
+    UAM_NEED_ONE_THREAD    = 1u << 4,  /* the world runs on one host thread: its runner is
+                                        * not the threaded runner */
 };
 
 /*

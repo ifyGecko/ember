@@ -803,6 +803,12 @@ bool uam_link_hub_routes_seal(uam_link_hub *h)
     return true;
 }
 
+uam_link_medium uam_link_hub_bus_medium(const uam_link_hub *h, const char *bus)
+{
+    const int b = h ? find_bus(h, bus) : -1;
+    return b >= 0 ? h->buses[b].medium : UAM_LINK_BROADCAST;
+}
+
 bool uam_link_hub_routed(const uam_link_hub *h)
 {
     return h && h->rt;

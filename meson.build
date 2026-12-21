@@ -60,7 +60,8 @@ add_project_arguments('-D_DEFAULT_SOURCE', platform_args,
 uam_inc = include_directories('include')
 core_inc = include_directories('include', 'src/include')
 # macOS: the tap backend is a vmnet segment (src/host/netdev_backends.c).
-host_deps = []
+# The threaded runner's workers (src/machine/threaded_runner.c).
+host_deps = [dependency('threads')]
 if host_machine.system() == 'darwin'
   host_deps += dependency('appleframeworks', modules: ['vmnet'])
 endif
@@ -69,7 +70,7 @@ endif
 ir_src = files('src/ir/builder.c', 'src/ir/verify.c', 'src/ir/print.c', 'src/ir/opt.c', 'src/ir/pass.c')
 core_src = files('src/core/common.c', 'src/core/bus.c', 'src/core/sched.c', 'src/core/chardev.c',
   'src/core/netdev.c', 'src/core/state.c', 'src/core/link.c', 'src/core/link_hub.c',
-  'src/core/regs.c', 'src/core/regs_names.c', 'src/core/xq.c')
+  'src/core/regs.c', 'src/core/regs_names.c', 'src/core/xq.c', 'src/core/hostwait.c')
 exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'src/exec/cpu.c',
   'src/exec/jit.c', 'src/exec/jit_x86.c', 'src/exec/jit_a64.c', 'src/exec/coverage.c',
   'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/spin.c', 'src/exec/interp_cycles.c',
@@ -77,7 +78,8 @@ exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'sr
 analysis_src = files('analysis/cov.c', 'analysis/cmp.c', 'analysis/frames.c')
 loader_src = files('src/loader/loader.c')
 machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine/world_link.c',
-  'src/machine/turn_runner.c', 'src/machine/crossing.c', 'src/machine/backend.c',
+  'src/machine/turn_runner.c', 'src/machine/threaded_runner.c', 'src/machine/crossing.c',
+  'src/machine/backend.c',
   'src/machine/handles.c', 'src/machine/clock_node.c', 'src/machine/seal.c', 'src/machine/wire.c', 'src/machine/remote.c', 'src/machine/port.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
   'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c',
   'src/machine/mmio_rule.c', 'src/machine/instrument.c', 'src/machine/name.c',

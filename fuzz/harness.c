@@ -416,7 +416,7 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
      * in a world of several machines of every machine, the others running beside m in
      * exact time (REDESIGN 21.8). */
     uam_world *w = uam_machine_world(m);
-    if (uam_world_require(w, UAM_NEED_RESTORABLE | UAM_NEED_SNAPSHOT,
+    if (uam_world_require(w, UAM_NEED_RESTORABLE | UAM_NEED_SNAPSHOT | UAM_NEED_ONE_THREAD,
                           "the fuzz harness") != UAM_OK) {
         set_err(err, errlen, uam_world_fit_error(w) ? uam_world_fit_error(w)
                                                     : "the world does not fit the fuzz harness");

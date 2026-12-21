@@ -122,18 +122,22 @@ typedef struct uam_turn_group {
     unsigned best1_of;          /* the machine of best1 */
 } uam_turn_group;
 
-/* What a machine publishes after each turn (REDESIGN 22.3), alone in its cache line,
- * written only by the thread that runs the machine: the world time from which it may act
- * (UAM_LINK_NEVER: stopped or done, it bounds nobody), stored with release; whether it
- * waits for what reaches it. The turn runner publishes and reads none of it (a test does,
- * uam_world_published); the threaded runner's grants are made from it, and its seq and
- * sleepers are the futex word and the count of workers asleep on it. */
+/* What a machine publishes after each turn (REDESIGN 22.3), alone in its cache line: the
+ * world time from which it may act (UAM_LINK_NEVER: stopped or done, it bounds nobody) and
+ * whether it waits for what reaches it, written only by the thread that runs the machine.
+ * The turn runner publishes act and state (a test reads them, uam_world_published) and
+ * reads none of it. The threaded runner (threaded_runner.c) makes its grants from them and
+ * keeps beside them, in a second cache line (the first is written after every turn and
+ * read by other threads; this one the publisher only reads, mostly), written also by other
+ * threads: `sleepers` (a bit per worker asleep until it publishes) and `park` (1: parked
+ * and counted out of the machines that may run; a sender's exchange to 0 wakes it). Their
+ * orders are threaded_runner.c's. */
 enum { UAM_PUB_RUNNING = 0, UAM_PUB_PARKED = 1 };
 typedef struct uam_pub {
-    _Alignas(64) _Atomic uint64_t act;
+    _Alignas(64) _Atomic uint64_t act;        /* written after every turn */
     _Atomic uint32_t state;
-    _Atomic uint32_t seq;
-    _Atomic uint32_t sleepers;
+    _Alignas(64) _Atomic uint64_t sleepers;   /* written seldom */
+    _Atomic uint32_t park;
 } uam_pub;
 
 /* The world's runner (turn_runner.c): a brick of the world, of no machine. */
@@ -180,6 +184,11 @@ typedef struct uam_runner {
     bool             resumed;       /* uam_world_resume since the last run */
     uint64_t         step_left;     /* ... the instructions it has still to retire */
     uam_pub         *pub;           /* each machine's published slot (made at sealing) */
+    struct uam_threaded *thr;       /* the threaded runner's (threaded_runner.c); NULL: the
+                                     * turn runner */
+    bool             threads_on;    /* its runs go on two workers or more (set at sealing):
+                                     * the turn runner's paths leave the turns' shared counts
+                                     * and a catch-up's bookkeeping to it */
 } uam_runner;
 
 struct uam_world {
@@ -654,6 +663,8 @@ typedef struct uam_xin {
     uam_xq       q;
     uam_machine *to;      /* the receiving machine */
     unsigned     from;    /* the sending machine's index */
+    unsigned     toi;     /* the receiving machine's index */
+    struct uam_threaded *thr;   /* the threaded runner told of each put (NULL: none) */
 } uam_xin;
 bool       uam_world_set_crossing_queues(uam_world *w, bool on);
 uam_status uam_world_crossings_seal(uam_world *w);
@@ -681,6 +692,44 @@ void       uam_world_drop_host(uam_world *w, void *host);
  * in a turn (uam_world_stop) stands, which an idle machine sees before skipping time. */
 void       uam_world_set_host_wait(uam_world *w, void *host, bool (*fn)(void *host));
 bool       uam_world_turn_ending(const uam_world *w);
+
+/*
+ * The threaded runner (threaded_runner.c, REDESIGN 22), internal. uam_world_threaded:
+ * whether w's runner is it (the tools that refuse it ask). uam_threaded_fit: its
+ * refusals, at sealing's fit; uam_threaded_seal: its thread groups and workers, after the
+ * turns are made and before the crossings (it turns the queues on where there are two
+ * workers or more). uam_threaded_run, _stop, _stop_pending: uam_world_run's and
+ * uam_world_stop's on it. uam_threaded_sent: a crossing queue's put into machine `to`,
+ * after its commit. uam_threaded_owner_woken and
+ * uam_threaded_caught: a catch-up of a window's owner (oi) found it parked and woke it,
+ * and ran it (its result `res`, its own time limit `saved`). uam_threaded_snapshot_refusal:
+ * why a world snapshot may not be `what` ("taken", "restored") now (NULL: it may); uam_threaded_restored: a world
+ * snapshot was restored. uam_threaded_new: the runner's part placed (NULL: out of memory);
+ * uam_threaded_free: with the runner, its workers joined.
+ */
+bool        uam_world_threaded(const uam_world *w);
+struct uam_threaded *uam_threaded_new(uam_world *w, const uam_threaded_runner_config *cfg);
+void        uam_threaded_restored(uam_world *w);
+void        uam_threaded_fit(uam_world *w, uam_fit *f);
+uam_status  uam_threaded_seal(uam_world *w);
+bool        uam_threaded_run(uam_world *w, uint64_t until_time);
+void        uam_threaded_stop(uam_world *w, int64_t status);
+bool        uam_threaded_stop_pending(const uam_world *w, int64_t *status);
+void        uam_threaded_sent(struct uam_threaded *t, unsigned to);
+void        uam_threaded_owner_woken(uam_world *w, unsigned oi);
+void        uam_threaded_caught(uam_world *w, unsigned oi, uam_stop_reason res, uint64_t saved);
+const char *uam_threaded_snapshot_refusal(const uam_world *w, const char *what, char *buf,
+                                          size_t n);
+void        uam_threaded_free(uam_runner *r);
+/* The turn runner's run (turn_runner.c), which the threaded runner calls for a world on
+ * one worker. */
+bool        uam_world_turns_run(uam_world *w, uint64_t until_time);
+/* The test-only hooks of the threaded runner (tests/threads/dtester.c's planted race):
+ * UAM_THREADED_TAKE_IN_FIRST takes a machine's queues in before its grant is read, the
+ * order REDESIGN 22.1 found wrong. Costs a branch a turn of the threaded runner, nothing
+ * elsewhere. */
+enum { UAM_THREADED_TAKE_IN_FIRST = 1u };
+void        uam_world_threaded_test_hooks(uam_world *w, unsigned hooks);
 
 /*
  * Remote windows (space.h, uam_space_map_remote; remote.c): a brick of the reader's

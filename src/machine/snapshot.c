@@ -2316,6 +2316,12 @@ static bool world_between_runs(uam_world *w, const char *what)
     }
     if (w->n < 2)
         return true;
+    char why[320];
+    const char *thr = uam_threaded_snapshot_refusal(w, what, why, sizeof(why));
+    if (thr) {
+        snap_err("%s", thr);
+        return false;
+    }
     if (r && r->running >= 0) {
         snap_err("a world snapshot is %s between two runs of the world: machine %s is in its "
                  "turn (uam_world_run)", what, uam_machine_name(r->turns[r->running].m));
@@ -2641,6 +2647,7 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     atomic_store_explicit(&r->stop, false, memory_order_relaxed);
     r->stopped = false;
     r->ended_by = r->end_pending = -1;
+    uam_threaded_restored(w);   /* no machine stands ahead of a stop now */
     return UAM_OK;
 }
 

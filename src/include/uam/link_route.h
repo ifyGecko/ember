@@ -29,6 +29,9 @@ bool uam_link_hub_routed(const uam_link_hub *h);
 bool uam_link_hub_routes_to(const uam_link_hub *h, unsigned from, unsigned to);
 /* What member `from` sends member `to` goes through put(ctx, ...) (NULL: delivered at
  * once). Between sealing and the first run, with the table made. */
+/* The medium of bus `bus` (a bus not declared yet: UAM_LINK_BROADCAST, as a port naming it
+ * makes it). */
+uam_link_medium uam_link_hub_bus_medium(const uam_link_hub *h, const char *bus);
 void uam_link_hub_route_via(uam_link_hub *h, unsigned from, unsigned to, uam_link_put_fn put,
                             void *ctx);
 

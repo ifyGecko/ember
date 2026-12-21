@@ -987,6 +987,8 @@ uam_stop_reason uam_gdb_serve_world(uam_world *w, uam_host *h, uam_gdb *const *g
 {
     if (!n || n > 16 || !w || !h)
         return UAM_STOP_ERROR;
+    if (uam_world_require(w, UAM_NEED_ONE_THREAD, "the gdb stub") != UAM_OK)
+        return UAM_STOP_ERROR;   /* the threaded runner: refused, the line names it */
     for (unsigned i = 0; i < n; i++) {
         gs[i]->end_icount = UINT64_MAX;
         gs[i]->resumed = gs[i]->gone = false;

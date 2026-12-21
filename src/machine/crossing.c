@@ -41,11 +41,14 @@ bool uam_world_set_crossing_queues(uam_world *w, bool on)
 /* ---- the sender's side ----------------------------------------------------------------- */
 
 /* After the commit: the receiver's flag, with release (its take-in exchanges it with
- * acquire, then peeks, whose acquire sees the record anyway). */
+ * acquire, then peeks, whose acquire sees the record anyway); then, on the threaded runner,
+ * the receiver woken if it is parked (uam_threaded_sent). */
 static void put_done(uam_xin *x)
 {
     uam_xq_commit(&x->q);
     atomic_store_explicit(&x->to->xin_dirty, true, memory_order_release);
+    if (x->thr)
+        uam_threaded_sent(x->thr, x->toi);
 }
 
 void uam_crossing_put_wire(uam_xin *x, uint64_t time, uint32_t src, uint32_t end, int level)
@@ -164,6 +167,8 @@ static uam_xin *xin_of(uam_world *w, unsigned to, unsigned from)
     }
     x->to = m;
     x->from = from;
+    x->toi = to;
+    x->thr = w->runner && w->runner->threads_on ? w->runner->thr : NULL;
     memmove(v + at + 1, v + at, (m->n_xin - at) * sizeof(*v));
     v[at] = x;
     m->n_xin++;
@@ -179,7 +184,8 @@ static unsigned find(unsigned *g, unsigned i)
 
 /*
  * The thread groups (22.2): a remote window's reader and owner in one, every other machine
- * one of its own (T3 adds group_below's edges). Then, for every edge between two groups, a
+ * one of its own; the threaded runner makes them itself (group_below's edges too) before
+ * this is called. Then, for every edge between two groups, a
  * queue: each cross wire's, and the hub's routes from each machine's node to each other
  * machine's. Again after uam_world_relink: the hub's table is made anew, the queues stay.
  */

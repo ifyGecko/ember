@@ -441,6 +441,12 @@ dtester_queued = executable('dtester_queued', 'threads/dtester.c', c_args: '-DUA
   include_directories: include_directories('unit'), dependencies: core_dep)
 test('tester-reference-queued', dtester_queued, args: ['check'], suite: 'unit', kwargs: std)
 
+# The threaded runner's own (tests/unit/test_threaded.c, REDESIGN 22.12): workers 1 to N,
+# groups, cuts, UAM_WORLD_END_FIRST, stops from another thread and a signal handler, world
+# snapshots across the runners, the refusals.
+test('threaded', executable('test_threaded', 'unit/test_threaded.c', dependencies: uam_dep),
+  suite: 'unit', timeout: 300, workdir: src_root)
+
 # The JIT differential test: default length, and two more seeds on the baseline code
 # generator and with register allocation forced.
 test_jitdiff = executable('test_jitdiff', 'unit/test_jitdiff.c', dependencies: core_dep)

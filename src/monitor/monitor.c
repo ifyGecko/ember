@@ -2871,6 +2871,8 @@ static uam_stop_reason serve_world(uam_monitor *mon)
 uam_monitor *uam_monitor_create_world(uam_world *w, uam_host *h, const uam_monitor_config *cfg)
 {
     const unsigned n = w ? uam_world_nmachines(w) : 0;
+    if (w && uam_world_require(w, UAM_NEED_ONE_THREAD, "the monitor") != UAM_OK)
+        return NULL;   /* the threaded runner: refused, the line names it */
     if (n < 2 || !h)
         return n == 1 ? uam_monitor_create(uam_world_machine(w, 0), h, cfg) : NULL;
     uam_monitor *mon = uam_monitor_create(uam_world_machine(w, 0), h, cfg);

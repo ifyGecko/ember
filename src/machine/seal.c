@@ -176,6 +176,12 @@ static void check_needs(uam_world *w, unsigned needs, const char *who, unsigned 
                             "UAM_BRICK_STATELESS");
         }
     }
+    if (needs & UAM_NEED_ONE_THREAD && w->runner && w->runner->thr) {
+        snprintf(reason, sizeof(reason), "runs the world's machines on several host threads, "
+                 "which %s does not take (REDESIGN 22.9: the turn runner gives the same "
+                 "result)", who);
+        refuse_text(w, count, brick_text(&w->runner->brick, a, sizeof(a)), who, reason);
+    }
     /* The world's backends a device of a machine took: a live stream's input comes from
      * the host as the machine runs. */
     for (uam_brick *br = w->own; needs & UAM_NEED_DETERMINISTIC && br; br = br->next) {
@@ -988,6 +994,8 @@ uam_status uam_world_seal(uam_world *w)
     f.m = NULL;
     fit_rules(w, &f);
     fit_links(w, &f);
+    if (w->runner && w->runner->thr)
+        uam_threaded_fit(w, &f);
     if (f.refusals) {
         w->phase = UAM_SEAL_REFUSED;
         uam_log(UAM_LOG_ERROR, "world", "sealing the world: %u refusal%s", f.refusals,
@@ -1049,6 +1057,27 @@ uam_status uam_world_seal(uam_world *w)
     /* 4. Seal ops, in the order placed. */
     for (unsigned i = 0; i < w->n; i++)
         machine_seal_ops(w->machines[i]);
+    /* The threaded runner and host input (REDESIGN 22.9, decision 8): a live backend a
+     * device of a machine took (a stream's taker is set by its device's seal op). */
+    if (w->runner && w->runner->thr) {
+        unsigned count = 0;
+        for (uam_brick *br = w->own; br; br = br->next) {
+            const uam_backend *be = uam_brick_backend(br);
+            if (!be || !be->taker || !be->taker->machine || !uam_backend_live(be))
+                continue;
+            char ra[200], rb[200], t[160], reason[400];
+            snprintf(reason, sizeof(reason), "is live (its input comes from the host as it "
+                     "runs), taken by %.140s: host input does not take the machines on several "
+                     "host threads (REDESIGN 22.9; scripted input does; the turn runner takes "
+                     "it)", brick_text(be->taker, t, sizeof(t)));
+            refuse_text(w, &count, brick_text(&w->runner->brick, ra, sizeof(ra)),
+                        brick_text(br, rb, sizeof(rb)), reason);
+        }
+        if (count) {
+            w->phase = UAM_SEAL_REFUSED;
+            return UAM_ERR_INVALID;
+        }
+    }
 
     /* 5. Fix: no more bricks or joins; the CPU models stand. */
     w->phase = UAM_SEAL_FIXED;

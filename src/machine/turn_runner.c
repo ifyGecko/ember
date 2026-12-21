@@ -38,14 +38,28 @@ static const uam_brick_type turn_runner_type = {
     .destroy = runner_destroy,
 };
 
+/* The threaded runner (threaded_runner.c): the same runner, its turns kept alike, with its
+ * workers beside (r->thr). */
+static void threaded_destroy(uam_brick *b)
+{
+    uam_runner *r = (uam_runner *)(void *)b;
+    uam_threaded_free(r);
+    runner_destroy(b);
+}
+
+static const uam_brick_type threaded_runner_type = {
+    .kind = UAM_KIND_RUNNER, .type = "threaded-runner", .flags = UAM_BRICK_STATELESS,
+    .destroy = threaded_destroy,
+};
+
 /* ---- placing --------------------------------------------------------------------------- */
 
-static uam_runner *runner_new(uam_world *w, const char *name)
+static uam_runner *runner_new(uam_world *w, const char *name, const uam_brick_type *type)
 {
     if (w->runner) {
         uam_log(UAM_LOG_ERROR, "world", "placing runner \"%s\" (%s): the world has runner "
                 "\"%s\" (%s) already: one runner runs a world", name ? name : "",
-                turn_runner_type.type, w->runner->brick.name, w->runner->brick.type->type);
+                type->type, w->runner->brick.name, w->runner->brick.type->type);
         return NULL;
     }
     if (w->phase != UAM_SEAL_OPEN) {
@@ -61,7 +75,7 @@ static uam_runner *runner_new(uam_world *w, const char *name)
     for (const uam_brick *had = w->own; had; had = had->next) {
         if (!strcmp(had->name, name)) {
             uam_log(UAM_LOG_ERROR, "world", "placing runner \"%s\" (%s): the world has \"/%s\" "
-                    "(%s) already", name, turn_runner_type.type, had->name, had->type->type);
+                    "(%s) already", name, type->type, had->name, had->type->type);
             return NULL;
         }
     }
@@ -73,7 +87,7 @@ static uam_runner *runner_new(uam_world *w, const char *name)
         uam_log(UAM_LOG_ERROR, "world", "placing runner \"%s\": out of memory", name);
         return NULL;
     }
-    r->brick = (uam_brick){ .type = &turn_runner_type, .name = nm };
+    r->brick = (uam_brick){ .type = type, .name = nm };
     r->running = r->ended_by = r->end_pending = r->caught_stop = r->step_i = -1;
     w->runner = r;
     uam_world_own_add(w, &r->brick);
@@ -82,13 +96,25 @@ static uam_runner *runner_new(uam_world *w, const char *name)
 
 uam_brick *uam_world_add_turn_runner(uam_world *w, const char *name)
 {
-    uam_runner *r = w ? runner_new(w, name) : NULL;
+    uam_runner *r = w ? runner_new(w, name, &turn_runner_type) : NULL;
+    return r ? &r->brick : NULL;
+}
+
+uam_brick *uam_world_add_threaded_runner(uam_world *w, const char *name,
+                                         const uam_threaded_runner_config *cfg)
+{
+    uam_runner *r = w ? runner_new(w, name, &threaded_runner_type) : NULL;
+    if (r && !(r->thr = uam_threaded_new(w, cfg))) {
+        uam_log(UAM_LOG_ERROR, "world", "placing runner \"%s\": out of memory", name);
+        uam_world_runner_free(w);
+        return NULL;
+    }
     return r ? &r->brick : NULL;
 }
 
 bool uam_world_fill_runner(uam_world *w)
 {
-    return w->runner || runner_new(w, "runner");
+    return w->runner || runner_new(w, "runner", &turn_runner_type);
 }
 
 void uam_world_runner_free(uam_world *w)
@@ -96,7 +122,7 @@ void uam_world_runner_free(uam_world *w)
     if (!w->runner)
         return;
     uam_world_own_remove(w, &w->runner->brick);
-    runner_destroy(&w->runner->brick);
+    w->runner->brick.type->destroy(&w->runner->brick);
     free((char *)w->runner->brick.name);
     free(w->runner);
     w->runner = NULL;
@@ -113,6 +139,13 @@ uam_status uam_world_take_host(uam_world *w, void *host)
 {
     if (!w || w->phase != UAM_SEAL_FIXED || !w->runner)
         return UAM_ERR_INVALID;
+    if (w->runner->thr) {
+        uam_log(UAM_LOG_ERROR, "world", "attaching the host loop: runner \"%s\" (%s) runs the "
+                "machines on several host threads, which host input does not take (REDESIGN "
+                "22.9: the turn runner gives the same result)", w->runner->brick.name,
+                w->runner->brick.type->type);
+        return UAM_ERR_INVALID;
+    }
     if (w->runner->host && w->runner->host != host)
         return UAM_ERR_EXISTS;
     w->runner->host = host;
@@ -141,6 +174,8 @@ bool uam_world_turn_ending(const uam_world *w)
 bool uam_world_stop_pending(const uam_world *w, int64_t *status)
 {
     const uam_runner *r = w ? w->runner : NULL;
+    if (r && r->threads_on)
+        return uam_threaded_stop_pending(w, status);
     const bool asked = r && atomic_load_explicit(&r->stop, memory_order_acquire);
     if (status)
         *status = asked ? r->stop_status : 0;
@@ -298,8 +333,8 @@ uam_status uam_world_turns_seal(uam_world *w)
     for (unsigned i = 0; i < (n ? n : 1); i++) {
         atomic_init(&r->pub[i].act, 0);
         atomic_init(&r->pub[i].state, UAM_PUB_RUNNING);
-        atomic_init(&r->pub[i].seq, 0);
         atomic_init(&r->pub[i].sleepers, 0);
+        atomic_init(&r->pub[i].park, 0);
     }
     r->n_turns = n;
     r->unit_hz = uam_world_unit(w);
@@ -419,6 +454,8 @@ uam_status uam_world_turns_seal(uam_world *w)
         t->g_n = at - t->g_first;
     }
     uam_world_turns_members(w);
+    if (st == UAM_OK && r->thr)
+        st = uam_threaded_seal(w);
 
     return st;
 }
@@ -648,7 +685,7 @@ static bool turn_ran(uam_runner *r, uam_turn *t, uam_stop_reason res, uint64_t s
     case UAM_STOP_DEADLOCK:
         t->parked = true;   /* only a message can wake it */
         t->seen = m->link_node ? uam_link_node_received(m->link_node) : 0;
-        r->n_parked++;
+        r->n_parked++;      /* (the turn runner's; the threaded runner keeps its own) */
         return true;
     default:
         t->done = true;
@@ -723,7 +760,10 @@ uam_status uam_world_catch_up(uam_world *w, unsigned oi, uint64_t target, uam_ma
             && !(node && uam_link_node_received(node) != t->seen))
             return UAM_OK;   /* (host input waiting does not count: the runner wakes it) */
         t->parked = false;
-        r->n_parked--;
+        if (r->threads_on)
+            uam_threaded_owner_woken(w, oi);
+        else
+            r->n_parked--;
     }
     if (o->run.in_run || o->remote_busy)
         return UAM_ERR_INVALID;
@@ -734,6 +774,10 @@ uam_status uam_world_catch_up(uam_world *w, unsigned oi, uint64_t target, uam_ma
     uam_stop_reason res = uam_machine_run(o, 0);
     reader->remote_busy--;
     uam_machine_set_max_time(o, saved);
+    if (r->threads_on) {   /* the owner's worker is the reader's: its own bookkeeping */
+        uam_threaded_caught(w, oi, res, saved);
+        return UAM_OK;
+    }
     turn_ran(r, t, res, saved);
     publish(r, oi);
     r->caught = true;
@@ -749,9 +793,22 @@ int uam_world_caught_stop(const uam_world *w)
     return w && w->runner ? w->runner->caught_stop : -1;
 }
 
+/* The tools' calls refuse the threaded runner (REDESIGN 22.8, decision 8), with a line. */
+static bool tools_refused(const uam_runner *r, const char *call)
+{
+    if (!r || !r->thr)
+        return false;
+    uam_log(UAM_LOG_ERROR, "world", "%s: runner \"%s\" (%s) runs the machines on several host "
+            "threads, which the tools' calls do not take (REDESIGN 22.9: place the turn runner "
+            "for a tool; the result is the same)", call, r->brick.name, r->brick.type->type);
+    return true;
+}
+
 bool uam_world_resume(uam_world *w, unsigned i)
 {
     uam_runner *r = w ? w->runner : NULL;
+    if (tools_refused(r, "uam_world_resume"))
+        return false;
     if (!r || i >= r->n_turns || !r->turns[i].done || r->caught_stop >= 0)
         return false;
     r->turns[i].done = false;
@@ -765,6 +822,8 @@ bool uam_world_resume(uam_world *w, unsigned i)
 bool uam_world_step(uam_world *w, unsigned i, uint64_t insns, bool *done)
 {
     *done = false;
+    if (tools_refused(w ? w->runner : NULL, "uam_world_step"))
+        return true;
     if (!insns)
         return false;
     uam_world_step_until(w, i, insns, UAM_LINK_NEVER, done);
@@ -776,6 +835,8 @@ bool uam_world_step_until(uam_world *w, unsigned i, uint64_t insns, uint64_t unt
 {
     uam_runner *r = w ? w->runner : NULL;
     *done = false;
+    if (tools_refused(r, "uam_world_step_until"))
+        return true;
     if (!r || i >= r->n_turns || r->turns[i].done)
         return true;
     if (!insns)
@@ -811,6 +872,10 @@ void uam_world_stop(uam_world *w, int64_t status)
     uam_runner *r = w ? w->runner : NULL;
     if (!r)
         return;
+    if (r->threads_on) {   /* any thread, a signal handler */
+        uam_threaded_stop(w, status);
+        return;
+    }
     r->stop_status = status;
     atomic_store_explicit(&r->stop, true, memory_order_release);   /* after the status */
     end_turn(r);   /* the running turn ends as a stop does; the machine does not count as stopped */
@@ -837,9 +902,18 @@ uam_stop_reason uam_world_reason(const uam_world *w, unsigned i)
 
 static bool world_run(uam_world *w, uint64_t until_time);
 
+/* The runner's type tested once a call: the threaded runner's own run, or the turn
+ * runner's. */
+bool uam_world_run(uam_world *w, uint64_t until_time)
+{
+    if (w->runner && w->runner->thr)
+        return uam_threaded_run(w, until_time);
+    return uam_world_turns_run(w, until_time);
+}
+
 /* A pause point holds nothing in a crossing queue: every machine takes its queues in
  * before the run returns (crossing.c). */
-bool uam_world_run(uam_world *w, uint64_t until_time)
+bool uam_world_turns_run(uam_world *w, uint64_t until_time)
 {
     const bool ended = world_run(w, until_time);
     if (w->xq_on)
