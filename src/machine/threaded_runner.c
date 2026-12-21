@@ -87,6 +87,12 @@
 #define NEVER          UAM_LINK_NEVER
 #define TR_MAX_WORKERS 64u
 #define TR_SPIN_NS     50000u
+/* One worker: the blocks between two looks at a stop from another thread, inside a turn (a
+ * few milliseconds of guest code at most), and so the most native code chains through
+ * without coming back to the run loop (4096 without a poll: a signal handler's stop on that
+ * thread is seen within as many). A poll ends a spin's skip: on wbench's busy world of one
+ * thread group a poll every 1024 blocks cost 4 %, every 4096 2.5 %, every 2^20 0.3 %. */
+#define TR_SOLO_POLL   (1u << 20)
 
 typedef struct uam_threaded tr;
 
@@ -151,6 +157,9 @@ struct uam_threaded {
 
 /* The worker running a turn on this thread (NULL: none). */
 static _Thread_local tr_worker *tr_self;
+/* On one worker: the runner whose run (the turn runner's code) this thread is in (NULL:
+ * none). */
+static _Thread_local tr *tr_solo;
 
 static uint64_t sat_add(uint64_t a, uint64_t b)
 {
@@ -442,6 +451,45 @@ static uam_status deps_make(tr *t, tr_worker *k)
     return UAM_OK;
 }
 
+/*
+ * One worker (22.2): the turn runner's code on the calling thread, which writes the turn
+ * records and the running machine's run state without atomics. A stop from another thread
+ * (uam_threaded_stop) only stores the world's stop and its status (atomics); the thread
+ * running the world looks at the stop once a turn (world_run) and, inside a turn, at every
+ * machine's host poll (every TR_SOLO_POLL blocks: the run state's host bridge, which
+ * nothing else takes on a world of this runner, the host loop refused), where it ends the
+ * turn as the turn runner's stop does, on its own thread. A stop from that thread (a device,
+ * a hook, its signal handler) ends the turn at once, as on the turn runner. A poll is seen by
+ * nothing else, so where a turn ends unstopped, and the world's state, are the turn
+ * runner's; only the run loop's statistics move (a chain or a spin's skip ends at a poll).
+ */
+static void solo_poll(void *ctx)
+{
+    uam_world *w = ctx;
+    const uam_runner *r = w->runner;
+    if (r && atomic_load_explicit(&r->stop, memory_order_relaxed) && tr_solo && tr_solo == r->thr)
+        uam_world_end_turn(w);
+}
+
+static void solo_seal(uam_world *w)
+{
+    const uam_run_host poll = { .poll = solo_poll, .ctx = w, .poll_interval = TR_SOLO_POLL };
+    for (unsigned i = 0; i < w->n; i++)
+        uam_run_set_host(uam_machine_run_state(w->machines[i]), &poll);
+}
+
+static bool solo_run(uam_world *w, uint64_t until)
+{
+    uam_runner *r = w->runner;
+    tr *const prev = tr_solo;
+    tr_solo = r->thr;
+    const bool ended = uam_world_turns_run(w, until);
+    tr_solo = prev;
+    if (r->stopped)   /* (the stop's exchange, acquire, read it after its status) */
+        r->stop_status = atomic_load_explicit(&r->thr->stop_status, memory_order_relaxed);
+    return ended;
+}
+
 uam_status uam_threaded_seal(uam_world *w)
 {
     uam_runner *r = w->runner;
@@ -485,6 +533,7 @@ uam_status uam_threaded_seal(uam_world *w)
     free(order);
     if (t->n_workers < 2 && !t->cfg.perturb_seed) {   /* the turn runner on this thread */
         free(g);
+        solo_seal(w);
         return UAM_OK;
     }
     bool nodes = false;
@@ -1290,7 +1339,7 @@ bool uam_threaded_run(uam_world *w, uint64_t until)
         return true;
     }
     if (!r->threads_on)
-        return uam_world_turns_run(w, until);
+        return solo_run(w, until);
     if (t->in_run) {
         uam_log(UAM_LOG_ERROR, "world", "running a world: a run of it is in progress");
         return true;
@@ -1317,7 +1366,8 @@ bool uam_threaded_run(uam_world *w, uint64_t until)
                 t->wk[k].started = false;
             }
         r->threads_on = false;
-        return uam_world_turns_run(w, until);
+        solo_seal(w);
+        return solo_run(w, until);
     }
     /* Where every machine stands; a parked one something reached runs; what each
      * publishes; which may run. Nothing is in a queue at a pause point. */
@@ -1428,13 +1478,19 @@ bool uam_threaded_run(uam_world *w, uint64_t until)
 
 /* ---- stops -------------------------------------------------------------------------------- */
 
-/* Any thread, a signal handler: atomics only, and a wake. */
+/* Any thread, a signal handler: atomics only, and a wake. On one worker the stop, and from
+ * the thread running the world its turn ended there (solo_poll). */
 void uam_threaded_stop(uam_world *w, int64_t status)
 {
     uam_runner *r = w->runner;
     tr *t = r->thr;
     atomic_store_explicit(&t->stop_status, status, memory_order_relaxed);
     atomic_store_explicit(&r->stop, true, memory_order_seq_cst);
+    if (!r->threads_on) {
+        if (tr_solo == t)
+            uam_world_end_turn(w);
+        return;
+    }
     uam_host_fence_heavy(t->asym);
     for (unsigned k = 0; k < t->n_workers; k++) {
         const int i = atomic_load_explicit(&t->wk[k].running, memory_order_acquire);

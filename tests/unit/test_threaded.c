@@ -20,6 +20,9 @@
  *              run's bound reaches its machine
  *   stop       uam_world_stop from another thread and from a signal handler: the run
  *              returns stopped, and run on gives the uninterrupted result
+ *   stop_one   the same from another thread at drawn times on a world that runs on one
+ *              worker (threads 1, one thread group, one machine): prompt, nothing left
+ *              standing, run on the turn runner's result
  *   snapshots  a world snapshot at a pause point on either runner is the other's, and each
  *              restores into a world of the other runner, which runs on to the same end
  *   refusals   threads above the processors, an arbitrated bus, a live backend at sealing;
@@ -741,6 +744,161 @@ static void test_stop(void)
     signal(SIGUSR1, SIG_DFL);
 }
 
+/* ---- stops on one worker ----------------------------------------------------------------- */
+
+/* Three machines on bus "net", grouped below 10 us: one thread group. */
+static tw trio(const uam_threaded_runner_config *thr)
+{
+    tw x = { .w = uam_world_new() };
+    if (thr)
+        uam_world_add_threaded_runner(x.w, "runner", thr);
+    static const uint64_t hz[3] = { 1000000000u, 700000000u, 300000000u };
+    for (unsigned i = 0; i < 3; i++) {
+        mk(&x, hz[i], 700 + 65 * i);
+        x.d[i]->port = port(x.d[i], "net", "net", (900 + 200 * i) * 1000);
+    }
+    return x;
+}
+
+/* One machine, alone. */
+static tw solo(const uam_threaded_runner_config *thr)
+{
+    tw x = { .w = uam_world_new() };
+    if (thr)
+        uam_world_add_threaded_runner(x.w, "runner", thr);
+    mk(&x, 1000000000u, 700);
+    return x;
+}
+
+enum { ONE_WORKER, ONE_GROUP, ONE_MACHINE };
+
+static tw one_build(int kind, bool threaded)
+{
+    static const uam_threaded_runner_config one = { .threads = 1 },
+                                            grouped = { .group_below = 10000000 },
+                                            dflt = { 0 };
+    const shape sh = { 0 };
+    switch (kind) {
+    case ONE_WORKER:  return build(&sh, threaded ? &one : NULL);
+    case ONE_GROUP:   return trio(threaded ? &grouped : NULL);
+    default:          return solo(threaded ? &dflt : NULL);
+    }
+}
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+typedef struct one_stopper {
+    uam_world       *w;
+    unsigned         us;
+    _Atomic uint64_t at;   /* when it called uam_world_stop */
+} one_stopper;
+
+static void *one_stop(void *arg)
+{
+    one_stopper *s = arg;
+    if (s->us) {
+        struct timespec ts = { s->us / 1000000, (long)(s->us % 1000000) * 1000 };
+        nanosleep(&ts, NULL);
+    }
+    atomic_store(&s->at, now_ns());
+    uam_world_stop(s->w, 9);
+    return NULL;
+}
+
+static void on_alarm(int sig)
+{
+    (void)sig;
+    static const char msg[] = "FAIL test_threaded: a stop on one worker: a run did not end "
+                              "(watchdog)\n";
+    if (write(2, msg, sizeof(msg) - 1) < 0)
+        _exit(1);
+    _exit(1);
+}
+
+#define ONE_END   UINT64_C(1000000000)   /* 1 ms */
+#define ONE_REPS  40u
+#define ONE_LATE  UINT64_C(2000000000)   /* a stopped run returns within 2 s of the stop */
+
+/*
+ * uam_world_stop from another thread at drawn host times on a threaded world that runs on
+ * one worker: the six machines with threads 1, three machines in one thread group, one
+ * machine alone. Before the fix the stop took the turn runner's path there, writing the
+ * running machine's run state from the other thread (the thread sanitizer's report). Each
+ * run ends promptly, stopped (or, the stop late, the next returns at once), no machine
+ * stopped and no stop left standing; run on to the bound, the turn runner's digest.
+ */
+static void test_stop_one(void)
+{
+    static const char *const names[3] = { "one worker", "one thread group", "one machine" };
+    struct sigaction sa = { .sa_handler = on_alarm };
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGALRM, &sa, NULL);
+    uint64_t s = 0x6A09E667F3BCC909u;
+    for (int kind = ONE_WORKER; kind <= ONE_MACHINE; kind++) {
+        tw r = one_build(kind, false);
+        const bool ok = ready(&r);
+        const uint64_t t0 = now_ns();
+        CHECK(ok && !uam_world_run(r.w, ONE_END), "%s: the turn runner's reference",
+              names[kind]);
+        /* the stops drawn over the run's host time, and a fifth past it */
+        const uint64_t span = (now_ns() - t0) / 1000 * 6 / 5 + 1;
+        const uint64_t ref = digest(&r);
+        uam_world_free(r.w);
+        unsigned stopped = 0, after = 0;
+        for (unsigned rep = 0; rep < ONE_REPS; rep++) {
+            tw x = one_build(kind, true);
+            CHECK(ready(&x), "%s: sealed", names[kind]);
+            CHECK(uam_world_workers(x.w) == 1 && (kind == ONE_WORKER
+                                                  || uam_world_thread_groups(x.w) == 1),
+                  "%s: %u workers, %u thread groups", names[kind], uam_world_workers(x.w),
+                  uam_world_thread_groups(x.w));
+            s ^= s << 13, s ^= s >> 7, s ^= s << 17;
+            one_stopper st = { .w = x.w, .us = rep % 8 == 0 ? 0 : (unsigned)(s % span) };
+            atomic_init(&st.at, 0);
+            alarm(60);
+            pthread_t th;
+            pthread_create(&th, NULL, one_stop, &st);
+            const bool ended = uam_world_run(x.w, ONE_END);
+            const uint64_t back = now_ns();
+            pthread_join(th, NULL);
+            int64_t status = 0;
+            if (ended) {
+                const uint64_t at = atomic_load(&st.at);
+                CHECK(uam_world_stopped(x.w, &status) && status == 9,
+                      "%s: the run returned stopped, its status given (%lld)", names[kind],
+                      (long long)status);
+                CHECK(back < at || back - at < ONE_LATE, "%s: the run ended %llu us after the "
+                      "stop", names[kind], (unsigned long long)((back - at) / 1000));
+                stopped++;
+            } else {   /* the bound reached first: the stop waits for the next run */
+                CHECK(uam_world_stop_pending(x.w, &status) && status == 9,
+                      "%s: a stop after the run stands (%lld)", names[kind], (long long)status);
+                CHECK(uam_world_run(x.w, ONE_END) && uam_world_stopped(x.w, &status)
+                      && status == 9, "%s: a stop after the run: the next returns at once",
+                      names[kind]);
+                after++;
+            }
+            CHECK(!uam_world_stop_pending(x.w, NULL), "%s: no stop left standing", names[kind]);
+            for (unsigned i = 0; i < x.n; i++)
+                CHECK(uam_world_reason(x.w, i) == UAM_STOP_NONE
+                      && !uam_machine_stop_pending(uam_world_machine(x.w, i)),
+                      "%s: machine %u not stopped, no stop standing on it", names[kind], i);
+            CHECK(!uam_world_run(x.w, ONE_END) && !uam_world_stopped(x.w, NULL)
+                  && digest(&x) == ref, "%s: run on, the turn runner's digest", names[kind]);
+            alarm(0);
+            uam_world_free(x.w);
+        }
+        CHECK(stopped > ONE_REPS / 4, "%s: runs stopped in the middle or at once: %u of %u "
+              "(%u after the bound)", names[kind], stopped, ONE_REPS, after);
+    }
+    signal(SIGALRM, SIG_DFL);
+}
+
 static void test_snapshots(void)
 {
     const shape sh = { 0 };
@@ -882,6 +1040,7 @@ int main(void)
     test_cuts();
     test_first();
     test_stop();
+    test_stop_one();
     test_snapshots();
     test_refusals();
     printf("test_threaded: %d/%d checks passed\n", n_checks - n_failed, n_checks);

@@ -696,6 +696,9 @@ void       uam_world_drop_host(uam_world *w, void *host);
  * in a turn (uam_world_stop) stands, which an idle machine sees before skipping time. */
 void       uam_world_set_host_wait(uam_world *w, void *host, bool (*fn)(void *host));
 bool       uam_world_turn_ending(const uam_world *w);
+/* The turn of the machine running ended as uam_world_stop ends it on the turn runner (the
+ * turn runner's code, from the thread running it: the threaded runner on one worker). */
+void       uam_world_end_turn(uam_world *w);
 
 /*
  * The threaded runner (threaded_runner.c, REDESIGN 22), internal. uam_world_threaded:

@@ -174,7 +174,7 @@ bool uam_world_turn_ending(const uam_world *w)
 bool uam_world_stop_pending(const uam_world *w, int64_t *status)
 {
     const uam_runner *r = w ? w->runner : NULL;
-    if (r && r->threads_on)
+    if (r && r->thr)
         return uam_threaded_stop_pending(w, status);
     const bool asked = r && atomic_load_explicit(&r->stop, memory_order_acquire);
     if (status)
@@ -736,6 +736,11 @@ static void end_turn(uam_runner *r)
         uam_cpu_request_exit(m->run.running);
 }
 
+void uam_world_end_turn(uam_world *w)
+{
+    end_turn(w->runner);
+}
+
 /*
  * A window access of `reader` needs machine `oi` up to tick `target` (its clock's): run it
  * there, its events at that tick excluded, on this thread, from inside the access. Nothing
@@ -872,7 +877,7 @@ void uam_world_stop(uam_world *w, int64_t status)
     uam_runner *r = w ? w->runner : NULL;
     if (!r)
         return;
-    if (r->threads_on) {   /* any thread, a signal handler */
+    if (r->thr) {   /* any thread, a signal handler */
         uam_threaded_stop(w, status);
         return;
     }
