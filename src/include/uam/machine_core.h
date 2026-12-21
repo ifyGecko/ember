@@ -155,8 +155,8 @@ typedef struct uam_runner {
     uint64_t         unit_hz;   /* world units a second */
     unsigned         n_parked;
     int              end;       /* uam_world_end */
-    /* uam_world_stop asked for: from a device, a hook, a signal handler or (step 9)
-     * another thread. Stored with release after stop_status; the run reads it once a
+    /* uam_world_stop asked for: from a device, a hook or a signal handler, or on the
+     * threaded runner of two workers or more (threads_on) from any thread. Stored with release after stop_status; the run reads it once a
      * turn, relaxed, and takes it with an acquiring exchange (the status is read after
      * it). */
     _Atomic bool     stop;
@@ -653,14 +653,14 @@ uint64_t   uam_world_published(const uam_world *w, unsigned i, bool *parked);
  * (uam_machine_take_in): every queue in the order its sender was created, each in the order
  * put, handed to uam_link_node_input and uam_cross_put, which order what they hold by time
  * and source as when the sender hands it over itself. Within a group (a remote window's
- * reader and owner) events take the sender's way. A world whose crossings are queued gets
+ * reader and owner, machines joined below group_below) events take the sender's way. A world whose crossings are queued gets
  * its thread groups and queues at sealing (uam_world_crossings_seal, again after
  * uam_world_relink); the turn runner takes a machine's queues in at the top of its turn, in
  * its wake and its catch-up, and every machine's before a run returns and before a
  * snapshot is taken, so a pause point holds nothing in flight in a queue.
  *
- * uam_world_set_crossing_queues: before sealing; what the threaded runner turns on (T3),
- * and the tests that run the turn runner on that path. Off: no queue is made and nothing
+ * uam_world_set_crossing_queues: before sealing; what the threaded runner turns on where
+ * it runs on two workers or more, and the tests that run the turn runner on that path. Off: no queue is made and nothing
  * changes.
  */
 typedef struct uam_xin {

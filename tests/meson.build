@@ -453,7 +453,7 @@ test('tester-planted', dtester, args: ['planted', '16'], suite: 'unit', timeout:
   workdir: src_root)
 test('tester-draws', dtester, args: ['draws', '4'] + dtester_images, suite: 'unit',
   timeout: 120, workdir: src_root)
-# A known defect, pinned (REDESIGN 22.15): machines that take events in while their harts run
+# A known defect, pinned (REDESIGN 22.17): machines that take events in while their harts run
 # on cycle costs are not exact under cuts (an instruction of several cycles carries a machine
 # past its grant), on the turn runner as on threads. Expected to fail until it is fixed.
 test('tester-cycle-costs', dtester, args: ['check', '--world', 'cycle-costs'], suite: 'unit',

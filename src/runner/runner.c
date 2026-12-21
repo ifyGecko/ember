@@ -2288,7 +2288,7 @@ static bool threads_place(world_opts *o, uam_world *w)
 
 /* --threads, once the world is sealed: a line when its workers are more than the host's
  * processors left idle by the load it has (an oversubscribed host runs a world on threads
- * many times slower than the turn runner, REDESIGN 22.15). Once, before the run; a host
+ * many times slower than the turn runner, REDESIGN 22.9 and 22.11). Once, before the run; a host
  * with room says nothing. */
 static void threads_warn(uam_world *w)
 {

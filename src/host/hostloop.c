@@ -392,7 +392,8 @@ static void bridge_poll(void *ctx)
 
 /*
  * A machine of a world of several idles (REDESIGN 21.6, W6). Its own host input is looked
- * at here and between turns; it never blocks the world's one thread. With a timer armed it
+ * at here and between turns; it never blocks the thread that runs the world (the turn
+ * runner's: the threaded runner refuses a host loop). With a timer armed it
  * skips to it, as a machine of one does under virtual pacing. With none, it waits (false:
  * its turn ends, it parks) unless host input just reached it; the world's runner waits for
  * host input when every machine waits, and wakes the machine whose input came. Timers armed

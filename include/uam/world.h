@@ -26,7 +26,9 @@
  *     uam_world_free(w);
  *
  * Threads. A world, its machines and its backends are touched by one thread at a time:
- * the one that builds, seals and runs it. Two worlds run on two threads at once; what
+ * the one that builds, seals and runs it. Under the threaded runner (below) its workers
+ * run the machines inside uam_world_run, each machine on one worker at a time; every other
+ * call is the calling thread's, between runs. Two worlds run on two threads at once; what
  * they share in the process is atomic or written before any world runs
  * (docs/threads.md).
  *
@@ -182,8 +184,10 @@ uam_brick   *uam_world_runner(uam_world *w);
  * returned false), or one ended by every machine stopping or waiting, ends at a pause
  * point whose world state, its snapshot included, is byte for byte the turn runner's. A
  * run ended under UAM_WORLD_END_FIRST: the stopped machine and every machine at or behind
- * its time are the turn runner's; the machines ahead of it stand where host timing left
- * them (uam_world_ahead), and a world snapshot there is refused. A run ended by
+ * its time are the turn runner's in their own state (clock, harts, memory, devices), not in
+ * their snapshots' bytes: what is in flight to such a machine may include what machines
+ * ahead of the stop sent it at host timing. The machines ahead stand where host timing
+ * left them (uam_world_ahead), and a world snapshot there is refused. A run ended by
  * uam_world_stop: every machine where host timing left it. Ties: of two machines stopping
  * at one world time under UAM_WORLD_END_FIRST, the one created first ends the run.
  *
@@ -349,7 +353,8 @@ uam_stop_reason uam_world_reason(const uam_world *w, unsigned i);
 typedef enum uam_world_end { UAM_WORLD_END_ALL, UAM_WORLD_END_FIRST } uam_world_end;
 void            uam_world_set_end(uam_world *w, uam_world_end end);
 /* End the world's run between two turns: the turn running now (from a device, a hook or a
- * signal handler of the thread running the world) ends as uam_machine_stop ends a run,
+ * signal handler of the thread running the world; on the threaded runner with two workers
+ * or more, from any thread or any thread's signal handler) ends as uam_machine_stop ends a run,
  * and that machine does not count as stopped; between runs, the next run returns at once.
  * uam_world_stopped: whether the last run ended so, and the status given. */
 void            uam_world_stop(uam_world *w, int64_t status);
