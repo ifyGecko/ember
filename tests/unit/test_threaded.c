@@ -700,6 +700,7 @@ static void test_refusals(void)
           && strstr(log, "/sock (chardev-socket)") && strstr(log, "m0"),
           "a live backend refused at sealing, naming the runner and the backend: %s", log);
     uam_world_free(w);
+    unlink(sock + 5);   /* (the socket's file) */
 
     /* the tools on a sealed threaded world */
     w = two(NULL);
