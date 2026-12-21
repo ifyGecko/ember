@@ -59,8 +59,10 @@
 #   wbench                   several machines in one process, one shape a run (its smoke
 #                            shapes are the world-smoke and world-threads-shapes tests):
 #                            tools/xbench.sh --world, and --threads for step 9's bars
-#   dtester                  the determinism tester (its check is the tester-reference test):
-#                            dtester ref [WORLD [ROUTE]] prints the records
+#   dtester                  the determinism tester (its check is the tester-reference test,
+#                            its threaded half tester-threaded and tester-planted):
+#                            dtester ref [WORLD [ROUTE]] prints the records; dtester
+#                            threaded 200 is the threaded half's long mode
 #
 # The firmware is built with each guest's toolchain (meson_options.txt); a toolchain that is
 # not found leaves its images and the tests that run them out, and the configure summary
@@ -411,8 +413,9 @@ executable('fpbench', 'bench/fpbench.c', dependencies: uam_dep)
 wbench = executable('wbench', 'bench/wbench.c', 'boards/test_boards.c', 'boards/heap_hooks.c',
   include_directories: include_directories('unit'), dependencies: uam_dep)
 test('world-smoke', wbench, args: ['smoke'], suite: 'unit', kwargs: std)
-# Step 9's shapes (REDESIGN 22.11, 22.12: tbusy, tapart, tbeacon, twire), small, on the turn
-# runner: they run, and the threaded runner answers "not built" until T3 builds it.
+# Step 9's shapes (REDESIGN 22.11, 22.12: tbusy, tapart, tbeacon, twire), small: on the turn
+# runner they run, and on the threaded runner (a worker a machine, and two) they give the
+# turn runner's instructions, events and digest.
 test('world-threads-shapes', wbench, args: ['tsmoke'], suite: 'unit', kwargs: std)
 
 # The determinism tester of REDESIGN 22.10, its reference half (tests/threads/dtester.c):
@@ -422,6 +425,14 @@ test('world-threads-shapes', wbench, args: ['tsmoke'], suite: 'unit', kwargs: st
 dtester = executable('dtester', 'threads/dtester.c',
   include_directories: include_directories('unit'), dependencies: uam_dep)
 test('tester-reference', dtester, args: ['check'], suite: 'unit', kwargs: std)
+# Its threaded half (step 9's T3), short mode: every world on the threaded runner on its
+# default workers, on two, restored, and on 4 perturbed seeds a world, against the
+# reference at every pause point; and the planted race (queues taken in before the grants
+# are read) found. The long mode is `dtester threaded 200` (docs/threads.md).
+test('tester-threaded', dtester, args: ['threaded', '4'], suite: 'unit', timeout: 120,
+  workdir: src_root)
+test('tester-planted', dtester, args: ['planted', '16'], suite: 'unit', timeout: 120,
+  workdir: src_root)
 
 # The world tests again on the crossing queues' path (tests/unit/queued.h, REDESIGN 22.4,
 # step 9's T2): every world sealed with its crossing events between thread groups through

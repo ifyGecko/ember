@@ -73,8 +73,8 @@
  * Step 9's shapes (REDESIGN 22.11 and 22.12), each run under a RUNNER: `turn` (the
  * default: the turn runner, the twin every threaded figure is set against) or
  * `threads[=K][,group=TICKS]` (the threaded runner of 22.8 with K workers, 0 or none the
- * default, and machines joined by an edge below TICKS in one thread group). The threaded
- * runner is not built until step 9's T3: such a run prints
+ * default, and machines joined by an edge below TICKS in one thread group). A runner that
+ * cannot be placed prints
  *   wbench: SHAPE ARGS RUNNER not built
  * and exits 3 (tools/xbench.sh --threads shows "not built" for it). A run prints time= (wall)
  * and cpu= (the processor time of every thread of the process: what a crossing event costs
@@ -99,9 +99,10 @@
  *   wbench tsmoke                   every one of these, small, on the turn runner: the
  *                                   instructions each asks for, events where there are
  *                                   some, the same digest on the interpreter and the JIT and
- *                                   when run again, and the threaded runner answering "not
- *                                   built" (T3 turns that into the twins' equality); the
- *                                   unit suite's world-threads-shapes test
+ *                                   when run again, and on the threaded runner (a worker a
+ *                                   machine, and two workers) the same instructions, events
+ *                                   and digest as the turn runner; the unit suite's
+ *                                   world-threads-shapes test
  *
  *   wbench smoke            sixteen machines in one world under the turn runner, on the
  *                           interpreter and the JIT, each run twice: on one bus of the
@@ -860,13 +861,15 @@ static bool runner_parse(const char *s, runner_spec *r)
 }
 
 /* Place the runner before sealing; false: the runner is not built. The turn runner is the
- * world's own (placed by sealing when none is). The threaded runner comes with T3:
- * uam_world_add_threaded_runner(w, "runner", &(uam_threaded_runner_config){ .threads =
- * r->workers, .group_below = r->group_ticks * 1000 }). */
+ * world's own (placed by sealing when none is); the threaded runner (step 9's T3) with K
+ * workers and group_below in world units (the shapes' machines run at 1 GHz: a tick is
+ * 1000 ps). */
 static bool runner_place(uam_world *w, const runner_spec *r)
 {
-    (void)w;
-    return !r->threads;
+    if (!r->threads)
+        return true;
+    return uam_world_add_threaded_runner(w, "runner", &(uam_threaded_runner_config){
+               .threads = r->workers, .group_below = r->group_ticks * 1000 }) != NULL;
 }
 
 typedef enum { T_BUSY, T_APART, T_BEACON, T_WIRE } tkind;
@@ -1043,21 +1046,27 @@ static int tsmoke(void)
         { T_WIRE, "twire", 4, 1024, 1000, true },   { T_WIRE, "twire", 3, 1024, 0, false },
     };
     const uint64_t t = 2000000;
-    const runner_spec turn = { 0 }, thr = { .threads = true };
+    const runner_spec turn = { 0 }, thr = { .threads = true }, two = { .threads = true, .workers = 2 };
     int bad = 0;
     for (unsigned i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++) {
         tresult a = tshape(shapes[i].kind, shapes[i].n, shapes[i].lat, shapes[i].period, t, &turn, false);
         tresult b = tshape(shapes[i].kind, shapes[i].n, shapes[i].lat, shapes[i].period, t, &turn, true);
         tresult c = tshape(shapes[i].kind, shapes[i].n, shapes[i].lat, shapes[i].period, t, &turn, true);
         tresult d = tshape(shapes[i].kind, shapes[i].n, shapes[i].lat, shapes[i].period, t, &thr, true);
+        tresult e = tshape(shapes[i].kind, shapes[i].n, shapes[i].lat, shapes[i].period, t, &two, true);
         bool ok = a.insns == shapes[i].n * t && b.insns == a.insns && c.insns == a.insns
                   && a.digest == b.digest && b.digest == c.digest && a.events == b.events
-                  && b.events == c.events && (a.events > 0) == shapes[i].events && !d.built;
+                  && b.events == c.events && (a.events > 0) == shapes[i].events && d.built
+                  && d.insns == b.insns && d.digest == b.digest && d.events == b.events
+                  && e.built && e.insns == b.insns && e.digest == b.digest && e.events == b.events;
         printf("tsmoke: %s %u %llu %llu %llu insns=%llu events=%llu digest=%016llx "
                "threads=%s%s\n", shapes[i].name, shapes[i].n, (unsigned long long)shapes[i].lat,
                (unsigned long long)shapes[i].period, (unsigned long long)t,
                (unsigned long long)a.insns, (unsigned long long)a.events,
-               (unsigned long long)a.digest, d.built ? "built" : "not built", ok ? "" : " WRONG");
+               (unsigned long long)a.digest,
+               !d.built ? "not built" : d.digest == b.digest && e.digest == b.digest ? "equal"
+                                                                                    : "differs",
+               ok ? "" : " WRONG");
         bad |= !ok;
     }
     printf("tsmoke: %s\n", bad ? "FAIL" : "PASS");

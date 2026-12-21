@@ -87,8 +87,10 @@
 # turn is the turn runner's figure measured now (ms, or ns for a crossing event, s for the
 # tester), study the sizing study's turn-runner column (its message rows the prototype's
 # sequential runner), threads the threaded runner's, ratio turn / threads (the speed-up), and
-# verdict pass or miss against the bar. Until step 9's T3 builds the threaded runner its runs
-# answer "not built" and so do threads, ratio and verdict; nothing fails. On a host of fewer
+# verdict pass or miss against the bar (the tester's rows: its threaded half, `dtester
+# threaded 4` and `dtester planted 16`, equal or not, and how long it takes). A runner that
+# cannot be placed answers "not built" and so do threads, ratio and verdict; nothing
+# fails. On a host of fewer
 # processors than the study's six cores the multi-machine bars are read as the same ratios.
 #
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
@@ -482,16 +484,26 @@ threads_shapes() {
         done < "$tmp/shapes"
         i=$((i + 1))
     done
-    # The tester's reference: stable over repeated runs and cuts, and how long its check takes.
-    tester=-
+    # The tester's reference: stable over repeated runs and cuts, and how long its check takes;
+    # its threaded half (short mode: the threaded runs and the planted race, as meson test
+    # runs them) against it, and how long that takes.
+    tester=- tthr="not built"
     if [ -x "$dtester" ]; then
         t0=$(date +%s.%N)
         if "$dtester" check >"$tmp/dt" 2>&1; then tester=stable; else tester=UNSTABLE; fi
         t1=$(date +%s.%N)
         tester_s=$(echo "$t1 $t0" | awk '{ printf "%.2f", $1 - $2 }')
+        if "$dtester" threaded 4 >"$tmp/dtt" 2>&1 && "$dtester" planted 16 >>"$tmp/dtt" 2>&1; then
+            tthr=equal
+        else
+            tthr=DIFFERS
+        fi
+        t2=$(date +%s.%N)
+        tthr_s=$(echo "$t2 $t1" | awk '{ printf "%.2f", $1 - $2 }')
     fi
     printf 'host: %s processors\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?')"
-    awk -F'\t' -v T=$T -v TM=$TM -v tester="$tester" -v tester_s="${tester_s:-}" '
+    awk -F'\t' -v T=$T -v TM=$TM -v tester="$tester" -v tester_s="${tester_s:-}" \
+        -v tthr="$tthr" -v tthr_s="${tthr_s:-}" '
         { key = $1 SUBSEP $2; if (!(key in cnt)) cnt[key] = 0
           c = ++cnt[key]; nf = split($3, f, " ")
           for (i = 1; i <= nf; i++)
@@ -546,7 +558,8 @@ threads_shapes() {
             }
             printf "figure\tbar\tturn\tstudy\tthreads\tratio\tverdict\n"
             printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", "digests at every pause point, every tester world and seed",
-                "equal, 0 late", tester, "equal in 320 runs, 0 late", "not built", "-", "not built"
+                "equal, 0 late", tester, "equal in 320 runs, 0 late", tthr, "-",
+                tthr == "equal" ? "pass" : tthr == "not built" ? "not built" : "miss"
             row("two busy machines, lookahead 4096 (ms)", "1.6", ms("busy 2 4096", "turn"), 1, "20.1", ms("busy 2 4096", "threads"), ">", 2)
             row("two busy machines, lookahead 1024 (ms)", "1.25", ms("busy 2 1024", "turn"), 1, "22.2", ms("busy 2 1024", "threads"), ">", 2)
             row("four busy machines, lookahead 4096 (ms)", "2.8", ms("busy 4 4096", "turn"), 1, "40.9", ms("busy 4 4096", "threads"), ">", 2)
@@ -568,7 +581,8 @@ threads_shapes() {
             row("eight machines, a message each every 1000 ticks, lookahead 1024 (ms)", "4.0", ms("beacon 8 1024 1000", "turn"), 1,
                 "176.6 (prototype)", ms("beacon 8 1024 1000", "threads"), ">", 2)
             printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", "the tester'"'"'s short mode in meson test (s; turn: the reference check)",
-                "15", tester_s == "" ? "-" : tester_s, "30 for 320 runs (prototype)", "not built", "-", "not built"
+                "15", tester_s == "" ? "-" : tester_s, "30 for 320 runs (prototype)", tthr_s == "" ? "not built" : tthr_s, "-",
+                tthr_s == "" ? "not built" : tthr_s + 0 <= 15 ? "pass" : "miss"
             # no bar
             row("eight machines with no link, the turn runner (ms)", "-", ms("apart 8", "turn"), 1, "78.4", ms("apart 8", "threads"), ">", 2)
             row("eight machines, the folding loop without messages (ms)", "-", ms("beacon 8 1024 0", "turn"), 1, "-",

@@ -21,9 +21,18 @@
  *   events     through bounds on event ticks and a picosecond either side of them
  *   restored   to the middle pause point, a world snapshot taken, on to the end, restored,
  *              and run again from there (the second half's records again)
- * From step 9's T3 the threaded runs are compared with the same reference the same way
- * (dt_run with a runner placed; 22.10's seeds and perturbations): the record, not the
- * route, is what a threaded run must give.
+ * The threaded half (step 9's T3): the same worlds on the threaded runner, compared with
+ * the same reference the same way, at every pause point (the record, not the route, is what
+ * a threaded run must give):
+ *   threads    a worker a thread group (as many as the host's processors), whole route
+ *   two        two workers, the random route
+ *   restored   the restored run on the threaded runner
+ *   seeds      perturbed schedules (uam_threaded_runner_config.perturb_seed): the workers
+ *              and the deal of groups drawn, yields and sleeps of up to 63 us between a
+ *              look's steps, turns cut short at random; on the whole and events routes
+ * The planted race (`dtester planted`): the runner's test hook takes a machine's queues in
+ * before its grants are read (22.3's order reversed); the tester must find a difference
+ * or a late event within its seeds, and the check fails if it does not.
  *
  * The worlds (every machine RV32 on the JIT, the guests' loops of tests/bench/wbench.c):
  *   beacons   sixteen machines on one broadcast bus of the world's hub, ports of 800 to
@@ -38,14 +47,19 @@
  *   windows   b reads and writes through a remote window onto m, which does the same onto
  *             a (a chain), beside two machines exchanging messages with b
  * Not here yet (T4, the tester as a suite): the test boards pair-test and
- * rv32-mips-pair-test with their firmware, machines on cycle clocks, the threaded runs.
+ * rv32-mips-pair-test with their firmware, machines on cycle clocks.
  *
  *   dtester check          every world's reference, and every run above equal to it; exit 0
  *                          when all are (the unit suite's tester-reference test)
+ *   dtester threaded [SEEDS]  the threaded half (SEEDS perturbed seeds a world, default 4:
+ *                          the unit suite's tester-threaded test; more in the threads-long
+ *                          suite)
+ *   dtester planted [SEEDS]   the planted race found (exit 0) within SEEDS seeds a world
  *   dtester ref [WORLD [ROUTE]]  print the records (ROUTE: whole, the reference; fine,
  *                                random or events: the same reached through those bounds)
  */
 #define _POSIX_C_SOURCE 200809L
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +77,10 @@
 #include "uam/state.h"
 #include "uam/wire.h"
 #include "uam/world.h"
+
+/* The runner's test hook (src/include/uam/machine_core.h; the library's own symbol). */
+void uam_world_threaded_test_hooks(uam_world *w, unsigned hooks);
+#define DT_TAKE_IN_FIRST 1u
 
 #define DT_MACHINES 16
 #define DT_POINTS   8
@@ -211,14 +229,15 @@ static void dt_tick(void *ctx)
 
 static bool dt_can(void *ctx) { (void)ctx; return true; }
 
-static uint64_t late_msgs;   /* messages delivered flagged late, every world */
+static _Atomic uint64_t late_msgs;   /* messages delivered flagged late (any worker) */
 
 static void dt_rx(void *ctx, const uam_link_msg *msg)
 {
     dtdev *d = ctx;
     uint64_t v = 0;
     memcpy(&v, msg->data, msg->len < 8 ? msg->len : 8);
-    late_msgs += (msg->flags & UAM_LINK_F_LATE) != 0;
+    if (msg->flags & UAM_LINK_F_LATE)
+        atomic_fetch_add_explicit(&late_msgs, 1, memory_order_relaxed);
     take(d, msg->src, msg->seq, v);
     if (d->fwd)   /* a relay passes it on, with its own mark */
         uam_link_send(d->fwd, 0, 0, UAM_LINK_DATA, msg->data, msg->len);
@@ -463,6 +482,7 @@ typedef struct dt_record {
     unsigned n, k;                                   /* machines, pause points */
     dt_point pt[DT_POINTS];
     uint64_t late;          /* link ports' and cross wires' late counts at the end */
+    unsigned workers;       /* the threaded runner's (1: the turn runner) */
 } dt_record;
 
 /* The pause points of spec: DT_POINTS times in (0, end], half drawn on event times, half
@@ -557,18 +577,25 @@ static size_t dt_route(const dt_spec *spec, const uint64_t *pts, route r, uint64
 
 /*
  * Run spec's world to its pause points, through the bounds of `r`, recording at each. The
- * runner is the turn runner (from T3 a runner placed before sealing). `restored`: at the
+ * runner is the turn runner, or with `thr` the threaded runner (`hooks`: its test hooks).
+ * `restored`: at the
  * middle pause point take a world snapshot, run on to the end, restore it and run the
  * second half again (rec then holds the second half's records from the second run; the
  * devices' event orders come back with the snapshot, which holds them).
  */
-static void dt_run(const dt_spec *spec, route r, bool restored, dt_record *rec)
+static void dt_run_on(const dt_spec *spec, route r, bool restored, dt_record *rec,
+                      const uam_threaded_runner_config *thr, unsigned hooks)
 {
     uint64_t pts[DT_POINTS], *bounds;
     dt_points(spec, pts);
     const size_t nb = dt_route(spec, pts, r, &bounds);
     dt_world dw = { .w = uam_world_new() };
     spec->build(&dw);
+    if (thr) {
+        if (!uam_world_add_threaded_runner(dw.w, "runner", thr))
+            die("cannot place the threaded runner");
+        uam_world_threaded_test_hooks(dw.w, hooks);
+    }
     if (uam_world_seal(dw.w) != UAM_OK)
         die(uam_world_fit_error(dw.w) ? uam_world_fit_error(dw.w) : "sealing failed");
     spec->ready(&dw);
@@ -609,8 +636,14 @@ static void dt_run(const dt_spec *spec, route r, bool restored, dt_record *rec)
         uam_world_snapshot_forget(dw.w, ws);
         uam_world_snapshot_free(ws);
     }
+    rec->workers = thr ? uam_world_workers(dw.w) : 1;
     uam_world_free(dw.w);
     free(bounds);
+}
+
+static void dt_run(const dt_spec *spec, route r, bool restored, dt_record *rec)
+{
+    dt_run_on(spec, r, restored, rec, NULL, 0);
 }
 
 /* Equal records, or the first difference into why. */
@@ -678,7 +711,7 @@ static int check(void)
     for (unsigned w = 0; w < sizeof(worlds) / sizeof(worlds[0]); w++) {
         const double t0 = now_s();
         dt_record ref, got;
-        late_msgs = 0;
+        atomic_store(&late_msgs, 0);
         dt_run(&worlds[w], R_WHOLE, false, &ref);
         uint64_t events = 0;
         for (unsigned i = 0; i < ref.n; i++)
@@ -700,7 +733,7 @@ static int check(void)
                 ok = false;
             }
         }
-        ok = ok && late_msgs == 0;
+        ok = ok && atomic_load(&late_msgs) == 0;
         printf("dtester: %s: %u machines, %u pause points, %llu events, digest %016llx at "
                "the last, %zu runs compared with the reference: %s (%.2f s)\n", worlds[w].name,
                ref.n, ref.k, (unsigned long long)events,
@@ -712,10 +745,84 @@ static int check(void)
     return bad;
 }
 
+/* One threaded run compared with the reference: true when equal with nothing late. */
+static bool dt_compare(const dt_spec *spec, const dt_record *ref, route r, bool restored,
+                       const uam_threaded_runner_config *cfg, unsigned hooks, const char *what,
+                       bool quiet)
+{
+    dt_record got;
+    char why[400];
+    atomic_store(&late_msgs, 0);
+    dt_run_on(spec, r, restored, &got, cfg, hooks);
+    const uint64_t late = got.late + atomic_load(&late_msgs);
+    const bool eq = dt_equal(ref, &got, why, sizeof(why));
+    if (!quiet && !eq)
+        printf("dtester: %s, %s (%u workers): %s\n", spec->name, what, got.workers, why);
+    if (!quiet && late)
+        printf("dtester: %s, %s (%u workers): %llu late events\n", spec->name, what,
+               got.workers, (unsigned long long)late);
+    return eq && !late;
+}
+
+static int threaded(unsigned seeds)
+{
+    int bad = 0;
+    for (unsigned w = 0; w < sizeof(worlds) / sizeof(worlds[0]); w++) {
+        const dt_spec *spec = &worlds[w];
+        const double t0 = now_s();
+        dt_record ref;
+        dt_run(spec, R_WHOLE, false, &ref);
+        unsigned runs = 0;
+        bool ok = true;
+        const uam_threaded_runner_config all = { 0 }, two = { .threads = 2 };
+        ok &= dt_compare(spec, &ref, R_WHOLE, false, &all, 0, "threads run", false), runs++;
+        ok &= dt_compare(spec, &ref, R_RANDOM, false, &two, 0, "two-worker run", false), runs++;
+        ok &= dt_compare(spec, &ref, R_WHOLE, true, &all, 0, "restored run", false), runs++;
+        for (unsigned s = 0; s < seeds; s++) {
+            const uam_threaded_runner_config c = { .perturb_seed = spec->seed + 7919u * (s + 1) };
+            char what[48];
+            snprintf(what, sizeof(what), "seed %u run", s);
+            ok &= dt_compare(spec, &ref, s & 1 ? R_EVENTS : R_WHOLE, false, &c, 0, what, false);
+            runs++;
+        }
+        printf("dtester: %s threaded: %u runs compared with the reference: %s (%.2f s)\n",
+               spec->name, runs, ok ? "ok" : "DIFFERS", now_s() - t0);
+        bad |= !ok;
+    }
+    printf("dtester: threaded %s\n", bad ? "FAIL" : "PASS");
+    return bad;
+}
+
+/* The planted race: some seed of some world must show it. */
+static int planted(unsigned seeds)
+{
+    for (unsigned w = 0; w < sizeof(worlds) / sizeof(worlds[0]); w++) {
+        const dt_spec *spec = &worlds[w];
+        dt_record ref;
+        dt_run(spec, R_WHOLE, false, &ref);
+        for (unsigned s = 0; s < seeds; s++) {
+            const uam_threaded_runner_config c = { .perturb_seed = spec->seed + 104729u * (s + 1) };
+            if (!dt_compare(spec, &ref, R_WHOLE, false, &c, DT_TAKE_IN_FIRST, "planted", true)) {
+                printf("dtester: the planted race (queues taken in before the grants are read) "
+                       "found: world %s, seed %u\n", spec->name, s);
+                printf("dtester: planted PASS\n");
+                return 0;
+            }
+        }
+    }
+    printf("dtester: the planted race was not found in %u seeds a world\ndtester: planted "
+           "FAIL\n", seeds);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "check"))
         return check();
+    if (argc >= 2 && !strcmp(argv[1], "threaded"))
+        return threaded(argc > 2 ? (unsigned)strtoul(argv[2], NULL, 0) : 4);
+    if (argc >= 2 && !strcmp(argv[1], "planted"))
+        return planted(argc > 2 ? (unsigned)strtoul(argv[2], NULL, 0) : 16);
     if (argc >= 2 && !strcmp(argv[1], "ref")) {
         static const char *const routes[] = { "whole", "fine", "random", "events" };
         route r = R_WHOLE;
@@ -734,6 +841,7 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    fprintf(stderr, "usage: dtester check | ref [WORLD [ROUTE]] (see tests/threads/dtester.c)\n");
+    fprintf(stderr, "usage: dtester check | threaded [SEEDS] | planted [SEEDS] | ref [WORLD "
+            "[ROUTE]] (see tests/threads/dtester.c)\n");
     return 2;
 }
