@@ -1032,12 +1032,35 @@ static bool stalled(const uam_run *r)
     return r->max_stall && r->stall >= r->max_stall;
 }
 
+/* Timers fired with every hart waiting and none retired since the last idle (stall_rounds
+ * noted the instructions there): a stall round. The idle skipped time to them, and if they
+ * cannot wake a hart it is back with nothing retired. Counted where they fire, not where the
+ * idle reached them, so that the count is the same wherever the runs are cut and whenever a
+ * timer due at a run's limit was armed: before the idle (it stops on it) or after it
+ * stopped there short of the next (a message taken in between runs, due at the tick the
+ * turn ended on: T4b). Waiting on host input alone (no timer firing) is not a round. Only
+ * saved state decides it (waiting, the instructions, stall_icount): a run restored from a
+ * snapshot counts as the one it was taken from. */
+static void stall_fired(uam_run *x)
+{
+    uint64_t progress = 0;
+    for (uint32_t i = 0; i < x->n_harts; i++) {
+        if (!x->harts[i]->cpu->waiting)
+            return;
+        progress += x->harts[i]->cpu->icount;
+    }
+    if (progress == x->stall_icount)
+        x->stall++;
+}
+
 /* Every hart is idle: advance virtual time (never past tlimit, which is above
- * now), or block on host input. Returns UAM_STOP_NONE to keep running.
+ * now), or block on host input. Returns UAM_STOP_NONE to keep running. `count`: the
+ * stall round is counted here on reaching the timer (several harts on cycle clocks, whose
+ * rounds fire timers met inside a round uncounted), else where it fires (stall_fired).
  * A stop requested since the run loop last looked (a timer that fired just before, a
  * host event, a signal) is seen here, where it was asked: time does not move. One
  * requested while the host waited (host.idle) is seen where the wait began. */
-static uam_stop_reason idle(uam_run *x, uint64_t tlimit)
+static uam_stop_reason idle(uam_run *x, uint64_t tlimit, bool count)
 {
     if (uam_run_stop_asked(x))
         return UAM_STOP_REQUEST;
@@ -1076,12 +1099,12 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit)
         uam_sched_skip_to(x->sched, now + skip);
         x->idle_ticks += skip;
     }
-    /* Reaching the next timer is a stall round: it fires, and if that cannot
-     * wake the hart we are back here with nothing retired. Waiting on host
-     * input alone (no timer) is not, nor is stopping short of the timer at the
-     * run's time limit (a turn's end): the next run reaches it and counts it,
-     * so a run cut anywhere counts as one whole run does. */
-    if (ticks != UINT64_MAX && skip == ticks)
+    /* Reaching the next timer is a stall round: it fires, and if that cannot wake the hart
+     * we are back here with nothing retired. Counted when it fires (stall_fired), or here
+     * with `count`. Waiting on host input alone (no timer) is not, nor is stopping short of
+     * the timer at the run's time limit (a turn's end): the next run reaches it and counts
+     * it, so a run cut anywhere counts as one whole run does. */
+    if (count && ticks != UINT64_MAX && skip == ticks)
         x->stall++;
     return UAM_STOP_NONE;
 }
@@ -1412,7 +1435,7 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                 woke = x->harts[i]->cpu->isa->irq_wakeup(x->harts[i]->cpu) ||
                        !x->harts[i]->cpu->waiting;
             if (!woke) {
-                why = idle(x, tlimit);
+                why = idle(x, tlimit, true);
                 if (why == UAM_STOP_NONE && uam_sched_now(s) >= tlimit
                     && uam_sched_next(s) > uam_sched_now(s)) {
                     /* The idle stopped at the time limit short of the timer: the run ends
@@ -1509,13 +1532,14 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
         if (!ran) {
             /* every processor waits: skip time (or wait for the host) */
             run_on(x, NULL);
-            uam_sched_run_due(s);
+            if (uam_sched_run_due(s))
+                stall_fired(x);
             bool woke = false;
             for (uint32_t i = 0; i < x->n_harts && !woke; i++)
                 woke = x->harts[i]->cpu->isa->irq_wakeup(x->harts[i]->cpu) ||
                        !x->harts[i]->cpu->waiting;
             if (!woke)
-                why = idle(x, tlimit);
+                why = idle(x, tlimit, false);
             if (why == UAM_STOP_NONE && uam_sched_now(s) >= tlimit)
                 why = UAM_STOP_TIME_LIMIT;
         }

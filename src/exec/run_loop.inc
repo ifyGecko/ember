@@ -88,6 +88,8 @@
         {
             const unsigned fired = uam_sched_run_due(x->sched);
             if (fired) {
+                if (cpu->waiting)
+                    stall_fired(c);
                 if (fired == UAM_SCHED_MAX_FIRE
                     && uam_sched_next(x->sched) <= uam_sched_now(x->sched)) {
                     /* No host input is delivered in here: a storm is stuck either way. */
@@ -122,7 +124,7 @@
             } else {
                 if (smp)
                     return STOP_IDLE;
-                uam_stop_reason why = idle(c, tlimit);
+                uam_stop_reason why = idle(c, tlimit, false);
                 if (why != UAM_STOP_NONE)
                     return why;
                 continue;

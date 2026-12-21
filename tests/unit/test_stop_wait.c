@@ -33,7 +33,13 @@
  * counts a round only when the idle reached the timer, not a turn's end short of it (before
  * T1 it counted both, found by T0's tester, tests/threads/dtester.c): on a board of one
  * (max_stall 50, a timer every 1000 ticks) the livelock comes at the same tick, 50000, in
- * one run and cut every 333 ticks (before: 12654 cut).
+ * one run and cut every 333 ticks (before: 12654 cut). And a timer armed only after a run
+ * stopped short of the next timer at its limit, due at that very tick (as a world's
+ * message taken in after the turn that ended there, due at its grant: T4b's tester found
+ * the threaded runner's relay one round short): the round is counted when it fires, as
+ * the idle counted it when the timer was there to reach; the livelock comes at 50000 too
+ * (before: never; the count is now taken where the timers fire; not on several harts on
+ * cycle clocks, which count at the idle as before).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -302,6 +308,40 @@ static uint64_t stall_run(uint64_t cut, uam_stop_reason *why)
     return at;
 }
 
+/* b alone, asleep, a timer far off, run in pieces of 1000 ticks and a timer at the tick each
+ * piece ends on: armed before the piece runs (`after` false: its idle stops on it) or only
+ * after it ran (its idle stopped at its limit short of the far one; the timer due at once);
+ * max_stall STALLS. The tick it stopped at, its reason in *why. */
+static uint64_t stall_armed_run(bool after, uam_stop_reason *why)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *b = machine(w, "b", true);
+    stopper *s = stopper_new(b, false);
+    s->has_stop = false;
+    if (uam_world_seal(w) != UAM_OK)
+        die("cannot seal");
+    uam_machine_set_jit(b, use_jit);
+    uam_machine_set_max_stall(b, STALLS);
+    uam_clock *c = uam_machine_clock(b);
+    uam_clock_arm(c, &s->stop, 1000000000);   /* far off: never reached here */
+    if (!after) {   /* armed before: the timer again every 1000 ticks, from where it fires */
+        s->every = 1000;
+        uam_clock_arm(c, &s->later, 1000);
+    }
+    uam_stop_reason res;
+    do {
+        const uint64_t end = uam_clock_now(c) + 1000;
+        uam_machine_set_max_time(b, end);
+        res = uam_machine_run(b, 0);
+        if (after && res == UAM_STOP_TIME_LIMIT)
+            uam_clock_arm(c, &s->later, uam_clock_now(c));
+    } while (res == UAM_STOP_TIME_LIMIT && uam_clock_now(c) < 1000000);
+    *why = res;
+    const uint64_t at = uam_clock_now(c);
+    uam_world_free(w);
+    return at;
+}
+
 /* ---- what is right ----------------------------------------------------------------------- */
 
 static void right(void)
@@ -346,6 +386,19 @@ static void stall_right(void)
           "(reason %d) and %llu (reason %d)", STALLS, (unsigned long long)want,
           (unsigned long long)whole, (int)w1,
           (unsigned long long)cut, (int)w2);
+    /* (not several harts on cycle clocks, whose rounds count a stall at the idle, as before:
+     * REDESIGN 22.17) */
+    if (b_cycle && b_harts > 1)
+        return;
+    uam_stop_reason w3, w4;
+    const uint64_t before = stall_armed_run(false, &w3), after = stall_armed_run(true, &w4);
+    const uint64_t want2 = 50000;
+    CHECK(w3 == UAM_STOP_LIVELOCK && w4 == UAM_STOP_LIVELOCK && before == want2
+          && after == before,
+          "max_stall %u, a timer at each piece's end armed before it ran and after: the "
+          "livelock at tick %llu: %llu (reason %d) and %llu (reason %d)", STALLS,
+          (unsigned long long)want2, (unsigned long long)before, (int)w3,
+          (unsigned long long)after, (int)w4);
 }
 
 /* ---- a stop from a host event ------------------------------------------------------------ */
