@@ -1424,41 +1424,62 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
 
 #define RESTORE_LINE 64   /* the bus tracks code in lines of this size */
 
+/* Bring page p of region r to the snapshot's copy sr: when it differs, only the runs of
+ * 64-byte lines that differ are stored, so that code sharing the page with the data an
+ * iteration wrote keeps its translations. */
+static void restore_page(uam_bus *bus, uam_region *r, const snap_region *sr, uint64_t p)
+{
+    uint64_t off = p << UAM_PAGE_SHIFT;
+    size_t n = (size_t)(r->size - off < UAM_PAGE_SIZE ? r->size - off : UAM_PAGE_SIZE);
+    if (!memcmp(r->host + off, sr->data + off, n))
+        return;
+    for (size_t l = 0; l < n;) {
+        size_t ln = n - l < RESTORE_LINE ? n - l : RESTORE_LINE;
+        if (!memcmp(r->host + off + l, sr->data + off + l, ln)) {
+            l += ln;
+            continue;
+        }
+        size_t end = l + ln;
+        while (end < n) {
+            size_t en = n - end < RESTORE_LINE ? n - end : RESTORE_LINE;
+            if (!memcmp(r->host + off + end, sr->data + off + end, en))
+                break;
+            end += en;
+        }
+        uam_bus_region_store(bus, r, off + l, sr->data + off + l, end - l);
+        l = end;
+    }
+}
+
 /* Bring region r of bus to the snapshot's copy sr. Pages and lines that already match
- * are left alone (their translated code stays valid). */
+ * are left alone (their translated code stays valid). Incremental: only the pages written
+ * since the baseline, found a bitmap word at a time. The scan of the clean words runs every
+ * fuzz iteration over the whole region, so it is kept to a loop of its own, apart from a
+ * page's compare and store (in one loop with them it kept its index on the stack, and its
+ * speed went with where the link placed it). A store marks its own page only, so the word
+ * read once serves all its pages. */
+/* The first word of bitmap dirty from w on (of nw) with a page set, else nw. */
+static inline uint64_t next_dirty_word(const uint64_t *dirty, uint64_t w, uint64_t nw)
+{
+    while (w < nw && !dirty[w])
+        w++;
+    return w;
+}
+
 static void restore_region(uam_bus *bus, uam_region *r, const snap_region *sr, bool incremental)
 {
-    for (uint64_t p = 0, np = region_pages(r->size); p < np; p++) {
-        if (incremental) {
-            /* Skip clean pages a bitmap word at a time. */
-            if (!r->dirty[p >> 6]) {
-                p |= 63;
-                continue;
+    const uint64_t np = region_pages(r->size);
+    if (!incremental) {
+        for (uint64_t p = 0; p < np; p++)
+            restore_page(bus, r, sr, p);
+    } else {
+        const uint64_t nw = (np + 63) >> 6;
+        for (uint64_t w = 0; (w = next_dirty_word(r->dirty, w, nw)) < nw; w++) {
+            for (uint64_t bits = r->dirty[w]; bits; bits &= bits - 1) {
+                const uint64_t p = w << 6 | (uint64_t)__builtin_ctzll(bits);
+                if (p < np)
+                    restore_page(bus, r, sr, p);
             }
-            if (!uam_region_page_dirty(r, p))
-                continue;
-        }
-        uint64_t off = p << UAM_PAGE_SHIFT;
-        size_t n = (size_t)(r->size - off < UAM_PAGE_SIZE ? r->size - off : UAM_PAGE_SIZE);
-        if (!memcmp(r->host + off, sr->data + off, n))
-            continue;
-        /* Store only the runs of 64-byte lines that differ: code sharing the page with
-         * the data an iteration wrote keeps its translations. */
-        for (size_t l = 0; l < n;) {
-            size_t ln = n - l < RESTORE_LINE ? n - l : RESTORE_LINE;
-            if (!memcmp(r->host + off + l, sr->data + off + l, ln)) {
-                l += ln;
-                continue;
-            }
-            size_t end = l + ln;
-            while (end < n) {
-                size_t en = n - end < RESTORE_LINE ? n - end : RESTORE_LINE;
-                if (!memcmp(r->host + off + end, sr->data + off + end, en))
-                    break;
-                end += en;
-            }
-            uam_bus_region_store(bus, r, off + l, sr->data + off + l, end - l);
-            l = end;
         }
     }
     if (r->kind == UAM_REGION_ROMD)
