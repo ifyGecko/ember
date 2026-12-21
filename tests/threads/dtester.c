@@ -31,8 +31,11 @@
  *              and the deal of groups drawn, yields and sleeps of up to 63 us between a
  *              look's steps, turns cut short at random; on the whole and events routes
  * The planted race (`dtester planted`): the runner's test hook takes a machine's queues in
- * before its grants are read (22.3's order reversed); the tester must find a difference
- * or a late event within its seeds, and the check fails if it does not.
+ * before its grants are read (22.3's order reversed), on two workers that step by a token
+ * with each other's step between a take-in and its read, so the race bites whatever the
+ * host's timing and a seed's run is the same every time (beacons, seed 1, on every host);
+ * the tester must find a difference or a late event within its seeds, and the check fails
+ * if it does not.
  *
  * The worlds (every machine RV32 on the JIT, the guests' loops of tests/bench/wbench.c):
  *   beacons   sixteen machines on one broadcast bus of the world's hub, ports of 800 to
@@ -801,7 +804,8 @@ static int planted(unsigned seeds)
         dt_record ref;
         dt_run(spec, R_WHOLE, false, &ref);
         for (unsigned s = 0; s < seeds; s++) {
-            const uam_threaded_runner_config c = { .perturb_seed = spec->seed + 104729u * (s + 1) };
+            const uam_threaded_runner_config c = { .threads = 2,
+                                                   .perturb_seed = spec->seed + 104729u * (s + 1) };
             if (!dt_compare(spec, &ref, R_WHOLE, false, &c, DT_TAKE_IN_FIRST, "planted", true)) {
                 printf("dtester: the planted race (queues taken in before the grants are read) "
                        "found: world %s, seed %u\n", spec->name, s);

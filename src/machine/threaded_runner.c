@@ -136,6 +136,7 @@ struct uam_threaded {
     _Atomic bool  saw_stop;
     _Atomic int   caught_stop;
     _Atomic int64_t stop_status;
+    _Alignas(64) _Atomic unsigned token;   /* the planted race's schedule: whose step it is */
 };
 
 /* The worker running a turn on this thread (NULL: none). */
@@ -181,6 +182,7 @@ tr *uam_threaded_new(uam_world *w, const uam_threaded_runner_config *cfg)
     atomic_init(&t->busy, 0);
     atomic_init(&t->saw_stop, false);
     atomic_init(&t->caught_stop, -1);
+    atomic_init(&t->token, 0);
     atomic_init(&t->stop_status, 0);
     return t;
 }
@@ -983,37 +985,137 @@ static int quick_pick(const tr_worker *k)
     return tt->grant >= k->bound || (half && tt->grant >= sat_add(tt->time, half)) ? pick : -1;
 }
 
+/* 1: the bound of the look; its own machines, a parked one a sender woke counted again,
+ * one at the bound counted out. Whether any of them counts. */
+static bool look_count(tr_worker *k)
+{
+    tr *t = k->t;
+    uam_runner *r = t->w->runner;
+    const uint64_t first = atomic_load_explicit(&t->first, memory_order_acquire);
+    k->bound = first < t->until ? first : t->until;
+    bool counted = false;
+    for (unsigned a = 0; a < k->n_ms; a++) {
+        const unsigned i = k->ms[a];
+        const uam_turn *tt = &r->turns[i];
+        if (tt->done)
+            continue;
+        if (tt->parked && !t->m[i].counted
+            && !atomic_load_explicit(&r->pub[i].park, memory_order_acquire))
+            t->m[i].counted = true;   /* a sender woke it and counted it */
+        if (t->m[i].counted && !tt->parked && tt->time >= k->bound)
+            count_out(t, i);
+        counted |= t->m[i].counted;
+    }
+    return counted;
+}
+
+/* 4: the grants, the pick: the furthest behind of its machines whose grant is ahead of it
+ * (-1: none; `blocked`: one waits for its grant). */
+static int look_pick(tr_worker *k, bool *blocked)
+{
+    tr *t = k->t;
+    uam_runner *r = t->w->runner;
+    grants(k);
+    int pick = -1;
+    uint64_t best = UINT64_MAX;
+    *blocked = false;
+    for (unsigned a = 0; a < k->n_ms; a++) {
+        const unsigned i = k->ms[a];
+        const uam_turn *tt = &r->turns[i];
+        if (tt->done || tt->parked || !t->m[i].counted || tt->time >= k->bound)
+            continue;
+        if (tt->grant <= tt->time) {
+            *blocked = true;
+            continue;
+        }
+        if (tt->time < best) {
+            best = tt->time;
+            pick = (int)i;
+        }
+    }
+    return pick;
+}
+
+/* 2: the slots read; a stop read in them (NEVER) has lowered the bound before it (ran). */
+static void look_read(tr_worker *k)
+{
+    read_slots(k);
+    const uint64_t f2 = atomic_load_explicit(&k->t->first, memory_order_acquire);
+    if (f2 < k->bound)
+        k->bound = f2;
+}
+
+/* The run's end, or a stop, as a look sees it. */
+static bool look_over(tr_worker *k)
+{
+    tr *t = k->t;
+    if (atomic_load_explicit(&t->w->runner->stop, memory_order_relaxed)) {
+        atomic_store_explicit(&t->saw_stop, true, memory_order_relaxed);
+        return true;
+    }
+    return atomic_load_explicit(&t->end, memory_order_acquire);
+}
+
+/*
+ * The planted race (UAM_THREADED_TAKE_IN_FIRST, the determinism tester's self-test): a
+ * look's queues taken in before its grants are read, the order 22.1 found wrong, made to
+ * bite at every look whatever the host's timing. The workers take steps by a token passed
+ * round in worker order; a step is the second half of one look (the read, the grants, the
+ * turn) and the first half of its next (the count, the queues taken in). So between a
+ * worker's take-in and its read every other worker reads, runs a turn (sends, publishes)
+ * and takes in: an event sent then, before an act the read then sees, is not taken in
+ * before the turn that act allows. And the run is one order of the workers' steps, the
+ * same on every host and every run of a seed (the perturbation's cut turns and deal of
+ * groups drawn from it; its yields and sleeps only slow it).
+ */
+static void planted_looks(tr_worker *k)
+{
+    tr *t = k->t;
+    const unsigned next = (k->id + 1) % t->n_workers;
+    bool pending = false;   /* a look taken in: its read and turn are the next step's */
+    uint64_t x = 0;
+    for (;;) {
+        for (;;) {   /* the token */
+            const uint32_t s0 = atomic_load_explicit(&k->wseq, memory_order_seq_cst);
+            if (look_over(k))
+                return;
+            if (atomic_load_explicit(&t->token, memory_order_acquire) == k->id)
+                break;
+            wait_look(k, s0, false);
+        }
+        if (pending) {
+            pending = false;
+            look_read(k);
+            bool blocked;
+            const int pick = look_pick(k, &blocked);
+            if (pick >= 0)
+                turn(k, (unsigned)pick, x);
+        }
+        if (!look_over(k) && look_count(k)) {
+            x = perturb(k);
+            take_in(k);
+            pending = true;
+        }
+        atomic_store_explicit(&t->token, next, memory_order_release);
+        kick(t, next);
+    }
+}
+
 /* A worker's part of a run: looks until the run ends, the world is stopped or the first
  * stop's bound is reached. */
 static void work_looks(tr_worker *k)
 {
     tr *t = k->t;
-    uam_runner *r = t->w->runner;
-    const bool first_take = t->hooks & UAM_THREADED_TAKE_IN_FIRST;
+    if (t->hooks & UAM_THREADED_TAKE_IN_FIRST) {
+        planted_looks(k);
+        return;
+    }
     for (;;) {
-        if (atomic_load_explicit(&r->stop, memory_order_relaxed)) {
-            atomic_store_explicit(&t->saw_stop, true, memory_order_relaxed);
-            return;
-        }
-        if (atomic_load_explicit(&t->end, memory_order_acquire))
+        if (look_over(k))
             return;
         const uint32_t s0 = atomic_load_explicit(&k->wseq, memory_order_seq_cst);
-        const uint64_t first = atomic_load_explicit(&t->first, memory_order_acquire);
-        k->bound = first < t->until ? first : t->until;
         /* 1 */
-        bool counted = false;
-        for (unsigned a = 0; a < k->n_ms; a++) {
-            const unsigned i = k->ms[a];
-            const uam_turn *tt = &r->turns[i];
-            if (tt->done)
-                continue;
-            if (tt->parked && !t->m[i].counted
-                && !atomic_load_explicit(&r->pub[i].park, memory_order_acquire))
-                t->m[i].counted = true;   /* a sender woke it and counted it */
-            if (t->m[i].counted && !tt->parked && tt->time >= k->bound)
-                count_out(t, i);
-            counted |= t->m[i].counted;
-        }
+        const bool counted = look_count(k);
         if (!counted) {
             if (atomic_load_explicit(&t->end, memory_order_acquire))
                 return;
@@ -1023,44 +1125,20 @@ static void work_looks(tr_worker *k)
         const uint64_t x = perturb(k);
         /* Its grants of the last read are still enough (a grant only grows): no read, the
          * queues taken in, the turn. */
-        const int quick = first_take ? -1 : quick_pick(k);
+        const int quick = quick_pick(k);
         if (quick >= 0) {
             take_in(k);
             turn(k, (unsigned)quick, x);
             continue;
         }
-        /* 2, 3 (the planted race: 3, 2) */
-        if (first_take)
-            take_in(k);
-        read_slots(k);
-        {   /* a stop read in the slots (NEVER) has lowered the bound before it (ran) */
-            const uint64_t f2 = atomic_load_explicit(&t->first, memory_order_acquire);
-            if (f2 < k->bound)
-                k->bound = f2;
-        }
+        /* 2, 3 */
+        look_read(k);
         if (k->rng && !(x >> 14 & 7))
             sched_yield();   /* between the read and the take-in: where an order matters */
-        if (!first_take)
-            take_in(k);
+        take_in(k);
         /* 4 */
-        grants(k);
-        int pick = -1;
-        uint64_t best = UINT64_MAX;
-        bool blocked = false;
-        for (unsigned a = 0; a < k->n_ms; a++) {
-            const unsigned i = k->ms[a];
-            const uam_turn *tt = &r->turns[i];
-            if (tt->done || tt->parked || !t->m[i].counted || tt->time >= k->bound)
-                continue;
-            if (tt->grant <= tt->time) {
-                blocked = true;
-                continue;
-            }
-            if (tt->time < best) {
-                best = tt->time;
-                pick = (int)i;
-            }
-        }
+        bool blocked;
+        const int pick = look_pick(k, &blocked);
         if (pick >= 0) {
             turn(k, (unsigned)pick, x);
             continue;
@@ -1211,6 +1289,7 @@ bool uam_threaded_run(uam_world *w, uint64_t until)
     atomic_store_explicit(&t->first, NEVER, memory_order_relaxed);
     atomic_store_explicit(&t->saw_stop, false, memory_order_relaxed);
     atomic_store_explicit(&t->caught_stop, -1, memory_order_relaxed);
+    atomic_store_explicit(&t->token, 0, memory_order_relaxed);
     atomic_store_explicit(&t->busy, t->n_workers - 1, memory_order_relaxed);
     t->in_run = true;
     atomic_fetch_add_explicit(&t->gen, 1, memory_order_release);

@@ -730,8 +730,9 @@ void        uam_threaded_free(uam_runner *r);
 bool        uam_world_turns_run(uam_world *w, uint64_t until_time);
 /* The test-only hooks of the threaded runner (tests/threads/dtester.c's planted race):
  * UAM_THREADED_TAKE_IN_FIRST takes a machine's queues in before its grant is read, the
- * order REDESIGN 22.1 found wrong. Costs a branch a turn of the threaded runner, nothing
- * elsewhere. */
+ * order REDESIGN 22.1 found wrong, with every other worker's step between the two (the
+ * workers stepping by a token: the race bites whatever the host's timing, and a seed's run
+ * is the same every time). Costs a branch a run of the threaded runner, nothing elsewhere. */
 enum { UAM_THREADED_TAKE_IN_FIRST = 1u };
 void        uam_world_threaded_test_hooks(uam_world *w, unsigned hooks);
 
