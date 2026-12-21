@@ -135,19 +135,20 @@ static void growth(void)
     uam_xq_fini(&q);
 }
 
-/* The turn of a segment (64 bytes: 8 of length, 56 of record at most, the first 8 of
- * them the record's number): every interleaving of up to six puts and takes over records
- * that fill a segment exactly (48 + 8 + 8 = 64), that do not fit what is left, larger
- * than a segment (200), and empty. */
+/* The turn of a segment (128 bytes: two cache lines; a record is its 8-byte word, its
+ * number (8) and its bytes, rounded up to lines, so one of up to 48 bytes takes a line
+ * and one of 49 to 112 both): every interleaving of up to six puts and takes over records
+ * that fill a segment exactly (two of one line, or one of two), that do not fit what is
+ * left, larger than a segment (200), and empty. */
 static void edges(void)
 {
-    static const size_t lens[] = { 48, 0, 8, 40, 200, 48, 16, 0, 47, 49 };
+    static const size_t lens[] = { 48, 0, 8, 112, 200, 48, 49, 0, 47, 64 };
     const unsigned nl = sizeof(lens) / sizeof(lens[0]);
     unsigned cases = 0;
     bool ok = true;
     for (unsigned pattern = 0; pattern < (1u << 12) && ok; pattern++) {
         uam_xq q;
-        if (!uam_xq_init(&q, 64))
+        if (!uam_xq_init(&q, 128))
             return;
         uint64_t in = 0, out = 0;
         for (unsigned bit = 0; bit < 12 && ok; bit++) {

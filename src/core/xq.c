@@ -2,48 +2,62 @@
  * xq.c - A crossing queue (xq.h): one producer, one consumer, records of any length in
  * the order put, growing by segments.
  *
- * A segment holds records back to back from data[0]: each an 8-byte length, then its
- * bytes, padded to 8. `fill` is how far the producer has committed (release); `next` the
- * segment it went on to (release, set once, after its last commit here). The consumer
- * frees nothing the producer may still touch: it leaves a segment only once it has seen
- * `next`, and hands it back through `spare`, which the producer takes when it needs room.
+ * A segment holds records back to back from its first cache line on: each an 8-byte word,
+ * then its bytes, the whole rounded up to cache lines (XQ_LINE). The word is 0 until the
+ * producer commits the record, then its length + 1 (release); a segment comes to the
+ * producer zeroed. So a record is the only thing the two sides share in its lines: the
+ * consumer finds it committed in the line it reads anyway, with no count of the producer's
+ * to read, and the producer writes no line the consumer is reading another record from.
+ * `next` is the segment the producer went on to (release, set once, after its last commit
+ * here). The consumer frees nothing the producer may still touch: it leaves a segment only
+ * once it has seen `next`, and hands it back through `spare`, which the producer takes
+ * (and zeroes) when it needs room.
  */
 #include <stdlib.h>
 #include <string.h>
 
 #include "uam/xq.h"
 
+#define XQ_LINE 64u   /* a record's granule, and where a segment's records begin */
+
 struct uam_xq_seg {
     _Atomic(uam_xq_seg *) next;
-    _Atomic size_t        fill;
-    size_t                cap;     /* bytes of data */
-    _Alignas(8) unsigned char data[];
+    size_t                cap;     /* bytes of records, from seg_data on */
 };
 
 #define HDR 8u
 
-static size_t rec_bytes(size_t len)
+static unsigned char *seg_data(uam_xq_seg *s)
 {
-    return HDR + ((len + 7u) & ~(size_t)7u);
+    return (unsigned char *)s + XQ_LINE;
 }
 
+static _Atomic uint64_t *word_at(uam_xq_seg *s, size_t pos)
+{
+    return (_Atomic uint64_t *)(void *)(seg_data(s) + pos);
+}
+
+static size_t rec_bytes(size_t len)
+{
+    return (HDR + len + (XQ_LINE - 1)) & ~(size_t)(XQ_LINE - 1);
+}
+
+/* A segment of cap bytes of records (a multiple of XQ_LINE), its words 0. */
 static uam_xq_seg *seg_new(size_t cap)
 {
-    uam_xq_seg *s = malloc(sizeof(*s) + cap);
+    uam_xq_seg *s = aligned_alloc(XQ_LINE, XQ_LINE + cap);
     if (!s)
         return NULL;
     atomic_init(&s->next, NULL);
-    atomic_init(&s->fill, 0);
     s->cap = cap;
+    memset(seg_data(s), 0, cap);
     return s;
 }
 
 bool uam_xq_init(uam_xq *q, size_t seg_bytes)
 {
     memset(q, 0, sizeof(*q));
-    q->seg_bytes = seg_bytes ? (seg_bytes + 7u) & ~(size_t)7u : 4096;
-    if (q->seg_bytes < 64)
-        q->seg_bytes = 64;
+    q->seg_bytes = seg_bytes ? (seg_bytes + XQ_LINE - 1) & ~(size_t)(XQ_LINE - 1) : 4096;
     atomic_init(&q->spare, NULL);
     q->head = q->tail = seg_new(q->seg_bytes);
     return q->head != NULL;
@@ -74,50 +88,58 @@ void *uam_xq_reserve(uam_xq *q, size_t len)
             free(s);
             s = NULL;
         }
-        if (!s && !(s = seg_new(need > q->seg_bytes ? need : q->seg_bytes)))
+        if (s) {
+            atomic_store_explicit(&s->next, NULL, memory_order_relaxed);
+            memset(seg_data(s), 0, s->cap);   /* the consumer saw its words, not 0 */
+        } else if (!(s = seg_new(need > q->seg_bytes ? need : q->seg_bytes))) {
             return NULL;
-        atomic_store_explicit(&s->next, NULL, memory_order_relaxed);
-        atomic_store_explicit(&s->fill, 0, memory_order_relaxed);
-        /* after the last commit into t: the consumer reads t's fill again on seeing it */
+        }
+        /* after the last commit into t: the consumer looks at t's word again on seeing it */
         atomic_store_explicit(&t->next, s, memory_order_release);
         q->tail = t = s;
         q->wpos = 0;
     }
-    const uint64_t l = len;
-    memcpy(t->data + q->wpos, &l, HDR);
     q->wneed = need;
-    return t->data + q->wpos + HDR;
+    q->wlen = len;
+    return seg_data(t) + q->wpos + HDR;
 }
 
 void uam_xq_commit(uam_xq *q)
 {
+    atomic_store_explicit(word_at(q->tail, q->wpos), (uint64_t)q->wlen + 1, memory_order_release);
     q->wpos += q->wneed;
     q->wneed = 0;
-    atomic_store_explicit(&q->tail->fill, q->wpos, memory_order_release);
 }
 
 const void *uam_xq_peek(uam_xq *q, size_t *len)
 {
     for (;;) {
         uam_xq_seg *h = q->head;
-        if (q->rpos < atomic_load_explicit(&h->fill, memory_order_acquire)) {
-            uint64_t l;
-            memcpy(&l, h->data + q->rpos, HDR);
-            *len = (size_t)l;
-            q->rneed = rec_bytes((size_t)l);
-            return h->data + q->rpos + HDR;
+        uint64_t w = q->rpos < h->cap
+                     ? atomic_load_explicit(word_at(h, q->rpos), memory_order_acquire) : 0;
+        if (w) {
+            *len = (size_t)(w - 1);
+            q->rneed = rec_bytes((size_t)(w - 1));
+            return seg_data(h) + q->rpos + HDR;
         }
         uam_xq_seg *n = atomic_load_explicit(&h->next, memory_order_acquire);
         if (!n)
             return NULL;
         /* the producer committed into h before it linked n: what the first look missed
          * is seen now */
-        if (q->rpos < atomic_load_explicit(&h->fill, memory_order_relaxed))
+        if (q->rpos < h->cap && atomic_load_explicit(word_at(h, q->rpos), memory_order_relaxed))
             continue;
         q->head = n;
         q->rpos = 0;
         free(atomic_exchange_explicit(&q->spare, h, memory_order_acq_rel));
     }
+}
+
+void uam_xq_prefetch(uam_xq *q)
+{
+    uam_xq_seg *h = q->head;
+    if (q->rpos < h->cap)
+        __builtin_prefetch(seg_data(h) + q->rpos);
 }
 
 void uam_xq_pop(uam_xq *q)

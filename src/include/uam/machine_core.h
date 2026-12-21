@@ -521,8 +521,12 @@ struct uam_machine {
      * thread); how many events it took in from them. Last, likewise. */
     struct uam_xin   **xin;
     uint32_t           n_xin;
-    _Atomic bool       xin_dirty;
     uint64_t           xin_taken;          /* events taken in from them, ever */
+    /* The flag alone in its cache line, whatever the machine's alignment: every sender
+     * stores it, and the fields above are its own thread's, written as it takes in. */
+    char               xin_pad0[64];
+    _Atomic bool       xin_dirty;
+    char               xin_pad1[63];
 };
 
 /* A cycle machine's timeline brought up to its hart's cycles before it is read: native code

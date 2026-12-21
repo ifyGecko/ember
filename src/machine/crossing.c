@@ -20,15 +20,25 @@
 enum { XR_WIRE = 1, XR_LINK = 2 };
 
 typedef struct xrec {
-    uint32_t     kind;
-    uint32_t     a;       /* WIRE: the end in the receiver's inbox; LINK: the port */
-    int32_t      level;   /* WIRE */
-    uint32_t     src;     /* WIRE: the sending machine */
-    uint64_t     time;    /* WIRE: due, in world units */
-    uam_link_msg m;       /* LINK: m.data unused, the bytes follow the record */
+    uint32_t kind;
+    uint32_t a;           /* WIRE: the end in the receiver's inbox; LINK: the port */
+    union {
+        struct {          /* WIRE */
+            int32_t  level;
+            uint32_t src;     /* the sending machine */
+            uint64_t time;    /* due, in world units */
+        } w;
+        struct {          /* LINK: the message but its data, whose bytes follow the record */
+            uint64_t time, key;
+            uint32_t flags, kind, src, seq, len;
+        } l;
+    } u;
 } xrec;
 
-#define WIRE_BYTES offsetof(xrec, m)
+/* A wire's record, and a message's before its bytes: with a message of a few bytes, a
+ * record and its queue's word fill one cache line. */
+#define WIRE_BYTES (offsetof(xrec, u) + sizeof(((xrec *)0)->u.w))
+#define LINK_BYTES (offsetof(xrec, u) + sizeof(((xrec *)0)->u.l))
 
 bool uam_world_set_crossing_queues(uam_world *w, bool on)
 {
@@ -61,9 +71,9 @@ void uam_crossing_put_wire(uam_xin *x, uint64_t time, uint32_t src, uint32_t end
     }
     r->kind = XR_WIRE;
     r->a = end;
-    r->level = level;
-    r->src = src;
-    r->time = time;
+    r->u.w.level = level;
+    r->u.w.src = src;
+    r->u.w.time = time;
     put_done(x);
 }
 
@@ -71,7 +81,7 @@ static void put_link(void *ctx, uam_link_node *to, unsigned port, const uam_link
 {
     (void)to;
     uam_xin *x = ctx;
-    xrec *r = uam_xq_reserve(&x->q, sizeof(*r) + m->len);
+    xrec *r = uam_xq_reserve(&x->q, LINK_BYTES + m->len);
     if (!r) {
         uam_log(UAM_LOG_ERROR, "link", "%s: a message: out of memory (it is lost)",
                 uam_machine_name(x->to));
@@ -79,10 +89,15 @@ static void put_link(void *ctx, uam_link_node *to, unsigned port, const uam_link
     }
     r->kind = XR_LINK;
     r->a = port;
-    r->m = *m;
-    r->m.data = NULL;
+    r->u.l.time = m->time;
+    r->u.l.key = m->key;
+    r->u.l.flags = m->flags;
+    r->u.l.kind = m->kind;
+    r->u.l.src = m->src;
+    r->u.l.seq = m->seq;
+    r->u.l.len = m->len;
     if (m->len)
-        memcpy(r + 1, m->data, m->len);
+        memcpy((unsigned char *)r + LINK_BYTES, m->data, m->len);
     put_done(x);
 }
 
@@ -93,6 +108,9 @@ void uam_machine_take_in_(uam_machine *m)
     if (!atomic_exchange_explicit(&m->xin_dirty, false, memory_order_acquire))
         return;
     bool any = false;
+    /* each queue's first record is a line another thread wrote: all fetched at once */
+    for (uint32_t i = 0; i < m->n_xin; i++)
+        uam_xq_prefetch(&m->xin[i]->q);
     for (uint32_t i = 0; i < m->n_xin; i++) {
         uam_xq *q = &m->xin[i]->q;
         size_t len;
@@ -100,10 +118,12 @@ void uam_machine_take_in_(uam_machine *m)
         while ((r = uam_xq_peek(q, &len))) {
             if (r->kind == XR_WIRE) {
                 if (m->cross_in)
-                    uam_cross_put(m->cross_in, r->time, r->src, r->a, r->level);
+                    uam_cross_put(m->cross_in, r->u.w.time, r->u.w.src, r->a, r->u.w.level);
             } else if (m->link_node) {
-                uam_link_msg msg = r->m;
-                msg.data = (const uint8_t *)(r + 1);
+                const uam_link_msg msg = {
+                    .time = r->u.l.time, .key = r->u.l.key, .flags = r->u.l.flags,
+                    .kind = r->u.l.kind, .src = r->u.l.src, .seq = r->u.l.seq,
+                    .len = r->u.l.len, .data = (const uint8_t *)r + LINK_BYTES };
                 uam_link_node_input(m->link_node, r->a, &msg);
             }
             uam_xq_pop(q);
