@@ -1,6 +1,6 @@
 /*
  * dtester.c - The determinism tester of REDESIGN 22.10 (step 9: its reference half at T0,
- * its threaded half at T3, the tester as a suite at T4).
+ * its threaded half at T3, the tester as a suite at T4, strengthened at T4b).
  *
  * Rule 9: a run on several host threads gives the state of the run on one. The tester
  * runs worlds built so that the time of every crossing event (a link message, a cross
@@ -35,7 +35,17 @@
  *              machine parking and after a turn's publish, turns cut short at random; short mode on the whole and events
  *              routes, long mode on every route and restored runs among them; one run in
  *              four with some of the world's machines in thread groups (group_below)
- * A run that differs prints the line that replays it (`dtester replay`).
+ * Worlds of machines that stop (stops) also run under UAM_WORLD_END_FIRST (check's `first`
+ * and `first-events` runs, and every threaded run): each run ends at a stop, in world time
+ * order, and there the stopped machine and every machine behind its time must stand as the
+ * turn runner's at that time (from a reference run bounded there: its clock's tick, its
+ * device's events, their order and fold, its guest's word; a machine's own state, as its
+ * snapshot also holds what is in flight to it, sent by machines ahead), the machines past
+ * it must be those marked by uam_world_ahead, and the next run's bound reaches the next
+ * stop or pause point, the records then equal as ever.
+ * A run that differs prints the line that replays it (`dtester replay`). A run that takes
+ * more than --watchdog seconds of host time (default 20; 0: none) is a hang: the tester
+ * prints the run and its replay line and fails.
  * The planted race (`dtester planted`): the runner's test hook takes a machine's queues in
  * before its grants are read (22.3's order reversed), on two workers that step by a token
  * with each other's step between a take-in and its read, so the race bites whatever the
@@ -70,6 +80,16 @@
  *             on a cycle clock in rounds, an RV32 on a cycle clock at 2/3 of its root (the
  *             device on it), an RV32 on the instruction clock; a bus and cross wires among
  *             them
+ *   takeback  a relay asleep in wfi hearing two senders on one bus, passing on to a folding
+ *             machine: messages queued to it as it parks, due at its turn's end (T4b)
+ *   stops     six machines at unlike rates, three of them stopping (205, 210, 430 us),
+ *             messages, cross wires and a relay asleep: the END_FIRST runs above
+ *   parks     a burst of four messages every 75 us to five machines asleep, nothing
+ *             between, a pause point in each silence: the last message of a burst reaches
+ *             machines that are parking, with no later sender to wake them
+ *   mates     a busy machine and a mate asleep in one thread group, the mate passing on to
+ *             a machine of another group that reads the sender's act: the mate must be
+ *             woken before the act is published
  * The test boards' worlds need their images (--image-a pairtest-a.elf, --image-b
  * pairtest-b.elf, --image-mips pairtest-mips.elf); without them those worlds are left out,
  * saying so.
@@ -89,15 +109,18 @@
  *   dtester ref [WORLD [ROUTE]]  print the records (ROUTE: whole, the reference; fine,
  *                                random or events: the same reached through those bounds)
  * Options of every mode: --world NAME (that world only), --image-a, --image-b,
- * --image-mips PATH, --draws (the draw counts of the threaded runs).
+ * --image-mips PATH, --draws (the draw counts of the threaded runs), --watchdog S.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <signal.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "queued.h"   /* the -queued build: crossing queues (tests/unit/queued.h) */
 #include "uam/clock.h"
@@ -269,6 +292,9 @@ typedef struct dtdev {
     uam_timer      t;
     unsigned       id;
     uint64_t       period;          /* 0: sends nothing of its own */
+    unsigned       burst;           /* sends in bursts of this many, `gap` ticks between */
+    uint64_t       gap, nsent;
+    uint64_t       stop_at;         /* stops its machine at its first tick at or past it */
     uint32_t       fold;
     uint64_t       events, order;   /* the event order: a count and a hash */
 } dtdev;
@@ -286,6 +312,11 @@ static void take(dtdev *d, uint64_t from, uint64_t seq, uint64_t value)
 static void dt_tick(void *ctx)
 {
     dtdev *d = ctx;
+    if (d->stop_at && uam_clock_now(d->clock) >= d->stop_at) {
+        d->stop_at = 0;
+        uam_machine_stop(d->m, 5);
+        return;
+    }
     if (d->port) {
         uint64_t v = 0;
         uam_space_read(d->space, WORD, 4, 0, &v);
@@ -295,7 +326,10 @@ static void dt_tick(void *ctx)
     }
     if (!d->port || d->wire)
         uam_signal_set(&d->out, !d->out.level);
-    uam_clock_arm(d->clock, &d->t, uam_clock_now(d->clock) + d->period);
+    uint64_t next = d->period;
+    if (d->burst && ++d->nsent % d->burst == 0)   /* the last of a burst: silent for `gap` */
+        next = d->gap;
+    uam_clock_arm(d->clock, &d->t, uam_clock_now(d->clock) + next);
 }
 
 static bool dt_can(void *ctx) { (void)ctx; return true; }
@@ -356,6 +390,8 @@ static void dt_save(uam_brick *brick, uam_state_writer *w)
     uam_state_put_u32(w, (uint32_t)d->out.level);
     uam_state_put_u64(w, d->events);
     uam_state_put_u64(w, d->order);
+    uam_state_put_u64(w, d->stop_at);
+    uam_state_put_u64(w, d->nsent);
 }
 
 static void dt_restore(uam_brick *brick, uam_state_reader *r)
@@ -366,6 +402,8 @@ static void dt_restore(uam_brick *brick, uam_state_reader *r)
     d->out.level = (int)uam_state_get_u32(r);
     d->events = uam_state_get_u64(r);
     d->order = uam_state_get_u64(r);
+    d->stop_at = uam_state_get_u64(r);
+    d->nsent = uam_state_get_u64(r);
 }
 
 static const uam_device_ops dt_ops = {
@@ -403,6 +441,10 @@ typedef struct dt_spec {
     unsigned    images;                    /* the images it needs (DT_IMG_*) */
     uint64_t    group;                     /* a group_below that joins some of its machines
                                             * in thread groups (0: none) */
+    void      (*points)(uint64_t *t);      /* its pause points (NULL: drawn) */
+    uint64_t    group_always;              /* a group_below every threaded run of it takes */
+    bool        stops;                     /* machines of it stop: its runs end under
+                                            * UAM_WORLD_END_FIRST (but the reference's) */
 } dt_spec;
 
 static uam_machine *dt_machine_isa(dt_world *dw, const uam_isa *isa, unsigned harts, uint64_t hz)
@@ -757,21 +799,154 @@ static void cycle_costs_ready(dt_world *dw)
     put_guest(uam_world_machine(dw->w, 2), G_FOLD);
 }
 
+/* stops: machines that stop (m1 at 205 us, m3 at 210 us, m5 at 430 us), beside machines
+ * exchanging messages and line changes and a relay asleep in wfi (m2: m0's messages every
+ * 4 us on bus x, passed on to m4 on bus y). Its threaded runs end under UAM_WORLD_END_FIRST
+ * at each stop (dt_first_end). */
+#define S_N 6
+static const uint64_t s_hz[S_N] = { 1000000000u, 500000000u, 700000000u, 300000000u,
+                                    800000000u, 250000000u };
+static void stops_build(dt_world *dw)
+{
+    dtdev *d[S_N];
+    for (unsigned i = 0; i < S_N; i++)
+        d[i] = dt_device(dw, dt_machine(dw, s_hz[i]), i == 2 ? 0 : i ? 400 + 61 * i : 4000);
+    d[0]->port = dt_port(d[0], "x", "x", 1200000);
+    d[1]->port = dt_port(d[1], "net", "bus", 900000);
+    dt_port(d[2], "x", "x", 1200000);
+    d[2]->fwd = dt_port(d[2], "y", "y", 600000);
+    d[3]->port = dt_port(d[3], "net", "bus", 1100000);
+    dt_port(d[4], "y", "y", 600000);
+    d[5]->port = dt_port(d[5], "net", "bus", 1200000);
+    for (unsigned i = 0; i < S_N; i++)
+        if (i != 2)
+            dt_lines(d[i]);
+    d[0]->wire = d[1]->wire = true;
+    d[1]->stop_at = 102501;   /* 205 us */
+    d[3]->stop_at = 63001;    /* 210 us */
+    d[5]->stop_at = 107501;   /* 430 us */
+    dt_cross(dw, "m0/dev:out", "m4/dev:in0", 1000000);
+    dt_cross(dw, "m4/dev:out", "m3/dev:in0", 1500000);
+    dt_cross(dw, "m1/dev:out", "m5/dev:in0", 2000000);
+    dt_cross(dw, "m5/dev:out", "m0/dev:in0", 1700000);
+}
+static void stops_ready(dt_world *dw)
+{
+    for (unsigned i = 0; i < dw->n; i++)
+        put_guest(uam_world_machine(dw->w, i), i == 2 ? G_WAIT : G_FOLD);
+}
+
+/* takeback: a relay asleep in wfi (m2, 700 MHz) hearing two senders on one bus (m0 every 400
+ * ticks at 1 GHz, ports of 800 ns, so that on threads its turns of half that end on its
+ * timer's ticks and it sends at the very act it published; m1 every 461 at 500 MHz), passing
+ * each on (600 ns) to m3, folding. Messages are often queued to the relay as it parks and
+ * due at the tick its turn ended on. Found at T4b, both fixed: a park taken back that a
+ * reader could take asleep (late events at m3), and the relay's stall count a round short
+ * when a message due at its turn's end was taken in after the turn (the run loop counted
+ * the round only where an idle reached a timer). */
+static void takeback_build(dt_world *dw)
+{
+    static const uint64_t hz[4] = { 1000000000u, 500000000u, 700000000u, 800000000u };
+    dtdev *d[4];
+    for (unsigned i = 0; i < 4; i++)
+        d[i] = dt_device(dw, dt_machine(dw, hz[i]), i == 0 ? 400 : i == 1 ? 461 : 0);
+    d[0]->port = dt_port(d[0], "net", "bus", 800000);
+    d[1]->port = dt_port(d[1], "net", "bus", 900000);
+    dt_port(d[2], "net", "bus", 1000000);
+    d[2]->fwd = dt_port(d[2], "y", "y", 600000);
+    dt_port(d[3], "y", "y", 600000);
+}
+static void takeback_ready(dt_world *dw)
+{
+    for (unsigned i = 0; i < dw->n; i++)
+        put_guest(uam_world_machine(dw->w, i), i == 2 ? G_WAIT : G_FOLD);
+}
+
+/* parks: s (busy) sends a burst of four messages 300 ns apart every 75 us on a broadcast bus
+ * to five machines asleep in wfi, and nothing between: the last message of a burst reaches
+ * machines that have just gone back to wait (parking, under the drawn pause of a parking
+ * machine), and nothing else is sent to them until the next burst. A pause point in each
+ * silence: a message such a machine was not woken for shows there. */
+#define P_N 5
+#define P_PERIOD 75000u   /* ticks (ns) */
+static void parks_build(dt_world *dw)
+{
+    static const uint64_t hz[P_N] = { 1000000000u, 700000000u, 300000000u, 1000000000u,
+                                      250000000u };
+    dtdev *s = dt_device(dw, dt_machine(dw, 1000000000u), 300);
+    s->burst = 4;
+    s->gap = P_PERIOD - 900;
+    s->port = dt_port(s, "net", "net", 1000000);
+    for (unsigned k = 0; k < P_N; k++)
+        dt_port(dt_device(dw, dt_machine(dw, hz[k]), 0), "net", "net", 1000000);
+}
+static void parks_ready(dt_world *dw)
+{
+    for (unsigned i = 0; i < dw->n; i++)
+        put_guest(uam_world_machine(dw->w, i), i ? G_WAIT : G_FOLD);
+}
+static void parks_points(uint64_t *t)   /* 40 us into each silence; the last at the end */
+{
+    for (unsigned i = 0; i < DT_POINTS - 1; i++)
+        t[i] = (40000 + (uint64_t)P_PERIOD * i) * 1000;
+    t[DT_POINTS - 1] = (uint64_t)P_PERIOD * DT_POINTS * 1000;
+}
+static uint64_t parks_event(uint64_t *s)   /* message j of burst i reaching the bus */
+{
+    const uint64_t i = xs(s) % DT_POINTS, j = xs(s) % 4;
+    return (300 + P_PERIOD * i + 300 * j + 1000) * 1000;
+}
+
+/* mates: a (busy) and b (asleep in wfi) one thread group (their bus of 300 ns, below the
+ * group_below every run takes); a sends to b every 2 us, the sender's way (no queue), and b
+ * passes each on at once to r, a busy machine of another group (2 us), whose line reaches
+ * a (2 us). r reads a's act and b's park: a mate asleep with an event armed when a turn of
+ * a ends must be woken before a's act is published, or r takes b to wait for what reaches
+ * it and runs past what b passes on. */
+static void mates_build(dt_world *dw)
+{
+    dtdev *a = dt_device(dw, dt_machine(dw, 1000000000u), 2000);
+    a->port = dt_port(a, "ab", "ab", 300000);
+    dt_lines(a);
+    dtdev *b = dt_device(dw, dt_machine(dw, 1000000000u), 0);
+    dt_port(b, "ab", "ab", 300000);
+    b->fwd = dt_port(b, "br", "br", 2000000);
+    dtdev *r = dt_device(dw, dt_machine(dw, 1000000000u), 1500);
+    dt_lines(r);
+    dt_port_fe(r, "br", "br", 2000000, dt_rx_take);
+    dt_cross(dw, "m2/dev:out", "m0/dev:in0", 2000000);
+}
+static void mates_ready(dt_world *dw)
+{
+    for (unsigned i = 0; i < dw->n; i++)
+        put_guest(uam_world_machine(dw->w, i), i == 1 ? G_WAIT : G_FOLD);
+}
+
 static const dt_spec worlds[] = {
-    { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event, 0, 0 },
-    { "wires", wires_build, fold_all, 600000000, 0xD1B54A32D192ED03u, wires_event, 0, 0 },
+    { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event, 0, 0,
+      NULL, 0, false },
+    { "wires", wires_build, fold_all, 600000000, 0xD1B54A32D192ED03u, wires_event, 0, 0, NULL,
+      0, false },
     { "relays", relays_build, relays_ready, 900000000, 0xA0761D6478BD642Fu, relays_event, 0,
-      1000000 },
+      1000000, NULL, 0, false },
     { "windows", windows_build, windows_ready, 500000000, 0xE7037ED1A0B428DBu, windows_event,
-      0, 0 },
+      0, 0, NULL, 0, false },
     { "pair", pair_build, listeners_ready, 600000000, 0x8EBC6AF09C88C6E3u, NULL,
-      DT_IMG_A | DT_IMG_B, 800000 },
+      DT_IMG_A | DT_IMG_B, 800000, NULL, 0, false },
     { "mips-pair", mips_pair_build, listeners_ready, 600000000, 0x589965CC75374CC3u, NULL,
-      DT_IMG_A | DT_IMG_MIPS, 800000 },
+      DT_IMG_A | DT_IMG_MIPS, 800000, NULL, 0, false },
     { "cycles", cycles_build, cycles_ready, 3000000000u, 0x1D8E4E27C47D124Fu, NULL, 0,
-      2500000 },
+      2500000, NULL, 0, false },
     { "cycle-costs", cycle_costs_build, cycle_costs_ready, 3000000000u, 0x2F3D9F8C1B6A0E57u,
-      NULL, DT_IMG_KNOWN, 0 },
+      NULL, DT_IMG_KNOWN, 0, NULL, 0, false },
+    { "takeback", takeback_build, takeback_ready, 600000000, 0x6A09E667F3BCC908u, NULL, 0, 0,
+      NULL, 0, false },
+    { "stops", stops_build, stops_ready, 600000000, 0x3C6EF372FE94F82Bu, NULL, 0, 700000, NULL,
+      0, true },
+    { "parks", parks_build, parks_ready, 600000000, 0xA54FF53A5F1D36F1u, parks_event, 0, 0,
+      parks_points, 0, false },
+    { "mates", mates_build, mates_ready, 600000000, 0x510E527FADE682D1u, NULL, 0, 0, NULL,
+      1000000, false },
 };
 #define N_WORLDS (sizeof(worlds) / sizeof(worlds[0]))
 
@@ -809,10 +984,13 @@ typedef struct dt_record {
     bool     dealt;         /* the deal is not the round robin in the order created */
     unsigned n_log[DT_MACHINES];
     uint64_t log[DT_MACHINES][UAM_THREADED_DRAW_LOG];
+    /* runs ended by a stop under UAM_WORLD_END_FIRST, and how many broke 22.6's promise */
+    unsigned first_ends, stop_bad;
+    char     stop_why[400];
 } dt_record;
 
 static void dt_run_on(const dt_spec *spec, int rt, bool restored, dt_record *rec,
-                      const uam_threaded_runner_config *thr, unsigned hooks);
+                      const uam_threaded_runner_config *thr, unsigned hooks, bool first);
 
 /* The probe run of a world without an event formula: event times the turn runner saw. */
 static struct { uint64_t *t; size_t n; bool done; } probes[N_WORLDS];
@@ -826,7 +1004,7 @@ static uint64_t dt_event(const dt_spec *spec, uint64_t *s)
         dt_record rec;
         probing = true;
         probe_n = 0;
-        dt_run_on(spec, -1, false, &rec, NULL, 0);
+        dt_run_on(spec, -1, false, &rec, NULL, 0, false);
         probing = false;
         probes[w].t = malloc((probe_n ? probe_n : 1) * sizeof(uint64_t));
         if (!probes[w].t)
@@ -842,6 +1020,10 @@ static uint64_t dt_event(const dt_spec *spec, uint64_t *s)
  * anywhere, sorted and distinct, the last `end`. */
 static void dt_points(const dt_spec *spec, uint64_t *t)
 {
+    if (spec->points) {
+        spec->points(t);
+        return;
+    }
     uint64_t s = spec->seed;
     unsigned k = 0;
     while (k < DT_POINTS - 1) {
@@ -946,16 +1128,222 @@ static size_t dt_route(const dt_spec *spec, const uint64_t *pts, route r, uint64
     return m;
 }
 
+/* Spec's world made, sealed and ready: on the turn runner, or with `thr` the threaded runner
+ * (`hooks`: its test hooks); `first`: its runs end under UAM_WORLD_END_FIRST. */
+static void dt_make(const dt_spec *spec, dt_world *dw, const uam_threaded_runner_config *thr,
+                    unsigned hooks, bool first)
+{
+    memset(dw, 0, sizeof(*dw));
+    if (!(dw->w = uam_world_new()))
+        die("cannot make a world");
+    spec->build(dw);
+    if (thr) {
+        if (!uam_world_add_threaded_runner(dw->w, "runner", thr))
+            die("cannot place the threaded runner");
+        uam_world_threaded_test_hooks(dw->w, hooks);
+    }
+    if (uam_world_seal(dw->w) != UAM_OK)
+        die(uam_world_fit_error(dw->w) ? uam_world_fit_error(dw->w) : "sealing failed");
+    if (first)
+        uam_world_set_end(dw->w, UAM_WORLD_END_FIRST);
+    spec->ready(dw);
+    for (unsigned i = 0; i < dw->n; i++) {
+        uam_machine *m = uam_world_machine(dw->w, i);
+        uam_machine_set_jit(m, true);
+        if (dw->tap[i].m) {
+            uam_link_node *node = uam_machine_link_node(m);
+            if (!node)
+                die("a board's machine without a link node");
+            dw->tap[i].order = UINT64_C(0xCBF29CE484222325);
+            uam_link_node_set_tap(node, dt_tap_fn, &dw->tap[i]);
+        }
+    }
+}
+
+/* ---- runs ended by a stop (UAM_WORLD_END_FIRST, REDESIGN 22.6) ---------------------------- */
+
+/*
+ * At a pause point ended by the first stop, the stopped machine and every machine at or
+ * behind its time must be the turn runner's, and every machine past it is marked ahead
+ * (uam_world_ahead). Compared there: each machine's OWN state, not its snapshot's digest:
+ * its clock, its device's fold and event order, its guest's word. A machine's snapshot
+ * also holds what is in flight to it, and the machines ahead of the stop sent where host
+ * timing let them (each such event due past the stop, so taken by no machine behind it),
+ * so a machine behind's digest there is host-timed too. A machine that waits may idle on
+ * up to the stop's time with such an event in flight: its clock may stand anywhere from
+ * where it began to wait to the stop's first tick. A following run to a bound gives the
+ * turn runner's digests at the next pause point (the reference's, compared as everywhere).
+ */
+typedef struct dt_own {
+    uint64_t now, events, order, word;
+    uint32_t fold;
+} dt_own;
+
+static void dt_own_of(const dt_world *dw, unsigned i, dt_own *o)
+{
+    uam_machine *m = uam_world_machine(dw->w, i);
+    memset(o, 0, sizeof(*o));
+    o->now = uam_clock_now(uam_machine_clock(m));
+    o->events = dw->dev[i] ? dw->dev[i]->events : dw->tap[i].events;
+    o->order = dw->dev[i] ? dw->dev[i]->order : dw->tap[i].order;
+    o->fold = dw->dev[i] ? dw->dev[i]->fold : 0;
+    uam_space_read(uam_machine_space(m), WORD, 4, 0, &o->word);
+}
+
+/* The first tick of machine m's clock at or past world time t (as the runner bounds it). */
+static uint64_t dt_tick_of(uam_machine *m, uint64_t t)
+{
+    uint64_t num, den;
+    uam_clock_rate(uam_machine_clock(m), &num, &den);
+    const unsigned __int128 d = (unsigned __int128)den * UINT64_C(1000000000000);
+    return (uint64_t)(((unsigned __int128)t * num + d - 1) / d);
+}
+
+#define DT_STOPS 8
+/* A world's stops, from the turn runner: (machine, world time) in the order of time, then
+ * machine; every machine at each stop's time (a run bounded there) and as it ends. */
+typedef struct dt_stopref {
+    bool     done;
+    unsigned n;
+    unsigned m[DT_STOPS];
+    uint64_t t[DT_STOPS];
+    dt_own   at[DT_STOPS][DT_MACHINES];
+    dt_own   post[DT_MACHINES];       /* a machine that stopped: as it stopped */
+} dt_stopref;
+static dt_stopref stopref[N_WORLDS];
+
+static const dt_stopref *dt_stops(const dt_spec *spec)
+{
+    dt_stopref *sr = &stopref[spec - worlds];
+    if (sr->done)
+        return sr;
+    sr->done = true;
+    dt_world dw;
+    dt_make(spec, &dw, NULL, 0, false);
+    if (uam_world_run(dw.w, spec->end))
+        die("a world ended before its bound");
+    for (unsigned i = 0; i < dw.n; i++) {
+        dt_own_of(&dw, i, &sr->post[i]);
+        if (uam_world_reason(dw.w, i) == UAM_STOP_NONE || sr->n == DT_STOPS)
+            continue;
+        const uint64_t t = uam_machine_world_time(uam_world_machine(dw.w, i));
+        unsigned k = sr->n++;
+        for (; k > 0 && sr->t[k - 1] > t; k--) {   /* (machines come in order: ties stay) */
+            sr->t[k] = sr->t[k - 1];
+            sr->m[k] = sr->m[k - 1];
+        }
+        sr->t[k] = t;
+        sr->m[k] = i;
+    }
+    uam_world_free(dw.w);
+    dt_make(spec, &dw, NULL, 0, false);
+    for (unsigned k = 0; k < sr->n; k++) {
+        if (uam_world_run(dw.w, sr->t[k]))
+            die("a world ended before its bound");
+        for (unsigned i = 0; i < dw.n; i++)
+            dt_own_of(&dw, i, &sr->at[k][i]);
+    }
+    uam_world_free(dw.w);
+    return sr;
+}
+
+static void stop_bad(dt_record *rec, const char *fmt, ...)
+{
+    if (rec->stop_bad++)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(rec->stop_why, sizeof(rec->stop_why), fmt, ap);
+    va_end(ap);
+}
+
+/* A run to `bound` ended by a stop: the stop the turn runner's (the first in world time of
+ * the machines not stopped before the run, `done`), the stopped machine and every machine
+ * not past its time the turn runner's, and on threads every machine past it marked. */
+static void dt_first_end(const dt_spec *spec, const dt_world *dw, dt_record *rec, uint64_t bound,
+                         const bool *done, bool threads)
+{
+    const dt_stopref *sr = dt_stops(spec);
+    rec->first_ends++;
+    const int e = uam_world_ended_by(dw->w);
+    int k = -1;
+    for (unsigned j = 0; j < sr->n && k < 0; j++)
+        if (!done[sr->m[j]] && sr->t[j] < bound)
+            k = (int)j;
+    if (k < 0 || e != (int)sr->m[k]) {
+        stop_bad(rec, "a run to %llu ps ended by m%d's stop, not m%d's",
+                 (unsigned long long)bound, e, k < 0 ? -1 : (int)sr->m[k]);
+        return;
+    }
+    const uint64_t at = sr->t[k];
+    dt_own o;
+    dt_own_of(dw, (unsigned)e, &o);
+    if (uam_machine_world_time(uam_world_machine(dw->w, (unsigned)e)) != at
+        || memcmp(&o, &sr->post[e], sizeof(o)))
+        stop_bad(rec, "the stop at %llu ps: the stopped machine m%d is not the turn runner's "
+                 "(tick %llu, %llu events)", (unsigned long long)at, e,
+                 (unsigned long long)o.now, (unsigned long long)o.events);
+    for (unsigned i = 0; i < dw->n; i++) {
+        if ((int)i == e)
+            continue;
+        dt_own_of(dw, i, &o);
+        const bool past = o.now > dt_tick_of(uam_world_machine(dw->w, i), at);
+        const bool ahead = uam_world_ahead(dw->w, i);
+        if (threads && past != ahead) {
+            stop_bad(rec, "the stop at %llu ps (m%d's): m%u %s (tick %llu)",
+                     (unsigned long long)at, e, i, ahead ? "is marked ahead but stands at or "
+                     "behind the stop" : "stands past the stop, not marked ahead",
+                     (unsigned long long)o.now);
+            continue;
+        }
+        if (past)
+            continue;
+        const dt_own *ref = done[i] ? &sr->post[i] : &sr->at[k][i];
+        if (o.now < ref->now || o.events != ref->events || o.order != ref->order
+            || o.fold != ref->fold || o.word != ref->word)
+            stop_bad(rec, "the stop at %llu ps (m%d's): m%u, at or behind it, is not the turn "
+                     "runner's: tick %llu not %llu, %llu events not %llu, word %08llx not "
+                     "%08llx", (unsigned long long)at, e, i, (unsigned long long)o.now,
+                     (unsigned long long)ref->now, (unsigned long long)o.events,
+                     (unsigned long long)ref->events, (unsigned long long)o.word,
+                     (unsigned long long)ref->word);
+    }
+}
+
+/* A run to `bound` (under UAM_WORLD_END_FIRST: every run ended by a stop checked, and run
+ * again to the bound). */
+static void dt_run_to(const dt_spec *spec, const dt_world *dw, dt_record *rec, uint64_t bound,
+                      bool first, bool threads)
+{
+    for (unsigned guard = 0;; guard++) {
+        bool done[DT_MACHINES];
+        for (unsigned i = 0; i < dw->n; i++)
+            done[i] = uam_world_reason(dw->w, i) != UAM_STOP_NONE;
+        if (!uam_world_run(dw->w, bound))
+            return;
+        if (!first || uam_world_ended_by(dw->w) < 0 || guard > DT_MACHINES) {
+            if (!first)
+                die("a world ended before its bound");
+            stop_bad(rec, "a run to %llu ps ended (ended by %d)", (unsigned long long)bound,
+                     uam_world_ended_by(dw->w));
+            return;
+        }
+        dt_first_end(spec, dw, rec, bound, done, threads);
+    }
+}
+
 /*
  * Run spec's world to its pause points, through the bounds of `route`, recording at each.
  * The runner is the turn runner, or with `thr` the threaded runner (`hooks`: its test
  * hooks). `restored`: at the middle pause point take a world snapshot, run on to the end,
  * restore it and run the second half again (rec then holds the second half's records from
  * the second run; the devices' event orders come back with the snapshot, which holds them,
- * and the taps' with the tester's copy). Route -1: the probe run, to the end in one run.
+ * and the taps' with the tester's copy). `first`: under UAM_WORLD_END_FIRST, each run ended
+ * by a stop checked (dt_first_end) and run on to its bound. Route -1: the probe run, to the
+ * end in one run.
  */
 static void dt_run_on(const dt_spec *spec, int rt, bool restored, dt_record *rec,
-                      const uam_threaded_runner_config *thr, unsigned hooks)
+                      const uam_threaded_runner_config *thr, unsigned hooks, bool first)
 {
     uint64_t pts[DT_POINTS], *bounds = NULL;
     size_t nb = 0;
@@ -963,29 +1351,10 @@ static void dt_run_on(const dt_spec *spec, int rt, bool restored, dt_record *rec
         dt_points(spec, pts);
         nb = dt_route(spec, pts, (route)rt, &bounds);
     }
-    dt_world dw = { .w = uam_world_new() };
-    if (!dw.w)
-        die("cannot make a world");
-    spec->build(&dw);
-    if (thr) {
-        if (!uam_world_add_threaded_runner(dw.w, "runner", thr))
-            die("cannot place the threaded runner");
-        uam_world_threaded_test_hooks(dw.w, hooks);
-    }
-    if (uam_world_seal(dw.w) != UAM_OK)
-        die(uam_world_fit_error(dw.w) ? uam_world_fit_error(dw.w) : "sealing failed");
-    spec->ready(&dw);
-    for (unsigned i = 0; i < dw.n; i++) {
-        uam_machine *m = uam_world_machine(dw.w, i);
-        uam_machine_set_jit(m, true);
-        if (dw.tap[i].m) {
-            uam_link_node *node = uam_machine_link_node(m);
-            if (!node)
-                die("a board's machine without a link node");
-            dw.tap[i].order = UINT64_C(0xCBF29CE484222325);
-            uam_link_node_set_tap(node, dt_tap_fn, &dw.tap[i]);
-        }
-    }
+    if (first)
+        dt_stops(spec);
+    dt_world dw;
+    dt_make(spec, &dw, thr, hooks, first);
     memset(rec, 0, sizeof(*rec));
     rec->n = dw.n;
     rec->k = DT_POINTS;
@@ -1003,8 +1372,7 @@ static void dt_run_on(const dt_spec *spec, int rt, bool restored, dt_record *rec
         for (size_t i = 0; i < nb; i++) {
             if (pass && bounds[i] <= pts[mid])
                 continue;
-            if (uam_world_run(dw.w, bounds[i]))
-                die("a world ended before its bound");
+            dt_run_to(spec, &dw, rec, bounds[i], first, thr != NULL);
             if (p < DT_POINTS && bounds[i] == pts[p]) {
                 dt_note(&dw, &rec->pt[p], pts[p]);
                 if (restored && !pass && p == mid) {
@@ -1051,7 +1419,7 @@ static void dt_run_on(const dt_spec *spec, int rt, bool restored, dt_record *rec
 
 static void dt_run(const dt_spec *spec, route r, bool restored, dt_record *rec)
 {
-    dt_run_on(spec, (int)r, restored, rec, NULL, 0);
+    dt_run_on(spec, (int)r, restored, rec, NULL, 0, false);
 }
 
 /* Equal records, or the first difference into why. */
@@ -1109,6 +1477,42 @@ static double now_s(void)
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
 
+/* ---- the watchdog: a run that does not end fails the tester, with its replay line -------- */
+
+static unsigned wd_secs = 20;   /* --watchdog S: host seconds a run may take (0: no limit) */
+static char     wd_text[1400];
+static size_t   wd_len;
+
+static void wd_fire(int sig)
+{
+    (void)sig;
+    ssize_t r = write(STDOUT_FILENO, wd_text, wd_len);
+    (void)r;
+    _exit(1);
+}
+
+/* Arm it for a run: `what` and the line that replays it, printed if it fires. */
+static void wd_arm(const char *what, const char *replay)
+{
+    if (!wd_secs)
+        return;
+    fflush(stdout);
+    const int n = snprintf(wd_text, sizeof(wd_text), "dtester: watchdog: %s did not end within "
+                           "%u s of host time (a hang)\n%s%sdtester: FAIL\n", what, wd_secs,
+                           replay ? replay : "", replay ? "\n" : "");
+    wd_len = n < 0 ? 0 : (size_t)n < sizeof(wd_text) ? (size_t)n : sizeof(wd_text) - 1;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = wd_fire;
+    sigaction(SIGALRM, &sa, NULL);
+    alarm(wd_secs);
+}
+
+static void wd_disarm(void)
+{
+    alarm(0);
+}
+
 /* ---- options ------------------------------------------------------------------------------ */
 
 static const char *only_world;   /* --world NAME */
@@ -1136,34 +1540,58 @@ static const dt_spec *dt_find(const char *name)
     return NULL;
 }
 
-/* The command that runs one threaded run again. */
+/* The command that runs one threaded run again, into buf. */
+static const char *fmt_replay(char *buf, size_t n, const dt_spec *spec, route r, bool restored,
+                              const uam_threaded_runner_config *c, unsigned hooks)
+{
+    size_t k = 0;
+#define DT_PUT(...)                                                                          \
+    do {                                                                                     \
+        const int w_ = snprintf(buf + k, n - k, __VA_ARGS__);                                \
+        k = w_ < 0 ? k : k + (size_t)w_ < n ? k + (size_t)w_ : n - 1;                        \
+    } while (0)
+    DT_PUT("dtester: replay: %s replay %s %#llx --route %s%s", argv0, spec->name,
+           (unsigned long long)c->perturb_seed, route_names[r], restored ? " --restored" : "");
+    if (c->threads)
+        DT_PUT(" --threads %u", c->threads);
+    if (c->group_below)
+        DT_PUT(" --group-below %llu", (unsigned long long)c->group_below);
+    if (hooks & UAM_THREADED_TAKE_IN_FIRST)
+        DT_PUT(" --planted");
+    if (spec->images & DT_IMG_A)
+        DT_PUT(" --image-a %s", img_a);
+    if (spec->images & DT_IMG_B)
+        DT_PUT(" --image-b %s", img_b);
+    if (spec->images & DT_IMG_MIPS)
+        DT_PUT(" --image-mips %s", img_mips);
+#undef DT_PUT
+    return buf;
+}
+
 static void print_replay(const dt_spec *spec, route r, bool restored,
                          const uam_threaded_runner_config *c, unsigned hooks)
 {
-    printf("dtester: replay: %s replay %s %#llx --route %s%s", argv0, spec->name,
-           (unsigned long long)c->perturb_seed, route_names[r], restored ? " --restored" : "");
-    if (c->threads)
-        printf(" --threads %u", c->threads);
-    if (c->group_below)
-        printf(" --group-below %llu", (unsigned long long)c->group_below);
-    if (hooks & UAM_THREADED_TAKE_IN_FIRST)
-        printf(" --planted");
-    if (spec->images & DT_IMG_A)
-        printf(" --image-a %s", img_a);
-    if (spec->images & DT_IMG_B)
-        printf(" --image-b %s", img_b);
-    if (spec->images & DT_IMG_MIPS)
-        printf(" --image-mips %s", img_mips);
-    printf("\n");
+    char b[1024];
+    printf("%s\n", fmt_replay(b, sizeof(b), spec, r, restored, c, hooks));
+}
+
+/* The group_below of a threaded run of spec: the world's own (every run), or the one that
+ * groups some of its machines on one run in four. */
+static uint64_t group_of(const dt_spec *spec, unsigned s)
+{
+    return spec->group_always ? spec->group_always : s % 4 == 3 ? spec->group : 0;
 }
 
 /* ---- the reference half ----------------------------------------------------------------- */
 
 static int check(void)
 {
-    static const struct { route r; bool restored; const char *name; } runs[] = {
-        { R_WHOLE, false, "repeat" }, { R_FINE, false, "fine" }, { R_RANDOM, false, "random" },
-        { R_EVENTS, false, "events" }, { R_WHOLE, true, "restored" },
+    static const struct { route r; bool restored, first; const char *name; } runs[] = {
+        { R_WHOLE, false, false, "repeat" }, { R_FINE, false, false, "fine" },
+        { R_RANDOM, false, false, "random" }, { R_EVENTS, false, false, "events" },
+        { R_WHOLE, true, false, "restored" },
+        /* a world whose machines stop: under UAM_WORLD_END_FIRST, each stop checked */
+        { R_WHOLE, false, true, "first" }, { R_EVENTS, false, true, "first-events" },
     };
     int bad = 0;
     for (unsigned w = 0; w < N_WORLDS; w++) {
@@ -1172,6 +1600,7 @@ static int check(void)
         const double t0 = now_s();
         dt_record ref, got;
         atomic_store(&late_msgs, 0);
+        wd_arm("the reference run", NULL);
         dt_run(&worlds[w], R_WHOLE, false, &ref);
         uint64_t events = 0;
         for (unsigned i = 0; i < ref.n; i++)
@@ -1180,11 +1609,21 @@ static int check(void)
         if (!ok)
             printf("dtester: %s: the reference: %llu late, %llu events\n", worlds[w].name,
                    (unsigned long long)ref.late, (unsigned long long)events);
+        unsigned nruns = 0;
         for (unsigned k = 0; k < sizeof(runs) / sizeof(runs[0]); k++) {
             char why[400];
-            dt_run(&worlds[w], runs[k].r, runs[k].restored, &got);
+            if (runs[k].first && !worlds[w].stops)
+                continue;
+            nruns++;
+            dt_run_on(&worlds[w], (int)runs[k].r, runs[k].restored, &got, NULL, 0,
+                      runs[k].first);
             if (!dt_equal(&ref, &got, why, sizeof(why))) {
                 printf("dtester: %s, %s run: %s\n", worlds[w].name, runs[k].name, why);
+                ok = false;
+            }
+            if (got.stop_bad || (runs[k].first && !got.first_ends)) {
+                printf("dtester: %s, %s run: %s\n", worlds[w].name, runs[k].name,
+                       got.stop_bad ? got.stop_why : "no run ended by a stop");
                 ok = false;
             }
             if (got.late) {
@@ -1193,12 +1632,13 @@ static int check(void)
                 ok = false;
             }
         }
+        wd_disarm();
         ok = ok && atomic_load(&late_msgs) == 0;
         printf("dtester: %s: %u machines, %u pause points, %llu events, digest %016llx at "
-               "the last, %zu runs compared with the reference: %s (%.2f s)\n", worlds[w].name,
+               "the last, %u runs compared with the reference: %s (%.2f s)\n", worlds[w].name,
                ref.n, ref.k, (unsigned long long)events,
-               (unsigned long long)ref.pt[DT_POINTS - 1].digest,
-               sizeof(runs) / sizeof(runs[0]), ok ? "ok" : "DIFFERS", now_s() - t0);
+               (unsigned long long)ref.pt[DT_POINTS - 1].digest, nruns, ok ? "ok" : "DIFFERS",
+               now_s() - t0);
         bad |= !ok;
     }
     printf("dtester: %s\n", bad ? "FAIL" : "PASS");
@@ -1244,11 +1684,18 @@ static bool dt_compare(const dt_spec *spec, const dt_record *ref, route r, bool 
 {
     dt_record own;
     dt_record *g = got ? got : &own;
-    char why[400];
+    char why[400], line[1024], wd[200];
     atomic_store(&late_msgs, 0);
-    dt_run_on(spec, (int)r, restored, g, cfg, hooks);
+    snprintf(wd, sizeof(wd), "world %s, %s", spec->name, what);
+    wd_arm(wd, fmt_replay(line, sizeof(line), spec, r, restored, cfg, hooks));
+    dt_run_on(spec, (int)r, restored, g, cfg, hooks, spec->stops);
+    wd_disarm();
     const uint64_t late = g->late += atomic_load(&late_msgs);   /* (and flagged ones) */
-    const bool eq = dt_equal(ref, g, why, sizeof(why));
+    bool eq = dt_equal(ref, g, why, sizeof(why));
+    if (eq && (g->stop_bad || (spec->stops && !g->first_ends))) {   /* (22.6's promise) */
+        snprintf(why, sizeof(why), "%s", g->stop_bad ? g->stop_why : "no run ended by a stop");
+        eq = false;
+    }
     if (cfg->perturb_seed)
         draws_add(g);
     if (!quiet && !eq)
@@ -1276,10 +1723,13 @@ static int threaded(unsigned seeds, bool long_mode, unsigned hooks)
             continue;
         const double t0 = now_s();
         dt_record ref;
+        wd_arm("the reference run", NULL);
         dt_run(spec, R_WHOLE, false, &ref);
+        wd_disarm();
         unsigned runs = 0;
         bool ok = true;
-        const uam_threaded_runner_config all = { 0 }, two = { .threads = 2 };
+        const uam_threaded_runner_config all = { .group_below = spec->group_always },
+                                         two = { .threads = 2, .group_below = spec->group_always };
         if (!hooks) {
             ok &= dt_compare(spec, &ref, R_WHOLE, false, &all, 0, "threads run", false, NULL);
             ok &= dt_compare(spec, &ref, R_RANDOM, false, &two, 0, "two-worker run", false, NULL);
@@ -1295,7 +1745,7 @@ static int threaded(unsigned seeds, bool long_mode, unsigned hooks)
             /* one run in four with some machines grouped (group_below) */
             const uam_threaded_runner_config c = { .perturb_seed = seed_of(spec, s),
                                                    .threads = hooks ? 2 : 0,
-                                                   .group_below = s % 4 == 3 ? spec->group : 0 };
+                                                   .group_below = group_of(spec, s) };
             char what[80];
             snprintf(what, sizeof(what), "seed %u run (%s%s%s)", s, route_names[r],
                      restored ? ", restored" : "", c.group_below ? ", grouped" : "");
@@ -1324,7 +1774,8 @@ static int planted(unsigned seeds)
         dt_run(spec, R_WHOLE, false, &ref);
         for (unsigned s = 0; s < seeds; s++) {
             const uam_threaded_runner_config c = { .threads = 2,
-                                                   .perturb_seed = spec->seed + 104729u * (s + 1) };
+                                                   .perturb_seed = spec->seed + 104729u * (s + 1),
+                                                   .group_below = spec->group_always };
             if (!dt_compare(spec, &ref, R_WHOLE, false, &c, UAM_THREADED_TAKE_IN_FIRST, "planted",
                             true, NULL)) {
                 printf("dtester: the planted race (queues taken in before the grants are read) "
@@ -1421,7 +1872,8 @@ static int draws(unsigned seeds)
         dt_record ref, a, b;
         dt_run(spec, R_WHOLE, false, &ref);
         for (unsigned s = 0; s < seeds; s++) {
-            const uam_threaded_runner_config c = { .perturb_seed = seed_of(spec, s) };
+            const uam_threaded_runner_config c = { .perturb_seed = seed_of(spec, s),
+                                                   .group_below = spec->group_always };
             char what[48];
             snprintf(what, sizeof(what), "seed %u run", s);
             bool ok = dt_compare(spec, &ref, R_WHOLE, false, &c, 0, what, false, &a);
@@ -1485,6 +1937,8 @@ static int replay(const char *world, uint64_t seed, route r, bool restored, unsi
                 printf("dtester:   %s\n", why);
             if (got.late)
                 printf("dtester:   %llu late events\n", (unsigned long long)got.late);
+            if (got.stop_bad)
+                printf("dtester:   %s\n", got.stop_why);
         }
         if (show_draws && seed)
             choices_print(spec, &got);
@@ -1522,6 +1976,8 @@ int main(int argc, char **argv)
             threads = (unsigned)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(a, "--group-below") && i + 1 < argc)
             group_below = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(a, "--watchdog") && i + 1 < argc)
+            wd_secs = (unsigned)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(a, "--repeat") && i + 1 < argc)
             repeat = (unsigned)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(a, "--route") && i + 1 < argc) {

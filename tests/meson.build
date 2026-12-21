@@ -460,7 +460,8 @@ test('tester-cycle-costs', dtester, args: ['check', '--world', 'cycle-costs'], s
 # The long mode (REDESIGN 22.10): 200 perturbed seeds a world on every route, restored runs
 # among them; a test a world, one at a time. Not in the default run:
 # meson test -C build --suite threads-long
-foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles']
+foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles', 'takeback',
+             'stops', 'parks', 'mates']
   test('tester-long-' + w, dtester,
     args: ['threaded', '200', '--long', '--draws', '--world', w] + dtester_images,
     suite: 'threads-long', timeout: 600, is_parallel: false, workdir: src_root)
