@@ -55,7 +55,7 @@ its cost and its results. Its configuration:
 | `threads` | workers, the calling thread one of them; 0: the least of the world's thread groups and the online processors. More than the online processors (or 64) is refused at sealing |
 | `group_below` | world units: two machines joined by an edge (a bus both are on, a cross wire) of a latency below it share a thread group; 0: only remote windows join machines |
 | `spin_ns` | how long a waiting worker spins before it sleeps (0: 50 us) |
-| `perturb_seed` | the determinism tester's: yields, sleeps and cut turns drawn from the seed, the workers and the deal of groups too; changes no result; 0: none |
+| `perturb_seed` | the determinism tester's: yields, sleeps, pauses and cut turns drawn from the seed, the workers (with `threads` set, that many) and the deal of groups too; changes no result; 0: none |
 
 Thread groups are dealt round robin, in the order of their first machines, to workers;
 worker 0 is the thread that calls `uam_world_run`, the others are started at the first
@@ -100,21 +100,76 @@ fence both sides).
 
 ### The determinism tester
 
-`build/tests/dtester threaded [SEEDS]` runs the tester's worlds (`tests/threads/dtester.c`:
-sixteen beacons on one bus, eight machines in cross wires at unlike rates, relays asleep
-until a message wakes them, a window chain beside messages) on the threaded runner on its
-default workers, on two, restored from a snapshot, and on SEEDS perturbed schedules each,
-against the turn runner's reference at every pause point: the world's and each machine's
-snapshot digest, each machine's order of events taken in, and no late event. The unit
-suite runs 4 seeds (`tester-threaded`); `dtester threaded 200` is the long mode.
+`tests/threads/dtester.c` checks the threaded runner against the turn runner. Its worlds:
+
+| World | What it holds |
+|---|---|
+| `beacons` | sixteen machines on one bus, each a timer and a message every period |
+| `wires` | eight machines in cross wires at unlike rates |
+| `relays` | machines asleep until a message wakes them, passing it on |
+| `windows` | a chain of remote windows beside messages |
+| `pair` | the `pair-test` board (`tests/boards`, its firmware `tests/firmware/pairtest.c`: messages both ways, bells by cross wires, a window) as one thread group, beside two of the tester's machines on its bus and its wires |
+| `mips-pair` | the same around `rv32-mips-pair-test` (an RV32 and a big-endian MIPS32) |
+| `cycles` | harts on cycle clocks: two 6502s on their cost tables, an RV32 of two harts in rounds, one at 2/3 of its root, one on the instruction clock, a 6502 at one cycle an instruction; a bus and cross wires among them |
+
+The board worlds need their firmware: `--image-a`, `--image-b` (the pair's) and
+`--image-mips`; meson passes them, and a world whose images are not given is left out with
+a line. `--world NAME` runs one world.
+
+`dtester check` is the reference half: five routes to every pause point on the turn runner
+(the whole run, short steps, random bounds, bounds at each event, and restored from a
+snapshot) give one record. `dtester threaded [SEEDS]` runs each world on the threaded runner
+on its default workers, on two, restored, and on SEEDS perturbed schedules
+(`perturb_seed`), one in four with some of the world's machines in thread groups
+(`group_below`), against the reference at every pause point: the world's and each machine's
+snapshot digest, each machine's order of events taken in (a board machine's: what its link
+frontends took), and every late count 0 (each link port's, a board's included).
+
+A seed draws, at each look of a worker: a yield (one in 8), a sleep of up to 63 us (one in
+256), a yield between the read and the take-in, a pause between the reads of the acts and
+of the parks, a pause of a machine parking between its publish and its park, a pause after
+a turn's publish, and a cut of the turn (one in 4); at sealing, the workers (1 to the least
+of the groups and the processors, or `threads`) and the deal of groups to workers. A seed
+draws the same choices on every run; how many looks a run has, and so which turns the cuts
+fall on, is the host's timing (under the planted hook's token, not even that).
+`--draws` prints a count of each kind; `dtester draws [SEEDS]` checks that each kind is taken
+and that two runs of a seed draw the same choices.
+
+A failing run prints the line that reruns it:
+
+```
+dtester: replay: build/tests/dtester replay relays 0xa0761d6478bda20d --route events --threads 2 --planted
+```
+
+`dtester replay WORLD SEED [--route R] [--restored] [--threads K] [--group-below PS]
+[--planted] [--repeat N] [--draws]` runs that one run against the reference, says where it
+first differs, and prints the choices drawn (the workers, the machines' workers, each
+kind's count, each worker's first draws: `y` yield, `sN` sleep, `r` read yield, `pN`, `kN`,
+`aN` the pauses, `c` a cut, `-` none). The board worlds take their images as above.
+
+Short mode is in the default `meson test`: `tester-reference` (the reference half),
+`tester-threaded` (8 seeds a world), `tester-planted`, `tester-draws`, a few seconds
+together. Long mode is the `threads-long` suite, left out of the default run:
+
+```
+meson test -C build --suite threads-long
+```
+
+a test a world (`tester-long-WORLD`: `dtester threaded 200 --long --draws --world WORLD`),
+200 seeds a world on every route, one run in eight restored, about a minute in all.
+
 `dtester planted [SEEDS]` turns on a test hook of the runner that takes a machine's queues
 in before its grants are read and must find the difference within SEEDS seeds a world
 (`tester-planted`): the tester sees the race it is there for. With the hook the runner's
 workers step by a token, each step the read and turn of one look and the take-in of the
 next, so every other worker sends and publishes between a take-in and its read: the race
 bites whatever the host's timing, and on a set number of workers (the tester asks for two)
-a seed's run is the same on every host and every run (it is found at world beacons, seed
-1).
+a seed's run is the same on every host and every run (it is found at world beacons, the
+first seed).
+
+`tester-cycle-costs` is a known defect, pinned as an expected failure (REDESIGN 22.15):
+machines that take events in while their harts run on cost tables are not exact under cuts,
+on the turn runner as on threads (`dtester check --world cycle-costs`).
 
 ### The thread sanitizer and the threaded runner
 
@@ -122,13 +177,26 @@ a seed's run is the same on every host and every run (it is found at world beaco
 meson setup build-tsan -Db_sanitize=thread -Dc_args=-Wno-tsan
 ninja -C build-tsan tests/test_threaded tests/dtester tests/test_xq \
     tests/test_world_threaded tests/test_cross_wire_threaded tests/test_link_threaded \
-    tests/test_remote_threaded tests/test_world_snapshot_threaded
+    tests/test_remote_threaded tests/test_world_snapshot_threaded \
+    tests/firmware/pairtest-a.elf tests/firmware/pairtest-b.elf \
+    tests/firmware-mips/pairtest-mips.elf
+I="--image-a build-tsan/tests/firmware/pairtest-a.elf \
+   --image-b build-tsan/tests/firmware/pairtest-b.elf \
+   --image-mips build-tsan/tests/firmware-mips/pairtest-mips.elf"
 build-tsan/tests/test_threaded
-build-tsan/tests/dtester threaded 4
+build-tsan/tests/dtester check $I
+build-tsan/tests/dtester threaded 8 $I          # short mode, about a minute
+build-tsan/tests/dtester planted 16
+build-tsan/tests/dtester draws 4 $I
+build-tsan/tests/dtester threaded 40 --long --world relays $I   # long mode, a world at a time
 build-tsan/tests/test_xq
 build-tsan/tests/test_world_threaded   # and the other -threaded world tests
 ```
 
+A clean run prints no `WARNING: ThreadSanitizer` line and exits 0 (a report makes the
+program exit 66). The sanitizer slows the tester by ten to forty times, the board worlds
+most (short mode about a minute; `pair`'s long mode, 40 seeds in about 80 s); give long mode
+a world and a few dozen seeds at a time.
 Run with the interpreter as well as the JIT where a test switches (the sanitizer does not
 see the loads and stores of JIT-emitted code). The asymmetric fence's pairs are seen by
 the sanitizer as relaxed atomics: it checks them for data races, not for the store-load
