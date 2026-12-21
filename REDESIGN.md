@@ -8544,13 +8544,18 @@ flight, and no due time of what is in flight needs keeping.
   earlier in world time replaces it, and ties go to the machine created first: which stop
   ends the run is the turn runner's. The machines ahead of it are marked
   (`uam_world_ahead`) and stand where host timing left them (decision 5; 22.6).
-- `uam_world_stop(w, status)`, from any thread or a signal handler where the runner has
-  two workers or more: the world's stop flag (a C11 atomic, `e932c18`), the heavy fence,
-  then each worker's running machine asked to end its turn at the next block boundary; a
-  turn begun after the stop is not run. The workers block every signal, so a handler runs
-  on the calling thread or one of the program's own. On one worker (or one thread group)
-  the run is the turn runner's code, and so is the stop: from the thread running the world
-  only (22.17).
+- `uam_world_stop(w, status)`, from any thread or a signal handler, however many workers:
+  the world's stop flag (a C11 atomic, `e932c18`) after its status (an atomic of the
+  runner's). On two workers or more, then the heavy fence and each worker's running machine
+  asked to end its turn at the next block boundary; a turn begun after the stop is not run.
+  On one worker (or one thread group) the run is the turn runner's code on the calling
+  thread, which alone writes the turns and the running machine's run state: that thread
+  looks at the flag once a turn and, inside a turn, at each machine's host poll (every 2^20
+  blocks, and native code chains that far between two looks, 4096 without a poll; the run
+  state's host bridge, which the host loop's refusal leaves free), where it
+  ends the turn as the turn runner's stop does; a stop from that thread itself (a device, a
+  hook, its handler) ends the turn at once, as on the turn runner. The workers block every
+  signal, so a handler runs on the calling thread or one of the program's own.
 
 **Turn records.** A run's end gathers each machine's `done`, `parked`, `seen` and reason
 into the runner's turns, which only its worker writes during a run, so
@@ -9045,6 +9050,7 @@ where missed).
 | **T4b. The tester strengthened** | `159879c` **a runner defect**: a parking machine's park taken back unseen (`test_takeback`), `7ac9ae3` **a run-loop defect**: a stall round counted where its timers fire, `7209a87` the worlds `takeback`, `stops`, `parks`, `mates`, END_FIRST ends compared, the watchdog, `3538ee3` docs | | Four of the six planted reversals found, two blind spots (22.10). Several harts on cycle clocks keep the old count (22.17). Short mode 6.9 s, long mode 73 s. OS workload 0.987 to 1.019 (geometric mean 1.003). |
 | **T5. `uam-run --threads`** | `b36b959` `--log-pc` and `--break` lines under the stream's lock, `0cb15f0` `pair-test -o arbitrated=BUS`, `c9472d8` the options, refusals, marks and lines at a stop, `--stats`' lines, the warning, `--help`, `3a49032` `world-threads`, `518f6f4` docs | | No library change. No digest at all at a stop with a machine ahead (decision 5 had some); the runner refuses host input itself; `--stats`' block counts follow the cuts (22.15). `world-threads` 20 times on 8 processes and 30 beside ten busy loops, no failure; `meson test` 656 ok and 2 expected failures; `threads-long` 11 ok; the AArch64 build passed `world-threads` and `world-run` under user-mode emulation; fuzz 1.006 of `320204c`. |
 | **T6. Docs and the record** | `8b26451` comments (`world.h`, `machine_core.h`, `hostloop.c`), then this section, `docs/threads.md`, `docs/world.md`, `docs/link.md`, `docs/architecture.md`, the README, `TODO.md` and the skills | | No code change: the identity gate and emitted code identical to `518f6f4`. The figures of record in 22.11, every bar met on a quiet host. END_FIRST's contract stated as it holds (22.6). |
+| **After T6: `uam_world_stop` on one worker** | `b095a77` the stop from any thread on one worker or one thread group (`test_threaded`'s `stop_one`), then 22.3, this row and 22.17, `world.h`, `machine_core.h`, `docs/threads.md`, `docs/world.md`, `TODO.md` | | On one worker the stop stores only the flag and its status; the thread running the world ends the turn at each machine's host poll (every 2^20 blocks), by the turn runner's own path; the turn runner's code unchanged. `meson test`, the threaded tests 20 times, `threads-long` and `world` 10 times passed; the tester equal. The sanitizer reported 9 to 11 races on the new test at `d50c0b6`, none after. The identity gate and emitted code identical to `d50c0b6`; `xbench --threads`' one-group, one-worker and one-machine rows 0.995, 0.998, 1.005 (1.007, 1.007, 1.003 before). |
 
 ### 22.14 Risks, and what became of them
 
@@ -9211,13 +9217,6 @@ unless it says so; each fix is a gated change of its own.
   digest there and saves no snapshot. The stricter contract, snapshot bytes behind the stop
   equal too (a stop-ended pause point leaving out of a machine's record what was sent from
   past the stop's time, or decision 5's option (c), a replay on one thread), is open.
-- **`uam_world_stop` from another thread on one worker.** A threaded runner that runs on
-  one worker (`threads` 1, or a world of one thread group) runs the turn runner's code, and
-  `uam_world_stop` then takes the turn runner's path, which writes the running machine's
-  run state without atomics: safe from the thread running the world and its signal
-  handlers only, as on the turn runner. On two workers or more it is safe from any thread.
-  A program that stops a world from another thread checks `uam_world_workers(w) >= 2`; the
-  library could take the threaded path whenever the threaded runner is placed.
 - **Several harts on cycle clocks and the stall count.** `7ac9ae3` counts a stall round
   where its timers fire, except on a machine of several harts on cycle clocks, which keeps
   the count at the idle (its rounds fire timers met inside a round uncounted, and counting

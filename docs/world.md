@@ -134,8 +134,8 @@ same turns on several host threads, with the same result ([`threads.md`](threads
   why machine `i` stopped.
 - `uam_world_stop(w, status)` ends a run between two turns, from a device, a hook or a
   signal handler (`uam_world_stopped`); asked between runs it ends the next at once
-  (`uam_world_stop_pending`). On the threaded runner with two workers or more it may also
-  be asked from any other thread.
+  (`uam_world_stop_pending`). On the threaded runner it may also be asked from any other
+  thread.
 - For tools: `uam_world_resume(w, i)` lets a machine stopped by a tool (a breakpoint, a
   watchpoint, a guard) take part again; `uam_world_step(w, i, n, &done)` runs until
   machine `i` has retired `n` instructions more, the others taking their turns as in any

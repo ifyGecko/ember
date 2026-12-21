@@ -231,10 +231,12 @@ if (!uam_world_add_threaded_runner(w, "runner", &tc))     /* NULL: why is logged
 `uam_world_ahead(w, i)` (machine i stands ahead of the stop that ended the run) and
 `uam_world_worker_stats` (each worker's turns, waits, sleeps and runs). A worker blocks
 every signal, so a process's handler runs on the thread that called `uam_world_run` or on
-one of the program's own. On two workers or more (`uam_world_workers(w) >= 2`)
-`uam_world_stop` is safe from any thread and from any thread's handler (atomics and a
-wake); on one worker, or a world of one thread group, the runner is the turn runner's code
-and so is its stop: from the thread that runs the world, or a handler on that thread. A tool that calls `uam_world_run` in many short pieces
+one of the program's own. `uam_world_stop` is safe from any thread and from any thread's
+handler, however many workers and thread groups (atomics, and a wake on two workers or
+more). On one worker, or a world of one thread group, the runner runs the turn runner's
+code on the calling thread, which looks at the stop between turns and, inside a turn, at
+the machine's host poll (every 2^20 blocks, so native code chains that far between two
+looks), where it ends the turn on its own thread. A tool that calls `uam_world_run` in many short pieces
 pays a wake of each worker per piece (tens of microseconds on a virtual machine).
 
 **The host's part** is `src/core/hostwait.c`: a word to sleep on (the futex on Linux, a
@@ -515,12 +517,14 @@ programs of one thread.
 - **From a signal handler:** `uam_machine_stop`, `uam_world_stop` and `uam_fuzz_abort`,
   which set flags the run reads between blocks; the runner's handler calls only these. On
   the turn runner the handler must interrupt the thread that runs the machine (in a program
-  of one thread, any handler does); on the threaded runner of two workers or more, whose
-  workers block every signal, `uam_world_stop` from a handler on any thread ends the run.
-  Under the JIT the request is seen at a block boundary at most a few thousand blocks on.
+  of one thread, any handler does); on the threaded runner, whose workers block every
+  signal, `uam_world_stop` from a handler on any thread ends the run.
+  Under the JIT the request is seen at a block boundary at most a few thousand blocks on
+  (on the threaded runner on one worker, 2^20: the host poll that sees a stop from another
+  thread lets native code chain that far).
   Nothing else is called from a handler: `uam_log` allocates and writes through stdio.
 - **From another thread:** the log's setters and getters, `uam_board_find` and
-  `uam_board_list`, `uam_world_stop` on a threaded world of two workers or more, and
+  `uam_board_list`, `uam_world_stop` on a world of the threaded runner, and
   everything on a world of the calling thread's own. No other call on a machine is safe
   while another thread runs it. To stop one machine of a turn-runner world from outside,
   signal the thread that runs it (`pthread_kill`) and call `uam_machine_stop` in the

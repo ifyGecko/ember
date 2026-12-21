@@ -156,9 +156,11 @@ typedef struct uam_runner {
     unsigned         n_parked;
     int              end;       /* uam_world_end */
     /* uam_world_stop asked for: from a device, a hook or a signal handler, or on the
-     * threaded runner of two workers or more (threads_on) from any thread. Stored with release after stop_status; the run reads it once a
-     * turn, relaxed, and takes it with an acquiring exchange (the status is read after
-     * it). */
+     * threaded runner (thr) from any thread. Stored with release after its status (here;
+     * on the threaded runner in its own atomic, copied here when a run ends stopped); the
+     * run reads it once a turn, relaxed, and takes it with an acquiring exchange (the
+     * status is read after it). On one worker the turn runner's code also reads it at each
+     * machine's host poll (threaded_runner.c, solo_poll). */
     _Atomic bool     stop;
     int64_t          stop_status;
     int              running;   /* the machine in a turn (-1: none) */

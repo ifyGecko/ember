@@ -196,9 +196,6 @@ turn runner, but the first item's fix.
 - **Several harts on cycle clocks keep the old stall count** (`7ac9ae3`): on threads such a
   machine, woken by a message due at the tick its turn ended on, can count a stall round
   fewer than on the turn runner. No test has one. The owner's to decide. *(read)*
-- **`uam_world_stop` from another thread is safe only on two workers or more:** a threaded
-  runner on one worker, or a world of one thread group, runs the turn runner's code, whose
-  stop writes the running machine's run state without atomics. *(read)*
 - **The determinism tester cannot see two orders:** END_FIRST's bound read again after the
   slots, and the heavy fence after a park's store (a store buffer's window, unreachable on
   x86-64). Planted by hand, both were missed; they rest on the reasoning in
