@@ -78,9 +78,13 @@
 # tbeacon, twire; 22.12), each run under the turn runner (the twin) and under the threaded
 # runner, the two interleaved, --copies times each (default 5), not pinned (threads need
 # processors), 50 M ticks a machine (20 M for messages and cross wires, the study's counts);
-# and the determinism tester's reference (build/tests/dtester check, 22.10). Prints a line
-# naming the host's processors and one tab-separated row per bar of 22.11, and rows that have
-# no bar:
+# the shapes with messages or cross-wire changes and their twins without (tbeacon, twire)
+# five times as many, interleaved: a crossing event's figure is the difference of two
+# medians of processor time, each spread by about 15 % from one run to the next on threads
+# that are not pinned, and with five copies it moved by up to 65 ns from one --threads run
+# to the next. And the determinism tester's reference (build/tests/dtester check, 22.10).
+# Prints a line naming the host's processors and one tab-separated row per bar of 22.11, and
+# rows that have no bar:
 #
 #   figure bar turn study threads ratio verdict
 #
@@ -464,9 +468,11 @@ threads_shapes() {
     shape "worker 4 1024" "threads=1" "tbusy 4 1024 $T"
     both "apart 8" "tapart 8 $T"
     both "apart 1" "tapart 1 $T"
-    for p in 1000 0; do
-        both "beacon 8 1024 $p" "tbeacon 8 1024 $p $TM"
-        both "wire 8 1024 $p" "twire 8 1024 $p $TM"
+    for e in 1 2 3 4 5; do   # five times the copies (above)
+        for p in 1000 0; do
+            both "beacon 8 1024 $p" "tbeacon 8 1024 $p $TM"
+            both "wire 8 1024 $p" "twire 8 1024 $p $TM"
+        done
     done
     : > "$tmp/out"
     tab=$(printf '\t')
