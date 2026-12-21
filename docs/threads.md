@@ -111,6 +111,10 @@ fence both sides).
 | `pair` | the `pair-test` board (`tests/boards`, its firmware `tests/firmware/pairtest.c`: messages both ways, bells by cross wires, a window) as one thread group, beside two of the tester's machines on its bus and its wires |
 | `mips-pair` | the same around `rv32-mips-pair-test` (an RV32 and a big-endian MIPS32) |
 | `cycles` | harts on cycle clocks: two 6502s on their cost tables, an RV32 of two harts in rounds, one at 2/3 of its root, one on the instruction clock, a 6502 at one cycle an instruction; a bus and cross wires among them |
+| `takeback` | a machine asleep hearing two senders on one bus, passing on to a busy one: messages queued to it as it parks, and due at the tick its turn ended on |
+| `stops` | six machines at unlike rates, three of which stop, beside messages, cross wires and a machine asleep: its runs also end at each stop (below) |
+| `parks` | bursts of four messages to five machines asleep and nothing between, a pause point in each silence: the last message of a burst reaches machines that are parking |
+| `mates` | a busy machine and a mate asleep in one thread group, the mate passing on to a machine of another group that reads the sender's act |
 
 The board worlds need their firmware: `--image-a`, `--image-b` (the pair's) and
 `--image-mips`; meson passes them, and a world whose images are not given is left out with
@@ -125,10 +129,22 @@ on its default workers, on two, restored, and on SEEDS perturbed schedules
 snapshot digest, each machine's order of events taken in (a board machine's: what its link
 frontends took), and every late count 0 (each link port's, a board's included).
 
+A world with stops (`stops`) also runs under `UAM_WORLD_END_FIRST` (`check`'s `first` and
+`first-events` runs, and every threaded run): each run must end at the next stop in world
+time; there the stopped machine and every machine at or behind its time must stand as on
+a turn-runner run bounded at that time, the machines past it must be the ones
+`uam_world_ahead` marks, and the next run must reach the next pause point as ever. What is
+compared at such an end is a machine's own state (its clock, its device's events and their
+order, its guest's word): its snapshot also holds what is in flight to it, which machines
+ahead may have sent where host timing left them.
+
+A run (or a reference run) that takes more than `--watchdog S` seconds of host time
+(default 20; 0: none) is a hang: the tester prints the run and its replay line and fails.
+
 A seed draws, at each look of a worker: a yield (one in 8), a sleep of up to 63 us (one in
 256), a yield between the read and the take-in, a pause between the reads of the acts and
-of the parks, a pause of a machine parking between its publish and its park, a pause after
-a turn's publish, and a cut of the turn (one in 4); at sealing, the workers (1 to the least
+of the parks, a pause of a machine parking (before its park is set), a pause after a
+turn's publish, and a cut of the turn (one in 4); at sealing, the workers (1 to the least
 of the groups and the processors, or `threads`) and the deal of groups to workers. A seed
 draws the same choices on every run; how many looks a run has, and so which turns the cuts
 fall on, is the host's timing (under the planted hook's token, not even that).
@@ -156,7 +172,13 @@ meson test -C build --suite threads-long
 ```
 
 a test a world (`tester-long-WORLD`: `dtester threaded 200 --long --draws --world WORLD`),
-200 seeds a world on every route, one run in eight restored, about a minute in all.
+200 seeds a world on every route, one run in eight restored, about a minute and a quarter
+in all.
+
+What it cannot see (REDESIGN 22.10, 22.17): END_FIRST's bound not read again after the
+slots (a turn past a stop is valid and marked ahead), and the heavy fence after a park's
+store (a store buffer's window). Both rest on the protocol's reasoning in
+`src/machine/threaded_runner.c`.
 
 `dtester planted [SEEDS]` turns on a test hook of the runner that takes a machine's queues
 in before its grants are read and must find the difference within SEEDS seeds a world
