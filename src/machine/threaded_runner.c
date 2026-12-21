@@ -9,8 +9,9 @@
  * by the calling thread once the workers have parked.
  *
  * The order of one look of a worker (22.3; 22.1's lesson):
- *   1. its own machines: a parked one a sender woke counts again; one past the bound (the
- *      run's, or the first stop's) counts out;
+ *   1. its own machines: a parked one a sender woke counts again (a sender of its own
+ *      thread group, whose events take no queue, woke it at the end of its turn:
+ *      wake_mates); one past the bound (the run's, or the first stop's) counts out;
  *   2. READ: the published acts of the machines it depends on (acquire), then their
  *      park and state, and its parked machines' park;
  *   3. TAKE IN: its machines' crossing queues (a woken parked machine published running
@@ -113,6 +114,7 @@ typedef struct tr_mach {         /* by machine; written by its worker during a r
     uint64_t half;               /* half the least latency of its in-edges from other
                                   * groups, world units (0: none) */
     bool     counted, stopped_now, ahead;
+    bool     mates;              /* its thread group has other machines */
     uint32_t state;              /* what it published last (UAM_PUB_*) */
 } tr_mach;
 
@@ -446,8 +448,12 @@ uam_status uam_threaded_seal(uam_world *w)
     uint64_t seed = t->cfg.perturb_seed;
     t->n_workers = workers_of(t, t->n_groups, &seed);
     t->sealed = true;
-    for (unsigned i = 0; i < n; i++)
+    for (unsigned i = 0; i < n; i++) {
         t->m[i].group = g[i];
+        for (unsigned j = 0; j < i; j++)
+            if (g[j] == g[i])
+                t->m[i].mates = t->m[j].mates = true;
+    }
     /* Groups to workers: round robin in the order created; with a perturbation seed, in a
      * drawn order. */
     if (!(order = malloc((t->n_groups ? t->n_groups : 1) * sizeof(*order)))) {
@@ -616,6 +622,34 @@ void uam_threaded_sent(tr *t, unsigned to)
     }
 }
 
+/* Machine i's turn (or a catch-up) may have handed a mate of its thread group an event the
+ * sender's way (a message, a cross-wire change: within a group no queue is taken). A mate
+ * parked and counted out learns of nothing else (only a queue's sender clears park), and the
+ * others would take it to wait for what reaches it, its event in flight unseen: as the turn
+ * runner's wake, it counts again and runs at its next look. Before i publishes: a reader
+ * that sees i's act sees the park cleared (as for a queue's sender). */
+static void wake_mates(tr_worker *k, unsigned i)
+{
+    tr *t = k->t;
+    uam_runner *r = t->w->runner;
+    for (unsigned a = 0; a < k->n_ms; a++) {
+        const unsigned j = k->ms[a];
+        const uam_turn *tj = &r->turns[j];
+        if (j == i || t->m[j].group != t->m[i].group || !tj->parked || tj->done
+            || t->m[j].counted)
+            continue;
+        const uam_link_node *node = tj->m->link_node;
+        if (uam_clock_next(uam_machine_clock(tj->m)) == UINT64_MAX
+            && !(node && uam_link_node_received(node) != tj->seen))
+            continue;
+        uint32_t one = 1;
+        if (atomic_compare_exchange_strong_explicit(&r->pub[j].park, &one, 0, memory_order_seq_cst,
+                                                    memory_order_relaxed))
+            atomic_fetch_add_explicit(&t->active, 1, memory_order_acq_rel);
+        t->m[j].counted = true;   /* (a queue's sender that cleared park counted it) */
+    }
+}
+
 /* Machine i's turn (or a catch-up of it) ended with `res`; `saved` its own time limit: its
  * turn record (as turn_runner.c's turn_ran), what it publishes and whether it counts. */
 static void ran(tr_worker *k, unsigned i, uam_stop_reason res, uint64_t saved)
@@ -626,6 +660,8 @@ static void ran(tr_worker *k, unsigned i, uam_stop_reason res, uint64_t saved)
     uam_machine *m = tt->m;
     tt->now = uam_clock_now(uam_machine_clock(m));
     tt->time = uam_world_from_ticks(tt->now, tt->hz, tt->per_tick, r->unit_hz);
+    if (t->m[i].mates)
+        wake_mates(k, i);
     bool done = false;
     switch (res) {
     case UAM_STOP_NONE:

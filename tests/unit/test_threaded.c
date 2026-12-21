@@ -8,7 +8,8 @@
  *              to 6 workers and on perturbed schedules: at every pause point the turn
  *              runner's world digest
  *   groups     group_below: machines joined by a fast edge share a group (and so a worker),
- *              the result the same; a window chain is one group
+ *              the result the same; a window chain is one group; a machine asleep woken by
+ *              a mate of its group
  *   cuts       a run cut at many bounds: one run's result
  *   first      UAM_WORLD_END_FIRST: the first stop in world time ends the run, the machines
  *              behind it stand at its time, those ahead are marked (uam_world_ahead) and a
@@ -438,6 +439,56 @@ static void test_groups(void)
     uam_world_free(w);
 }
 
+/* A machine of a thread group asleep with nothing armed, woken by a mate of its group: within
+ * a group an event takes the sender's way (no queue), so the runner itself must count the
+ * sleeper again, as the turn runner's wake does (before, it ran only at the next
+ * uam_world_run, what it passed on late). m0 sends every 4000 ticks (400 ns) to m1, asleep,
+ * which passes it on (250 ns) to m2, folding; m3 alone. Grouped below 500 ns (m0, m1, m2 one
+ * group), on its own workers and perturbed, against the turn runner at every pause point. */
+static void wake_points(const uam_threaded_runner_config *thr, uint64_t *dg, unsigned *workers)
+{
+    tw x = { .w = uam_world_new() };
+    if (thr)
+        uam_world_add_threaded_runner(x.w, "runner", thr);
+    mk(&x, 1000000000u, 4000);
+    mk(&x, 1000000000u, 0);
+    mk(&x, 500000000u, 0);
+    mk(&x, 800000000u, 0);
+    x.d[0]->port = port(x.d[0], "p", "p", 400000);
+    port(x.d[1], "p", "p", 400000);
+    x.d[1]->fwd = port(x.d[1], "q", "q", 250000);
+    port(x.d[2], "q", "q", 250000);
+    bool ok = uam_world_seal(x.w) == UAM_OK;
+    for (unsigned i = 0; ok && i < x.n; i++) {
+        put_guest(uam_world_machine(x.w, i), i == 1);
+        uam_machine_set_jit(uam_world_machine(x.w, i), true);
+    }
+    *workers = uam_world_workers(x.w);
+    for (unsigned p = 0; p < PTS; p++) {
+        if (ok)
+            uam_world_run(x.w, points[p]);
+        dg[p] = ok ? digest(&x) : 0;
+    }
+    uam_world_free(x.w);
+}
+
+static void test_group_wake(void)
+{
+    uint64_t ref[PTS], got[PTS];
+    unsigned workers = 0;
+    wake_points(NULL, ref, &workers);
+    for (unsigned v = 0; v < 6; v++) {
+        const uam_threaded_runner_config c = { .group_below = 500000,
+                                               .perturb_seed = v ? 0x51ED270Bu * v : 0 };
+        wake_points(&c, got, &workers);
+        for (unsigned p = 0; p < PTS; p++)
+            CHECK(ref[p] && got[p] == ref[p], "a sleeper woken by its group (seed %llu, %u "
+                  "workers), pause point %u: %016llx, not %016llx",
+                  (unsigned long long)c.perturb_seed, workers, p, (unsigned long long)got[p],
+                  (unsigned long long)ref[p]);
+    }
+}
+
 static void test_cuts(void)
 {
     const shape sh = { 0 };
@@ -750,6 +801,7 @@ int main(void)
 {
     test_workers();
     test_groups();
+    test_group_wake();
     test_cuts();
     test_first();
     test_stop();
