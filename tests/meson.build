@@ -29,7 +29,8 @@
 #   runner        uam-run's debugging options, traces and --on rules
 #   world         boards of several machines under uam-run (pair-test, rv32-mips-pair-test):
 #                 one process against two on an exact hub (world-hub), names, refusals,
-#                 the first stop, world snapshots, repeated runs (world-run)
+#                 the first stop, world snapshots, repeated runs (world-run), the same on
+#                 the threaded runner (world-threads)
 #   link          links between emulations: a hub and two or three uam-test-run processes
 #                 in the free, loose and exact modes (tests/link/link-check.sh); the exact
 #                 exchanges against their record (tests/link/hub-trace.sh)
@@ -806,6 +807,15 @@ if have_rv
   test('world-run', sh,
     args: [files('world/world-run.sh'), uam_test_run, fw_rv['pairtest-a'], fw_rv['pairtest-b'],
            have_mips ? fw_mips['pairtest'] : '-'],
+    suite: 'world', kwargs: std)
+  # uam-run --threads (tests/world/world-threads.sh, REDESIGN 22.9, step 9's T5): the
+  # threaded runner prints the turn runner's lines, exit status, digests and snapshot (but
+  # for the order of two machines' lines), on pair-test, rv32-mips-pair-test and two thread
+  # groups exchanging frames (linktest.elf); the first stop and the machines ahead of it;
+  # --stats' threads lines; the refusals.
+  test('world-threads', sh,
+    args: [files('world/world-threads.sh'), uam_test_run, fw_rv['pairtest-a'],
+           fw_rv['pairtest-b'], have_mips ? fw_mips['pairtest'] : '-', fw_rv['linktest']],
     suite: 'world', kwargs: std)
   # Host input on a board of several machines (tests/world/world-input.sh): scripted
   # consoles stay deterministic, a pipe-fed console reaches its machine and wakes it.
