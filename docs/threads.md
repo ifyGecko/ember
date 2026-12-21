@@ -92,6 +92,84 @@ the same result.
 wake, safe in a handler). Worker threads block every signal, so a process's handler runs on
 the thread that called `uam_world_run` or on one of the program's own.
 
+### Running it: `uam-run --threads`
+
+`uam-run` places the threaded runner on a board of several machines when asked:
+
+```sh
+F=build/tests/firmware
+build/tests/uam-test-run -b pair-test -o join=none --image a=$F/linktest.elf \
+    --image b=$F/linktest.elf -o a/net0.bus=wire -o a/net0.latency=50us \
+    -o b/net0.bus=wire -o b/net0.latency=50us -o a/net0.mac=02:00:00:64:00:01 \
+    -o b/net0.mac=02:00:00:64:00:02 --console a/null --console b/null \
+    --max-time 3ms --state-digest -s --threads
+```
+
+| Option | Meaning |
+|---|---|
+| `--threads[=K]` | the threaded runner, K its `threads` (none: the least of the thread groups and the online processors) |
+| `--threads-group TIME` | with `--threads`: its `group_below`, TIME converted to the world's unit (`20us`, `1ms`) |
+
+Without `--threads` nothing changes: the turn runner runs the world as before. A board
+whose machines form one thread group (a remote window joins its two machines, as on the
+test boards `pair-test` and `rv32-mips-pair-test`), or K = 1, runs the turn runner's code
+on the calling thread: the run is the turn runner's byte for byte.
+
+**What a run prints is the turn runner's.** The same lines, the same exit status, with one
+freedom: the lines of two machines (their traces, logs, `--log-pc` and `--break` lines,
+each headed by its machine's name) come in the order the host wrote them. Each line is
+whole; each machine's lines are the turn runner's in their order; everything printed after
+the run (the closing lines, `--stats`, `-d`, `--dump-mem`, the digests, the snapshot's line)
+comes in its place. Two machines' consoles on one host file are two byte streams and
+interleave as the host writes them; give each its own file. At `--max-time` every machine
+stands where the turn runner leaves it: `-d`, `--state-digest` and `--save-snapshot` give
+the turn runner's bytes. In `--stats`, the counts of blocks translated and executed follow
+where turns are cut (a block stopped at a turn's end is translated again from there), as
+on the turn runner under other cuts; the other counts are the guest's.
+
+**A run ended by a machine's stop** (the first stop in world time, as always): that machine
+and every machine at or behind its time are the turn runner's. A machine ahead of it stands
+where host timing left it, and says so:
+
+```
+uam-run: b: running at pc=0x800002aa after 40179 instructions, world time 5575000000 (ahead of the stop: where host timing left it)
+uam-run: a: stop requested (status 0) at pc=0x80000044 after 40484 instructions, world time 5525730000
+uam-run: b: no -d: it stands ahead of the stop that ended the run, where host timing left it (--threads; REDESIGN 22.6)
+uam-run: no state digest: b stands ahead of the stop that ended the run, where host timing left it, and what it sent the machines behind it is in theirs (--threads; REDESIGN 22.6, 22.17); --max-time short of the stop gives the turn runner's digests
+```
+
+Its `-d` and `--dump-mem` are left out, no state digest is printed (a machine behind holds,
+in its snapshot, what machines ahead sent it at host timing), and `--save-snapshot` is
+refused (exit 2 where the run's status was 0). Bound the run with `--max-time` short of the
+stop for digests and a snapshot, or drop `--threads`.
+
+**`--stats`** adds, on threads:
+
+```
+stats: threads: workers=2 thread groups=2 late events=0
+stats: thread group 0: a (worker 0)
+stats: thread group 1: b (worker 1)
+stats: worker 0: turns=196 waits=110 sleeps=1 runs=1
+stats: worker 1: turns=195 waits=107 sleeps=3 runs=1
+```
+
+the late events of every link port and cross-wire inbox (0, or a defect of the runner), each
+thread group's machines and worker, and each worker's turns, waits, sleeps and runs.
+
+**Refused** before the run, a line each naming `--threads` and the other option (the turn
+runner takes each, with the same result): `--gdb`, `--monitor`, a fuzz run, a console or
+`--nic` that reads the host (`stdio`, `pty`, a socket, a host interface; `string:`,
+`script:` and `file:OUT,in=FILE` are taken), a board of one machine, K above 64 or above
+the online processors, `--threads-group` without `--threads`. An arbitrated or custom bus
+on two threads is refused at sealing, the line naming the runner and the bus.
+
+**An oversubscribed host.** Threads that wait for a processor run a world of short
+lookahead many times slower than the turn runner. Where its threads are more than the
+processors the host's load average leaves idle, `uam-run --threads` says so once, before the
+run (`uam-run: --threads: warning: ...`); a host with room says nothing.
+
+Tested by `world-threads` (`tests/world/world-threads.sh`, the `world` suite).
+
 **The host's part** is `src/core/hostwait.c`: a word to sleep on (the futex on Linux, a
 mutex and condition variable elsewhere, bounded to a millisecond), the processors online,
 and the asymmetric fence (Linux: the private expedited membarrier, so that the side of a
