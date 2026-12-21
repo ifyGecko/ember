@@ -109,7 +109,12 @@ snapshot digest, each machine's order of events taken in, and no late event. The
 suite runs 4 seeds (`tester-threaded`); `dtester threaded 200` is the long mode.
 `dtester planted [SEEDS]` turns on a test hook of the runner that takes a machine's queues
 in before its grants are read and must find the difference within SEEDS seeds a world
-(`tester-planted`): the tester sees the race it is there for.
+(`tester-planted`): the tester sees the race it is there for. With the hook the runner's
+workers step by a token, each step the read and turn of one look and the take-in of the
+next, so every other worker sends and publishes between a take-in and its read: the race
+bites whatever the host's timing, and on a set number of workers (the tester asks for two)
+a seed's run is the same on every host and every run (it is found at world beacons, seed
+1).
 
 ### The thread sanitizer and the threaded runner
 
