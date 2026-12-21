@@ -1,12 +1,15 @@
 # Threads
 
-Ember runs a world on the thread that calls it. Nothing in the library starts a thread,
-and nothing on the path of a guest instruction takes a lock. What makes several threads
-safe is one rule and a short list of things that are the process's.
+Ember runs a world on the thread that calls it. Nothing in the library starts a thread
+unless a world is given the threaded runner (below), and nothing on the path of a guest
+instruction takes a lock. What makes several threads safe is one rule and a short list of
+things that are the process's.
 
 ## The rule
 
-**A machine is touched by one thread at a time.** In practice: one world per thread at a
+**A machine is touched by one thread at a time.** (On the threaded runner, below, the
+runner hands each machine to one of its worker threads for a turn; the rule holds machine
+by machine.) In practice: one world per thread at a
 time. The thread that builds a world, seals it, runs it and frees it is the only one that
 touches the world, its machines, their bricks (harts, spaces, clocks, devices, wires,
 ports, instruments) and the world's own bricks (its runner, its backends). Two worlds run
@@ -39,6 +42,92 @@ Inside one world:
   flag relaxed, and what reads the status first loads the flag with acquire.
 - **A machine's traces and logs, under `uam-run`, reach their target a whole line at a
   time** (the prefix streams): two machines' lines never interleave.
+
+## The threaded runner
+
+A world's machines run on several host threads when the world is given the threaded
+runner before sealing (`uam_world_add_threaded_runner`, `uam/world.h`; REDESIGN 22). It is
+a brick like the turn runner, and a world without it is untouched: the turn runner's code,
+its cost and its results. Its configuration:
+
+| Field | Meaning |
+|---|---|
+| `threads` | workers, the calling thread one of them; 0: the least of the world's thread groups and the online processors. More than the online processors (or 64) is refused at sealing |
+| `group_below` | world units: two machines joined by an edge (a bus both are on, a cross wire) of a latency below it share a thread group; 0: only remote windows join machines |
+| `spin_ns` | how long a waiting worker spins before it sleeps (0: 50 us) |
+| `perturb_seed` | the determinism tester's: yields, sleeps and cut turns drawn from the seed, the workers and the deal of groups too; changes no result; 0: none |
+
+Thread groups are dealt round robin, in the order of their first machines, to workers;
+worker 0 is the thread that calls `uam_world_run`, the others are started at the first
+run, sleep between runs and are joined when the world is freed. Each worker runs its
+machines by the turn runner's rule; a machine's grant comes from what the machines of other
+groups publish after each turn, and its turn ends at half the least latency of its edges
+from other groups. Link messages and cross-wire changes between groups go through queues
+the receiving machine's worker takes in. Where the world has one group, or the runner one
+worker, the turn runner's code runs on the calling thread.
+
+**What a run gives is the turn runner's.** A run bounded in world time, or one ended by
+every machine stopping or waiting, ends at a pause point whose world state, snapshot
+included, is byte for byte the turn runner's. Under `UAM_WORLD_END_FIRST` the stopped
+machine and every machine at or behind its time are the turn runner's; machines ahead of
+it stand where host timing left them (`uam_world_ahead`), and a world snapshot is refused
+until the world is run to a bound at or past them, or restored. A run ended by `uam_world_stop` leaves every
+machine where host timing left it; run on, the result is the uninterrupted run's.
+
+**What a board must keep to.** A device of one machine reaches another machine only through
+a link port, a cross wire or a remote window. Nothing else of a machine may be touched from
+another machine's devices: such a write would come from another thread. A remote window's
+reader and owner share a thread group, so a window's access runs its owner on the reader's
+thread, as on the turn runner.
+
+**Refused**, each naming the runner and the other brick or tool: at sealing, `threads`
+above the processors, on two workers or more a bus with an arbitrated or custom medium,
+and a live backend (input read from the host as the machine runs; scripted input is
+taken) taken by a device of a machine; on a sealed threaded world, the fuzz harness, the
+monitor, the gdb stub, the host loop (`uam_host_attach`) and the tools' calls
+`uam_world_step`, `_step_until` and `_resume`. Each of these runs on the turn runner with
+the same result.
+
+**From any thread or a signal handler:** `uam_world_stop` on a threaded world (atomics and a
+wake, safe in a handler). Worker threads block every signal, so a process's handler runs on
+the thread that called `uam_world_run` or on one of the program's own.
+
+**The host's part** is `src/core/hostwait.c`: a word to sleep on (the futex on Linux, a
+mutex and condition variable elsewhere, bounded to a millisecond), the processors online,
+and the asymmetric fence (Linux: the private expedited membarrier, so that the side of a
+store-then-load pair that runs every turn needs only a compiler barrier; elsewhere a full
+fence both sides).
+
+### The determinism tester
+
+`build/tests/dtester threaded [SEEDS]` runs the tester's worlds (`tests/threads/dtester.c`:
+sixteen beacons on one bus, eight machines in cross wires at unlike rates, relays asleep
+until a message wakes them, a window chain beside messages) on the threaded runner on its
+default workers, on two, restored from a snapshot, and on SEEDS perturbed schedules each,
+against the turn runner's reference at every pause point: the world's and each machine's
+snapshot digest, each machine's order of events taken in, and no late event. The unit
+suite runs 4 seeds (`tester-threaded`); `dtester threaded 200` is the long mode.
+`dtester planted [SEEDS]` turns on a test hook of the runner that takes a machine's queues
+in before its grants are read and must find the difference within SEEDS seeds a world
+(`tester-planted`): the tester sees the race it is there for.
+
+### The thread sanitizer and the threaded runner
+
+```
+meson setup build-tsan -Db_sanitize=thread -Dc_args=-Wno-tsan
+ninja -C build-tsan tests/test_threaded tests/dtester tests/test_xq \
+    tests/test_world_threaded tests/test_cross_wire_threaded tests/test_link_threaded \
+    tests/test_remote_threaded tests/test_world_snapshot_threaded
+build-tsan/tests/test_threaded
+build-tsan/tests/dtester threaded 4
+build-tsan/tests/test_xq
+build-tsan/tests/test_world_threaded   # and the other -threaded world tests
+```
+
+Run with the interpreter as well as the JIT where a test switches (the sanitizer does not
+see the loads and stores of JIT-emitted code). The asymmetric fence's pairs are seen by
+the sanitizer as relaxed atomics: it checks them for data races, not for the store-load
+order the fence gives.
 
 ## What is the process's
 

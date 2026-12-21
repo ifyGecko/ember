@@ -8497,6 +8497,20 @@ struct uam_pub {
 - **The hot path gains nothing:** the grant is the deadline the JIT checks already; reads of
   the slots happen once per turn, per in-neighbour of another group.
 
+*(T3, as built:)* the slot is two cache lines, `act` and `state` (written after every turn)
+and `sleepers` (a 64-bit mask, a bit per worker waiting on the slot) with `park` (1: parked
+with nothing in flight, cleared by a sender's exchange), each worker sleeping on a word of its
+own rather than on the slot; `seq` is gone. The store-then-load pairs one side of which runs
+every turn or every send (publish and the sleepers, a send and `park`, a turn's start and
+`uam_world_stop`) take the host's asymmetric fence: a compiler barrier on the frequent side,
+the private expedited membarrier on the seldom one (Linux; full fences both sides
+elsewhere). A look leaves the read out (its quick path) where the grants of its last read
+still give the machine it would pick a whole turn (half its lookahead, or the bound). A
+parked machine's earliest action needs no due time of what is in flight: a reader reads
+`park` after the acts, so one that sees `park` 1 read the sender's act from before its send,
+which with the latency bounds the parked machine (the relaxation). `threaded_runner.c`'s
+header holds the argument row by row.
+
 **Why it is exact** (the conservative argument, plainly). A machine at world time t can send
 nothing due before t plus the latency of the edge it sends on. A receiver's grant g was
 computed from a published act p of each sender. Either the sender queued its event before it
@@ -8857,6 +8871,15 @@ tuned for.
   it at its time, a later stop earlier in time replacing it); `uam_world_stop` from another
   thread and from a signal handler; world snapshots at pause points byte-equal to the turn
   runner's and restored under either runner; every refusal naming both bricks (8.3).
+  *(T3, built:)* `test_threaded` holds what is the threaded runner's own (six machines: a
+  bus, a relay asleep in `wfi`, a ring of cross wires at unlike rates, a machine alone, on 1
+  to 6 workers and on 6 perturbed seeds; machines stopping; `group_below` and a window
+  chain; cuts at random bounds; END_FIRST with the marks and the snapshot refusal; stops
+  from another thread and a signal handler; snapshots across the runners; the refusals);
+  the turn runner's own shapes run again on the threaded runner as the `-threaded` and
+  `-threaded-seeded` builds of `test_world`, `test_cross_wire`, `test_link`, `test_remote`
+  and `test_world_snapshot` (`tests/unit/threaded.h`, which fails a build in which no world
+  ran on two workers).
 - **The run-loop quirk** (T1): `test_world`'s probe machines (a stop asked from a timer
   while the harts wait) stand at the tick asked, with and without a later timer, on a world
   and on a board of one, under cuts of every size. *(T0, built:)* the probe is
@@ -8872,7 +8895,9 @@ tuned for.
   jump to itself), adds a stop from the host bridge's idle or poll (seen at that call's
   tick), and the stall count's livelock under each sleeping variant; 138 of its 190 checks
   failed before the fix.
-- **The tester** (T4): 22.10, both modes, and the sanitizer build.
+- **The tester** (T4): 22.10, both modes, and the sanitizer build. *(T3, built:)* its
+  threaded half, `dtester threaded [SEEDS]` (`tester-threaded`, 4 seeds) and `dtester planted
+  [SEEDS]` (`tester-planted`, 16), and the sanitizer recipe in `docs/threads.md`.
 - **`world-threads`** (T5): `uam-run --threads` on `pair-test` and `rv32-mips-pair-test` at
   `--max-time` gives the turn runner's consoles, `-d`, `--state-digest` and snapshot; the
   refusals of 22.9; a board of one refused.
@@ -8905,7 +8930,7 @@ tester's long mode and the sanitizer build.
 | **T0. Bench and pins** | `wbench`'s threaded shapes running on the turn runner (their twins), `xbench --threads` (the table of 22.11 with the turn runner's column), the tester's reference half (pause points, cuts, digests) on the turn runner, the quirk's probe pinned as a known failure | | the figures match the study's turn-runner column within noise; cuts give equal digests. **Landed** 2026-12-20: `060a26f` (shapes, `xbench --threads`), `74e6466` (`dtester`), `b24fabb` (the quirk's probes); no library change, identity gate and emitted code identical to `3c3c292`, ABI 72; the figures in 22.11; cuts equal but in the relays world (the stall count, 22.1) |
 | **T1. The run-loop quirk** (decision 6) | a stop asked while the harts wait is seen at the tick asked: the idle neither parks with the stop pending nor skips to the turn's limit; *(T0)* and the idle counts a stall round only when it reached the timer, not at a turn's end (22.1) | | the probe's tests turned (22.12); `dtester`'s relays world equal under cuts; identity gate; `TODO.md`'s step 6 item (a stop followed by a spin skip) checked with it . **Landed** 2026-12-20: `0128286` (a stop asked from a timer, after timers fired or the host poll, in the idle and before a spin skip: seen at its tick; a busy hart on the JIT too, which ran its chain to the deadline), `6a66a8e` (the stall round counted after the skip is cut; several harts on cycle clocks end a run cut inside the idle with the round over, so the next run goes on with it), `8dd7ffa` (the probes turned, seven variants, a host event; `dtester`'s exception gone); identity gate and emitted code identical to `a6cd9a8`, no ABI change (72); OS timings 0.982 to 1.007 of `3c3c292`, fuzz 1.002; the step 6 item was the same defect (19.22) |
 | **T2. Ground, still one thread** | `stop_request` and the world's stop atomic; the queue type (segmented, single producer and consumer) with its unit test under the sanitizer; the hub's routing table per sending port read at sealing, its per-send writes left to members of other processes; `snap_touched` set by the machine's own thread; prefix streams, the per-block trace and register dumps writing whole lines; *(T0)* a reader for a cross-wire inbox's late count (22.10) | 73 | identity gate; `--world` bench within noise; no output byte changes. **Landed** 2026-12-20: `e932c18` (the stop flags C11 atomics: stored with release after the status, polled relaxed, taken with acquire), `40c79fd` (`uam_xq`, `test_xq` with a two-thread stress, clean under the thread sanitizer), `1277cc3` (the hub's table, read-only after sealing), `3dd0d9c` (crossing events through queues behind an internal switch, the receiver taking them in and setting its own `snap_touched`; the turn runner keeps the sender's path, 22.4; the `-queued` tests), `5a8e583` (published slots, one release store a turn, 22.3; read only by `test_world`), `1f99a21` (whole lines, 22.9; `test_prefix`), `8baeafc` (`uam_machine_cross_late`, ABI 73); identity gate and emitted code identical to `367bc17`, `dtester`'s reference unchanged; `--world` rows 0.92 to 1.01 of before, OS timings 0.992 to 1.017 of `a6cd9a8`, fuzz 0.995 |
-| **T3. The threaded runner** | the brick, its config and fit; thread groups; workers (the calling thread worker 0); published slots; grants; taking in after the grant; turns of half the lookahead; waiting; parked machines and the end; stops, both ends, `uam_world_stop` from any thread; pause points; turn records; link messages and cross-wire changes through queues; windows grouped; `test_threaded`; the tester's short mode | 74 *(T2 took 73)* | 22.11's bars; `test_threaded`; the sanitizer build |
+| **T3. The threaded runner** | the brick, its config and fit; thread groups; workers (the calling thread worker 0); published slots; grants; taking in after the grant; turns of half the lookahead; waiting; parked machines and the end; stops, both ends, `uam_world_stop` from any thread; pause points; turn records; link messages and cross-wire changes through queues; windows grouped; `test_threaded`; the tester's short mode | 74 *(T2 took 73)* | 22.11's bars; `test_threaded`; the sanitizer build. **Landed** 2026-12-20: `6d7f1f9` (a timer's order class, ABI 74), `9e9b629` (the runner, `hostwait.c`, the refusals, `test_threaded`), `1d4816f` (the world tests again on it, `-threaded` and `-threaded-seeded`), `8271eb9` (`dtester threaded` and `planted`, `wbench`'s placement, `xbench --threads` filled); identity gate and emitted code identical to `fc8c7c9`; turn-runner exact logs and world tests unchanged; on the 12-processor host, medians of five `xbench --threads` runs (each a median of 5; spread in brackets): two busy 1.75 [1.75..1.76] / 1.32 [1.31..1.33], four 3.33 [3.31..3.36], eight 5.47 [5.36..5.72] / 2.82 [2.72..2.93], sixteen 4.15 [4.00..4.44], eight apart 7.18 [7.05..7.24], one group 1.009, one worker 1.009, one machine 1.010, a crossing event 147.9 ns [134.8..155.2] (125 to 132 earlier the same day: host noise on a difference of two cross-core runs, the bar at its edge), messages 3.17 [3.09..3.29] (**missed**: the same eight machines without messages reach only 3.72, 22.11's risk), the tester's short mode 0.75 s (11 s inside the whole suite); every tester world and seed equal, 0 late; the planted race found; the thread sanitizer silent on `test_threaded`, the tester, `test_xq` and the world tests' threaded builds, address and undefined sanitizers silent; `--world` every row; OS timings 0.990 to 1.002 of `367bc17`, fuzz 0.977 to 0.982 (1.5 to 2 % under `fc8c7c9`, cause not found: not the order class, the new objects' place or `-pthread`); corrections in 22.15 |
 | **Checkpoint** | the owner sees T3's figures against 22.11 and may stop here: the runner is usable by programs (`uam_world_add_threaded_runner`), with the tester's short mode guarding it | | |
 | **T4. The tester as a suite** | the tester's worlds (22.10), both modes, `perturb_seed`'s draws, the replay of one seed, the sanitizer recipe in `docs/threads.md` | | a planted reversal found by hand (not committed) |
 | **T5. `uam-run --threads`** | the option, `--threads-group`, the refusals, the closing lines, what decision 5 says at a stop, `--stats`' worker lines; `world-threads` | | `world-threads`; identity gate |
@@ -8990,6 +9015,40 @@ stands for the turn runner.
 
 **From 21.4 and 21.15's decision 2:** answered: reader and owner in one group; neither
 versioned pages nor timed requests and replies (22.5).
+
+**From the text above, as T3 built it** (the code is the truth):
+
+- **22.3's slot:** `seq` and a due time of what is in flight are gone; `sleepers` is a mask
+  of workers, each sleeping on a word of its own; `park` is a word of the slot (above).
+- **The asymmetric fence** for the store-load pairs that run every turn (above); not in the
+  plan.
+- **The quick path:** a look reads no slot while its last grants still give a whole turn.
+- **A timer's order class** (`uam_timer.order`, `clock.h`, ABI 74): a cross wire's inbox and a
+  link node's deliveries rank after every ordinary timer of their tick, whenever armed;
+  their ranks followed the take-in's moment, which host timing moves, and the snapshots of
+  one result differed. The turn runner's worlds and a board of one are unchanged (no timer
+  there has a class but those two, and their arming was already last in a turn).
+- **`uam_world_ahead`** names the machines ahead of an END_FIRST stop; a snapshot is refused
+  while any is marked, and the mark stays over later runs whose bound does not reach the
+  machine (a machine of no edge runs to the run's bound in one turn, on both runners, and
+  stands past a lower bound of the next run).
+- **END_FIRST's bound** is lowered before the stopped machine publishes `UAM_LINK_NEVER`,
+  and a look reads it again after the slots: no machine runs past the stop on the grant that
+  `NEVER` gives. Ties go to the machine created first.
+- **Arbitrated and custom buses** are refused on two workers or more whatever the groups (the
+  hub holds and settles them on one thread; 22.4's per-group condition is not built).
+- **Live backends** are refused at sealing after the seal ops (a stream's taker is set by
+  its device's seal op, after the fit).
+- **The workers** block every signal; `uam_world_stop` is safe from a handler on any thread
+  of the process (atomics and a futex wake).
+- **`uam_world_runner_free`** calls the runner type's destroy, not the turn runner's: the
+  threaded runner's joins its workers.
+- **An oversubscribed host** (more runnable threads than processors, as `meson test` runs
+  many tests at once) makes a world of short lookahead far slower than the turn runner: a
+  handoff between workers waits for the scheduler. Sixteen copies of an early
+  `test_threaded` at once took 179 s each against 4 s alone; the test's worlds are now
+  short. `uam-run --threads` (T5) should say so where it starts more workers than the host
+  has idle processors.
 
 ### 22.16 Decisions, as taken
 
