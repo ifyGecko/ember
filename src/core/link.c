@@ -375,6 +375,7 @@ uam_link_node *uam_link_node_create(const char *name)
     n->unit_hz = UAM_LINK_UNIT_HZ;
     n->grant_tick = 0;
     uam_timer_init(&n->deliver_t, delivery_fire, n);
+    n->deliver_t.order = UAM_TIMER_ORDER_DELIVERY;
     uam_timer_init(&n->grant_t, grant_fire, n);
     n->grant_t.host = true;   /* the hub's progress, not the guest's: never saved */
     return n;

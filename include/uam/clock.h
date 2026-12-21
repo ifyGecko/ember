@@ -55,10 +55,22 @@ struct uam_timer {              /* the clock's to link and unlink: owners read n
                           * for its hub's grant, link.h): uam_state_put_timer writes it as
                           * not armed, and no other timer's rank counts it. Set by its owner
                           * after uam_timer_init, which clears it. */
-    uam_timer   *next;   /* sorted by when, ties in the order armed; owned by the clock */
+    uint8_t      order;  /* its place among the timers of one tick: 0 (most) in the order
+                          * armed; one of a larger order after them, whenever it was armed
+                          * (UAM_TIMER_ORDER_*: the cross wires' changes, then a link node's
+                          * deliveries, each the last thing of its tick). Set by its owner
+                          * after uam_timer_init, which clears it. */
+    uam_timer   *next;   /* sorted by when, then order, ties in the order armed; owned by
+                          * the clock */
     uam_clock   *clock;  /* the clock it was last armed on; NULL: the root */
     uint64_t     due;    /* its deadline in that clock's count; unused on the root */
 };
+
+/* uam_timer.order: the cross wires' changes handed to their inputs (wire.h) and a link
+ * node's deliveries (link.h), the last things of their tick in this order, so that the
+ * timer list (and a snapshot's ranks) does not depend on the moment they were armed:
+ * when a message or a change was read in, which no guest sees. */
+enum { UAM_TIMER_ORDER_CROSS = 1, UAM_TIMER_ORDER_DELIVERY = 2 };
 
 /* The virtual-time horizon: time saturates here, and a run stops (UAM_STOP_TIME_LIMIT)
  * instead of going past it. */

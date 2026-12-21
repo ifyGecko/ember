@@ -32,6 +32,7 @@ void uam_timer_init(uam_timer *t, uam_timer_fn fn, void *ctx)
     t->ctx = ctx;
     t->armed = false;
     t->host = false;
+    t->order = 0;
     t->next = NULL;
     t->clock = NULL;
     t->due = 0;
@@ -65,11 +66,18 @@ static void check_unlinked(const uam_sched *s, const uam_timer *t)
 }
 #endif
 
-/* Link t into the list after every timer whose deadline is not later. */
+/* Before t in the list: a timer of an earlier deadline, or of t's and no later order. */
+static inline bool goes_before(const uam_timer *p, uint64_t when, uint8_t order)
+{
+    return p->when < when || (p->when == when && p->order <= order);
+}
+
+/* Link t into the list after every timer whose deadline is not later (of t's deadline: of
+ * no later order). */
 static void insert(uam_sched *s, uam_timer *t)
 {
     uam_timer **pp = &s->head;
-    while (*pp && (*pp)->when <= t->when)
+    while (*pp && goes_before(*pp, t->when, t->order))
         pp = &(*pp)->next;
     t->next = *pp;
     *pp = t;
@@ -86,7 +94,7 @@ void uam_timer_arm(uam_sched *s, uam_timer *t, uint64_t when)
     t->when = when;
     t->armed = true;
     uam_timer **pp = &s->head;
-    while (*pp && (*pp)->when <= when)
+    while (*pp && goes_before(*pp, when, t->order))
         pp = &(*pp)->next;
     t->next = *pp;
     *pp = t;
@@ -167,7 +175,8 @@ bool uam_sched_check(const uam_sched *s)
     for (const uam_timer *t = s->head; t; t = t->next) {
         if (!t->armed)
             return false;
-        if (t->next && t->next->when < t->when)
+        if (t->next && (t->next->when < t->when
+                        || (t->next->when == t->when && t->next->order < t->order)))
             return false;
     }
     return true;

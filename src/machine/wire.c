@@ -951,6 +951,7 @@ static uam_cross_inbox *inbox_of(uam_machine *m)
         return NULL;
     ib->m = m;
     uam_timer_init(&ib->t, cross_fire, ib);
+    ib->t.order = UAM_TIMER_ORDER_CROSS;
     ib->unit = uam_world_unit(m->world);
     ib->hz = uam_clock_hz(&m->clock);
     ib->per_tick = ib->hz && ib->unit % ib->hz == 0 ? ib->unit / ib->hz : 0;
