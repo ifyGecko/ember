@@ -36,6 +36,11 @@
  * -o tone=1 places the sample-generating test device "tone" (tone.h) at 0x10020000: the
  * board's audio, presented to the world's audio stream "/audio" if there is one (uam-run
  * --audio SINK opens it), taken by the device whether or not the guest makes it sound.
+ * -o kbd=1 places an 8042 keyboard controller "i8042" (uam/dev/i8042.h): its data port at
+ * 0x10030000, its status/command port at 0x10030004 (a byte each), its interrupts not
+ * wired (a guest polls the status); it takes the world's input stream "/input" if there is
+ * one (uam-run --input FILE opens it), whose key and pointer events it turns into scan
+ * codes and mouse reports. The firmware is tests/firmware/kbdtest.c.
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
@@ -67,6 +72,7 @@
 #include "uam/dev/apic.h"
 #include "uam/dev/clint.h"
 #include "uam/dev/fdc.h"
+#include "uam/dev/i8042.h"
 #include "uam/dev/i8259.h"
 #include "uam/dev/ide.h"
 #include "uam/dev/lpt.h"
@@ -538,6 +544,34 @@ static uam_status tone_add(uam_world *w, uam_machine *m, const uam_board_config 
                                 NULL);
 }
 
+/* -o kbd=1: an 8042 keyboard controller, taking "/input" if the world has one. */
+#define RV32TEST_KBD_BASE UINT64_C(0x10030000)
+
+static uam_status kbd_add(uam_world *w, uam_machine *m, const uam_board_config *cfg)
+{
+    const char *v = uam_board_config_option(cfg, "kbd");
+    if (!v || !strcmp(v, "0"))
+        return UAM_OK;
+    if (strcmp(v, "1")) {
+        uam_log(UAM_LOG_ERROR, "rv32-test", "bad -o kbd=%s: 1 or 0", v);
+        return UAM_ERR_INVALID;
+    }
+    uam_device *kbc = uam_i8042_create(m, "i8042");
+    if (!kbc)
+        return UAM_ERR_INVALID;
+    uam_input *in = uam_brick_input(uam_world_find(w, "/input"));
+    uam_status st;
+    if ((in && (st = uam_i8042_take_input(kbc, in)) != UAM_OK)
+        || (st = uam_space_map_device(uam_machine_space(m), uam_i8042_data(kbc),
+                                      RV32TEST_KBD_BASE, 1,
+                                      &(uam_map_attrs){ .name = "kbc-data" })) != UAM_OK
+        || (st = uam_space_map_device(uam_machine_space(m), uam_i8042_cmd(kbc),
+                                      RV32TEST_KBD_BASE + 4, 1,
+                                      &(uam_map_attrs){ .name = "kbc-cmd" })) != UAM_OK)
+        return st;
+    return UAM_OK;
+}
+
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
@@ -592,7 +626,8 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
                                        NULL)) != UAM_OK)
             return st;
     }
-    if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK)
+    if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK
+        || (st = kbd_add(w, m, cfg)) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
 }
@@ -602,8 +637,10 @@ const uam_board test_board_rv32 = {
     .description = "rv32-ref plus virtio-net ports net0..net7, a message port on the link port msg0 "
                    "(--link msg0=...) and, with -o heap=BASE+SIZE, a guarded "
                    "heap behind -o malloc=ADDR, free=ADDR, realloc=ADDR, and with -o "
-                   "stop-at=TICK a timer stopping the machine, and with -o tone=1 a "
-                   "sample-generating device, the board's audio (--audio) (tests only)",
+                   "stop-at=TICK a timer stopping the machine, with -o tone=1 a "
+                   "sample-generating device, the board's audio (--audio), and with -o kbd=1 "
+                   "an 8042 keyboard controller taking the board's input (--input) (tests "
+                   "only)",
     .build = rv32_test_build,
 };
 
