@@ -33,6 +33,9 @@
  * -o stop-later=TICK gives it a second timer, armed for that tick, that does nothing:
  * through uam-run, a stop asked while the harts wait (tests/unit/test_stop_wait.c; REDESIGN
  * 21.17, fixed by step 9's T1).
+ * -o tone=1 places the sample-generating test device "tone" (tone.h) at 0x10020000: the
+ * board's audio, presented to the world's audio stream "/audio" if there is one (uam-run
+ * --audio SINK opens it), taken by the device whether or not the guest makes it sound.
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
@@ -85,6 +88,7 @@
 #include "uam/world.h"
 
 #include "test_boards.h"
+#include "tone.h"
 
 /* PCI functions carry a vendor ID no vendor is assigned: drivers bind them by
  * class code. */
@@ -515,6 +519,25 @@ static uam_status stopper_add(uam_machine *m, const uam_board_config *cfg)
     return UAM_OK;
 }
 
+/* -o tone=1: the test tone device, presenting to "/audio" if the world has one. */
+#define RV32TEST_TONE_BASE UINT64_C(0x10020000)
+
+static uam_status tone_add(uam_world *w, uam_machine *m, const uam_board_config *cfg)
+{
+    const char *v = uam_board_config_option(cfg, "tone");
+    if (!v || !strcmp(v, "0"))
+        return UAM_OK;
+    if (strcmp(v, "1")) {
+        uam_log(UAM_LOG_ERROR, "rv32-test", "bad -o tone=%s: 1 or 0", v);
+        return UAM_ERR_INVALID;
+    }
+    uam_device *dev = test_tone_create(m, "tone", uam_brick_audio(uam_world_find(w, "/audio")));
+    if (!dev)
+        return UAM_ERR_INVALID;
+    return uam_space_map_device(uam_machine_space(m), dev, RV32TEST_TONE_BASE, TEST_TONE_SIZE,
+                                NULL);
+}
+
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
@@ -569,7 +592,7 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
                                        NULL)) != UAM_OK)
             return st;
     }
-    if ((st = stopper_add(m, cfg)) != UAM_OK)
+    if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
 }
@@ -579,7 +602,8 @@ const uam_board test_board_rv32 = {
     .description = "rv32-ref plus virtio-net ports net0..net7, a message port on the link port msg0 "
                    "(--link msg0=...) and, with -o heap=BASE+SIZE, a guarded "
                    "heap behind -o malloc=ADDR, free=ADDR, realloc=ADDR, and with -o "
-                   "stop-at=TICK a timer stopping the machine (tests only)",
+                   "stop-at=TICK a timer stopping the machine, and with -o tone=1 a "
+                   "sample-generating device, the board's audio (--audio) (tests only)",
     .build = rv32_test_build,
 };
 
