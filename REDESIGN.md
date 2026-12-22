@@ -9056,7 +9056,7 @@ where missed).
 | **T4b. The tester strengthened** | `159879c` **a runner defect**: a parking machine's park taken back unseen (`test_takeback`), `7ac9ae3` **a run-loop defect**: a stall round counted where its timers fire, `7209a87` the worlds `takeback`, `stops`, `parks`, `mates`, END_FIRST ends compared, the watchdog, `3538ee3` docs | | Four of the six planted reversals found, two blind spots (22.10). Several harts on cycle clocks keep the old count (22.17). Short mode 6.9 s, long mode 73 s. OS workload 0.987 to 1.019 (geometric mean 1.003). |
 | **T5. `uam-run --threads`** | `b36b959` `--log-pc` and `--break` lines under the stream's lock, `0cb15f0` `pair-test -o arbitrated=BUS`, `c9472d8` the options, refusals, marks and lines at a stop, `--stats`' lines, the warning, `--help`, `3a49032` `world-threads`, `518f6f4` docs | | No library change. No digest at all at a stop with a machine ahead (decision 5 had some); the runner refuses host input itself; `--stats`' block counts follow the cuts (22.15). `world-threads` 20 times on 8 processes and 30 beside ten busy loops, no failure; `meson test` 656 ok and 2 expected failures; `threads-long` 11 ok; the AArch64 build passed `world-threads` and `world-run` under user-mode emulation; fuzz 1.006 of `320204c`. |
 | **T6. Docs and the record** | `8b26451` comments (`world.h`, `machine_core.h`, `hostloop.c`), then this section, `docs/threads.md`, `docs/world.md`, `docs/link.md`, `docs/architecture.md`, the README, `TODO.md` and the skills | | No code change: the identity gate and emitted code identical to `518f6f4`. The figures of record in 22.11, every bar met on a quiet host. END_FIRST's contract stated as it holds (22.6). |
-| **After T6: `uam_world_stop` on one worker** | `b095a77` the stop from any thread on one worker or one thread group (`test_threaded`'s `stop_one`), then 22.3, this row and 22.17, `world.h`, `machine_core.h`, `docs/threads.md`, `docs/world.md`, `TODO.md` | | On one worker the stop stores only the flag and its status; the thread running the world ends the turn at each machine's host poll (every 2^20 blocks), by the turn runner's own path; the turn runner's code unchanged. `meson test`, the threaded tests 20 times, `threads-long` and `world` 10 times passed; the tester equal. The sanitizer reported 9 to 11 races on the new test at `d50c0b6`, none after. The identity gate and emitted code identical to `d50c0b6`; `xbench --threads`' one-group, one-worker and one-machine rows 0.995, 0.998, 1.005 (1.007, 1.007, 1.003 before). |
+| **After T6: `uam_world_stop` on one worker** | `b095a77` the stop from any thread on one worker or one thread group (`test_threaded`'s `stop_one`), then 22.3, this row and 22.17, `world.h`, `machine_core.h`, `docs/threads.md`, `docs/world.md`, `TODO.md` | | On one worker the stop stores only the flag and its status; the thread running the world ends the turn at each machine's host poll (every 2^20 blocks), by the turn runner's own path; the turn runner's code unchanged (`stop_one` drew its stop over host time and failed under load, the run ending before the stopper woke: `af767c6` places it, before the run, after it, or in it with the machine held at a drawn tick until the stop is asked, every placement then certain). `meson test`, the threaded tests 20 times, `threads-long` and `world` 10 times passed; the tester equal. The sanitizer reported 9 to 11 races on the new test at `d50c0b6`, none after. The identity gate and emitted code identical to `d50c0b6`; `xbench --threads`' one-group, one-worker and one-machine rows 0.995, 0.998, 1.005 (1.007, 1.007, 1.003 before). |
 
 ### 22.14 Risks, and what became of them
 
@@ -9213,6 +9213,27 @@ is under "Decided after step 9".
   machine, asleep and woken by a message due at the tick its turn ended on, can count a
   stall round fewer than on the turn runner (only its snapshot's stall count differs). No
   tester world has one; untested. The owner's to decide.
+
+- **One mismatch of the tester not explained** (2026-12-21). In twelve rounds of the
+  threaded tests (`--repeat 20 --num-processes 8`) at `27897eb`, one run of
+  `tester-draws` differed: world `stops`, seed 2, 4 workers, pause point 1 (172038600 ps),
+  m0's digest alone, its events 0 against 0, its replay equal. m0 takes no event in that
+  world (nothing it hears sends), so its state is its clock's alone: run on the turn
+  runner to every bound 60 us either side, the digest seen is m0's at tick 172027 and no
+  other, 12 ticks short of the bound's 172039. So a run returned bounded with m0 short of
+  the bound (the run ended with m0 still to run, or m0 stopped): the runner's count of
+  machines that may run reaching 0 early, or a bound lowered by a stop that did not happen
+  there, are the readings, and neither is found in the code. Not reproduced since, nor its
+  kind (a machine short at a bounded pause point, which a check in a scratch build of the
+  runner looked for): about 35 000 threaded runs of `stops` counted (its seeds replayed 12
+  processes at once, pinned two processors to four workers, under `MALLOC_PERTURB_`; 30
+  more rounds of the threaded tests with the failing round's load, 600 runs of `dtester
+  draws 4` among them), the failing seed replayed for 25 minutes in two processes beside
+  them, every world's long mode at 60 seeds, and 480 runs under the thread sanitizer,
+  which reported nothing. Whether it predates `21acc19` is not known: nothing reproduced it
+  on any tree (90 runs of `dtester draws 4` at `e5e2e7b` beside 90 at `27897eb`, none).
+  The tester now prints, at a differing pause point, every machine's tick and stop reason
+  beside the reference's (`da8c9e0`): the next occurrence says which reading holds.
 
 **Decided after step 9**
 
