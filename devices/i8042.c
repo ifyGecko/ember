@@ -9,6 +9,11 @@
  * does. IRQ 1 / IRQ 12 follow the head byte and the configuration's
  * interrupt enables.
  *
+ * Key and pointer events of an input stream (uam/input.h), when the board gives one
+ * (uam_i8042_take_input): each key as its set-2 scan codes through the keyboard, buttons
+ * and motion as the mouse's 3-byte movement reports; without one, none of it runs and the
+ * state saved is as before.
+ *
  * Register names for tools: a names-only table (uam/regs.h, UAM_REGS_DESCRIBE) per port
  * through the `regs` op; the decode below does not use it. What a data byte means (a
  * controller command's parameter, a keyboard or mouse command) is not named.
@@ -17,6 +22,7 @@
 #include <string.h>
 
 #include "uam/dev/i8042.h"
+#include "uam/input.h"
 #include "uam/regs.h"
 
 #define QUEUE 64u
@@ -38,6 +44,10 @@ typedef struct i8042 {
     uint8_t    aux_pending;
     bool       kbd_scan, aux_report, xlat_break;
     uint8_t    kbd_set, leds;
+    /* uam_i8042_take_input: the input stream it takes key and pointer events from (NULL:
+     * none, and nothing below runs), and the pointer's buttons held */
+    uam_input *in;
+    uint8_t    buttons;
 } i8042;
 
 static i8042 *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, i8042, dev); }
@@ -215,7 +225,10 @@ static void data_write(i8042 *k, uint8_t b)
 static uam_status data_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     (void)off; (void)size;
-    *val = pop(from_dev(d));
+    i8042 *k = from_dev(d);
+    *val = pop(k);
+    if (k->in)
+        uam_input_accept_input(k->in);   /* room for more events */
     return UAM_OK;
 }
 
@@ -298,6 +311,181 @@ size_t uam_i8042_type(uam_device *d, const char *text, size_t n)
     return done;
 }
 
+/* ---- an input stream (uam_i8042_take_input) ------------------------------ */
+
+/* Each ember key's set-2 make code: one byte, or 0xE0 and one (the extended keys); print
+ * screen and pause are sequences of their own (key_codes). */
+static const uint8_t set2[UAM_KEY_COUNT] = {
+    [UAM_KEY_A] = 0x1C, [UAM_KEY_B] = 0x32, [UAM_KEY_C] = 0x21, [UAM_KEY_D] = 0x23,
+    [UAM_KEY_E] = 0x24, [UAM_KEY_F] = 0x2B, [UAM_KEY_G] = 0x34, [UAM_KEY_H] = 0x33,
+    [UAM_KEY_I] = 0x43, [UAM_KEY_J] = 0x3B, [UAM_KEY_K] = 0x42, [UAM_KEY_L] = 0x4B,
+    [UAM_KEY_M] = 0x3A, [UAM_KEY_N] = 0x31, [UAM_KEY_O] = 0x44, [UAM_KEY_P] = 0x4D,
+    [UAM_KEY_Q] = 0x15, [UAM_KEY_R] = 0x2D, [UAM_KEY_S] = 0x1B, [UAM_KEY_T] = 0x2C,
+    [UAM_KEY_U] = 0x3C, [UAM_KEY_V] = 0x2A, [UAM_KEY_W] = 0x1D, [UAM_KEY_X] = 0x22,
+    [UAM_KEY_Y] = 0x35, [UAM_KEY_Z] = 0x1A,
+    [UAM_KEY_0] = 0x45, [UAM_KEY_1] = 0x16, [UAM_KEY_2] = 0x1E, [UAM_KEY_3] = 0x26,
+    [UAM_KEY_4] = 0x25, [UAM_KEY_5] = 0x2E, [UAM_KEY_6] = 0x36, [UAM_KEY_7] = 0x3D,
+    [UAM_KEY_8] = 0x3E, [UAM_KEY_9] = 0x46,
+    [UAM_KEY_SPACE] = 0x29, [UAM_KEY_ENTER] = 0x5A, [UAM_KEY_TAB] = 0x0D,
+    [UAM_KEY_BACKSPACE] = 0x66, [UAM_KEY_ESCAPE] = 0x76, [UAM_KEY_APOSTROPHE] = 0x52,
+    [UAM_KEY_COMMA] = 0x41, [UAM_KEY_MINUS] = 0x4E, [UAM_KEY_PERIOD] = 0x49,
+    [UAM_KEY_SLASH] = 0x4A, [UAM_KEY_SEMICOLON] = 0x4C, [UAM_KEY_EQUAL] = 0x55,
+    [UAM_KEY_LEFT_BRACKET] = 0x54, [UAM_KEY_BACKSLASH] = 0x5D, [UAM_KEY_RIGHT_BRACKET] = 0x5B,
+    [UAM_KEY_GRAVE] = 0x0E, [UAM_KEY_EXTRA_BACKSLASH] = 0x61,
+    [UAM_KEY_LEFT_SHIFT] = 0x12, [UAM_KEY_RIGHT_SHIFT] = 0x59, [UAM_KEY_LEFT_CTRL] = 0x14,
+    [UAM_KEY_LEFT_ALT] = 0x11, [UAM_KEY_CAPS_LOCK] = 0x58, [UAM_KEY_NUM_LOCK] = 0x77,
+    [UAM_KEY_SCROLL_LOCK] = 0x7E,
+    [UAM_KEY_F1] = 0x05, [UAM_KEY_F2] = 0x06, [UAM_KEY_F3] = 0x04, [UAM_KEY_F4] = 0x0C,
+    [UAM_KEY_F5] = 0x03, [UAM_KEY_F6] = 0x0B, [UAM_KEY_F7] = 0x83, [UAM_KEY_F8] = 0x0A,
+    [UAM_KEY_F9] = 0x01, [UAM_KEY_F10] = 0x09, [UAM_KEY_F11] = 0x78, [UAM_KEY_F12] = 0x07,
+    [UAM_KEY_KP_0] = 0x70, [UAM_KEY_KP_1] = 0x69, [UAM_KEY_KP_2] = 0x72, [UAM_KEY_KP_3] = 0x7A,
+    [UAM_KEY_KP_4] = 0x6B, [UAM_KEY_KP_5] = 0x73, [UAM_KEY_KP_6] = 0x74, [UAM_KEY_KP_7] = 0x6C,
+    [UAM_KEY_KP_8] = 0x75, [UAM_KEY_KP_9] = 0x7D, [UAM_KEY_KP_PERIOD] = 0x71,
+    [UAM_KEY_KP_PLUS] = 0x79, [UAM_KEY_KP_MINUS] = 0x7B, [UAM_KEY_KP_MULTIPLY] = 0x7C,
+    /* extended (0xE0 first) */
+    [UAM_KEY_RIGHT_CTRL] = 0x14, [UAM_KEY_RIGHT_ALT] = 0x11, [UAM_KEY_LEFT_META] = 0x1F,
+    [UAM_KEY_RIGHT_META] = 0x27, [UAM_KEY_MENU] = 0x2F, [UAM_KEY_UP] = 0x75,
+    [UAM_KEY_DOWN] = 0x72, [UAM_KEY_LEFT] = 0x6B, [UAM_KEY_RIGHT] = 0x74,
+    [UAM_KEY_INSERT] = 0x70, [UAM_KEY_DELETE] = 0x71, [UAM_KEY_HOME] = 0x6C,
+    [UAM_KEY_END] = 0x69, [UAM_KEY_PAGE_UP] = 0x7D, [UAM_KEY_PAGE_DOWN] = 0x7A,
+    [UAM_KEY_KP_DIVIDE] = 0x4A, [UAM_KEY_KP_ENTER] = 0x5A,
+};
+
+static bool extended(unsigned key)
+{
+    switch (key) {
+    case UAM_KEY_RIGHT_CTRL: case UAM_KEY_RIGHT_ALT: case UAM_KEY_LEFT_META:
+    case UAM_KEY_RIGHT_META: case UAM_KEY_MENU: case UAM_KEY_UP: case UAM_KEY_DOWN:
+    case UAM_KEY_LEFT: case UAM_KEY_RIGHT: case UAM_KEY_INSERT: case UAM_KEY_DELETE:
+    case UAM_KEY_HOME: case UAM_KEY_END: case UAM_KEY_PAGE_UP: case UAM_KEY_PAGE_DOWN:
+    case UAM_KEY_KP_DIVIDE: case UAM_KEY_KP_ENTER:
+        return true;
+    }
+    return false;
+}
+
+#define KEY_MAX 8u   /* the longest sequence a key event makes (pause) */
+
+/* The set-2 bytes a key's press (down) or release makes, at most KEY_MAX; 0: none (no
+ * such key, or pause's release, which sends nothing). */
+static size_t key_codes(unsigned key, bool down, uint8_t *out)
+{
+    static const uint8_t prt_make[] = { 0xE0, 0x12, 0xE0, 0x7C };
+    static const uint8_t prt_break[] = { 0xE0, 0xF0, 0x7C, 0xE0, 0xF0, 0x12 };
+    static const uint8_t pause[] = { 0xE1, 0x14, 0x77, 0xE1, 0xF0, 0x14, 0xF0, 0x77 };
+    size_t n = 0;
+    if (key == UAM_KEY_PRINT_SCREEN) {
+        const uint8_t *p = down ? prt_make : prt_break;
+        n = down ? sizeof(prt_make) : sizeof(prt_break);
+        memcpy(out, p, n);
+        return n;
+    }
+    if (key == UAM_KEY_PAUSE) {
+        if (down)
+            memcpy(out, pause, n = sizeof(pause));
+        return n;
+    }
+    if (key >= UAM_KEY_COUNT || !set2[key])
+        return 0;
+    if (extended(key))
+        out[n++] = 0xE0;
+    if (!down)
+        out[n++] = 0xF0;
+    out[n++] = set2[key];
+    return n;
+}
+
+/* A movement report of the mouse: buttons, X and Y (up positive), each clamped with its
+ * overflow bit. */
+static void aux_packet(i8042 *k, int32_t dx, int32_t dy)
+{
+    uint8_t b0 = 0x08 | (k->buttons & 7);
+    if (dx < -256 || dx > 255) {
+        b0 |= 0x40;
+        dx = dx < 0 ? -256 : 255;
+    }
+    if (dy < -256 || dy > 255) {
+        b0 |= 0x80;
+        dy = dy < 0 ? -256 : 255;
+    }
+    b0 |= (dx < 0 ? 0x10 : 0) | (dy < 0 ? 0x20 : 0);
+    push_raw(k, b0, SRC_AUX);
+    push_raw(k, (uint8_t)dx, SRC_AUX);
+    push_raw(k, (uint8_t)dy, SRC_AUX);
+}
+
+/* Events the controller takes now: as many as its queue holds the longest bytes of. */
+static size_t in_can_receive(void *ctx)
+{
+    const i8042 *k = ctx;
+    return (QUEUE - k->qlen) / KEY_MAX;
+}
+
+/* Device 0's events: a key's scan codes through the keyboard (dropped, as a keyboard drops
+ * them, while it does not scan or its interface is off), a button or a movement as a report
+ * of the mouse while it reports (its interface on); a wheel, an axis and another device's
+ * events are passed over. */
+static void in_receive(void *ctx, const uam_input_event *ev, size_t n)
+{
+    i8042 *k = ctx;
+    for (size_t i = 0; i < n; i++) {
+        if (ev[i].device)
+            continue;
+        const bool aux = k->aux_report && !(k->cfg & CFG_AUX_OFF);
+        switch (ev[i].kind) {
+        case UAM_INPUT_KEY: {
+            uint8_t codes[KEY_MAX];
+            const size_t len = key_codes(ev[i].code, ev[i].value != 0, codes);
+            if (k->kbd_scan && !(k->cfg & CFG_KBD_OFF))
+                for (size_t j = 0; j < len; j++)
+                    push_kbd(k, codes[j]);
+            break;
+        }
+        case UAM_INPUT_BUTTON:
+            if (ev[i].code > 2)
+                break;
+            /* PS/2: bit 0 left (the primary), bit 1 right, bit 2 middle */
+            if (ev[i].value)
+                k->buttons |= (uint8_t)(1u << ev[i].code);
+            else
+                k->buttons &= (uint8_t)~(1u << ev[i].code);
+            if (aux)
+                aux_packet(k, 0, 0);
+            break;
+        case UAM_INPUT_MOTION:
+            if (aux && ev[i].code == UAM_MOTION_X)
+                aux_packet(k, ev[i].value, 0);
+            else if (aux && ev[i].code == UAM_MOTION_Y)
+                aux_packet(k, 0, ev[i].value <= INT32_MIN + 1 ? INT32_MAX : -ev[i].value);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+uam_status uam_i8042_take_input(uam_device *d, uam_input *in)
+{
+    if (!d || !in)
+        return UAM_ERR_INVALID;
+    from_dev(d)->in = in;
+    return UAM_OK;
+}
+
+static void i8042_seal(uam_brick *brick)
+{
+    i8042 *k = from_dev(uam_device_of(brick));
+    if (k->in)
+        uam_input_set_frontend(k->in, in_can_receive, in_receive, k);
+}
+
+static void i8042_destroy(uam_brick *brick)
+{
+    i8042 *k = from_dev(uam_device_of(brick));
+    if (k->in)
+        uam_input_set_frontend(k->in, NULL, NULL, NULL);
+}
+
 /* ---- device -------------------------------------------------------------- */
 
 static void i8042_reset(uam_brick *brick, uam_reset_kind kind)
@@ -335,6 +523,8 @@ static void i8042_save(uam_brick *brick, uam_state_writer *w)
     uam_state_put_signal(w, &k->kbd_irq);
     uam_state_put_signal(w, &k->aux_irq);
     uam_state_put_signal(w, &k->reset);
+    if (k->in)
+        uam_state_put_u8(w, k->buttons);   /* taking an input stream only */
 }
 
 static void i8042_restore(uam_brick *brick, uam_state_reader *r)
@@ -355,6 +545,10 @@ static void i8042_restore(uam_brick *brick, uam_state_reader *r)
     uam_state_get_signal(r, &k->kbd_irq);
     uam_state_get_signal(r, &k->aux_irq);
     uam_state_get_signal(r, &k->reset);
+    if (k->in) {
+        k->buttons = uam_state_get_u8(r) & 7;
+        uam_input_accept_input(k->in);   /* the queue's room changed */
+    }
 }
 
 /* ---- names for tools (the 8042 keyboard controller as PC references name it) ---- */
@@ -397,7 +591,8 @@ static bool cmd_regs(const uam_device *d, uam_reg_view *v)
 
 static const uam_device_ops data_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8042-kbc", .reset = i8042_reset,
-               .save = i8042_save, .restore = i8042_restore },
+               .save = i8042_save, .restore = i8042_restore, .seal = i8042_seal,
+               .destroy = i8042_destroy },
     .impl_min = 1, .impl_max = 1, .read = data_read, .write = data_wr, .regs = data_regs,
 };
 static const uam_device_ops cmd_ops = {
