@@ -9,8 +9,9 @@
  *   breakpoint or a rule's stop, 128 livelock (waiting while timers keep firing, and
  *   no console or network input that could wake the hart), 129 a --guard stopped the
  *   run, 130 interrupted (SIGINT/SIGTERM), 131 an unmapped access under
- *   --unknown-mmio stop, 132 the link hub went away, 2 usage or setup error (a
- *   monitor that cannot be set up included).
+ *   --unknown-mmio stop, 132 the link hub went away, 133 a --replay whose digests do
+ *   not agree or that diverged, 2 usage or setup error (a monitor that cannot be set up
+ *   included).
  * With --fuzz-replay, the most severe verdict of any input instead (uam/fuzz.h):
  *   0 ok, 20 crash (fault), 21 crash (oracle), 22 hang, 23 timeout, 24 rejected (the
  *   input route refused it), 25 crash (guard), 26 an input whose run depended on memory
@@ -41,6 +42,7 @@
 #include "uam/machine.h"
 #include "uam/monitor.h"
 #include "uam/name.h"
+#include "uam/record.h"
 #include "uam/rules.h"
 #include "uam/runner.h"
 
@@ -845,6 +847,19 @@ static void usage(FILE *out)
         "                          reached, then keep running (add --break ADDR to stop there)\n"
         "      --state-digest      when the run stops, print one number for the whole guest\n"
         "                          state (what a snapshot would hold), to compare two runs\n"
+        "      --record FILE       record the run's live input (stdio, pty, socket and network\n"
+        "                          backends) to FILE, each entry at the virtual time it enters,\n"
+        "                          and every machine's state digest at the end; a scripted\n"
+        "                          console (string:, script:) is named, not recorded. Tools that\n"
+        "                          write to the machine (monitor, gdb) are refused meanwhile.\n"
+        "                          A board of one machine and one processor; not with --threads\n"
+        "                          or fuzzing, nor a snapshot restore once it has begun\n"
+        "      --replay FILE       run again from a --record log: the same board, options, image\n"
+        "                          (or --load-snapshot) and scripted console; the log's input\n"
+        "                          enters at its times, live input is not read, and the run\n"
+        "                          stops where the recording ended (as --max-time does) and\n"
+        "                          says whether every state digest agrees (exit 133: it does\n"
+        "                          not, or a tool's write ended the replay as diverged)\n"
         "      --map[=space=NAME]  print the maps of the address spaces the board built (or of\n"
         "                          that one)\n"
         "      --no-verify         skip IR verification of translated blocks\n"
@@ -1772,6 +1787,11 @@ static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
         return;
     }
     strcpy(text, uam_monitor_rest(c, 1));
+    if (!uam_record_tool_write(uam_machine_world(r->m), "the monitor", "mmio-rule", err,
+                               sizeof(err))) {
+        uam_monitor_fail(c, "%s", err);
+        return;
+    }
     /* space=NAME, as --mmio-rule takes it; else the space of the client's hart, as the
      * memory commands use. */
     if (!uam_name_take(text, UAM_SEL_SPACE, &sel, err, sizeof(err))
@@ -2983,6 +3003,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
            OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
            OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_MAX_TIME, OPT_THREADS, OPT_THREADS_GROUP,
+           OPT_RECORD, OPT_REPLAY,
            OPT_EXT_BASE = 1000 };
     static const struct option opts[] = {
         { "board", required_argument, NULL, 'b' },
@@ -2995,6 +3016,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "max-time", required_argument, NULL, OPT_MAX_TIME },
         { "threads", optional_argument, NULL, OPT_THREADS },
         { "threads-group", required_argument, NULL, OPT_THREADS_GROUP },
+        { "record", required_argument, NULL, OPT_RECORD },
+        { "replay", required_argument, NULL, OPT_REPLAY },
         { "max-stall", required_argument, NULL, OPT_MAX_STALL },
         { "quantum", required_argument, NULL, OPT_QUANTUM },
         { "ram", required_argument, NULL, OPT_RAM },
@@ -3087,6 +3110,9 @@ static int run_main(int argc, char **argv, const ext_set *es)
     size_t n_monitor = 0;
     bool monitor_wait = false, monitor_hold = false;
     const char *load_snap = NULL, *save_snap = NULL, *mmio_input_path = NULL;
+    const char *record_path = NULL, *replay_path = NULL;   /* --record, --replay (record.h) */
+    uam_recorder *recorder = NULL;
+    uam_replayer *replayer = NULL;
     static uam_mmio_rule mmio_rules[UAM_MAX_MMIO_RULES];
     static uam_name_sel mmio_sel[UAM_MAX_MMIO_RULES];   /* each one's space= */
     size_t n_mmio_rules = 0;
@@ -3636,6 +3662,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         case OPT_MONITOR_SCRIPT: monitor_script = optarg; break;
         case OPT_MONITOR_LOG: monitor_log = optarg; break;
         case OPT_LOAD_SNAP: load_snap = optarg; break;
+        case OPT_RECORD: record_path = optarg; break;
+        case OPT_REPLAY: replay_path = optarg; break;
         case OPT_SAVE_SNAP: save_snap = optarg; break;
         case OPT_STATE_DIGEST: state_digest = true; break;
         case OPT_SNAP_AT: {
@@ -3954,6 +3982,23 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 "--console stdio-raw, Ctrl-A m switches the terminal to the monitor\n");
         return 2;
     }
+    /* --record, --replay: a run of one machine on one thread, not a fuzz run (stage B1;
+     * --record --threads: REDESIGN 23.16, decision 9). */
+    if (record_path || replay_path) {
+        const char *other = record_path && replay_path ? "--replay"
+                          : wo.threads ? "--threads"
+                          : fuzzing || fuzz_replay ? "fuzzing" : fuzz_snapshot ? "--fuzz-snapshot"
+                          : NULL;
+        if (other) {
+            fprintf(stderr, "uam-run: %s does not combine with %s%s\n",
+                    record_path ? "--record" : "--replay", other,
+                    !strcmp(other, "--threads") && record_path
+                        ? ": recording on threads is refused, as live input is (decision 9)"
+                    : !strcmp(other, "--threads")
+                        ? ": replay on the threaded runner comes with stage B2" : "");
+            return 2;
+        }
+    }
     if (cov_out && !cov_blocks && !(provides & UAM_RUNNER_EXT_SITES) && !fuzzing) {
         fprintf(stderr, "uam-run: --cov-out needs a coverage source (--cov-blocks, a site list)\n");
         return 2;
@@ -4185,6 +4230,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
             rc = 2;
             goto out_world;
         }
+    } else if (uam_world_nmachines(w) > 1 && (record_path || replay_path)) {
+        fprintf(stderr, "uam-run: %s: board '%s' has %u machines: recording or replaying a "
+                "board of several machines comes with stage B2\n",
+                record_path ? "--record" : "--replay", board_name, uam_world_nmachines(w));
+        rc = 2;
+        goto out_world;
     } else if (uam_world_nmachines(w) > 1) {
         wo.console_plain = console_plain;
         wo.have_image = image != NULL;
@@ -4294,6 +4345,16 @@ static int run_main(int argc, char **argv, const ext_set *es)
             fprintf(stderr, "uam-run: --caches: %s\n", uam_status_str(st));
             goto out_world;
         }
+    /* --record, --replay: placed before sealing, which refuses what stage B1 does not
+     * record (several harts) with the reason. */
+    if (record_path && !(recorder = uam_world_add_recorder(w, "recorder", record_path))) {
+        fprintf(stderr, "uam-run: --record %s: cannot place the recorder\n", record_path);
+        goto out_world;
+    }
+    if (replay_path && !(replayer = uam_world_add_replayer(w, "replayer", replay_path))) {
+        fprintf(stderr, "uam-run: --replay %s: cannot read the log\n", replay_path);
+        goto out_world;
+    }
     /* Sealing joins what the board and the runner placed (the board's link ports join the
      * world's hub) and performs the machine's first reset; the image is loaded after it. */
     if ((st = uam_world_seal(w)) != UAM_OK) {
@@ -4839,7 +4900,25 @@ static int run_main(int argc, char **argv, const ext_set *es)
             why = UAM_STOP_ERROR;
         }
     }
-    const bool monitor_failed = why == UAM_STOP_ERROR;
+    bool monitor_failed = why == UAM_STOP_ERROR;
+    /* --record: every live stream a device took is recorded from here; the console's spec
+     * named if it is scripted. --replay: the log's input enters from here, at its times. */
+    const uam_record_start rec_start = load_snap ? UAM_RECORD_RESTORED : UAM_RECORD_POWER_ON;
+    if (recorder && !monitor_failed) {
+        uam_recorder_script_spec(recorder, &console->backend, console_spec);   /* if scripted */
+        uam_recorder_watch_all(recorder);
+        if (uam_recorder_begin(recorder, rec_start) != UAM_OK) {
+            fprintf(stderr, "uam-run: --record %s: cannot begin the recording\n", record_path);
+            monitor_failed = true;
+        }
+    }
+    if (replayer && !monitor_failed) {
+        char rwhy[300];
+        if (uam_replayer_begin(replayer, rec_start, rwhy, sizeof(rwhy)) != UAM_OK) {
+            fprintf(stderr, "uam-run: --replay %s: refused: %s\n", replay_path, rwhy);
+            monitor_failed = true;
+        }
+    }
     uam_chardev_hold(console, false);   /* the machine is set up: input may flow */
     struct timespec run_t0, run_t1;
     const uint64_t run_icount0 = uam_machine_icount(m);
@@ -4908,6 +4987,28 @@ static int run_main(int argc, char **argv, const ext_set *es)
     }
     if (link_lost)
         fprintf(stderr, "uam-run: the link hub went away\n");
+    if (recorder && !monitor_failed) {
+        const uint64_t n_entries = uam_recorder_entries(recorder);
+        if (uam_recorder_end(recorder) == UAM_OK)
+            fprintf(stderr, "uam-run: recorded %llu entries to %s, closed at time %llu\n",
+                    (unsigned long long)n_entries, record_path,
+                    (unsigned long long)uam_clock_now(uam_machine_clock(m)));
+        else
+            rc = 2;
+    }
+    if (replayer && !monitor_failed) {
+        uam_replay_result res;
+        uam_replayer_result(replayer, &res);
+        if (res.agree)
+            fprintf(stderr, "uam-run: replay of %s: %llu entries entered, the log's end at time "
+                    "%llu reached, every machine's state digest agrees\n", replay_path,
+                    (unsigned long long)res.entered, (unsigned long long)res.end_time);
+        else {
+            fprintf(stderr, "uam-run: replay of %s %s: %s\n", replay_path,
+                    res.diverged ? "diverged" : "disagrees", res.why);
+            rc = 133;
+        }
+    }
     if (monitor_failed)
         rc = 2;
 
