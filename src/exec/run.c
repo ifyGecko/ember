@@ -1053,6 +1053,16 @@ static void stall_fired(uam_run *x)
         x->stall++;
 }
 
+/* Whether a recorder's or replayer's input timer is armed (record.h): only looked at
+ * once max_stall rounds passed. */
+static bool input_armed(const uam_sched *s)
+{
+    for (const uam_timer *t = s->head; t; t = t->next)
+        if (t->order == UAM_TIMER_ORDER_INPUT)
+            return true;
+    return false;
+}
+
 /* Every hart is idle: advance virtual time (never past tlimit, which is above
  * now), or block on host input. Returns UAM_STOP_NONE to keep running. `count`: the
  * stall round is counted here on reaching the timer (several harts on cycle clocks, whose
@@ -1068,6 +1078,9 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit, bool count)
     uint64_t ticks = next == UINT64_MAX ? UINT64_MAX : (next > now ? next - now : 0);
     uint64_t skip = ticks;
     stall_rounds(x);
+    if (stalled(x) && input_armed(x->sched))
+        x->stall = 0;   /* the host input the wait below waits for is armed already: a
+                         * recorder's or replayer's entry (record.h) */
     if (stalled(x)) {
         /* max_stall timer events have not woken the hart: only host input
          * can. Wait for it as if no timer were armed (no CPU spent; a signal
@@ -1091,6 +1104,11 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit, bool count)
     } else if (ticks == UINT64_MAX) {
         return UAM_STOP_DEADLOCK;
     }
+    /* A timer the host's poll armed before the one skipped to (a recorder's entry at the
+     * next tick, record.h): the skip stops there, for it to fire at its tick. */
+    const uint64_t armed = uam_sched_next(x->sched);
+    if (armed < next)
+        skip = armed <= now ? 0 : armed - now < skip ? armed - now : skip;
     if (skip == UINT64_MAX)
         skip = 0;
     if (skip > tlimit - now)
