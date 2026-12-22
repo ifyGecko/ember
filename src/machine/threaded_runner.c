@@ -741,7 +741,8 @@ static void ran(tr_worker *k, unsigned i, uam_stop_reason res, uint64_t saved)
     uam_machine *m = tt->m;
     tt->now = uam_clock_now(uam_machine_clock(m));
     tt->time = uam_world_from_ticks(tt->now, tt->hz, tt->per_tick, r->unit_hz);
-    tt->need = uam_turn_need(tt, res, r->unit_hz);
+    /* (no hart on a cost table: no hold, so its time + 1, without reading the machine) */
+    tt->need = t->holds ? uam_turn_need(tt, res, r->unit_hz) : sat_add(tt->time, 1);
     if (t->m[i].mates)
         wake_mates(k, i);
     bool done = false;
