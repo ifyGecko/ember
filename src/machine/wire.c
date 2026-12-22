@@ -855,7 +855,9 @@ static void cross_fire(void *ctx)
     const uint64_t now = uam_clock_now(&m->clock);
     const void *node = m->link_node;
     for (const uam_timer *p = m->sched.head; p && p->when <= now; p = p->next) {
-        if (!node || p->ctx != node) {
+        /* (the timers of a later order class come after these whenever armed: a link
+         * node's deliveries, a recorder's or replayer's input, record.h) */
+        if ((!node || p->ctx != node) && p->order < ib->t.order) {
             uam_clock_arm(&m->clock, &ib->t, now);
             return;
         }
