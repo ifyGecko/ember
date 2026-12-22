@@ -90,9 +90,12 @@ typedef enum uam_seal_phase {
 /* The world: its machines, in the order created, and the hub their nodes are attached to
  * (NULL until asked for). */
 /* Where the world's turns left a machine (uam_world_run), and what the runner keeps of it
- * during a run (turn_runner.c). */
+ * during a run (turn_runner.c). Each in cache lines of its own (runner->turns is allocated
+ * so): on the threaded runner a machine's record is written after each of its turns by its
+ * worker and read mostly by it, and one sharing a line with the next machine's
+ * moves that line between their workers at every turn. */
 typedef struct uam_turn {
-    uam_machine    *m;
+    _Alignas(64) uam_machine *m;
     /* The turn state, in the world's snapshot of a world of several (its record "turn/NAME",
      * snapshot.c). */
     bool            done, parked;

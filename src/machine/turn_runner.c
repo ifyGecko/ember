@@ -326,7 +326,9 @@ uam_status uam_world_turns_seal(uam_world *w)
 {
     uam_runner *r = w->runner;
     const unsigned n = w->n;
-    r->turns = calloc(n ? n : 1, sizeof(*r->turns));
+    r->turns = aligned_alloc(_Alignof(uam_turn), (n ? n : 1) * sizeof(*r->turns));
+    if (r->turns)
+        memset(r->turns, 0, (n ? n : 1) * sizeof(*r->turns));
     r->pub = aligned_alloc(_Alignof(uam_pub), (n ? n : 1) * sizeof(*r->pub));
     if (!r->turns || !r->pub)
         return UAM_ERR_NOMEM;
