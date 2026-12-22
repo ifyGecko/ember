@@ -1817,7 +1817,7 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    `uam-run --threads`; harts of one machine stay on one thread (step 13); what is open is
    in 22.17.
 10. **Bus timing** (5.4) with the stepped interpreter as its reference; video, audio, input
-    and the recorder (5.9).
+    and the recorder (5.9). Specified in section 23 (not started).
 11. **Peripheral buses, storage, device bases** (6.2 to 6.6), as boards ask; **slots and
     hot-plug** (5.1) with region add and remove, after in-machine ports.
 12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
@@ -1871,8 +1871,12 @@ Left out on purpose until the bricks exist:
 - Does the number of data-TLB sets stay a build-time constant, or become what a hart
   allocates for the classes its ISA has? (Step 5 left it: four sets; a kept hart adds
   41 KiB beside them, a scope byte and list links per entry, 18.2.3.)
-- Bus timing: how many real machines need the stepped interpreter, and is the offset
-  scheme's interrupt sample point enough for the rest?
+- (Answered in general terms 2026-12-22 by the study of section 23, 23.6: one processor
+  with devices that `sync`, timers fired before device accesses, the model's sample point,
+  stalls and steals is covered by offsets, and the stepped interpreter is the test executor
+  they are checked against; only two processors sharing plain RAM with a write seen inside
+  the other's instruction need a per-cycle executor, which no public processor document
+  says software relies on, and which waits for such a board, 23.17.)
 - (Answered 2026-12-19 for step 8's scope, 21.15's decision 3: the fuzz harness restores
   every machine of a board of several and runs one machine under test, 21.8; one machine
   with the others' messages replayed is reopened by 21.8's rule.)
@@ -9353,3 +9357,547 @@ is under "Decided after step 9".
   brick nobody has placed; a turn-runner matter, not a threads one.
 - **A threaded runner that changes its groups while it runs; a world machine on a hub of
   another process; pacing on threads.**
+
+---
+
+## 23. Step 10: bus timing, the stepped interpreter, and the video, audio, input and recorder backends
+
+Section 5.4 says what bus timing was meant to be ("the lifter marks each memory access with
+its cycle offset") and what the stepped interpreter is for ("the last resort ... and the
+reference the offset scheme is tested against"); 5.9 what the recorder, video, audio and
+input bricks are; 19.10 what step 6 left this step (the flush's immediate becoming the
+offset, a stall at the access's cycle, a DMA stealing cycles). This section says what is
+written for step 10 of section 12, as sections 21 and 22 do for steps 8 and 9. It was
+written on 2026-12-22 from the tree at `3cb9d5c` (ABI 74) and a sizing study made for it
+(23.1; the notes, every figure, the prototypes and how to reproduce them are in
+`plans/step10/sizing.md` and `plans/step10/proto/`, untracked). It replaces 5.4's
+paragraphs on bus timing and 5.9's paragraphs on the recorder, video, audio and input
+wherever they differ, and answers, in general terms, section 14's question on the stepped
+interpreter (23.6). Nothing of it is built; its decisions (23.16) are the owner's.
+
+Words used throughout: an access's **offset** is the cycle inside its instruction at which a
+memory or I/O access is made, counted from the instruction's start; a **schedule** is the
+list of offsets an ISA's lifter gives an instruction's accesses; the **sample point** is how
+many cycles before an instruction's end a processor last looks at an interrupt line; a
+**steal** is cycles a device takes from a hart that made no access of its own (a DMA that
+holds the bus); a **log** is the recorder's file; an **entry** is input entering a stream
+(`uam_stream_input`).
+
+### 23.1 What step 10 covers, and what the study found
+
+**Status.** Specified, not started. Two steps of unequal size and unrelated code: bus timing
+(the IR, both executors, the lifters, the scheduler's bridge) and the backends (the stream
+contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b with the backends first.
+
+**Before step 10.** On a cycle clock, the time of a device access is the accessing hart's
+time after the instruction's IMARK ran: the instruction's start plus its static cost plus
+the dynamic costs already run, which is its end as far as it is known (19.10). The
+interpreter adds the static cost before the instruction's first op; the JIT's form L writes
+`cycles` before every bridge to C as the instruction's start plus the pending cost (`cp`,
+`cyc_flush`) and takes it back after (`cyc_after`). A device page is never in the data TLB,
+so every device access is a call from inside the block through `jit_br_load` /
+`jit_br_store`: there is no exit from translated code to add. `uam_device_stall` adds cycles
+to the accessing hart's `cycles` inside the access; the time limit does not foresee it
+(docs/clock.md). `sync` is called by `dev_read` / `dev_write` before the access; one device
+in the tree has it (the 8051's timers); the others move only in their timer callbacks and
+their accesses. Interrupt lines reach a hart through `uam_cpu_irq_sink`, which calls the
+ISA's `irq_input` and requests an exit; the run loop takes interrupts between blocks only.
+The 6502 already delays an interrupt by one instruction where its I flag changes
+(`defer_irq`, `poll_i0`). Every lifter with a cost table (6502, Z80, 8051, AVR, PIC) reaches
+its devices through LD and ST (the Z80's ports and the 8051's SFRs and XDATA included), and
+writes 0 in their `aux`, which nothing reads.
+
+On the backend side: input enters a stream only through `uam_stream_input(b, time, data,
+len)`, stamped with `uam_backend_now` (the taking machine's root time); observers
+(`uam_stream_add_observer`) are told what was queued with its time, before the frontend; a
+chardev's ring (4096 bytes) and a netdev's queue are the taking machine's state
+(`backend/NAME`). Live sources (stdio, pty, sockets, tap, tun, udp) are read at the host
+poll, between blocks, and refused by `UAM_NEED_DETERMINISTIC` and by the threaded runner;
+scripted sources (`string:`, `in=`, `script:`, `,after=`) are deterministic and taken
+everywhere. Pacing is virtual by default, real time with `--realtime`. The VGA device
+renders on request (`uam_vga_render`, `uam_vga_text`) and nothing presents it; the i8042
+takes key codes by call (`uam_i8042_key`, `uam_i8042_type`); there is no audio device and no
+video, audio or input stream class.
+
+**What the study found** (`plans/step10/sizing.md`; host: 12 threads, taskset to one):
+
+- **Offsets cost nothing where they are not placed and about nothing where they are.** A
+  prototype carried the offset in LD and ST's `aux` and gave the 6502 a schedule: on
+  6502-ref's bench (2.84 G instructions, JIT, medians of five interleaved) the cycle clock
+  ran 2.531 s, the prototype without bus timing 2.548 s (noise: its IR and code bytes are
+  head's, on both clocks), with bus timing 2.538 s (1.003 of the cycle clock), the bench's
+  checksum unchanged; IR ops +2.2 % and code bytes +2.3 %, all of it the dummy reads of
+  crossed pages. The interpreter ran 4.480 s against 4.333 s for 100 M instructions (noise).
+  The inline RAM path is untouched; a device bridge differs by an immediate.
+- **The times are right.** A probe image of every addressing mode against a timer, on
+  interpreter and JIT alike, gave each device access the cycle the processor's documented
+  cycle-by-cycle operation gives it (a read-modify-write's read, dummy write and write at
+  T3, T4, T5 of a 6-cycle instruction, where today all three are at its end), and the dummy
+  read of a crossed page reached the device it addresses (today it is not made).
+- **A timer due inside an instruction is a defect today on every cycle clock.** A timer
+  loaded to expire 10 cycles after its enabling write was read as not expired by a read one
+  cycle after its expiry (today: a read at 24 after an expiry at 22 sees 0), because a
+  timer fires only at the next boundary. Offsets alone leave it; firing due timers before a
+  device access fixes it: 2.0 ns per device access as prototyped (a call); one compare
+  against the hart's next event first would make it a load and a branch (not measured).
+- **A recorder costs 17.6 ns an entry** (an observer writing a 24-byte record through a
+  buffered file: 22.0 ns against 4.4 ns without an observer, 20 M one-byte entries). A
+  keyboard's or a console's rate makes that nothing; a host network port at a million
+  frames a second makes it 1.8 % of a second.
+- **Replay by virtual time alone is exact on one hart and not on several in rounds**
+  (argued, 23.8): live input entered at a poll mid-round lands where harts behind its time
+  have not been; a timer at that time is a barrier they all reach first. Delivering live
+  input by a timer one tick after the poll's time makes live and replayed input take the
+  same path on every clock and hart count.
+- **Not measured:** the AArch64 JIT (the change is the same immediate; not built); a Z80
+  schedule; the sample point and steals (designed, not prototyped); the stepped
+  interpreter's speed (estimated at 76 to 205 ns an instruction on the 6502, 1.7 to 4.7
+  times the interpreter, from the interpreter's 43 to 45 ns and 3.22 cycles an
+  instruction); a frame digest's cost (estimated at 50 to 100 us for 320x240 pixels).
+
+### 23.2 The model
+
+- **Bus timing is a brick of a hart on a cycle clock with a cost table.** A hart with it
+  makes each access its lifter schedules at its offset, fires timers due before a device
+  access first, samples its interrupt lines at its model's sample point, and takes stalls
+  and steals at the cycles they happen. A hart without it is today's, byte for byte.
+- **The executors gain no new path.** The offset is an immediate the interpreter adds and
+  the JIT folds into the bridge's flush. Blocks of a bus-timed hart are translated with
+  offsets; the decision is at translation (rule 5).
+- **The stepped interpreter is a test executor**: it runs one hart's lifted IR an
+  instruction at a time, cycle by cycle, from an independent per-ISA table of bus cycles,
+  bringing every device and timer up at each cycle. It is the reference the offsets are
+  tested against; it does not make two processors sharing plain RAM exact (23.6).
+- **Live input is the only nondeterminism, and the recorder makes it a file.** A recorder
+  placed on a world writes every entry of the live streams it watches, at its virtual time;
+  a replayer placed in its stead enters the same bytes at the same times from timers. A run
+  with a replayer is deterministic, so everything that refuses live input accepts it.
+- **Video, audio and input are streams.** Video and audio are output only: frames and
+  samples leave the machine with their virtual times, to sinks that digest them, write them
+  to files or pipe them out; nothing returns. Input is typed events entering through the
+  same stream rule as a console's bytes, so the recorder takes them without knowing what
+  they are.
+- **ember ships the contracts, the recorder, the sinks and a scripted input source; a board
+  ships which device presents what, at which rate, with which key map** (rule 11).
+
+### 23.3 The offset contract
+
+- **Where the offset lives.** In the `aux` of `UAM_OP_LD` and `UAM_OP_ST` (and of the
+  sysreg and atomic ops only if a lifter needs it; none does): `aux = offset + 1`, 0 meaning
+  "at the instruction's start plus its cost", today's rule. No new op; no field grows.
+- **What it counts from.** The instruction's start plus the dynamic costs (`UAM_OP_COST`)
+  that ran before the access in IR order. A lifter places a page-crossing cost before the
+  read it delays (the 6502's indexed reads) and after an access it follows; the offset then
+  stays a constant of the instruction, and the same IR is right on both paths.
+- **Builder.** `uam_lift_bus(b)` says whether the block is translated with offsets (set by
+  the executor from the hart, as `uam_lift_cycles` is); `uam_bus_at(b, offset)` gives the
+  next access its offset; `uam_imark` clears it. A lifter calls `uam_bus_at` only behind
+  `uam_lift_bus`, so a block without bus timing is byte-identical (the prototype's identity
+  held on both clocks).
+- **Verifier.** An LD or ST with a nonzero `aux` is refused in a block built without bus
+  timing, and its offset must be below the instruction's static cost plus the dynamic costs
+  that can run in it (the instruction ends after its last access).
+- **Interpreter (cycle form).** At an LD or ST with an offset: the hart's `cycles` is set to
+  the start plus the dynamic costs so far plus the offset for the access, then back to the
+  instruction's end plus any stall the access returned. The instruction-clock form ignores
+  `aux` (a bus-timed hart is on a cycle clock).
+- **JIT form L (x86-64 and AArch64).** The bridge's flush writes `cycles` from the offset
+  instead of the pending cost; after the bridge the pending cost becomes the cost less the
+  offset, or is taken back by the offset on a join with the inline path (`repend`). The
+  inline RAM path and every bridge of a block without offsets are unchanged.
+- **Dummy accesses** are accesses: a lifter of a bus-timed hart emits the reads and writes
+  the processor makes and discards (the 6502's read of a crossed page's wrong address, its
+  NMOS read-modify-write's dummy write, the Z80's none), guarded where they depend on a
+  page crossing. A hart without bus timing makes none of them (today's IR).
+- **Fetches** are not accesses: a code page's device is never read for an opcode (5.3), and
+  a code region's wait states are folded into the static cost when the block is translated
+  (its region is known then). A device that must see opcode fetches is out of scope (23.15).
+- **An ISA declares** that it has schedules (`uam_isa.bus_timing`); bus timing on a hart of
+  any other ISA, on a unit-cost cycle clock or on an instruction clock is refused when the
+  machine is sealed, naming the hart.
+
+### 23.4 Timers, interrupts, stalls and steals
+
+- **Due timers fire before a device access.** On a bus-timed hart the device bridges are a
+  second variant, chosen when the block is translated: before the access they compare its
+  time with the hart's next event (the deadline the run loop already holds) and, at or past
+  it, bring the timeline up and run what is due, in the scheduler's order; then `sync` and
+  the access. A timer due inside the instruction thus fires before an access that follows
+  it, as the processor would see it. RAM and ROM accesses do not check (5.4's rule; a board
+  that needs a RAM access to see a device places watched pages, 5.3). Bar in 23.11.
+- **The sample point.** A model declares how many cycles before an instruction's end it last
+  samples its interrupt lines (`irq_sample`; 0 = at the end, today's behaviour). The core
+  stamps a line's change with the time it is made (`uam_device_now` in the sink: an
+  access's time, or a timer's); at the boundary, a change later than the instruction's end
+  less the sample point is held for one more instruction, by the mechanism the 6502 already
+  uses (`irq_take` declines and requests an exit, so the next block runs one instruction).
+  A model whose latency depends on the instruction (a flag write that delays the next
+  interrupt) keeps doing that in its ISA, as today. Cost: one compare at an interrupt
+  boundary of a bus-timed hart; none elsewhere.
+- **Stalls.** A device returns stall cycles as today (`uam_device_stall`); on a bus-timed
+  hart they are added at the access's time and move every later access of the instruction.
+  The time limit's rule (stop before an instruction that would end past the limit) must
+  hold with them: a device that stalls declares the most it stalls an access
+  (`uam_device_max_stall`), and the rule adds it for each access of the instruction a
+  translated block cannot prove reaches RAM or ROM (23.16 decision 4). A machine whose
+  devices declare nothing stalls nothing past a limit, and pays nothing.
+- **Steals.** A device that takes the bus (a DMA, a video fetch that halts the processor)
+  arms a steal: cycles taken from a hart from a time on. A bus-timed hart applies it at its
+  first access at or after that time of a kind its model halts on (the NMOS 6502 halts on
+  read cycles only; the Z80 grants the bus at the end of a machine cycle, any access), and at
+  the instruction's end if none follows; the cycles move every later access, like a stall,
+  and are foreseen the same way. A hart without bus timing takes a steal at its next
+  boundary (as a stall of its next instruction).
+- **What the hart saves.** Offsets and the bridge's base are transient; a held interrupt
+  change and a steal not yet taken are state of the hart, saved as a record (`bus/HART`)
+  only when there is one, so a bus-timed machine that holds nothing saves what it saved.
+
+### 23.5 Composition with steps 6, 8 and 9
+
+- **The time limit (22.17's rule).** Every access is at or before its instruction's end, and
+  an instruction is never begun past the limit, so no access is ever past a limit or a
+  grant. With declared stalls, neither is a stall (23.4). `uam_exec.hold`, `uam_turn.need`
+  and the forced turn are unchanged.
+- **Several harts in rounds.** A shared device reads the monotone timeline, up to a quantum
+  ahead of a hart behind it; per-access times are exact only for devices on the hart's own
+  clock. Bus timing is refused on a machine of several harts in step 10 (23.16 decision 12;
+  reopened in 23.17).
+- **Worlds and grants.** A bus-timed machine is a cycle machine to the world runner: its
+  accesses lie inside its grant. A remote window's owner is brought up to the reader's
+  access time by the window's catch-up, which runs whole instructions, so a write the owner
+  makes inside an instruction that straddles that time is not seen: the case 5.4 names, not
+  covered (23.6).
+- **The threaded runner.** Nothing new: a machine's accesses, timers and steals are all on
+  its own thread.
+- **Snapshots.** Taken between instructions, as now; 23.4's records. Format unchanged
+  (records only).
+- **The fuzz harness.** Accepted: everything is deterministic. Throughput is the bus-timed
+  bridges' and the dummy accesses' (23.11).
+- **The monitor and gdb.** Step stays an instruction. A trace of device accesses prints the
+  access's time on a bus-timed hart (it is `uam_device_now`), so a bring-up can read the
+  cycle of each access. Stepping by cycle is the stepped interpreter's (23.15).
+
+### 23.6 The stepped interpreter
+
+**What it is.** A test executor placed on one hart (`uam_hart_set_stepped`, test-only:
+refused by `uam-run` and the fuzz harness), on a bus-timed hart of an ISA with a **bus-cycle
+table**: for each instruction form, the list of its bus cycles (cycle, read or write, which
+address: operand, pointer, stack, vector, effective address, a dummy), transcribed from the
+processor's documentation independently of the lifter's schedule (the way
+`cycles_*_manual.inc` transcribes cost tables a second time). It runs the lifted IR of one
+instruction at a time in the interpreter, and at every cycle of the instruction: fires the
+timers due, calls `sync` on every device that has one, applies steals, and makes the access
+the table names at that cycle, checking that it is the IR's next access (address and
+direction); it samples the interrupt lines at the table's sample cycle. Its results are the
+instruction's state and the log of device-visible accesses (address, direction, value,
+time).
+
+**Why this one.** Two kinds were weighed (`plans/step10/sizing.md` 5): a second
+implementation of every ISA as resumable per-cycle state machines, or the IR run per cycle
+with an independent table. The first is exact for two processors sharing plain RAM, and is a
+second semantics per ISA to keep equal to the first (the 6502's is estimated at 1500 to 2500
+lines, a Z80's several times that). The second shares the semantics, which the ISA tests and
+the jit differential already check, and is independent exactly where an error of bus timing
+can be: offsets, access order, dummy accesses, the sample point. As the reference the offsets
+are tested against, the second is what is needed, and one engine serves every ISA.
+
+**The differential test.** For every instruction form of a bus-timed ISA, and each
+page-crossing and branch outcome: run it from a fixed state against a cycle-stamping test
+device (a test board's device in `tests/boards` that records the time of each access) on the
+interpreter, the JIT and the stepped interpreter; the access logs and end states are equal.
+Then a firmware run (the bench, the ISA's test firmware) on a bus-timed hart and on the
+stepped interpreter: equal access logs and state digests.
+
+**Cost.** Estimated 1.7 to 4.7 times the interpreter (23.1). It is a test executor; speed is
+reported, not a bar.
+
+**Which machines need more than offsets** (section 14's question, in general terms). One
+processor with devices that `sync`, timers, interrupts at the sample point, wait states,
+stalls and steals is covered by offsets: every device-visible access is at its documented
+cycle, and the stepped interpreter checks it. A device or DMA reading plain RAM the processor
+writes is covered by watched pages (5.3). Not covered: two processors on one bus sharing
+plain RAM where one's write must be seen inside the other's instruction at an exact cycle.
+Processor documentation describes such sharing as arbitration (one master at a time, the
+other halted), which is a steal and is covered; interleaving with cycle-exact dependence is
+a property of a particular board, and no public document says how much software relies on
+it. A resumable per-cycle executor for that case waits for such a board (23.17).
+
+### 23.7 Which ISAs, and the work each takes
+
+| ISA | Unit | What the documentation gives | Value of offsets | In step 10 |
+|---|---|---|---|---|
+| 6502 (all models) | clock | every cycle of every addressing mode is a bus cycle, dummy reads and the NMOS read-modify-write's dummy write included; interrupts sampled before the last cycle | high: 2 to 7 cycles, dummy accesses reach devices | schedule, table, differential test |
+| Z80 | T-state | machine cycles and T-states of every instruction, the kind of each (fetch, memory, I/O with its wait state), WAIT sampled in T2, INT on the last clock | high: 4 to 23 T-states, I/O inside | schedule, table, differential test |
+| 8-bit PIC | instruction cycle | Q1 to Q4: a file register read in Q2, written in Q4 | medium; the hart would count Q-states (its cost table times four), a change of unit | deferred (23.17) |
+| 8051 | machine cycle | MOVX and port sampling phases inside a machine cycle | low: offsets of 0 or 1 | deferred |
+| AVR | clock | LD/ST data in the second cycle, stack cycles of PUSH, POP, CALL, RET | low: offsets of 0 to 3 | deferred |
+
+Per ISA the work is a schedule beside the cost table (the 6502 prototype's is 40 lines for
+the documented opcodes; the full one adds the store and read-modify-write dummy reads of the
+indexed modes and the undocumented opcodes of the NMOS models), the dummy accesses where they
+reach memory, the model's sample point, the kinds of access a steal halts on, and an
+independent bus-cycle table with the differential test. The Z80's schedule comes from its
+machine-cycle list, about 60 patterns over the prefixed tables (estimate). Every test is on
+a test board with the cycle-stamping device; none names a product.
+
+### 23.8 The recorder
+
+**What is recorded.** Every entry of a live stream the recorder watches: the stream's name,
+the entry's virtual time (the taking machine's root ticks), its bytes. Scripted sources are
+not recorded: they are deterministic, they enter inside a guest write (a prompt matched),
+which a timer cannot reproduce, and the replay runs them as themselves; the log names each by
+its spec and a digest of its file (23.16 decision 8).
+
+**How live input enters under a recorder.** At the host poll the recorder's stream does not
+enter what it read; it keeps it and arms a timer on the taking machine's clock at the poll's
+time plus one tick, in a new order class after the tick's link deliveries
+(`UAM_TIMER_ORDER_INPUT`). The timer enters what the frontend has room for (an entry the
+observers see and the recorder writes), keeps the rest, and the host loop reads no more while
+anything is kept. Why: at the poll, no hart stands past its time (the timeline is the latest
+any hart showed), so the next tick is a barrier every hart reaches, on one hart, on several in
+rounds, on a world. The cost is that live input enters a tick later than today, which no
+deterministic run sees. Without a recorder a live stream enters as today.
+
+**Replay.** A replayer placed with a log arms, on each taking machine, one timer per entry in
+the same order class, and enters the logged bytes at the logged time. Live and replayed input
+take the same path, so a replay is exact by construction: the machine's run is the same
+function of the same entries. The replayer is deterministic (not `NONDETERMINISTIC`), so the
+fuzz harness, `UAM_NEED_DETERMINISTIC`, snapshots and the threaded runner take it.
+
+**The log.** A header: a magic, the format version (1), ember's version, the world's brick
+list (as format 5 snapshots write it) and how the run began: power-on, or the digest of the
+snapshot restored. Then records: time, stream index, length, bytes; a closing record with the
+end time and every machine's state digest. A replay refuses a log whose format it does not
+read, or whose brick list or start differs, naming the difference; it stops at the closing
+record (as a `--max-time` stop does) and reports whether the digests agree.
+
+**Snapshots.** The replayer's place (the next entry of each stream) is state of the taking
+machine, saved as `replay/NAME`. A snapshot taken during a replay restores into the replay at
+that place; one taken during recording, with the log, replays from it. A restore while
+recording ends the log and begins a new one whose start is that snapshot's digest.
+
+**Worlds and threads.** Each taking machine's entries are timers on its clock, so the
+replayer is per machine and runs on its machine's thread; a world of several machines records
+and replays (times are each machine's). Recording on threads stays refused with live input in
+step 10 (23.16 decision 9); replay on threads is accepted.
+
+**The tools.** The monitor and gdb read a recorded or replayed run freely. A write they make
+(memory, a register, a monitor `send`) while recording is refused, naming the recorder, and
+ends a replay ("diverged"), in step 10 (23.16 decision 8; tool actions in the log are 23.17's).
+
+**How exactness is tested.** A test live source (a stream flagged live whose entries are
+placed by a host-seeded generator at host-timed polls) recorded, then replayed: equal closing
+digests and equal pause-point digests, on the interpreter and the JIT, on one hart, two in
+rounds, a world of two machines on the turn runner and on threads; the replay twice, equal;
+a snapshot mid-replay restored and run on, equal.
+
+### 23.9 Video, audio and input
+
+**Video.** A stream class for frames (`UAM_BACKEND_VIDEO`): a device or a board's presenter
+calls `uam_video_frame(b, time, w, h, format, pixels, stride)` at a virtual time. Output only:
+nothing returns. Sinks: **digest** (a 64-bit digest and the time of each frame, for tests and
+for a replay to compare), **file** (frames to a file, one image format with no compression),
+**pipe** (raw frames with a header per frame to a descriptor, for any program on the host to
+show). A presenter for the VGA device is a timer brick at a rate the board names that calls
+`uam_vga_render` and presents. A live window is not in the library (23.16 decision 10).
+
+**Audio.** A stream class for samples (`UAM_BACKEND_AUDIO`): `uam_audio_samples(b, time, rate,
+channels, format, data, n)` at the device's rate; output only. Sinks: **digest**, **WAV
+file**, **pipe**. Resampling to a host's rate and pacing to a host's audio clock belong to a
+live player, which is not in step 10.
+
+**Input.** A stream class for events (`UAM_BACKEND_INPUT`): an entry is a list of typed
+events (`{device, kind, code, value}`: key down and up, button, axis, pointer motion),
+entered with `uam_stream_input` like bytes, so the recorder and replayer take them unchanged.
+A device frontend takes events (an i8042's glue turns key events into its key codes; a board's
+key map is the board's). Sources: a **scripted input file** (events at virtual times, or after
+a pattern on a console, as `script:` does for bytes), deterministic; a live source is a host
+window's, outside the library. Console scripted input stays bytes; the input file's grammar
+follows `script:`'s, so one person writes both the same way.
+
+**Pacing.** Real-time pacing only sleeps; a run without live input paced in real time is the
+run paced virtually. Section 7's fit rule (a pacer refused by fuzzing unless a recorder) is
+replaced: pacing is never refused; only live input is (23.16 decision 11).
+
+### 23.10 What is ember's and what is the board's
+
+ember: the offset contract, the bus-timed bridges, the sample point, stalls and steals, the
+schedules and bus-cycle tables of the ISAs in step, the stepped interpreter, the
+cycle-stamping test device; the recorder, the replayer and the log; the video, audio and
+input stream classes, the digest, file and pipe sinks, the scripted input source, the VGA
+presenter brick. The board: which harts are bus-timed, which device presents frames or
+samples and at what rate, key maps, a device's declared stall. `uam-run` places what its
+switches name (`--record LOG`, `--replay LOG`, `--video SINK`, `--audio SINK`, `--input
+FILE`) on the boards that offer the streams, as `--console` does.
+
+### 23.11 What must not move, and the bars
+
+- **Identity.** No board that places none of step 10's bricks changes: `tools/identity.sh
+  base` and `code` identical at every stage, on the instruction clock and on cycle clocks
+  without bus timing (IR and code bytes equal).
+- **Bus timing's speed.** On the 6502 bench (6502-ref, JIT and interpreter), a bus-timed hart
+  within 1.05 of the cycle clock's time (prototype: 1.003); with due timers checked, a device
+  access within 3 ns of the cycle clock's (prototype as a call: 2.0 ns); measured as 23.1.
+- **Bus timing's correctness.** The differential test of 23.6 equal for every instruction
+  form of each ISA in step; the probe of 23.1 giving the documented cycles; the timer read of
+  23.1 seeing its expiry.
+- **The recorder.** Unplaced: nothing (identity). Placed: within 30 ns an entry on
+  `recbench` (prototype observer 17.6 ns). Replay: 23.8's tests equal in every run of a
+  tester-style loop of 100 (short mode in `meson test`).
+- **Video and audio.** Unplaced: nothing. A digest sink's cost per frame reported (estimate
+  50 to 100 us at 320x240), not a bar.
+
+### 23.12 Tests
+
+- `test_bus_offsets`: IR with offsets on both executors, the flush and `repend` paths, the
+  verifier's refusals, an instruction-clock hart ignoring `aux`.
+- `test_bus_6502`, `test_bus_z80`: the differential test against the stepped interpreter for
+  every instruction form; the probe images; dummy accesses; the timer-read case; the sample
+  point (a line raised one cycle before and one after it); a stall and a steal moving later
+  accesses; the limit never passed with declared stalls.
+- `test_record`: record and replay of a test live source, chardev and netdev, every clock
+  and hart count, a world, threads; snapshots mid-replay; refusals (format, brick list, a tool
+  write).
+- `test_video`, `test_audio`, `test_input`: sinks' output and digests; the VGA presenter on a
+  test board; the scripted input file into an i8042 on a test board.
+- The identity gate at every stage; `meson test` short mode; the bench rows of 23.11.
+
+### 23.13 Stages
+
+Step 10a, the backends (first: it gives every board with a live port repeatable sessions):
+
+| Stage | What it changes | Gate |
+|---|---|---|
+| B1 | the recorder and replayer for chardev and netdev; the input order class; the log format 1; `--record`, `--replay` | `test_record` on one hart; identity; recbench bar |
+| B2 | replay places in snapshots; restores while recording; several harts, worlds, replay on threads; the tester-style loop | `test_record` whole; `threads-long` unchanged |
+| B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity |
+| B4 | the audio stream class, digest, WAV and pipe sinks; a sample-generating test device | `test_audio`; identity |
+| B5 | the input stream class, the scripted input file, i8042 glue on a test board; recorded and replayed | `test_input`; identity |
+| B6 | docs (a recorder and media guide), skills, the fit rule of section 7, this section made true | review |
+
+Step 10b, bus timing:
+
+| Stage | What it changes | Gate |
+|---|---|---|
+| T1 | offsets in LD/ST `aux`, builder, verifier, interpreter, both JITs; the bus timing brick and its refusals | `test_bus_offsets`; identity on both clocks |
+| T2 | the bus-timed bridges firing due timers; the sample point; `bus/HART` records | the timer-read and sample-point cases; device-access bar |
+| T3 | the 6502 schedules (every model, dummy accesses), the cycle-stamping test device | probe images; bench bar |
+| T4 | the stepped interpreter and the 6502 bus-cycle table; the differential test | `test_bus_6502` |
+| T5 | declared stalls in the limit rule; steals | stall and steal cases; limit never passed |
+| T6 | the Z80 schedule, table and differential test | `test_bus_z80` |
+| T7 | docs/clock.md's bus timing, skills, this section made true | review |
+
+Each stage one ABI version or none, landed on main and pushed before the next (the owner's
+rule), the identity gate identical at each.
+
+### 23.14 Risks
+
+- **Schedules transcribed wrong twice the same way.** The stepped interpreter's table and the
+  lifter's schedule come from the same documents. Mitigation: the table is written from the
+  cycle-by-cycle listings, the schedule from the addressing-mode summaries; a probe of each
+  addressing mode is checked by hand against the documentation (as 23.1's was).
+- **The due-timer check on a device-heavy loop** costs 7 % as prototyped (a device read every
+  three instructions). The compare-first form should take most of it back; if not, the bar
+  of 23.11 says so before T3.
+- **Live input a tick late** under a recorder: a guest that measures input latency in ticks
+  sees one more. Accepted: it is a live run.
+- **Logs and boards drift.** A log is tied to a brick list; a changed board refuses old logs.
+  Accepted: the redesign owes no compatibility.
+
+### 23.15 Departures from the older sections
+
+- 5.4's "more exits from translated code around device accesses" does not happen: device
+  accesses are already calls from inside blocks; the cost is an immediate and, with due
+  timers, a compare.
+- 5.4's "interrupts sampled at the cycle the lifter marks": the model declares the sample
+  point, the core stamps line changes; lifters mark nothing for it.
+- 5.4's "stall cycles lengthen the instruction" adds: the limit foresees declared stalls.
+- 5.2's stepped interpreter "runs an instruction as its bus cycles": it does, over the IR,
+  as a test executor, and is not the multi-master exact executor (deferred).
+- 5.9's recorder "placed between live backends and the machine": it is, and it also changes
+  how live input enters (a timer one tick on) so replay is exact on several harts.
+- Section 7's pacer refusal is dropped (23.9).
+
+### 23.16 Decisions for the owner
+
+1. **The shape of step 10.** (a) Two steps, 10a the backends (recorder, replayer, video,
+   audio, input) then 10b bus timing. (b) One step, both. (c) Bus timing first. *Recommended:
+   (a).* Repeatability: 10a gives every board with a live console or port a reproducible
+   session at once; bus timing helps a class of machine no board in the tree is. Speed and
+   control: unaffected by the order.
+2. **Where the offset lives.** (a) In LD/ST's `aux` (offset + 1, 0 = today). (b) A new op
+   before each access. (c) A side table per block. *Recommended: (a):* no new op, no field,
+   the IR of every unplaced block byte-identical, the JIT change an immediate. (b) costs an op
+   per access in every pass; (c) separates the time from the access it times.
+3. **Timers due inside an instruction.** (a) Bus-timed bridges fire due timers before a
+   device access. (b) Every device does its timer work in `sync`. (c) Leave it (a read can
+   miss a timer by up to an instruction). *Recommended: (a):* correct for every device as it
+   is; (b) rewrites devices; (c) is the defect 23.1 found. Speed: 2 ns a device access as a
+   call, less with a compare first; nothing on unplaced harts.
+4. **Stalls and the time limit.** (a) Devices declare their most per access and the limit
+   rule adds it. (b) Allow a stall past the limit, counted and documented. (c) Owe the
+   overrun to the next grant. *Recommended: (a):* keeps "never past the limit" exact
+   (repeatability on worlds and threads); cost in `limit_rule` only. (b) is today's
+   documented gap; (c) puts debt in the turn runner.
+5. **What the stepped interpreter is.** (a) The IR interpreter per cycle from an independent
+   bus-cycle table, a test executor. (b) A resumable per-cycle executor per ISA, exact for
+   shared RAM. (c) None: schedules checked by hand. *Recommended: (a):* independent where
+   bus-timing errors are, one engine for every ISA; (b) waits for a board (23.17).
+6. **Which ISAs in step 10.** (a) 6502 and Z80. (b) 6502 only. (c) All five. *Recommended:
+   (a):* the two whose documentation gives every cycle and whose offsets matter most; the
+   others when a board asks.
+7. **How live input enters under a recorder.** (a) By a timer one tick after the poll, in a
+   late order class, recorded at entry. (b) At the poll as today, recorded with every hart's
+   instruction count, replayed by stopping there. (c) Record only on machines of one hart.
+   *Recommended: (a):* exact on every clock, hart count and runner by one path; (b) needs a
+   stop at a per-hart position, which rounds do not have; (c) leaves out every board of
+   several harts.
+8. **What a log holds.** (a) Live streams' entries only; scripted sources named by spec and
+   digest; tool writes refused while recording and ending a replay. (b) Every stream's
+   entries, scripted ones as timers (not exact: a script enters inside a guest write). (c)
+   (a) plus tool writes as records applied at pause points on a time barrier. *Recommended:
+   (a)* in step 10, (c) reopened (23.17). Control: a monitor write during recording is
+   refused, the cost of exact logs.
+9. **Recording on threads.** (a) Refused, as live input is; replay accepted. (b) Allowed: the
+   recorder's timers make the recorded run deterministic on threads too. *Recommended: (a)*
+   in step 10: live input on threads also needs parking and waking work 22.8 refused; (b)
+   reopened with it.
+10. **A live window and host audio.** (a) Not in the library: ember's pipe sinks, and an
+    optional program outside libuam built only where its host libraries are present. (b) An
+    optional brick in libuam behind a host dependency. (c) The board's. *Recommended: (a):*
+    libuam keeps no host graphics or audio dependency; any viewer reads the pipe.
+11. **Pacing and fuzzing.** (a) Pacing never refused; only live input is. (b) Keep section
+    7's refusal. *Recommended: (a):* pacing only sleeps.
+12. **Bus timing on several harts in rounds.** (a) Refused in step 10. (b) Allowed, with
+    shared devices at the timeline's time. *Recommended: (a):* (b) gives times that look
+    exact and are not.
+
+### 23.17 Deferred, with the rule that reopens each
+
+- **A resumable per-cycle executor for processors sharing plain RAM:** when a board's
+  software is shown to fail under offsets because one processor's write must be seen inside
+  another's instruction.
+- **Bus timing on several harts in rounds:** when a board of several bus-timed harts sharing
+  devices asks; it needs the device brought to the accessing hart's own time.
+- **PIC, 8051 and AVR schedules:** when a board on them depends on a device's state inside an
+  instruction.
+- **Data wait states of memory regions** (a timed region: every access through the bridge):
+  when a board's memory has data wait states its software observes.
+- **Opcode fetches seen by devices:** when a board has a device that decodes fetch cycles.
+- **Tool writes in a log:** when a recorded session must include monitor or gdb writes.
+- **Recording on threads:** with live input on threads.
+- **A live window, live audio, an audio pacer:** when a board wants them in the library (the
+  optional program first).
+- **Logs as fuzz seeds and mutating logs:** when a fuzz campaign starts from an interactive
+  session.
+- **Stepping by cycle in the monitor and gdb:** when the stepped interpreter is placeable
+  outside tests.
+
+### 23.18 Open
+
+- The AArch64 JIT's offset flush: argued, not built or measured.
+- Whether `uam_device_now` in a timer callback is the timer's time on every clock join (the
+  sample point's stamp depends on it): to check in T2.
+- How many boards need the multi-master executor: not settled by documentation (23.6).
+- The stepped interpreter's speed and a frame digest's cost: estimates.
+- The compare-first form of the due-timer check: not measured.
