@@ -33,6 +33,7 @@
 
 #include "uam/chardev.h"
 #include "uam/hart.h"
+#include "uam/input.h"
 #include "uam/link.h"
 #include "uam/netdev.h"
 
@@ -207,10 +208,14 @@ typedef enum uam_pacing { UAM_PACE_VIRTUAL, UAM_PACE_REALTIME } uam_pacing;
 typedef struct uam_host uam_host;
 
 uam_host  *uam_host_create(void);
-/* Does not close the chardevs/netdevs added to it (their world does). */
+/* Does not close the chardevs/netdevs/input streams added to it (their world does). */
 void       uam_host_destroy(uam_host *h);
 uam_status uam_host_add_chardev(uam_host *h, uam_chardev *cd);
 uam_status uam_host_add_netdev(uam_host *h, uam_netdev *nd);
+/* An input stream (input.h) polled as a chardev is (its descriptor, if it has one, waited
+ * on; uam_input_poll between blocks): a live source a program writes (input.h, "Sources").
+ * The scripted input file needs no host loop. */
+uam_status uam_host_add_input(uam_host *h, uam_input *in);
 /* Service a link node's connection to its hub: messages are taken as they
  * arrive and, where the hub keeps time, the machine waits for its grants here
  * (an idle machine without blocking the others). Add it before the run. */

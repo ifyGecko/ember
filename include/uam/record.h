@@ -9,11 +9,12 @@
  * recorder keeps it and enters it from a timer of the taking machine's clock, at the
  * poll's time plus one tick (the machine's root ticks), in the order class
  * UAM_TIMER_ORDER_INPUT (clock.h: after every other timer of its tick); the timer enters
- * what the stream has room for (a chardev's ring, a netdev's queue) and keeps the rest,
- * and the host loop reads nothing more from that stream while it keeps anything (its
- * descriptor is not polled, uam_chardev_room and uam_netdev_can_input say no room); a
- * later poll arms the timer again for what is kept. Each entry is written to the LOG
- * with its time, its stream and its bytes. A REPLAYER placed with a log in the
+ * what the stream has room for (a chardev's ring, a netdev's queue, an input stream's queue
+ * of events) and keeps the rest, and the host loop reads nothing more from that stream
+ * while it keeps anything (its descriptor is not polled, uam_chardev_room,
+ * uam_netdev_can_input and uam_input_room say no room); a later poll arms the timer again
+ * for what is kept. Each entry is written to the LOG with its time, its stream and its
+ * bytes. A REPLAYER placed with a log in the
  * recorder's stead enters the logged bytes at the logged times through the same path, from
  * a timer of the same order class, and reads nothing from the host on the streams it
  * replays: the machine's run is then the same function of the same entries, and a replay
@@ -23,9 +24,10 @@
  * Without a recorder or a replayer nothing of this runs: a stream enters its input at the
  * poll that read it, as always, and a world pays nothing.
  *
- * Scripted sources (string:, script:FILE, file:OUT,in=FILE; a backend with the `digest`
- * op, backend.h) are not recorded: they enter inside the guest write that matched a
- * prompt, which no timer can stand for, and a replay runs them as themselves. The log
+ * Scripted sources (string:, script:FILE, file:OUT,in=FILE, the scripted input file of
+ * input.h; a backend with the `digest` op, backend.h) are not recorded: they enter inside
+ * the guest write that matched a prompt, which no timer can stand for, or at times the
+ * machine's run decides, and a replay runs them as themselves. The log
  * names each by its stream's name, its spec (uam_recorder_script_spec; "" when not given)
  * and its digest, and a replay refuses a world whose stream of that name has another
  * digest.
@@ -62,7 +64,8 @@
  *     u32 script count, per script: str stream name, str spec, u64 digest
  *     records, each a u8 tag:
  *         1, an entry: u64 time (the taking machine's root ticks), u32 stream index,
- *            u32 length, the bytes (a chardev's bytes as one entry, a netdev's one frame);
+ *            u32 length, the bytes (a chardev's bytes as one entry, a netdev's one frame,
+ *            an input stream's events encoded as input.h has them, whole events);
  *            each machine's entries in its time order
  *         2, the closing record, the last: u64 end time (machine 0's root ticks), u32
  *            machine count, per machine: u64 its root ticks, u8 has digest, u64 digest;
@@ -175,10 +178,10 @@ typedef enum uam_record_start {
  * sealing, sealing refuses (a "fit:" line) the threaded runner (above). */
 uam_recorder *uam_world_add_recorder(uam_world *w, const char *name, const char *path);
 uam_brick    *uam_recorder_brick(uam_recorder *r);
-/* Watch stream b (a chardev or a netdev of r's world a device took): from begin on, its live
- * input enters by the recorder's timers and is logged. Before begin. UAM_ERR_INVALID (a
- * line): not a stream, scripted (it has a digest: it is named, not recorded), taken by no
- * device, watched already. */
+/* Watch stream b (a chardev, a netdev or an input stream of r's world a device took): from
+ * begin on, its live input enters by the recorder's timers and is logged. Before begin.
+ * UAM_ERR_INVALID (a line): not a stream, scripted (it has a digest: it is named, not
+ * recorded), taken by no device, watched already. */
 uam_status    uam_recorder_watch(uam_recorder *r, uam_backend *b);
 /* Watch every stream of the world a device took that is not scripted, in the order opened;
  * how many. */

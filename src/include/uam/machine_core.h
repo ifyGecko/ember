@@ -624,6 +624,12 @@ void       uam_world_backends_free(uam_world *w);
  * deliver; each returns what uam_stream_input does. */
 size_t     uam_chardev_enter_(uam_chardev *cd, uint64_t time, const void *buf, size_t len);
 size_t     uam_netdev_enter_(uam_netdev *nd, uint64_t time, const void *frame, size_t len);
+/* An input stream's queue (input.c) takes whole events; uam_input_valid_: the bytes of the
+ * whole events of a kind at the start of data, all uam_stream_input passes on of an input
+ * stream's entry (a recorder keeps no more). */
+struct uam_input;
+size_t     uam_input_enter_(struct uam_input *in, uint64_t time, const void *data, size_t len);
+size_t     uam_input_valid_(const void *data, size_t len);
 void       uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, size_t len);
 /* A recorder's or a replayer's hold on a stream (record.c, record.h; uam_backend.gate).
  * Under a recorder, input a source passes (uam_stream_input) is kept, not entered: the
@@ -635,7 +641,8 @@ void       uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, 
 struct uam_stream_gate {
     bool   replay;     /* a replayer's; else a recorder's */
     bool   entering;   /* the gate's own entry, passing through */
-    size_t kept;       /* a recorder's: bytes (a chardev) or frames (a netdev) not entered */
+    size_t kept;       /* a recorder's: bytes (a chardev, an input stream) or frames (a
+                        * netdev) not entered */
 };
 /* uam_stream_input under a gate (not its own entry): kept or dropped; what it returns. */
 size_t     uam_gate_input_(uam_backend *b, uint64_t time, const void *data, size_t len);

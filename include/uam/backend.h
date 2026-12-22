@@ -11,11 +11,12 @@
  * is refused, with a line naming the holder. A backend is opened at any time, before or
  * after the world's machines exist and after sealing.
  *
- * Every backend is one of five classes, each with its header: a character stream
+ * Every backend is one of six classes, each with its header: a character stream
  * (uam_chardev, chardev.h), a network stream (uam_netdev, netdev.h), a block store
- * (uam_blockdev, blockdev.h), a video stream (uam_video, video.h: frames out of a machine)
- * or an audio stream (uam_audio, audio.h: samples out of a machine); the last two are
- * output only and hold nothing a snapshot keeps. Each begins with a uam_backend, which
+ * (uam_blockdev, blockdev.h), a video stream (uam_video, video.h: frames out of a machine),
+ * an audio stream (uam_audio, audio.h: samples out of a machine; these two are output only
+ * and hold nothing a snapshot keeps) or an input stream (uam_input, input.h: key, button
+ * and pointer events into a machine). Each begins with a uam_backend, which
  * begins with its brick, and each type's ops begin with a uam_backend_ops, which begins with
  * its brick type ("chardev-stdio", "netdev-udp", "blockdev-file", "video-digest",
  * "audio-wav", ...). The constructors live in src/host (uam/host.h, blockdev.h, video.h,
@@ -29,33 +30,33 @@
  * frees.
  *
  * Taken. A device takes a stream in its seal op, by setting the stream's frontend
- * (uam_chardev_set_frontend, uam_netdev_set_frontend): the stream records the brick whose
- * seal op is running as its taker, and lets go of it when the frontend is set to none. A
- * storage controller says it took a store with uam_backend_take, when the store is
- * attached to it.
+ * (uam_chardev_set_frontend, uam_netdev_set_frontend, uam_input_set_frontend): the stream
+ * records the brick whose seal op is running as its taker, and lets go of it when the
+ * frontend is set to none. A storage controller says it took a store with uam_backend_take,
+ * when the store is attached to it.
  *
  * Live. A stream whose input comes from the host as the machine runs (a terminal, a
  * socket, a host network interface, a link to a hub in another process that does not keep
  * exact time) is live: its type says so with UAM_BRICK_NONDETERMINISTIC, or, where it
  * depends on the instance, answers with its `live` op (whether its input is open now). A
- * stream is not live while it is held (uam_chardev_hold) or when it was opened for output
- * only. UAM_NEED_DETERMINISTIC (world.h) refuses a world where a live stream is taken by a
- * device of one of its machines, as the moment of the check finds it. File, buffer, string
- * and script streams are never live.
+ * stream is not live while it is held (uam_chardev_hold, uam_input_hold) or when it was
+ * opened for output only. UAM_NEED_DETERMINISTIC (world.h) refuses a world where a live
+ * stream is taken by a device of one of its machines, as the moment of the check finds it.
+ * File, buffer, string and script streams, and the scripted input file, are never live.
  *
  * Queued input is state. What a stream holds undelivered (a chardev's receive ring, a
- * netdev's queue of frames) is saved with the machine of the device that took it, as the
- * record "backend/NAME" of that machine's snapshot, only when there is something in it: a
- * machine whose streams hold nothing saves what it saved before. The record also holds the
- * place of a source that is mid-way (a script waiting on its second prompt; `midway`
- * below). A stream that is held is not the machine's yet (input waiting for the run to
+ * netdev's queue of frames, an input stream's queue of events) is saved with the machine of
+ * the device that took it, as the record "backend/NAME" of that machine's snapshot, only
+ * when there is something in it: a machine whose streams hold nothing saves what it saved
+ * before. The record also holds the place of a source that is mid-way (a script waiting on
+ * its second prompt; `midway` below). A stream that is held is not the machine's yet (input waiting for the run to
  * start): it saves nothing, and a restore keeps what it holds, after what the snapshot
  * queued. A restore of a snapshot without the record empties the queue of every stream of
  * the machine that is not held, and leaves a source's place alone; a restore of one with
  * it is refused, naming the stream, when the world has no backend of that name, has one of
- * the other class (chardev, netdev), one no device of the machine took, one whose queue is
- * kept elsewhere (UAM_BRICK_STATELESS: a link adapter's, saved with its port), or a source
- * that is not the one whose place the snapshot holds.
+ * the other class (chardev, netdev, input), one no device of the machine took, one whose
+ * queue is kept elsewhere (UAM_BRICK_STATELESS: a link adapter's, saved with its port), or a
+ * source that is not the one whose place the snapshot holds.
  *
  * Stores. A store says which it is: read-only, volatile (writes kept in host memory and
  * saved by its controller with its own state) or persistent (writes reach the host file).
@@ -82,6 +83,7 @@ typedef enum uam_backend_class {
     UAM_BACKEND_BLOCKDEV,   /* a block store (blockdev.h) */
     UAM_BACKEND_VIDEO,      /* a video stream, output only (video.h) */
     UAM_BACKEND_AUDIO,      /* an audio stream, output only (audio.h) */
+    UAM_BACKEND_INPUT,      /* an input stream: typed events (input.h) */
 } uam_backend_class;
 
 typedef enum uam_store_mode {
@@ -158,9 +160,9 @@ const char *uam_store_mode_name(uam_store_mode mode);
 uam_brick  *uam_backend_sealing(const uam_backend *b);
 
 /*
- * Stream input. Input enters a chardev or a netdev only through uam_stream_input, stamped
- * with `time`: the virtual time, on the clock of the machine whose device took the stream
- * (uam_backend_now), at which it enters the stream. Stamping moves nothing: the input is
+ * Stream input. Input enters a chardev, a netdev or an input stream only through
+ * uam_stream_input, stamped with `time`: the virtual time, on the clock of the machine whose
+ * device took the stream (uam_backend_now), at which it enters the stream. Stamping moves nothing: the input is
  * queued and handed to the frontend exactly as it would be unstamped, and `time` is what
  * the stream's observers are told. Every source passes the time it delivers at: a buffer
  * or string when the frontend takes from it (its first bytes when it is opened: 0), a
@@ -175,15 +177,17 @@ uam_brick  *uam_backend_sealing(const uam_backend *b);
  *
  * A chardev takes as many bytes as its receive ring has room for and returns how many; a
  * netdev takes `data` as one frame and returns len, or 0 when it drops it (too long, the
- * line down, the queue full). 0 for a store and a video or audio stream, which take no
- * input.
+ * line down, the queue full); an input stream takes whole encoded events (input.h), as many
+ * as its queue has room for, and returns their bytes (an event of no kind ends what it
+ * takes, a recorder keeping no more than the events before it either). 0 for a store and a
+ * video or audio stream, which take no input.
  */
 size_t      uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t len);
 /* The time on the clock of the machine whose device took b (uam_backend_taker), or 0 while
  * no device of a machine has taken it: the stamp of input that enters now. */
 uint64_t    uam_backend_now(const uam_backend *b);
 /* An observer of a stream's input (uam_stream_add_observer): every byte a chardev takes
- * (`data`, `len` of what was queued) or frame a netdev's line passes (a frame a full queue
+ * (`data`, `len` of what was queued), the encoded events an input stream queued, or frame a netdev's line passes (a frame a full queue
  * drops included), with its time, before the frontend gets it. */
 typedef void (*uam_stream_observer_fn)(void *ctx, uam_backend *b, uint64_t time,
                                        const uint8_t *data, size_t len);

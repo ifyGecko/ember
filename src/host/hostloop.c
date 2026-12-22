@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "uam/host.h"
+#include "uam/input.h"
 #include "uam/machine_core.h"
 
 #define MAX_SOURCES 32u
@@ -25,6 +26,8 @@ struct uam_host {
     unsigned     n_cds;
     uam_netdev  *nds[MAX_SOURCES];
     unsigned     n_nds;
+    uam_input   *ins[MAX_SOURCES];
+    unsigned     n_ins;
     uam_link_node *links[MAX_SOURCES];
     unsigned     n_links;
     struct host_fd {
@@ -115,6 +118,16 @@ uam_status uam_host_add_netdev(uam_host *h, uam_netdev *nd)
     return UAM_OK;
 }
 
+uam_status uam_host_add_input(uam_host *h, uam_input *in)
+{
+    if (!in)
+        return UAM_ERR_INVALID;
+    if (h->n_ins == MAX_SOURCES)
+        return UAM_ERR_NOMEM;
+    h->ins[h->n_ins++] = in;
+    return UAM_OK;
+}
+
 uam_status uam_host_add_fd(uam_host *h, int fd, uam_host_fd_fn fn, void *ctx)
 {
     if (fd < 0 || !fn)
@@ -193,6 +206,9 @@ static bool has_input_fds(uam_host *h)
     for (unsigned i = 0; i < h->n_nds; i++)
         if (uam_netdev_fd(h->nds[i]) >= 0)
             return true;
+    for (unsigned i = 0; i < h->n_ins; i++)
+        if (uam_input_fd(h->ins[i]) >= 0)
+            return true;
     return false;
 }
 
@@ -206,6 +222,9 @@ static bool has_fds(uam_host *h)
             return true;
     for (unsigned i = 0; i < h->n_nds; i++)
         if (uam_netdev_fd(h->nds[i]) >= 0)
+            return true;
+    for (unsigned i = 0; i < h->n_ins; i++)
+        if (uam_input_fd(h->ins[i]) >= 0)
             return true;
     return false;
 }
@@ -230,8 +249,9 @@ static uam_run *source_run(const uam_backend *b)
 static void host_poll(uam_host *h, int timeout_ms, const host_seat *only)
 {
     const bool several = h->n_seats > 1;
-    struct pollfd pfd[4 * MAX_SOURCES];
-    int cd_at[MAX_SOURCES], nd_at[MAX_SOURCES];   /* each source's pfd (-1: not polled) */
+    struct pollfd pfd[5 * MAX_SOURCES];
+    int cd_at[MAX_SOURCES], nd_at[MAX_SOURCES], in_at[MAX_SOURCES];   /* each source's pfd
+                                                                     * (-1: not polled) */
     unsigned n = 0;
     for (unsigned i = 0; i < h->n_cds; i++) {
         int fd = uam_chardev_fd(h->cds[i]);
@@ -245,6 +265,14 @@ static void host_poll(uam_host *h, int timeout_ms, const host_seat *only)
         int fd = uam_netdev_fd(h->nds[i]);
         const bool watch = fd >= 0 && uam_netdev_can_input(h->nds[i]);
         nd_at[i] = watch ? (int)n : -1;
+        if (watch)
+            pfd[n++] = (struct pollfd){ .fd = fd, .events = POLLIN };
+    }
+    /* An input stream whose queue is full is not watched either. */
+    for (unsigned i = 0; i < h->n_ins; i++) {
+        int fd = uam_input_fd(h->ins[i]);
+        const bool watch = fd >= 0 && uam_input_room(h->ins[i]);
+        in_at[i] = watch ? (int)n : -1;
         if (watch)
             pfd[n++] = (struct pollfd){ .fd = fd, .events = POLLIN };
     }
@@ -276,6 +304,8 @@ static void host_poll(uam_host *h, int timeout_ms, const host_seat *only)
             uam_chardev_poll(h->cds[i]);
         for (unsigned i = 0; i < h->n_nds; i++)
             uam_netdev_poll(h->nds[i]);
+        for (unsigned i = 0; i < h->n_ins; i++)
+            uam_input_poll(h->ins[i]);
     } else {
         for (unsigned i = 0; i < h->n_cds; i++) {
             uam_run *r = source_run(&h->cds[i]->backend);
@@ -292,6 +322,14 @@ static void host_poll(uam_host *h, int timeout_ms, const host_seat *only)
                 r->host_input = true;
             if (!r || (only && r == only->run))
                 uam_netdev_poll(h->nds[i]);
+        }
+        for (unsigned i = 0; i < h->n_ins; i++) {
+            uam_run *r = source_run(&h->ins[i]->backend);
+            const bool ready = rc > 0 && in_at[i] >= 0 && pfd[in_at[i]].revents;
+            if (r && ready)
+                r->host_input = true;
+            if (!r || (only && r == only->run))
+                uam_input_poll(h->ins[i]);
         }
     }
     for (unsigned i = 0; i < h->n_links; i++)
@@ -320,6 +358,9 @@ static bool seat_has_input(const uam_host *h, const host_seat *seat)
             return true;
     for (unsigned i = 0; i < h->n_nds; i++)
         if (uam_netdev_fd(h->nds[i]) >= 0 && source_run(&h->nds[i]->backend) == seat->run)
+            return true;
+    for (unsigned i = 0; i < h->n_ins; i++)
+        if (uam_input_fd(h->ins[i]) >= 0 && source_run(&h->ins[i]->backend) == seat->run)
             return true;
     return false;
 }

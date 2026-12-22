@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "uam/chardev.h"
+#include "uam/input.h"
 #include "uam/instrument.h"
 #include "uam/machine_core.h"
 #include "uam/name.h"
@@ -124,7 +125,8 @@ static bool world_digest(uam_world *w, uint64_t *all, uint64_t *each)
 
 static const char *class_name(uint8_t cls)
 {
-    return cls == UAM_BACKEND_CHARDEV ? "chardev" : cls == UAM_BACKEND_NETDEV ? "netdev" : "?";
+    return cls == UAM_BACKEND_CHARDEV ? "chardev" : cls == UAM_BACKEND_NETDEV ? "netdev"
+           : cls == UAM_BACKEND_INPUT ? "input stream" : "?";
 }
 
 static unsigned machine_index(const uam_world *w, const uam_machine *m)
@@ -324,9 +326,15 @@ static void rec_fire(void *ctx)
     rec_stream *s = ctx;
     uam_recorder *r = s->r;
     const uint64_t t = s->due;
-    if (s->b->cls == UAM_BACKEND_CHARDEV) {
-        const uam_chardev *cd = (const uam_chardev *)(const void *)s->b;
-        size_t n = UAM_CHARDEV_RXBUF - cd->rx_len;
+    if (s->b->cls != UAM_BACKEND_NETDEV) {
+        /* bytes as the ring has room for them; an input stream's whole events as its queue
+         * has (input.h) */
+        size_t n;
+        if (s->b->cls == UAM_BACKEND_CHARDEV)
+            n = UAM_CHARDEV_RXBUF - ((const uam_chardev *)(const void *)s->b)->rx_len;
+        else
+            n = (UAM_INPUT_QUEUE - ((const uam_input *)(const void *)s->b)->q_len)
+                * UAM_INPUT_EVENT_SIZE;
         if (n > s->len)
             n = s->len;
         if (!n)
@@ -996,7 +1004,8 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
         }
         p->s[i].at = p->s[i].start;
         if (!r.bad && (p->s[i].machine >= p->nm || (p->s[i].cls != UAM_BACKEND_CHARDEV
-                                                    && p->s[i].cls != UAM_BACKEND_NETDEV)))
+                                                    && p->s[i].cls != UAM_BACKEND_NETDEV
+                                                    && p->s[i].cls != UAM_BACKEND_INPUT)))
             r.bad = true;
     }
     p->nscripts = (uint32_t)get_le(&r, 4);
@@ -1285,7 +1294,7 @@ static void rep_fire(void *ctx)
     mm->next++;
     s->at.n++;
     s->at.h = e->h;
-    if (s->cls == UAM_BACKEND_CHARDEV && got != e->len) {
+    if (s->cls != UAM_BACKEND_NETDEV && got != e->len) {
         diverge(mm, "the stream /%s took %zu of the entry's %u bytes", s->name, got,
                 (unsigned)e->len);
         return;

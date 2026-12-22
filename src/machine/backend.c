@@ -15,6 +15,7 @@
 #include "uam/blockdev.h"
 #include "uam/audio.h"
 #include "uam/chardev.h"
+#include "uam/input.h"
 #include "uam/machine_core.h"
 #include "uam/netdev.h"
 #include "uam/video.h"
@@ -27,6 +28,7 @@ static const char *class_name(uam_backend_class cls)
     case UAM_BACKEND_BLOCKDEV: return "blockdev";
     case UAM_BACKEND_VIDEO:    return "video";
     case UAM_BACKEND_AUDIO:    return "audio";
+    case UAM_BACKEND_INPUT:    return "input";
     }
     return "backend";
 }
@@ -136,6 +138,17 @@ void *uam_audio_new(uam_world *w, const char *name, size_t size, const uam_audio
     return a;
 }
 
+void *uam_input_new(uam_world *w, const char *name, size_t size, const uam_input_ops *ops)
+{
+    if (size < sizeof(uam_input))
+        size = sizeof(uam_input);
+    uam_input *in = (uam_input *)backend_new(w, name, size, ops ? &ops->backend : NULL,
+                                             UAM_BACKEND_INPUT);
+    if (in)
+        in->ops = ops;
+    return in;
+}
+
 /* ---- closing ----------------------------------------------------------------------------- */
 
 static void netdev_fini(uam_netdev *nd)
@@ -165,6 +178,7 @@ void uam_backend_close(uam_backend *b)
     case UAM_BACKEND_BLOCKDEV: break;
     case UAM_BACKEND_VIDEO:    break;
     case UAM_BACKEND_AUDIO:    break;
+    case UAM_BACKEND_INPUT:    break;
     }
     if (b->brick.type->destroy)
         b->brick.type->destroy(&b->brick);
@@ -211,6 +225,8 @@ bool uam_backend_live(const uam_backend *b)
         return false;
     if (b->cls == UAM_BACKEND_CHARDEV && ((const uam_chardev *)(const void *)b)->held)
         return false;
+    if (b->cls == UAM_BACKEND_INPUT && ((const uam_input *)(const void *)b)->held)
+        return false;
     if ((b->gate && b->gate->replay) || (b->world && b->world->rec && uam_record_replays_(b)))
         return false;   /* replayed: its input is the log's (record.h) */
     const uam_backend_ops *ops = (const uam_backend_ops *)(const void *)b->brick.type;
@@ -243,6 +259,8 @@ uam_brick *uam_backend_sealing(const uam_backend *b)
 
 size_t uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t len)
 {
+    if (b->cls == UAM_BACKEND_INPUT)
+        len = uam_input_valid_(data, len);   /* whole events, each of a kind */
     if (__builtin_expect(b->gate != NULL, 0) && !b->gate->entering)
         return uam_gate_input_(b, time, data, len);   /* record.h: kept, or dropped */
     switch (b->cls) {
@@ -251,6 +269,7 @@ size_t uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t 
     case UAM_BACKEND_BLOCKDEV: break;
     case UAM_BACKEND_VIDEO:    break;
     case UAM_BACKEND_AUDIO:    break;
+    case UAM_BACKEND_INPUT:    return uam_input_enter_((uam_input *)(void *)b, time, data, len);
     }
     return 0;
 }

@@ -75,6 +75,7 @@
 #include "uam/machine_core.h"
 #include "uam/instrument.h"
 #include "uam/chardev.h"
+#include "uam/input.h"
 #include "uam/netdev.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */
@@ -610,9 +611,9 @@ static const char *cpu_key(char *buf, size_t n, const char *base, uint32_t i)
 /* Write every component's record. Returns false (logged) if one cannot be saved. */
 /* ---- streams: what a backend holds undelivered (uam/backend.h) ------------------------------ */
 
-/* The world's brick b as a stream whose queue m's snapshots hold: a chardev or netdev a
- * brick of m took, whose queue is not kept elsewhere (UAM_BRICK_STATELESS). A video or an
- * audio stream holds nothing a snapshot keeps (video.h, audio.h). */
+/* The world's brick b as a stream whose queue m's snapshots hold: a chardev, netdev or input
+ * stream a brick of m took, whose queue is not kept elsewhere (UAM_BRICK_STATELESS). A video
+ * or an audio stream holds nothing a snapshot keeps (video.h, audio.h). */
 static uam_backend *machine_stream(const uam_machine *m, uam_brick *b)
 {
     uam_backend *be = uam_brick_backend(b);
@@ -630,6 +631,8 @@ static const uam_backend_ops *stream_ops(const uam_backend *be)
 
 static bool stream_held(const uam_backend *be)
 {
+    if (be->cls == UAM_BACKEND_INPUT)
+        return ((const uam_input *)(const void *)be)->held;
     return be->cls == UAM_BACKEND_CHARDEV && ((const uam_chardev *)(const void *)be)->held;
 }
 
@@ -649,11 +652,14 @@ static bool stream_pending(const uam_backend *be)
         return true;
     if (be->cls == UAM_BACKEND_NETDEV && ((const uam_netdev *)(const void *)be)->q_len)
         return true;
+    if (be->cls == UAM_BACKEND_INPUT && ((const uam_input *)(const void *)be)->q_len)
+        return true;
     return stream_midway(be);
 }
 
-/* "backend/NAME": the class, the queue (a chardev's bytes, a netdev's frames), and whether a
- * source's place follows, then the place. */
+/* "backend/NAME": the class, the queue (a chardev's bytes, a netdev's frames, an input
+ * stream's events encoded as they enter, input.h), and whether a source's place follows,
+ * then the place. */
 static void save_stream(uam_backend *be, uam_state_writer *w)
 {
     uam_state_put_u8(w, (uint8_t)be->cls);
@@ -664,6 +670,14 @@ static void save_stream(uam_backend *be, uam_state_writer *w)
             q[i] = cd->rx[(cd->rx_head + i) % UAM_CHARDEV_RXBUF];
         uam_state_put_u32(w, (uint32_t)cd->rx_len);
         uam_state_put_bytes(w, q, cd->rx_len);
+    } else if (be->cls == UAM_BACKEND_INPUT) {
+        const uam_input *in = (const uam_input *)(const void *)be;
+        uam_state_put_u32(w, in->q_len);
+        for (unsigned i = 0; i < in->q_len; i++) {
+            uint8_t e[UAM_INPUT_EVENT_SIZE];
+            uam_input_encode(&in->q[(in->q_head + i) % UAM_INPUT_QUEUE], 1, e);
+            uam_state_put_bytes(w, e, sizeof(e));
+        }
     } else {
         const uam_netdev *nd = (const uam_netdev *)(const void *)be;
         uam_state_put_u32(w, nd->q_len);
@@ -723,12 +737,12 @@ static bool stream_record(const uam_machine *m, uam_backend *be, uam_state_reade
                           bool apply)
 {
     static const char *const cls_name[] = { "chardev", "netdev", "store", "video stream",
-                                            "audio stream" };
+                                            "audio stream", "input stream" };
     const char *bname = be->brick.name;
     uint8_t cls = uam_state_get_u8(r);
     if (uam_state_ok(r) && cls != (uint8_t)be->cls) {
         snap_err("the snapshot holds input queued for the %s /%s; this run's /%s is a %s (%s)",
-                 cls < 5 ? cls_name[cls] : "stream", bname, bname, cls_name[be->cls],
+                 cls < 6 ? cls_name[cls] : "stream", bname, bname, cls_name[be->cls],
                  be->brick.type->type);
         return false;
     }
@@ -761,6 +775,37 @@ static bool stream_record(const uam_machine *m, uam_backend *be, uam_state_reade
             memcpy(cd->rx + n, held, keep);
             cd->rx_head = 0;
             cd->rx_len = n + keep;
+        }
+    } else if (be->cls == UAM_BACKEND_INPUT) {
+        uam_input *in = (uam_input *)(void *)be;
+        if (n > UAM_INPUT_QUEUE) {
+            uam_state_fail(r, "%s: %u events queued do not fit", bname, n);
+            return true;
+        }
+        uam_input_event q[UAM_INPUT_QUEUE];
+        for (uint32_t i = 0; i < n && uam_state_ok(r); i++) {
+            uint8_t e[UAM_INPUT_EVENT_SIZE];
+            uam_state_get_bytes(r, e, sizeof(e));
+            if (uam_state_ok(r) && !uam_input_decode(e, sizeof(e), &q[i], 1)) {
+                uam_state_fail(r, "%s: an event of no kind (%u)", bname, e[1]);
+                return true;
+            }
+        }
+        if (apply && uam_state_ok(r)) {
+            /* Held, the stream keeps its own events after the snapshot's (as a chardev). */
+            const unsigned keep = in->held ? in->q_len : 0;
+            if (n + keep > UAM_INPUT_QUEUE) {
+                uam_state_fail(r, "%s: %u events queued and %u held do not fit", bname, n,
+                               keep);
+                return true;
+            }
+            uam_input_event held[UAM_INPUT_QUEUE];
+            for (unsigned i = 0; i < keep; i++)
+                held[i] = in->q[(in->q_head + i) % UAM_INPUT_QUEUE];
+            memcpy(in->q, q, n * sizeof(*q));
+            memcpy(in->q + n, held, keep * sizeof(*held));
+            in->q_head = 0;
+            in->q_len = n + keep;
         }
     } else {
         uam_netdev *nd = (uam_netdev *)(void *)be;
@@ -811,6 +856,11 @@ static bool stream_record(const uam_machine *m, uam_backend *be, uam_state_reade
         uam_chardev *cd = (uam_chardev *)(void *)be;
         cd->rx_len = n;
     }
+    if (apply && be->cls == UAM_BACKEND_INPUT) {
+        uam_input *in = (uam_input *)(void *)be;
+        in->q_len = n;
+        in->placed = true;   /* (streams_restored) */
+    }
     return true;
 }
 
@@ -820,14 +870,33 @@ static void streams_empty(uam_machine *m)
 {
     for (uam_brick *b = m->world->own; b; b = b->next) {
         uam_backend *be = machine_stream(m, b);
+        if (be && be->cls == UAM_BACKEND_INPUT)
+            ((uam_input *)(void *)be)->placed = false;
         if (!be || stream_held(be))
             continue;
         if (be->cls == UAM_BACKEND_CHARDEV) {
             uam_chardev *cd = (uam_chardev *)(void *)be;
             cd->rx_head = cd->rx_len = 0;
+        } else if (be->cls == UAM_BACKEND_INPUT) {
+            uam_input *in = (uam_input *)(void *)be;
+            in->q_head = in->q_len = 0;
         } else {
             netdev_drop_queue((uam_netdev *)(void *)be);
         }
+    }
+}
+
+/* After a restore of m: each input stream's source is told whether the snapshot put it at
+ * a place (input.h, `restored`: a script re-arms its wait when it was left where it was). */
+static void streams_restored(uam_machine *m)
+{
+    for (uam_brick *b = m->world->own; b; b = b->next) {
+        uam_backend *be = machine_stream(m, b);
+        if (!be || be->cls != UAM_BACKEND_INPUT)
+            continue;
+        uam_input *in = (uam_input *)(void *)be;
+        if (in->ops->restored)
+            in->ops->restored(in, in->placed);
     }
 }
 
@@ -1604,6 +1673,7 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
             uam_cpu_xlate_changed(cpu);
     }
     set_baseline(m, s);
+    streams_restored(m);
     if (m->world->rec)
         uam_record_restored_(m);   /* the streams' places (record.h) */
     /* Restored from a PC hook in the middle of a slice: the scheduler resumes
