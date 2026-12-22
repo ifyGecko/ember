@@ -43,9 +43,11 @@
  * snapshot also holds what is in flight to it, sent by machines ahead), the machines past
  * it must be those marked by uam_world_ahead, and the next run's bound reaches the next
  * stop or pause point, the records then equal as ever.
- * A run that differs prints the line that replays it (`dtester replay`). A run that takes
- * more than --watchdog seconds of host time (default 20; 0: none) is a hang: the tester
- * prints the run and its replay line and fails.
+ * A run that differs prints the line that replays it (`dtester replay`) and, at the first
+ * pause point that differs, every machine's tick and stop reason beside the reference's (a
+ * machine left short of the bound or stopped shows there, which a digest does not say). A
+ * run that takes more than --watchdog seconds of host time (default 20; 0: none) is a hang:
+ * the tester prints the run and its replay line and fails.
  * The planted race (`dtester planted`): the runner's test hook takes a machine's queues in
  * before its grants are read (22.3's order reversed), on two workers that step by a token
  * with each other's step between a take-in and its read, so the race bites whatever the
@@ -1024,6 +1026,8 @@ typedef struct dt_point {
     uint64_t digest;                                 /* the world snapshot's */
     uint64_t mdigest[DT_MACHINES];                   /* each machine's part */
     uint64_t events[DT_MACHINES], order[DT_MACHINES];   /* each machine's event order */
+    uint64_t tick[DT_MACHINES];                      /* where each stands (its clock) */
+    uint8_t  reason[DT_MACHINES];                    /* why each stopped (uam_world_reason) */
 } dt_point;
 
 typedef struct dt_record {
@@ -1109,6 +1113,8 @@ static void dt_note(dt_world *dw, dt_point *p, uint64_t time)
         p->mdigest[i] = uam_snapshot_digest(uam_world_snapshot_machine(ws, i));
         p->events[i] = dw->dev[i] ? dw->dev[i]->events : dw->tap[i].events;
         p->order[i] = dw->dev[i] ? dw->dev[i]->order : dw->tap[i].order;
+        p->tick[i] = uam_clock_now(uam_machine_clock(uam_world_machine(dw->w, i)));
+        p->reason[i] = (uint8_t)uam_world_reason(dw->w, i);
     }
     uam_world_snapshot_forget(dw->w, ws);
     uam_world_snapshot_free(ws);
@@ -1475,10 +1481,15 @@ static void dt_run(const dt_spec *spec, route r, bool restored, dt_record *rec)
     dt_run_on(spec, (int)r, restored, rec, NULL, 0, false);
 }
 
-/* Equal records, or the first difference into why. */
-static bool dt_equal(const dt_record *a, const dt_record *b, char *why, size_t n)
+/* Equal records, or the first difference into why (and its pause point into *at, when given:
+ * -1 none). */
+static bool dt_equal_at(const dt_record *a, const dt_record *b, char *why, size_t n, int *at)
 {
+    if (at)
+        *at = -1;
     for (unsigned p = 0; p < a->k; p++) {
+        if (at)
+            *at = (int)p;
         const dt_point *x = &a->pt[p], *y = &b->pt[p];
         if (x->time != y->time) {
             snprintf(why, n, "pause point %u: at %llu ps, not %llu", p,
@@ -1504,7 +1515,33 @@ static bool dt_equal(const dt_record *a, const dt_record *b, char *why, size_t n
             return false;
         }
     }
+    if (at)
+        *at = -1;
     return true;
+}
+
+static bool dt_equal(const dt_record *a, const dt_record *b, char *why, size_t n)
+{
+    return dt_equal_at(a, b, why, n, NULL);
+}
+
+/* Where every machine stood at pause point p of a run that differs, beside the reference:
+ * its clock's tick and why it stopped (a machine short of the bound, past it, or stopped
+ * where the reference's runs on shows here, which a digest alone does not say). */
+static void dt_where(const dt_record *ref, const dt_record *g, int p)
+{
+    if (p < 0)
+        return;
+    printf("dtester:   at pause point %d, tick (the reference's) and stop reason:", p);
+    for (unsigned i = 0; i < g->n; i++) {
+        const dt_point *x = &ref->pt[p], *y = &g->pt[p];
+        printf(" m%u %llu", i, (unsigned long long)y->tick[i]);
+        if (y->tick[i] != x->tick[i])
+            printf(" (%llu)", (unsigned long long)x->tick[i]);
+        if (y->reason[i] || x->reason[i])
+            printf(" r%u (r%u)", y->reason[i], x->reason[i]);
+    }
+    printf("\n");
 }
 
 static void dt_print(const dt_spec *spec, const dt_record *r)
@@ -1751,15 +1788,20 @@ static bool dt_compare(const dt_spec *spec, const dt_record *ref, route r, bool 
     if (spec->images & DT_LATE_SAME)   /* as many as the reference's, none else (a restored
                                         * run: its second half counted twice) */
         late = own_late != ref->late && !restored;
-    bool eq = dt_equal(ref, g, why, sizeof(why));
+    int at;
+    bool eq = dt_equal_at(ref, g, why, sizeof(why), &at);
     if (eq && (g->stop_bad || (spec->stops && !g->first_ends))) {   /* (22.6's promise) */
         snprintf(why, sizeof(why), "%s", g->stop_bad ? g->stop_why : "no run ended by a stop");
         eq = false;
     }
     if (cfg->perturb_seed)
         draws_add(g);
-    if (!quiet && !eq)
+    if (!quiet && !eq) {
         printf("dtester: %s, %s (%u workers): %s\n", spec->name, what, g->workers, why);
+        dt_where(ref, g, at);
+        if (g->stop_bad && at >= 0)   /* (shown only where the records were equal) */
+            printf("dtester:   and: %s\n", g->stop_why);
+    }
     if (!quiet && late)
         printf("dtester: %s, %s (%u workers): %llu late events\n", spec->name, what,
                g->workers, (unsigned long long)late);
@@ -1993,8 +2035,11 @@ static int replay(const char *world, uint64_t seed, route r, bool restored, unsi
                ok ? "equal to the reference" : "DIFFERS");
         if (!ok) {
             char why[400];
-            if (!dt_equal(&ref, &got, why, sizeof(why)))
+            int at;
+            if (!dt_equal_at(&ref, &got, why, sizeof(why), &at)) {
                 printf("dtester:   %s\n", why);
+                dt_where(&ref, &got, at);
+            }
             if (got.late)
                 printf("dtester:   %llu late events\n", (unsigned long long)got.late);
             if (got.stop_bad)
