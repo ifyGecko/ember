@@ -63,6 +63,8 @@
 #   fpbench                  what an operation of the software floating-point core costs,
 #                            per operation and format, in nanoseconds (best of five):
 #                            taskset -c 4 build/tests/fpbench [--runs N]
+#   recbench                 what a recorder and a replayer cost an entry (stage B1's bar,
+#                            30 ns): taskset -c 4 build/tests/recbench [--runs N]
 #   wbench                   several machines in one process, one shape a run (its smoke
 #                            shapes are the world-smoke and world-threads-shapes tests):
 #                            tools/xbench.sh --world, and --threads for step 9's bars
@@ -410,6 +412,9 @@ test('device_pins',
 # The register bench (tests/bench/regbench.c): a host program, built always, never run by
 # `meson test` (see the header comment of this file).
 executable('regbench', 'bench/regbench.c', dependencies: core_dep)
+# The recorder's bench (tests/bench/recbench.c, REDESIGN 23.8): what a recorder and a
+# replayer cost an entry; built always, never run by meson test.
+executable('recbench', 'bench/recbench.c', dependencies: core_dep)
 
 # The software floating-point core's bench (tests/bench/fpbench.c): built always, never
 # run by `meson test`.

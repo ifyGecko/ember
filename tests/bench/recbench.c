@@ -1,0 +1,204 @@
+/*
+ * recbench.c - What a recorder costs per entry, and a replayer per entry (uam/record.h,
+ * REDESIGN 23.8; stage B1's bar: at most 30 ns an entry placed, nothing unplaced).
+ *
+ * A sealed machine of one 6502 hart (which never runs) with a device that takes a chardev
+ * and accepts every byte. Each iteration puts one byte into the stream at the machine's time
+ * now, then moves the machine's time one tick on and fires what is due, as the run loop does
+ * between two host polls:
+ *
+ *   plain    no recorder: the byte enters at once (the stream as every run has it)
+ *   record   a recorder watching the stream: the byte is kept, its timer armed for the next
+ *            tick, where it enters and is written to the log (/dev/null, or --log FILE)
+ *   replay   the log `record` wrote, replayed: per entry its timer fires, the byte enters,
+ *            the next entry's timer is armed (the iteration puts nothing in)
+ *
+ * The cost of an entry is the row's time less `plain`'s (the stream entry and the tick are in
+ * both). Each row is timed --runs times over N entries; the best run is printed in
+ * nanoseconds an entry, the spread (worst less best, in percent of the best) beside it.
+ *
+ *   taskset -c 4 build/tests/recbench [--runs N] [--entries N] [--log FILE]
+ */
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "uam/chardev.h"
+#include "uam/device.h"
+#include "uam/host.h"
+#include "uam/isa/m6502.h"
+#include "uam/machine_core.h"
+#include "uam/record.h"
+#include "uam/sched.h"
+#include "uam/world.h"
+
+typedef struct sink {
+    uam_device   dev;
+    uam_chardev *cd;
+    uint64_t     got;
+} sink;
+
+static size_t sink_can(void *ctx) { (void)ctx; return 4096; }
+static void sink_rx(void *ctx, const uint8_t *b, size_t n) { (void)b; ((sink *)ctx)->got += n; }
+
+static void sink_seal(uam_brick *b)
+{
+    sink *s = UAM_CONTAINER_OF(uam_device_of(b), sink, dev);
+    uam_chardev_set_frontend(s->cd, sink_can, sink_rx, s);
+}
+
+static void sink_destroy(uam_brick *b)
+{
+    sink *s = UAM_CONTAINER_OF(uam_device_of(b), sink, dev);
+    uam_chardev_set_frontend(s->cd, NULL, NULL, NULL);
+}
+
+static uam_status sink_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)d; (void)off; (void)size;
+    *val = 0;
+    return UAM_OK;
+}
+
+static uam_status sink_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)d; (void)off; (void)size; (void)val;
+    return UAM_OK;
+}
+
+static const uam_device_ops sink_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "bench,sink", .seal = sink_seal,
+               .flags = UAM_BRICK_STATELESS,
+               .destroy = sink_destroy },
+    .read = sink_read, .write = sink_write,
+};
+
+typedef enum { PLAIN, RECORD, REPLAY } mode;
+static const char *const mode_name[] = { "plain", "record", "replay" };
+
+typedef struct rig {
+    uam_world   *w;
+    uam_machine *m;
+    sink        *s;
+    uam_chardev *cd;
+} rig;
+
+static double now_s(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static bool make(rig *g, mode md, const char *log)
+{
+    g->w = uam_world_new();
+    g->m = uam_machine_new(g->w, "main");
+    uam_hart *h = uam_machine_add_hart(g->m, "hart0", &uam_isa_m6502);
+    if (!h || uam_m6502_configure(h, &uam_m6502_nmos) != UAM_OK)
+        return false;
+    g->cd = uam_chardev_open(g->w, "tty", "null");
+    g->s = uam_device_new(g->m, "sink", sizeof(sink), &sink_ops);
+    if (!g->cd || !g->s)
+        return false;
+    g->s->cd = g->cd;
+    uam_recorder *r = md == RECORD ? uam_world_add_recorder(g->w, "rec", log) : NULL;
+    uam_replayer *p = md == REPLAY ? uam_world_add_replayer(g->w, "rep", log) : NULL;
+    if ((md == RECORD && !r) || (md == REPLAY && !p) || uam_world_seal(g->w) != UAM_OK)
+        return false;
+    if (r && (uam_recorder_watch(r, &g->cd->backend) != UAM_OK
+              || uam_recorder_begin(r, UAM_RECORD_POWER_ON) != UAM_OK))
+        return false;
+    char why[256];
+    if (p && uam_replayer_begin(p, UAM_RECORD_POWER_ON, why, sizeof(why)) != UAM_OK) {
+        fprintf(stderr, "recbench: replay refused: %s\n", why);
+        return false;
+    }
+    return true;
+}
+
+/* N entries: ns an entry. */
+static double run(mode md, long n, const char *log)
+{
+    rig g = { 0 };
+    if (!make(&g, md, log)) {
+        fprintf(stderr, "recbench: cannot set up %s\n", mode_name[md]);
+        exit(1);
+    }
+    uam_sched *sc = &g.m->sched;
+    uam_backend *b = &g.cd->backend;
+    const uint8_t c = 'x';
+    const double t0 = now_s();
+    for (long i = 0; i < n; i++) {
+        if (md != REPLAY)
+            uam_stream_input(b, uam_sched_now(sc), &c, 1);
+        uam_sched_skip_to(sc, uam_sched_now(sc) + 1);
+        uam_sched_run_due(sc);
+    }
+    const double t1 = now_s();
+    if ((long)g.s->got != n) {
+        fprintf(stderr, "recbench: %s: %llu of %ld entered\n", mode_name[md],
+                (unsigned long long)g.s->got, n);
+        exit(1);
+    }
+    if (md == RECORD) {
+        /* The closing record, as the end of a run writes it. */
+        uam_recorder_end((uam_recorder *)(void *)uam_world_find(g.w, "/rec"));
+    }
+    uam_world_free(g.w);
+    return (t1 - t0) * 1e9 / (double)n;
+}
+
+int main(int argc, char **argv)
+{
+    int runs = 7;
+    long n = 2000000;
+    const char *log = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--runs") && i + 1 < argc)
+            runs = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--entries") && i + 1 < argc)
+            n = atol(argv[++i]);
+        else if (!strcmp(argv[i], "--log") && i + 1 < argc)
+            log = argv[++i];
+        else {
+            fprintf(stderr, "usage: recbench [--runs N] [--entries N] [--log FILE]\n");
+            return 2;
+        }
+    }
+    char tmp[64] = "";
+    if (!log) {
+        snprintf(tmp, sizeof(tmp), "/tmp/recbench.XXXXXX");
+        int fd = mkstemp(tmp);
+        if (fd < 0) {
+            perror("mkstemp");
+            return 1;
+        }
+        close(fd);
+        log = tmp;
+    }
+    uam_log_set_threshold(UAM_LOG_ERROR);
+    double best[3], worst[3];
+    for (int md = PLAIN; md <= REPLAY; md++) {
+        best[md] = 1e30;
+        worst[md] = 0;
+    }
+    for (int k = 0; k < runs; k++)
+        for (int md = PLAIN; md <= REPLAY; md++) {
+            const double t = run((mode)md, n, log);
+            best[md] = t < best[md] ? t : best[md];
+            worst[md] = t > worst[md] ? t : worst[md];
+        }
+    for (int md = PLAIN; md <= REPLAY; md++)
+        printf("%s\t%.2f ns/entry\tspread %.0f%%\t%s\n", mode_name[md], best[md],
+               100.0 * (worst[md] - best[md]) / best[md],
+               md == PLAIN ? "(the stream entry and the tick)" : "");
+    printf("record\t%.2f ns/entry over plain\n", best[RECORD] - best[PLAIN]);
+    printf("replay\t%.2f ns/entry over plain\n", best[REPLAY] - best[PLAIN]);
+    if (tmp[0])
+        unlink(tmp);
+    return 0;
+}
