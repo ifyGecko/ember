@@ -180,7 +180,9 @@ guide). Nothing here changes what a guest sees on a board of one machine.
 
 The threaded runner (`REDESIGN.md` 22.17 has the detail; `docs/threads.md` is the guide).
 Nothing here changes what a guest sees on a board of one machine or on a world under the
-turn runner, but the first item's fix.
+turn runner, but the first item's fix. END_FIRST's contract behind the stop is decided
+(2026-12-21: kept, documented and warned of; on threads a snapshot is taken at a time
+budget, not at a machine's stop; `REDESIGN.md` 22.17, `docs/threads.md`).
 
 - **Machines on cost tables overrun their grant by one instruction.** A hart on a cycle
   clock with a cost table stops before an instruction that starts at or past its time
@@ -189,10 +191,6 @@ turn runner, but the first item's fix.
   changes the result, on the turn runner as on threads. Pinned: `tester-cycle-costs`, an
   expected failure (`dtester check --world cycle-costs`). Fixing it changes where a board
   of one machine stands at a time limit: the owner's decision, pending. *(seen)*
-- **At a run ended by the first stop, the machines behind the stop are the turn runner's
-  in their own state only,** not in their snapshots' bytes or digests (what machines ahead
-  sent them is in flight to them at host timing). `uam-run --threads` prints no digest and
-  saves no snapshot there. The stricter contract is open. *(seen)*
 - **Several harts on cycle clocks keep the old stall count** (`7ac9ae3`): on threads such a
   machine, woken by a message due at the tick its turn ended on, can count a stall round
   fewer than on the turn runner. No test has one. The owner's to decide. *(read)*

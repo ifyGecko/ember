@@ -8670,8 +8670,9 @@ every turn record gathered.
   turn runner. The machines ahead are marked (`uam_world_ahead`) and stand where host timing
   left them (decision 5). A world snapshot is refused while any machine is marked; the mark
   stays over later runs whose bound does not reach the machine, and goes with a run whose
-  bound does, or a restore. (22.17 has the stricter contract, snapshot bytes behind the stop
-  included, as an open question.)
+  bound does, or a restore. (The stricter contract, snapshot bytes behind the stop included,
+  was decided against on 2026-12-21: this behaviour is kept, documented and warned of;
+  22.17.)
 - **Ended by `uam_world_stop`:** every machine where host timing left it, as a signal's stop
   on the turn runner leaves them where the turns were cut: a pause point of the world, not
   one instant of it. Run on to a bound, the result is the uninterrupted run's.
@@ -9195,7 +9196,8 @@ the record; 22.15 says where the tree departs from one.
 
 What the stages recorded as left, merged, with what later stages closed taken out. Nothing
 here changes what a guest sees on a board of one machine or a world on the turn runner
-unless it says so; each fix is a gated change of its own.
+unless it says so; each fix is a gated change of its own. What the owner has decided since
+is under "Decided after step 9".
 
 **Defects and contracts**
 
@@ -9209,14 +9211,6 @@ unless it says so; each fix is a gated change of its own.
   an expected failure). The fix (stop before an instruction that would end past the limit,
   or a grant that leaves room for the longest instruction) changes where a board of one
   machine stands at a time limit: the owner's decision, pending.
-- **END_FIRST's contract behind the stop.** At a run ended by the first stop on the
-  threaded runner, the stopped machine and every machine at or behind its time equal the
-  turn runner's in their own state, but not in their snapshots' bytes or digests: a
-  machine's snapshot holds the events in flight to it, and machines ahead of the stop may
-  have sent it more than on the turn runner (22.6). `uam-run --threads` therefore prints no
-  digest there and saves no snapshot. The stricter contract, snapshot bytes behind the stop
-  equal too (a stop-ended pause point leaving out of a machine's record what was sent from
-  past the stop's time, or decision 5's option (c), a replay on one thread), is open.
 - **Several harts on cycle clocks and the stall count.** `7ac9ae3` counts a stall round
   where its timers fire, except on a machine of several harts on cycle clocks, which keeps
   the count at the idle (its rounds fire timers met inside a round uncounted, and counting
@@ -9224,6 +9218,25 @@ unless it says so; each fix is a gated change of its own.
   machine, asleep and woken by a message due at the tick its turn ended on, can count a
   stall round fewer than on the turn runner (only its snapshot's stall count differs). No
   tester world has one; untested. The owner's to decide.
+
+**Decided after step 9**
+
+- **END_FIRST's contract behind the stop** (decided 2026-12-21 by the owner: the behaviour
+  is kept). At a run ended by the first stop on the threaded runner, the stopped machine
+  and every machine at or behind its time equal the turn runner's in their own state, but
+  not in their snapshots' bytes or digests: a machine's snapshot holds the events in flight
+  to it, and machines ahead of the stop may have sent it more than on the turn runner
+  (22.6). A world snapshot is refused while a machine is ahead; `uam-run --threads` prints
+  no digest there and saves no snapshot. The rule, as documented (`docs/threads.md`,
+  "Snapshots and digests on threads"): on threads take a snapshot at a time budget, not at
+  a machine's stop. `uam-run --threads` with `--save-snapshot` or `--state-digest` and no
+  `--max-time`, on two workers or more, warns of it before the run; at such an end its
+  lines name the stop, the machines ahead and the remedies (`--max-time` short of the stop,
+  or the run without `--threads`); the library's refusal says to run on to a bound at or
+  past the machines ahead, or restore (`158af97`, `295f109`, no ABI change). The stricter
+  contract, snapshot bytes behind the stop equal too (a stop-ended pause point leaving out
+  of a machine's record what was sent from past the stop's time, or decision 5's option
+  (c), a replay on one thread), is not built and not planned.
 
 **What the tester cannot see**
 
