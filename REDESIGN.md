@@ -9388,7 +9388,8 @@ holds the bus); a **log** is the recorder's file; an **entry** is input entering
 
 **Status.** In progress: 10a's stages B1 (ABI 75) and B2 (ABI 76) landed on 2026-12-22
 (23.19); B3 in part (ABI 77: the video stream class and its sinks; the VGA presenter held
-for a decision, 23.19); B4 to B6 and 10b not started. Two steps of unequal size and unrelated code: bus timing
+for a decision, 23.19); B4 (ABI 78: the audio stream class, its sinks, a sample-generating
+test device, `uam-run --audio`, 23.19); B5, B6 and 10b not started. Two steps of unequal size and unrelated code: bus timing
 (the IR, both executors, the lifters, the scheduler's bridge) and the backends (the stream
 contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b with the backends first.
 
@@ -9774,7 +9775,7 @@ Step 10a, the backends (first: it gives every board with a live port repeatable 
 | B1 | the recorder and replayer for chardev and netdev; the input order class; the log format 1; `--record`, `--replay` | `test_record` on one hart; identity; recbench bar. **Landed** 2026-12-22, ABI 75 (23.19) |
 | B2 | replay places in snapshots; restores while recording; several harts, worlds, replay on threads; the tester-style loop | `test_record` whole; `threads-long` unchanged. **Landed** 2026-12-22, ABI 76 (23.19) |
 | B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity. **In part** 2026-12-22, ABI 77: the class and the sinks; the presenter and `--video` held (23.19) |
-| B4 | the audio stream class, digest, WAV and pipe sinks; a sample-generating test device | `test_audio`; identity |
+| B4 | the audio stream class, digest, WAV and pipe sinks; a sample-generating test device | `test_audio`; identity. **Landed** 2026-12-22, ABI 78 (23.19) |
 | B5 | the input stream class, the scripted input file, i8042 glue on a test board; recorded and replayed | `test_input`; identity |
 | B6 | docs (a recorder and media guide), skills, the fit rule of section 7, this section made true | review |
 
@@ -10248,3 +10249,98 @@ invisible and deterministic, but it presents only what a guest touches, and the 
 retrace bit is read by polling loops at the guest's pace, not at a rate the board names.
 Nothing of (a) to (d) is built. `--video SINK` waits for it: no board offers a video stream
 until a presenter or a device presents.
+
+**B4** (2026-12-22, ABI 78; commits `b004e1a` the sinks' pipe writer shared, `1860a16` the
+audio stream class and its sinks, `77a1dec` the test device, `b564e9a` `uam-run --audio`,
+`48b2268` the tests, and this section's commit).
+
+What landed: `uam/audio.h`, a fifth backend class `UAM_BACKEND_AUDIO` (`uam_audio`,
+`uam_audio_ops` with a `chunk` op, `uam_audio_new`, `uam_brick_audio`):
+`uam_audio_samples(a, time, rate, channels, format, data, n)` (n frames of `channels`
+interleaved samples at the device's rate, `time` the first frame's), `uam_audio_chunks`,
+`uam_audio_dropped`, `uam_audio_frames`; two sample formats, `UAM_SAMPLE_S16` (`int16_t`,
+host order) and `UAM_SAMPLE_U8` (128 silence); the chunk digest (`uam_audio_chunk_digest`:
+rate, channels, frame count and every sample's value); the sinks in
+`src/host/audio_backends.c` and `uam_audio_open`'s specs: `digest` (each chunk's time,
+digest and frame count, `uam_audio_digest_marks`; a running digest chaining time and digest,
+the counts, `uam_audio_digest_get`), `wav:PATH` (`uam_audio_wav_files`), `pipe:PATH` and
+`fd:N` (a 40-byte header, "UAMA", version, time, index, rate, channels, frames, bytes,
+little-endian, then S16 little-endian samples; audio.h spells it out). As video: never live,
+no input, no observer, not watched by a recorder, nothing in snapshots (`machine_stream`, the
+record reader and the recorder's watch skip the class). The video sinks' pipe writer, the
+`fd:N` number, the kept buffer and the digest step moved to `src/host/media_sink.c`
+(internal) and serve both. The test device `tests/boards/tone.c` (a tone, a saw or a held
+sample, S16 or U8, mono or stereo, a chunk of BLOCK frames from its own timer at its rate,
+frame k at start + floor(k * clock rate / rate) ticks), on `rv32-test -o tone=1`. `uam-run
+--audio SINK`. `tests/unit/test_audio.c` (the `audio` test), `tests/runner/audio-run.sh`
+(`audio-run`).
+
+Figures: the digest sink, one core, best of seven rounds of 20 s of audio, three runs: 9.5 to
+9.6 us a second of 44.1 kHz stereo S16 in chunks of 441 frames (10 ms), 8.3 to 9.3 us in
+chunks of 4410 (about 0.1 ns a sample; four lanes of the snapshot digest's step, four
+samples a word). The identity gate (`base` and `code` against `3cb9d5c`) identical: 276 and
+176 files; nothing places an audio stream by default, and the video sinks write what they
+wrote. `meson test` 663 and the one expected failure; `audio`, `video` and `audio-run` 20
+times over four rounds, the record, threaded and determinism tester tests twice, the world
+suite ten times: no failure; `test_audio` and `audio-run` clean under the address and
+undefined-behaviour sanitizers and under the thread sanitizer.
+
+Decisions, local, with the reason:
+
+- **Two sample formats, and the value is what counts.** S16 in host order (a device's
+  register or buffer as it has it) and U8 (what 8-bit sound hardware gives); a U8 sample u
+  is the value (u - 128) * 256. The digest and every sink take values, so one sound in
+  either format has one digest and one file, and the digest is the same on any host (it
+  reads values, not bytes; a fixed chunk's digest is fixed in the test). The file and pipe
+  sinks write S16 little-endian whatever the device gave, as the video sinks write RGB888:
+  one format for every reader. More formats (24-bit, float, planar) wait for a device that
+  has them.
+- **The chunk is the unit.** A device presents what it made since the last call, so the
+  sinks, the digest marks and the pipe's header go by chunks; the running digest chains
+  each chunk's time and digest, and two runs that chunk the same sound otherwise differ (as
+  two runs presenting other frames do). The digest covers rate, channels and frame count
+  besides the values.
+- **WAV: the header rewritten after every chunk** (two 4-byte writes at offsets 4 and 40):
+  a run killed or crashed leaves a file whose lengths are those of the whole chunks in it;
+  a chunk whose write fails is cut off again (the file truncated to what the header says).
+  **A new rate or channel count begins the next file**, `PATH.1`, `PATH.2`, ..., the
+  recorder's naming (B2), rather than refusing the chunk: a guest that reprograms its
+  sound loses nothing and each file is a right WAV; the same when the data would pass what
+  a WAV's 32-bit lengths hold. A sample format change needs no new file (the file is S16).
+  The file is created when the stream is opened (a path that cannot be written is refused
+  then, not at the first chunk) and its header written at the first chunk, so a stream that
+  presented nothing leaves it empty; a next file that cannot be made ends the sink (every
+  later chunk dropped, logged once).
+- **The pipe: a 40-byte header** (magic, version, time, index, rate, channels, frames, the
+  byte count that follows, so a reader can skip a chunk without reckoning), and the video
+  pipe's rules by the same code: dropped whole, never blocking, SIGPIPE kept from the
+  process, a FIFO opened again for the next reader.
+- **The test device takes the stream when it is created** (the board's build), not at
+  sealing: `uam-run` asks right after the build whether a device took `/audio`, before the
+  two run paths (one machine, several) part. **`--audio` is one stream, `/audio`, the
+  world's**: on a board of several machines the board's code decides which device takes it.
+- **`uam-run --audio` refused with fuzzing** (`--fuzz-*`, `--fuzz-replay`,
+  `--fuzz-snapshot`): every input's run would present to the one sink, restores and all,
+  and the digest sink would keep 24 bytes a chunk for the whole campaign. With `--record`
+  and `--replay` it is taken: a replay presents the recording's chunks, and the digest
+  lines agree (`audio-run`). With `--threads` too: the stream is not live.
+- **The digest sink's line** (`uam-run: audio: N chunks, M sample frames, digest 0x...`) is
+  printed at exit whenever `--audio digest` is given, as `--state-digest` prints its digest:
+  the sink is the switch's output, not a new diagnostic. The WAV and pipe sinks print
+  nothing.
+- **The test device** lives in `tests/boards` (not the library's device set): its timer is
+  the machine's, saved and restored, and it makes its samples whether or not a stream takes
+  them, so the guest's state is the same with any sink or none (`test_audio`, `audio-run`).
+  Register changes take effect at the next chunk; a new rate starts the run's timing again
+  at that chunk's time, which keeps every frame's time an exact integer function of the
+  start, the rate and the clock's rate.
+
+Not tested: a host of big-endian byte order (the digest's definition and the fixed value are
+there for one; the AArch64 cross build ran `audio`, `audio-run`, `video`, `backends` and
+`record`, little-endian); a WAV file past 4 GiB (the rule is the rate change's, which is
+tested); two-hart cycle-clock machines with the device (kept off, "After B2").
+
+Open, for later stages or the owner: a per-machine `--audio MACHINE/SINK` on boards of
+several machines (none has sound yet); whether a replay should compare the audio digest
+itself (the log has no place for it; `uam-run` prints the line in both runs, B6 may decide);
+`--video` and the presenter stay held (B3, in part).
