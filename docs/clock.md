@@ -234,6 +234,49 @@ and a delay loop with the board's own timer against sums worked out by hand.
 The 32-bit ISAs and x86-64 have none: their cycle counts depend on pipelines
 and caches. Use `clock=unit` there.
 
+### The time limit on a cost table
+
+A hart that charges costs stops at its run's time limit (`--max-time`,
+`--max-ticks`, `uam_machine_set_max_time`, a world's grant to a machine for a
+turn) **before an instruction that would end past it**, not before one that
+starts past it. Its clock is therefore never past the limit at the end of a run:
+
+- an instruction runs only if its end, taken at its **worst** (its static cost
+  and every dynamic cost of it taken: a branch taken, a page crossed, a repeat,
+  a skip), falls at or before the hart's last cycle at the limit (the last
+  cycle whose tick is at or before it). Where a dynamic cost is not taken, the
+  hart may stop up to that cost early; it never stops late;
+- where the hart's next instruction does not fit, the run ends with
+  `UAM_STOP_TIME_LIMIT` short of the limit, the hart before that instruction;
+  a later run whose limit reaches its end runs it. So a board of one machine
+  on a cost table stands at most one instruction before the limit, where
+  before this rule (`REDESIGN.md` 22.17) it stood up to one instruction past it;
+- an instruction longer than the whole of a run's room (a limit a few cycles
+  ahead) makes the run end at once with nothing run, as often as it is asked;
+  the hart moves as soon as a limit reaches the instruction's end. It never
+  loops in place: each such run returns;
+- several harts in rounds: each hart stops so in its own time; the run ends
+  at the time limit once every hart has reached it or stands short of it so
+  (a hart short of it holds the timers due beyond it, the others wait at them);
+- the other deadlines are unchanged: a timer, a round's end and `-n` still
+  stop a hart before an instruction that starts at or past them;
+- not foreseen: a device's stall (`uam_device_stall`) and a dynamic cost a
+  lifter computes rather than names (no ISA's table does), which take effect
+  as the instruction runs and can carry the hart past the limit; and an idle
+  hart's catch-up at a clock slower than the root, which ends at its first
+  cycle at or past the limit (a waiting hart runs no instruction).
+
+A hart on unit cost, or on the instruction clock, stops as before: every
+instruction costs one cycle, so one that starts before the limit ends by it
+(at a clock slower than the root, at its first cycle at or past the limit).
+
+In a world, a machine short of its grant runs again only on a grant that
+reaches the end of the instruction it stands before. Where instructions are
+longer than the latencies between machines, every machine may be held so at
+once, each waiting for another to move; then the one furthest behind runs that
+one instruction past its grant, the only place a machine passes a grant
+(`docs/world.md`).
+
 ## Several harts
 
 When every hart of a machine is on a cycle clock, the harts keep time apart
@@ -271,6 +314,7 @@ Exact, on a cycle clock:
 - where a block stops: before the first instruction that starts at or past a
   deadline (an instruction that starts before it runs whole, as a processor
   finishes an instruction before it takes an interrupt);
+- where a run stops at its **time limit** on a cost table (below): never past it;
 - timer firing times, on every clock and across every rate change;
 - the same on the interpreter and both JITs, on x86-64 and AArch64 hosts, and
   however a run is cut (instruction limits, snapshots, pc hooks).

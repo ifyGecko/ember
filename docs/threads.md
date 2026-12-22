@@ -441,9 +441,12 @@ a test a world (`tester-long-WORLD`: `dtester threaded 200 --long --draws --worl
 all. Run it, and the sanitizer recipe below, after any change to the runner, the queues,
 the link node's or cross wire's ordering, or the run loop's idle.
 
-`tester-cycle-costs` is a known defect, pinned as an expected failure: machines that take
-events in while their harts run on cost tables are not exact under cuts, on the turn
-runner as on threads (`dtester check --world cycle-costs`; `REDESIGN.md` 22.17).
+`tester-cycle-costs` (`dtester check --world cycle-costs`) pinned a defect as an expected
+failure until it was fixed: machines that take events in while their harts run on cost
+tables were not exact under cuts, an instruction of several cycles carrying a machine past
+its grant. It is an ordinary test now, its world among the long mode's, with `held`
+(machines on cost tables all held short of their grants at once, the one furthest behind
+made to move); `REDESIGN.md` 22.17, "Decided after step 9".
 
 **What it cannot see** (`REDESIGN.md` 22.10, 22.17). It samples schedules and cannot prove
 that none is wrong. Two orders of the runner are beyond it: END_FIRST's bound read again

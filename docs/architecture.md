@@ -1562,8 +1562,8 @@ Implemented (`meson test -C build`):
   again on it (`-threaded`, `-threaded-seeded`) and on the turn runner's queued path
   (`-queued`), `test_xq` (the crossing queue), `stop-wait` and `stop-wait-run` (a stop
   asked while the harts wait), the determinism tester's short mode (`tester-reference`,
-  `tester-threaded`, `tester-planted`, `tester-draws`; `tester-cycle-costs` an expected
-  failure) in the unit suite and its long mode in `--suite threads-long`.
+  `tester-threaded`, `tester-planted`, `tester-draws`, `tester-cycle-costs`) in the unit
+  suite and its long mode in `--suite threads-long`.
 - The external-board example is built and run against the library.
 - Cross-ISA benchmark: `meson test -C build --suite bench` builds `tests/bench/bench.c` for every reference
   board but `pic-ref` (RV32, MIPS32 BE/LE, ARM, Thumb-2 LE and BE8, PowerPC, x86-64, AVR, AVR32A

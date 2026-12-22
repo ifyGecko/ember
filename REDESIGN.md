@@ -5473,7 +5473,10 @@ and `UAM_OP_COST` adds its operand to `cpu->cycles`. After each move the timelin
 shadow is set where one is kept (19.7). The stop point is the instruction clock's rule
 read in time: a block stops before the first instruction (not the block's first, not a
 continuation) whose start is at or past the deadline; an instruction that starts before
-the deadline runs whole even if it ends past it. A faulting instruction is charged its
+the deadline runs whole even if it ends past it. The time limit on a cost table is the
+exception since 22.17's fix: there a hart stops before an instruction that would end past
+the limit, its dynamic costs taken at their worst (`run.c`'s `limit_rule`;
+`docs/clock.md`, "The time limit on a cost table"). A faulting instruction is charged its
 static cost (its IMARK ran); an interrupted one is not.
 
 **The run loop's cycle form** (`src/exec/run_cycles.c`, which compiles `run.c` with
@@ -8818,7 +8821,8 @@ among them, each compared with the turn runner at common pause points.
   cross wires and a relay asleep), `parks` (bursts of messages to five machines asleep and
   nothing between, a pause point in each silence) and `mates` (a busy machine and a mate
   asleep in one thread group, the mate passing on to a machine of another group): eleven,
-  and `cycle-costs`, a pinned defect (22.17). The board worlds take their images by
+  and `cycle-costs` (pinned as a defect until 22.17's fix, now one of them), with `held`
+  since (machines held short of their grants at once, 22.17). The board worlds take their images by
   `--image-a`, `--image-b` and `--image-mips` (meson passes them; a world without its
   images is left out with a line).
 - **The reference** (`dtester check`, the unit suite's `tester-reference`): the turn runner
@@ -8862,7 +8866,7 @@ among them, each compared with the turn runner at common pause points.
   the 12-processor host. Long mode is the `threads-long` suite (`meson test -C build
   --suite threads-long`), left out of the default run by the default test setup: a test a
   world (`tester-long-WORLD`, 200 seeds, every route, one run in eight restored), about 75 s.
-  `tester-cycle-costs` is an expected failure.
+  `tester-cycle-costs` was an expected failure until 22.17's fix.
 - **The thread sanitizer.** `test_threaded`, the tester's modes, `test_xq`, the world tests'
   threaded builds and `uam-run --threads` over the pair boards ran with no report in a
   sanitizer build (`docs/threads.md` has the recipe). The sanitizer does not see the loads
@@ -9001,7 +9005,8 @@ read as the same ratios.
   is cut, a timer armed at a piece's end before or after the piece ran included
   (`7ac9ae3`).
 - **The tester** (22.10): `tester-reference`, `tester-threaded`, `tester-planted`,
-  `tester-draws`, `tester-cycle-costs` (an expected failure) and the `threads-long` suite.
+  `tester-draws`, `tester-cycle-costs` (an expected failure until 22.17's fix) and the
+  `threads-long` suite.
 - **`world-threads`** (`tests/world/world-threads.sh`, the `world` suite): `uam-run
   --threads` against the turn runner. The pair boards are one thread group each (their
   window), so their runs (whole and to `--max-time`, `--threads`, `=2`, `--threads-group`)
@@ -9047,7 +9052,7 @@ where missed).
 | **T3. The threaded runner** | `6d7f1f9` a timer's order class, `9e9b629` the runner (`threaded_runner.c`, `hostwait.c`, the refusals, `test_threaded`), `1d4816f` the world tests on it, `8271eb9` `dtester threaded` and `planted`, `wbench`'s placement, `f13b7fe` a test's socket file, `9d83906` docs | 74 | The slot's `seq` and a due time of what is in flight dropped; a mask of sleepers and a word per worker; the asymmetric fence; the quick path; the order class (22.3, 22.4, 22.15). Every tester world and seed equal, 0 late; the planted race found; the thread sanitizer silent. One bar missed on that day's readings: messages 3.17 against 4.0; a crossing event 147.9 ns [134.8..155.2], at the bar's edge. Fuzz 0.977 to 0.982 of `fc8c7c9`. |
 | **Fix round after T3** | `5e77ead` the restore's scan of clean dirty-bitmap words in a loop of its own, `93c599f` `xbench --threads` runs the event shapes 25 times, `6b16284` an event moves one cache line between the threads, `c33b253` the planted race made certain by a token schedule, `884d205` docs | | The fuzz loss was the restore loop's placement in the link, not the runner: fuzz 1.026 of `fc8c7c9` after. A crossing event 193 ns before `6b16284`, 140 after; messages 2.55 to 2.90, still missed (97 ns and 4.13 on the quiet host of 22.11). |
 | **Checkpoint** | | | The owner saw T3's figures and went on. |
-| **T4. The tester as a suite** | `e9d36a2` **a runner defect**: a machine asleep woken by a mate of its thread group (`test_group_wake`), `f2b5a5c` the draws counted, a seed's workers taken from `threads`, `1480f7f` the worlds `pair`, `mips-pair`, `cycles`, the pinned `cycle-costs`, long mode, replay, draws, `threads-long`, `f60c6eb` three drawn pauses, `320204c` docs | | Machines on cost tables are not exact under cuts, on either runner (22.17). Short mode 6.8 s alone, long mode 67 s. The AArch64 build passed the short mode and three worlds' long mode under user-mode emulation on the x86-64 host. `xbench --threads` within noise after each runner change. Fuzz 1.023 of `fc8c7c9`. |
+| **T4. The tester as a suite** | `e9d36a2` **a runner defect**: a machine asleep woken by a mate of its thread group (`test_group_wake`), `f2b5a5c` the draws counted, a seed's workers taken from `threads`, `1480f7f` the worlds `pair`, `mips-pair`, `cycles`, the pinned `cycle-costs`, long mode, replay, draws, `threads-long`, `f60c6eb` three drawn pauses, `320204c` docs | | Machines on cost tables are not exact under cuts, on either runner (22.17; fixed since). Short mode 6.8 s alone, long mode 67 s. The AArch64 build passed the short mode and three worlds' long mode under user-mode emulation on the x86-64 host. `xbench --threads` within noise after each runner change. Fuzz 1.023 of `fc8c7c9`. |
 | **T4b. The tester strengthened** | `159879c` **a runner defect**: a parking machine's park taken back unseen (`test_takeback`), `7ac9ae3` **a run-loop defect**: a stall round counted where its timers fire, `7209a87` the worlds `takeback`, `stops`, `parks`, `mates`, END_FIRST ends compared, the watchdog, `3538ee3` docs | | Four of the six planted reversals found, two blind spots (22.10). Several harts on cycle clocks keep the old count (22.17). Short mode 6.9 s, long mode 73 s. OS workload 0.987 to 1.019 (geometric mean 1.003). |
 | **T5. `uam-run --threads`** | `b36b959` `--log-pc` and `--break` lines under the stream's lock, `0cb15f0` `pair-test -o arbitrated=BUS`, `c9472d8` the options, refusals, marks and lines at a stop, `--stats`' lines, the warning, `--help`, `3a49032` `world-threads`, `518f6f4` docs | | No library change. No digest at all at a stop with a machine ahead (decision 5 had some); the runner refuses host input itself; `--stats`' block counts follow the cuts (22.15). `world-threads` 20 times on 8 processes and 30 beside ten busy loops, no failure; `meson test` 656 ok and 2 expected failures; `threads-long` 11 ok; the AArch64 build passed `world-threads` and `world-run` under user-mode emulation; fuzz 1.006 of `320204c`. |
 | **T6. Docs and the record** | `8b26451` comments (`world.h`, `machine_core.h`, `hostloop.c`), then this section, `docs/threads.md`, `docs/world.md`, `docs/link.md`, `docs/architecture.md`, the README, `TODO.md` and the skills | | No code change: the identity gate and emitted code identical to `518f6f4`. The figures of record in 22.11, every bar met on a quiet host. END_FIRST's contract stated as it holds (22.6). |
@@ -9201,16 +9206,6 @@ is under "Decided after step 9".
 
 **Defects and contracts**
 
-- **Machines on cost tables overrun their grant by one instruction.** A hart on a cycle
-  clock with a cost table stops before an instruction that starts at or past its time
-  limit, so an instruction of several cycles begun just before a turn's end carries the
-  machine past its grant; an event due in that stretch, sent later by a machine the grant
-  waited on, arrives late, and where a run is cut changes the result. This is so on the turn
-  runner as on threads; a machine that only sends is exact. Pinned as the tester's
-  `cycle-costs` world (`dtester check --world cycle-costs`, the test `tester-cycle-costs`,
-  an expected failure). The fix (stop before an instruction that would end past the limit,
-  or a grant that leaves room for the longest instruction) changes where a board of one
-  machine stands at a time limit: the owner's decision, pending.
 - **Several harts on cycle clocks and the stall count.** `7ac9ae3` counts a stall round
   where its timers fire, except on a machine of several harts on cycle clocks, which keeps
   the count at the idle (its rounds fire timers met inside a round uncounted, and counting
@@ -9220,6 +9215,48 @@ is under "Decided after step 9".
   tester world has one; untested. The owner's to decide.
 
 **Decided after step 9**
+
+- **Machines on cost tables overran their grant by one instruction** (decided 2026-12-21
+  by the owner, "Fix 1"; fixed in `21acc19`, tested in `cdd6c97`, no ABI change). A hart
+  on a cycle clock with a cost table stopped before an instruction that starts at or past
+  its time limit, so an instruction of several cycles begun just before a turn's end
+  carried the machine past its grant; an event due in that stretch, sent later by a
+  machine the grant waited on, arrived late, and where a run was cut changed the result,
+  on the turn runner as on threads (the tester's `cycle-costs` world, pinned as an
+  expected failure). The rule now: a machine on a cost table never runs past its time
+  limit. Its hart stops before an instruction that would **end** past it: the
+  instruction's worst (its static cost and every dynamic cost of an immediate, as taken)
+  must end at or before the hart's last cycle at the limit. Where a block's every
+  instruction fits at its worst (the longest instruction of the hart's blocks so far,
+  `uam_exec.max_cost`, from the limit), the old start rule runs at a deadline that much
+  earlier; nearer, the block's instructions are walked and the block stops before the
+  first that does not fit (`run.c`'s `limit_rule`, `run_loop.inc`). Where a guarded cost
+  is not taken the hart stops up to that cost early, never late; a board of one machine
+  stands at most one instruction before its limit where it stood up to one past it. Only
+  harts that charge costs take the rule: every other machine's code, emitted code and
+  results are as before (both identity runs against `e5e2e7b` identical).
+  **Progress.** An instruction that does not fit at all ends the run at once with
+  `UAM_STOP_TIME_LIMIT`, the hart before it and `uam_exec.hold` naming the tick it would
+  end at; a run whose limit reaches that tick runs it. So a run never loops in place: a
+  board of one machine moves when its limit is far enough, several harts in rounds end the
+  run when every hart has reached the limit or is held so (a held hart holds the round's
+  timers beyond it). In a world a held machine is not runnable on a grant short of its
+  **need** (`uam_turn.need`, the world time the held instruction's end converts to); where
+  every machine left is held so at once, none at the run's bound (the instructions longer
+  than the latencies between machines), the machine furthest behind (ties: the first
+  created) runs one turn to its need, past its grant by that one instruction
+  (`uam_world_turns_forced`): the only place a grant is passed, decided by the world's
+  state at the fixpoint alone, so the same on both runners however runs are cut. The
+  threaded runner detects the fixpoint as every worker asleep with no turn to take, ends
+  the run and has the calling thread make that one turn before it goes on. Events due in
+  that one instruction may be late, as many in every run (the tester's `held` world
+  checks that count). Not foreseen, as before: a device's stall (`uam_device_stall`) and
+  a dynamic cost computed rather than named (no cost table's lifter emits one), and an
+  idle hart's catch-up at a divider, which ends at its first cycle at or past the limit.
+  The link subsystem's exact time, a timer, keeps the start rule. Tests: `test_cycles`'
+  `test_limit_ends` (many limits on three ratios, in pieces, the progress case, two harts
+  in rounds), the tester's `cycle-costs` (now ordinary) and `held` worlds, in short and
+  long mode.
 
 - **END_FIRST's contract behind the stop** (decided 2026-12-21 by the owner: the behaviour
   is kept). At a run ended by the first stop on the threaded runner, the stopped machine

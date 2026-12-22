@@ -124,6 +124,16 @@ at 1.13 of one machine running the same instructions, four thousand apart at 1.0
 which runs one machine at a time on the calling thread; the **threaded runner** runs the
 same turns on several host threads, with the same result ([`threads.md`](threads.md)).
 
+A machine whose harts run on a **cost table** (`docs/clock.md`) never runs past its grant:
+its hart stops before an instruction that would end past it, and the machine is runnable
+again only on a grant that reaches that instruction's end. Where instructions are longer
+than the latencies between machines, every machine may be held so at once, each waiting
+for another; then the machine furthest behind (ties to the first created) runs one turn
+to that end, past its grant by that one instruction, the only place a grant is passed.
+That point depends on the world's state alone, so the result is the same on both runners
+however runs are cut; events due within that instruction arrive late, as many in every
+run (`REDESIGN.md` 22.17, "Decided after step 9").
+
 - `uam_world_run` returns true when every machine has stopped or waits for what cannot
   come, or the run was ended; false when every machine that runs reached `until` (world
   time; `UAM_LINK_NEVER` for none). It can be called again.
