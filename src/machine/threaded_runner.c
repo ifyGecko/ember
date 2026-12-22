@@ -171,6 +171,20 @@ static _Thread_local tr_worker *tr_self;
  * none). */
 static _Thread_local tr *tr_solo;
 
+/* size bytes (> 0), zeroed, in cache lines of their own: a worker's arrays, which it writes
+ * at every look, share no line with another worker's (NULL: out of memory). Packed by
+ * malloc one worker's after another's, which of them shared a line was the luck of where
+ * the heap stood: a few bytes more in an earlier allocation (uam_runner's) cost eight busy
+ * machines a fifth of their time on threads. */
+static void *line_alloc(size_t size)
+{
+    const size_t n = (size + 63) / 64 * 64;
+    void *p = aligned_alloc(64, n);
+    if (p)
+        memset(p, 0, n);
+    return p;
+}
+
 static uint64_t sat_add(uint64_t a, uint64_t b)
 {
     return a > UINT64_MAX - b ? UINT64_MAX : a + b;
@@ -430,7 +444,7 @@ static uam_status deps_make(tr *t, tr_worker *k)
     const unsigned n = t->n;
     unsigned *stack = malloc((n ? n : 1) * sizeof(*stack)), top = 0;
     bool *mark = calloc(n ? n : 1, sizeof(*mark));
-    k->deps = malloc((n ? n : 1) * sizeof(*k->deps));
+    k->deps = line_alloc((n ? n : 1) * sizeof(*k->deps));
     if (!stack || !mark || !k->deps) {
         free(stack);
         free(mark);
@@ -596,12 +610,12 @@ uam_status uam_threaded_seal(uam_world *w)
         wk->t = t;
         wk->id = k;
         wk->rng = t->cfg.perturb_seed ? t->cfg.perturb_seed * 0x9E3779B97F4A7C15u + k + 1 : 0;
-        wk->ms = malloc(nn * sizeof(*wk->ms));
-        wk->view = malloc(nn * sizeof(*wk->view));
-        wk->rd_act = malloc(nn * sizeof(*wk->rd_act));
-        wk->rd_state = malloc(nn * sizeof(*wk->rd_state));
-        wk->rd_park = malloc(nn * sizeof(*wk->rd_park));
-        wk->vpark = calloc(nn, sizeof(*wk->vpark));
+        wk->ms = line_alloc(nn * sizeof(*wk->ms));
+        wk->view = line_alloc(nn * sizeof(*wk->view));
+        wk->rd_act = line_alloc(nn * sizeof(*wk->rd_act));
+        wk->rd_state = line_alloc(nn * sizeof(*wk->rd_state));
+        wk->rd_park = line_alloc(nn * sizeof(*wk->rd_park));
+        wk->vpark = line_alloc(nn * sizeof(*wk->vpark));
         if (!wk->ms || !wk->view || !wk->rd_act || !wk->rd_state || !wk->rd_park
             || !wk->vpark)
             return UAM_ERR_NOMEM;
