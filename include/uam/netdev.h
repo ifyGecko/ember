@@ -104,7 +104,8 @@ void uam_netdev_accept_input(uam_netdev *nd);
 
 /* ---- backend side ---- */
 /* A frame enters with uam_stream_input(&nd->backend, time, frame, len) (backend.h). */
-/* Room in the host -> guest queue: a backend should read more host frames. */
+/* Room in the host -> guest queue: a backend should read more host frames. false while a
+ * recorder keeps frames of the stream not entered yet (record.h). */
 bool uam_netdev_can_input(const uam_netdev *nd);
 void uam_netdev_set_link(uam_netdev *nd, bool up);
 

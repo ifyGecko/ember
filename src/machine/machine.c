@@ -45,6 +45,7 @@ const char *uam_kind_name(uam_kind kind)
         [UAM_KIND_CLOCK] = "clock", [UAM_KIND_WIRE] = "wire", [UAM_KIND_DEVICE] = "device",
         [UAM_KIND_PORT] = "port", [UAM_KIND_INSTRUMENT] = "instrument",
         [UAM_KIND_RUNNER] = "runner", [UAM_KIND_BACKEND] = "backend",
+        [UAM_KIND_RECORDER] = "recorder",
     };
     return (unsigned)kind < UAM_ARRAY_LEN(names) ? names[kind] : "?";
 }

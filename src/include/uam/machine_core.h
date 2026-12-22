@@ -218,6 +218,8 @@ struct uam_world {
      * sealing); each machine's thread group, by index (made at sealing when they do). */
     bool          xq_on;
     unsigned     *xgroup;
+    /* The world's recorder or replayer (record.c; NULL: none): the one placed. */
+    struct uam_record_brick *rec;
 };
 
 /* A join recorded by a board (world.h), carried out at sealing. */
@@ -618,6 +620,33 @@ void       uam_world_backends_free(uam_world *w);
 size_t     uam_chardev_enter_(uam_chardev *cd, uint64_t time, const void *buf, size_t len);
 size_t     uam_netdev_enter_(uam_netdev *nd, uint64_t time, const void *frame, size_t len);
 void       uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, size_t len);
+/* A recorder's or a replayer's hold on a stream (record.c, record.h; uam_backend.gate).
+ * Under a recorder, input a source passes (uam_stream_input) is kept, not entered: the
+ * recorder enters it from its timer, `entering` set around that call; while `kept` the
+ * source is not read. Under a replayer the source is never read and what it passes is
+ * dropped: the replayer enters the log's. A replay that ends (diverged) takes its gates
+ * off, and input enters as without one. */
+struct uam_stream_gate {
+    bool   replay;     /* a replayer's; else a recorder's */
+    bool   entering;   /* the gate's own entry, passing through */
+    size_t kept;       /* a recorder's: bytes (a chardev) or frames (a netdev) not entered */
+};
+/* uam_stream_input under a gate (not its own entry): kept or dropped; what it returns. */
+size_t     uam_gate_input_(uam_backend *b, uint64_t time, const void *data, size_t len);
+/* The host loop polls a gated stream (uam_chardev_poll, uam_netdev_poll): a recorder keeping
+ * input arms its timer again for it. */
+void       uam_gate_poll_(uam_backend *b);
+/* Whether a stream's source may be read now: no gate, or a recorder keeping nothing. */
+static inline bool uam_gate_reads_(const uam_backend *b)
+{
+    const struct uam_stream_gate *g = b->gate;
+    return !g || (!g->replay && !g->kept);
+}
+/* The world's recorders and replayers (record.c): freed with the world, before its
+ * machines; whether a snapshot restore is refused now (the reason, or NULL); whether
+ * UAM_NEED_RESTORABLE holds (the reason it does not, or NULL). */
+void        uam_world_records_free(uam_world *w);
+const char *uam_record_restore_refused_(const uam_world *w);
 /* World time (world.h): tick `now` of a clock of `hz` in world units (`unit` a second),
  * rounding down; a world time in the clock's ticks, rounding up (UINT64_MAX for
  * UAM_LINK_NEVER). per_tick: world units a tick where that is whole, else 0. As a link node

@@ -63,7 +63,8 @@ void uam_chardev_accept_input(uam_chardev *cd)
     if (!cd)
         return;
     /* Backends without a host fd (fixed input) refill right away. */
-    if (!cd->ops->fd && cd->ops->poll && cd->rx_len < UAM_CHARDEV_RXBUF)
+    if (!cd->ops->fd && cd->ops->poll && cd->rx_len < UAM_CHARDEV_RXBUF
+        && uam_gate_reads_(&cd->backend))
         cd->ops->poll(cd);
     deliver(cd);
 }
@@ -105,15 +106,23 @@ void uam_chardev_hold(uam_chardev *cd, bool hold)
 
 int uam_chardev_fd(uam_chardev *cd)
 {
-    return cd && cd->ops->fd ? cd->ops->fd(cd) : -1;
+    /* Under a recorder keeping input, or a replayer: nothing to wait for (record.h). */
+    return cd && cd->ops->fd && uam_gate_reads_(&cd->backend) ? cd->ops->fd(cd) : -1;
+}
+
+size_t uam_chardev_room(const uam_chardev *cd)
+{
+    return uam_gate_reads_(&cd->backend) ? UAM_CHARDEV_RXBUF - cd->rx_len : 0;
 }
 
 void uam_chardev_poll(uam_chardev *cd)
 {
     if (!cd)
         return;
+    if (cd->backend.gate)
+        uam_gate_poll_(&cd->backend);
     /* Only read more from the host when there is room to keep it. */
-    if (cd->ops->poll && cd->rx_len < UAM_CHARDEV_RXBUF)
+    if (cd->ops->poll && cd->rx_len < UAM_CHARDEV_RXBUF && uam_gate_reads_(&cd->backend))
         cd->ops->poll(cd);
     deliver(cd);
 }

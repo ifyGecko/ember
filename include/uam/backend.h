@@ -101,7 +101,13 @@ typedef struct uam_backend_ops {
     bool (*midway)(const uam_backend *b);
     void (*save_place)(const uam_backend *b, uam_state_writer *w);
     bool (*restore_place)(uam_backend *b, uam_state_reader *r, bool apply, char *why, size_t n);
+    /* Optional, a scripted stream (string:, script:, in=): a digest of what it sends and
+     * expects, its steps. Its presence says the stream is scripted: a recorder names it in
+     * its log instead of recording it, and a replay checks it (record.h). */
+    uint64_t (*digest)(const uam_backend *b);
 } uam_backend_ops;
+
+struct uam_stream_gate;
 
 struct uam_backend {                /* first member of every backend; authors read it */
     uam_brick          brick;       /* brick.machine is NULL: a brick of the world */
@@ -110,6 +116,9 @@ struct uam_backend {                /* first member of every backend; authors re
     uam_store_mode     mode;        /* a store's */
     uam_brick         *taker;       /* the device that took it; NULL: none */
     uam_subs           observers;   /* a stream's: uam_stream_add_observer */
+    /* A recorder or a replayer that took the stream (record.h); NULL: none, and its input
+     * enters as it is read. The recorder's to set. */
+    struct uam_stream_gate *gate;
 };
 
 /* The backend as itself, or NULL if the brick is not one (or is NULL). */
@@ -153,6 +162,11 @@ uam_brick  *uam_backend_sealing(const uam_backend *b);
  * script inside the guest write that matched its prompt, a host descriptor at the poll
  * that read it, a link message when its port delivers it, a tool (the monitor's `send`)
  * when it injects.
+ *
+ * A stream a recorder watches (record.h) keeps what its source passes here and returns len:
+ * it enters later, from the recorder's timer, which is when the observers are told. A
+ * stream a replayer replays drops what anything but the replayer passes, returning len:
+ * its input is the log's.
  *
  * A chardev takes as many bytes as its receive ring has room for and returns how many; a
  * netdev takes `data` as one frame and returns len, or 0 when it drops it (too long, the

@@ -961,9 +961,11 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         return false;
     }
 
-    /* A timer armed by nobody's save would be lost by a restore. */
+    /* A timer armed by nobody's save would be lost by a restore. A host's timer is no guest
+     * state (written as not armed whoever saves it): a recorder's or replayer's (record.h)
+     * is saved by nobody. */
     for (const uam_timer *t = m->sched.head; t; t = t->next) {
-        if (!uam_state_writer_saved_timer(w, t)) {
+        if (!t->host && !uam_state_writer_saved_timer(w, t)) {
             snap_err("an armed timer (deadline %llu) is not saved by its "
                     "owner; the device, ISA or extra state that arms it must save it with "
                     "uam_state_put_timer", (unsigned long long)t->when);
@@ -1600,6 +1602,10 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     clear_error();
     if (!m->nharts)
         return UAM_ERR_INVALID;
+    if (m->world->rec && uam_record_restore_refused_(m->world)) {   /* record.h */
+        snap_err("%s", uam_record_restore_refused_(m->world));
+        return UAM_ERR_INVALID;
+    }
     if (m->world->n > 1) {
         snap_err("machine %s is one of the %u machines of its world: restored alone it would "
                  "break the world's time (a remote window's owner ahead of its reader, a "
@@ -2571,6 +2577,10 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     clear_error();
     if (!world_between_runs(w, "restored"))
         return UAM_ERR_INVALID;
+    if (w->rec && uam_record_restore_refused_(w)) {   /* record.h */
+        snap_err("%s", uam_record_restore_refused_(w));
+        return UAM_ERR_INVALID;
+    }
     if (ws->n != w->n) {
         const char *a[8], *b[8];
         char ta[200], tb[200];

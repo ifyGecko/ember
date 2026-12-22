@@ -203,19 +203,25 @@ static bool buf_restore_place(uam_backend *be, uam_state_reader *r, bool apply, 
     return true;
 }
 
+/* A scripted stream's digest (uam/backend.h): its steps'. */
+static uint64_t buf_digest(const uam_backend *be)
+{
+    return ((const buf_cd *)(const void *)be)->digest;
+}
+
 /* A buffer and a script are one backend: a buffer is a script of one SEND. */
 static const uam_chardev_ops script_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-script",
                             .destroy = buf_destroy },
                  .midway = buf_midway, .save_place = buf_save_place,
-                 .restore_place = buf_restore_place },
+                 .restore_place = buf_restore_place, .digest = buf_digest },
     .write = buf_write, .poll = buf_poll,
 };
 static const uam_chardev_ops buffer_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-buffer",
                             .destroy = buf_destroy },
                  .midway = buf_midway, .save_place = buf_save_place,
-                 .restore_place = buf_restore_place },
+                 .restore_place = buf_restore_place, .digest = buf_digest },
     .write = buf_write, .poll = buf_poll,
 };
 
@@ -429,7 +435,7 @@ static void fd_poll(uam_chardev *cd)
     }
     if (f->in_fd < 0)
         return;
-    size_t room = UAM_CHARDEV_RXBUF - cd->rx_len;
+    size_t room = uam_chardev_room(cd);
     uint8_t buf[512];
     while (room) {
         ssize_t n = read(f->in_fd, buf, room < sizeof(buf) ? room : sizeof(buf));
@@ -438,7 +444,7 @@ static void fd_poll(uam_chardev *cd)
                 stdio_filter(f, buf, (size_t)n);
             else
                 uam_stream_input(&cd->backend, uam_backend_now(&cd->backend), buf, (size_t)n);
-            room = UAM_CHARDEV_RXBUF - cd->rx_len;
+            room = uam_chardev_room(cd);   /* 0 once a recorder keeps it (record.h) */
             continue;
         }
         if (n < 0 && errno == EINTR)

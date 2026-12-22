@@ -99,7 +99,7 @@ size_t uam_netdev_enter_(uam_netdev *nd, uint64_t time, const void *frame, size_
 
 bool uam_netdev_can_input(const uam_netdev *nd)
 {
-    return nd->q_len < UAM_NETDEV_QUEUE;
+    return nd->q_len < UAM_NETDEV_QUEUE && uam_gate_reads_(&nd->backend);
 }
 
 void uam_netdev_set_link(uam_netdev *nd, bool up)
@@ -113,14 +113,17 @@ void uam_netdev_set_link(uam_netdev *nd, bool up)
 
 int uam_netdev_fd(uam_netdev *nd)
 {
-    return nd && nd->ops->fd ? nd->ops->fd(nd) : -1;
+    /* Under a recorder keeping frames, or a replayer: nothing to wait for (record.h). */
+    return nd && nd->ops->fd && uam_gate_reads_(&nd->backend) ? nd->ops->fd(nd) : -1;
 }
 
 void uam_netdev_poll(uam_netdev *nd)
 {
     if (!nd)
         return;
-    if (nd->ops->poll)
+    if (nd->backend.gate)
+        uam_gate_poll_(&nd->backend);
+    if (nd->ops->poll && uam_gate_reads_(&nd->backend))
         nd->ops->poll(nd);
     deliver(nd);
 }

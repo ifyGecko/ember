@@ -37,6 +37,7 @@
 typedef enum uam_kind {
     UAM_KIND_MACHINE, UAM_KIND_HART, UAM_KIND_SPACE, UAM_KIND_CLOCK, UAM_KIND_WIRE,
     UAM_KIND_DEVICE, UAM_KIND_PORT, UAM_KIND_INSTRUMENT, UAM_KIND_RUNNER, UAM_KIND_BACKEND,
+    UAM_KIND_RECORDER,   /* a recorder or a replayer of the world (record.h) */
 } uam_kind;     /* the world is not in the list: there is one, and it holds the rest */
 
 /* What a reset resets. A brick's reset op is called with the kind of the reset that reaches

@@ -182,6 +182,8 @@ bool uam_backend_live(const uam_backend *b)
         return false;
     if (b->cls == UAM_BACKEND_CHARDEV && ((const uam_chardev *)(const void *)b)->held)
         return false;
+    if (b->gate && b->gate->replay)
+        return false;   /* replayed: its input is the log's (record.h) */
     const uam_backend_ops *ops = (const uam_backend_ops *)(const void *)b->brick.type;
     if (ops->brick.flags & UAM_BRICK_NONDETERMINISTIC)
         return true;
@@ -212,6 +214,8 @@ uam_brick *uam_backend_sealing(const uam_backend *b)
 
 size_t uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t len)
 {
+    if (__builtin_expect(b->gate != NULL, 0) && !b->gate->entering)
+        return uam_gate_input_(b, time, data, len);   /* record.h: kept, or dropped */
     switch (b->cls) {
     case UAM_BACKEND_CHARDEV:  return uam_chardev_enter_((uam_chardev *)(void *)b, time, data, len);
     case UAM_BACKEND_NETDEV:   return uam_netdev_enter_((uam_netdev *)(void *)b, time, data, len);

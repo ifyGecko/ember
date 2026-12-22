@@ -97,6 +97,9 @@ void   uam_chardev_accept_input(uam_chardev *cd);
  * and what the frontend accepts delivered; it returns the bytes queued (less than len
  * only if the ring is full). */
 void   uam_chardev_quit(uam_chardev *cd);
+/* Room for input now: the bytes the receive ring has free; 0 while a recorder keeps input
+ * of the stream not entered yet (record.h): a backend reads no more from the host then. */
+size_t uam_chardev_room(const uam_chardev *cd);
 
 /* ---- owner side ---- */
 void   uam_chardev_set_quit_handler(uam_chardev *cd, void (*fn)(void *ctx), void *ctx);
