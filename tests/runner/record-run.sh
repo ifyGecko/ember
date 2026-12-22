@@ -1,18 +1,24 @@
 #!/bin/sh
-# record-run.sh - uam-run --record and --replay end to end (uam/record.h, REDESIGN 23.8, stage
-# B1) on rv32-test with echotest.elf, which sleeps until console input wakes it, echoes each
-# byte with its count and ends (status 0) on 'q'.
+# record-run.sh - uam-run --record and --replay end to end (uam/record.h, REDESIGN 23.8, stages
+# B1 and B2) on rv32-test with echotest.elf, which sleeps until console input wakes it, echoes
+# each byte with its count and ends (status 0) on 'q', and on pair-test with consoletest.elf
+# (always running) beside it.
 #
-#   record-run.sh UAM_TEST_RUN ECHOTEST.ELF
+#   record-run.sh UAM_TEST_RUN ECHOTEST.ELF CONSOLETEST.ELF
 #
 # A run fed from a pipe is recorded; replayed with nothing on stdin, then with other bytes on
 # it (not read), it prints the same, exits the same and ends with the same state digest, and
 # says the digests agree. A scripted console is named, not recorded: a replay with another
-# script is refused. Refused too: a truncated log, another image (another start), a board of
-# several machines, a machine of several harts, --record --threads, --record with --replay.
+# script is refused. Two harts (-o cpus=2); a board of two machines on the turn runner,
+# replayed on it and on threads (--threads); a replay cut short by a time bound saved to a
+# snapshot and replayed on from it (--load-snapshot); a recording stopped by SIGINT, on one
+# machine and on two (closed where the run went on to, exit 130), replaying to the same
+# digests. Refused: a truncated log, another image (another start), --record --threads,
+# --record with --replay, --replay with fuzzing.
 set -u
 run=$1
 elf=$2
+cons=$3
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bad=0
@@ -72,13 +78,82 @@ want 2 "truncated" "a truncated log refused"
     2>"$tmp/err"
 rc=$?
 want 2 "differs from the log's start" "another start refused"
-"$run" -b pair-test --image "a=$elf" --image "b=$elf" --record "$tmp/x.log" </dev/null \
-    >/dev/null 2>"$tmp/err"
+# rec NAME RC ARGS...: record ARGS (stdin from the caller) to $tmp/NAME.log; then replay it
+# with and without --threads when the board has several machines (THREADS=1)
+rec() {
+    name=$1
+    want_rc=$2
+    shift 2
+    "$run" "$@" --record "$tmp/$name.log" --state-digest >"$tmp/$name.r.out" 2>"$tmp/$name.r.err"
+    rc=$?
+    cp "$tmp/$name.r.err" "$tmp/err"
+    want "$want_rc" "recorded" "$name: recorded (exit $want_rc)"
+}
+# rep NAME ARGS...: replay $tmp/NAME.log: it agrees, the same state digest lines
+rep() {
+    name=$1
+    shift
+    "$run" "$@" --replay "$tmp/$name.log" --state-digest </dev/null >"$tmp/$name.p.out" \
+        2>"$tmp/err"
+    rc=$?
+    if grep -q "state digest agrees" "$tmp/err" \
+        && [ "$(grep 'state digest [0-9a-f]*$' "$tmp/$name.r.err")" = \
+             "$(grep 'state digest [0-9a-f]*$' "$tmp/err")" ]; then
+        ok "$name: replayed ($*), the same digests"
+    else
+        fail "$name: replay ($*): exit $rc, stderr:"
+        sed 's/^/    /' "$tmp/err" | head -8
+    fi
+}
+
+{ sleep 0.2; printf 'ab'; sleep 0.3; printf 'q'; } | rec harts 0 -b rv32-test -o cpus=2 "$elf"
+rep harts -b rv32-test -o cpus=2 "$elf"
+
+pair="-b pair-test --image a=$cons --image b=$elf --console a/null --console b/stdio"
+{ sleep 0.2; printf 'ab'; sleep 0.3; printf 'q'; } | rec pair 0 $pair
+rep pair $pair
+rep pair $pair --threads
+if cmp -s "$tmp/pair.r.out" "$tmp/pair.p.out"; then ok "pair: b's console the same"; else
+    fail "pair: b's console differs"; fi
+
+# a replay cut short by a time bound, saved; replayed on from the snapshot
+{ sleep 0.2; printf 'ab'; sleep 0.3; printf 'cd'; sleep 0.3; printf 'q'; } |
+    rec cut 0 -b rv32-test "$elf"
+"$run" -b rv32-test --replay "$tmp/cut.log" --max-ticks 500 --save-snapshot "$tmp/cut.snap" \
+    "$elf" </dev/null >"$tmp/cut1.out" 2>"$tmp/err"
 rc=$?
-want 2 "several machines comes with stage B2" "a board of several machines refused"
-"$run" -b rv32-test -o cpus=2 --record "$tmp/x.log" "$elf" </dev/null >/dev/null 2>"$tmp/err"
-rc=$?
-want 2 "several harts comes with stage B2" "a machine of several harts refused"
+want 124 "stopped short of the log's end" "cut: a replay cut short keeps its exit status"
+rep cut -b rv32-test --load-snapshot "$tmp/cut.snap"
+cat "$tmp/cut1.out" "$tmp/cut.p.out" >"$tmp/cut.both"
+if cmp -s "$tmp/cut.both" "$tmp/cut.r.out"; then ok "cut: the two parts print the recording's"
+else fail "cut: the two parts' console differs"; fi
+
+# SIGINT while recording (the pipe stays open): the input stops, the run goes on to a bound and
+# the log closes there; exit 130; the replay agrees
+sigint() {
+    name=$1
+    shift
+    mkfifo "$tmp/$name.fifo"
+    "$run" "$@" --record "$tmp/$name.log" --state-digest <"$tmp/$name.fifo" \
+        >"$tmp/$name.r.out" 2>"$tmp/$name.r.err" &
+    pid=$!
+    exec 3>"$tmp/$name.fifo"   # (held open: no end of input)
+    sleep 0.2
+    printf 'ab' >&3
+    sleep 0.8
+    kill -INT $pid
+    wait $pid
+    rc=$?
+    exec 3>&-
+    cp "$tmp/$name.r.err" "$tmp/err"
+    want 130 "recorded 1 entries" "$name: SIGINT ends the recording, the log closed"
+}
+sigint sig -b rv32-test "$elf"
+rep sig -b rv32-test "$elf"
+sigint sigpair $pair
+rep sigpair $pair
+rep sigpair $pair --threads
+
 "$run" -b rv32-test --threads --record "$tmp/x.log" "$elf" </dev/null >/dev/null 2>"$tmp/err"
 rc=$?
 want 2 "decision 9" "--record --threads refused"
@@ -86,4 +161,10 @@ want 2 "decision 9" "--record --threads refused"
     >/dev/null 2>"$tmp/err"
 rc=$?
 want 2 "does not combine with --replay" "--record with --replay refused"
+"$run" -b rv32-test --replay "$tmp/rec.log" --fuzz-begin 0x80000000 \
+    --fuzz-input mem:0x80001000,len=0x80001100 --fuzz-replay "$tmp/rec.log" \
+    "$elf" </dev/null \
+    >/dev/null 2>"$tmp/err"
+rc=$?
+want 2 "leaves the log's" "--replay with fuzzing refused"
 exit $bad

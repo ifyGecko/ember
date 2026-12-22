@@ -829,11 +829,18 @@ if have_rv
     args: [files('world/world-input.sh'), uam_test_run, fw_rv['echotest'],
            fw_rv['consoletest']],
     suite: 'world', kwargs: std)
-  # uam-run --record and --replay end to end (runner/record-run.sh, REDESIGN 23.8): a piped
-  # console recorded, replayed with the same output and digest; a script named, not recorded;
-  # the refusals.
+  # uam-run --record and --replay end to end (runner/record-run.sh, REDESIGN 23.8, 23.13): a
+  # piped console recorded, replayed with the same output and digest; a script named, not
+  # recorded; two harts, a board of two machines (replayed on threads too), a replay cut and
+  # replayed on from its snapshot, SIGINT while recording; the refusals.
   test('record-run', sh,
-    args: [files('runner/record-run.sh'), uam_test_run, fw_rv['echotest']],
+    args: [files('runner/record-run.sh'), uam_test_run, fw_rv['echotest'],
+           fw_rv['consoletest']],
+    suite: 'runner', kwargs: std)
+  # The tools that write, end to end (runner/record-tools.py, REDESIGN 23.13): gdb's and the
+  # monitor's writes refused while recording, ending a replay as diverged (exit 133).
+  test('record-tools', python,
+    args: [files('runner/record-tools.py'), uam_test_run, uam_mon, fw_rv['echotest']],
     suite: 'runner', kwargs: std)
   # One monitor over pair-test (tests/world/world-monitor-check.py): machine parts, all-stop
   # at a breakpoint, step, a world snapshot saved and loaded from the monitor, stops while

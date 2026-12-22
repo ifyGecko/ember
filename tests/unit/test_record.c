@@ -1,23 +1,30 @@
 /*
- * test_record.c - The recorder and the replayer (uam/record.h, REDESIGN 23.8; stage B1).
+ * test_record.c - The recorder and the replayer (uam/record.h, REDESIGN 23.8; stages B1, B2).
  *
  * A 6502 machine with RAM and a test port: its program takes every byte of a chardev and
  * every byte of every frame of a netdev, mixing each with the low byte of the time it is
- * read at, into RAM. Both streams are TEST LIVE SOURCES: flagged nondeterministic, their
- * input placed at the host loop's polls by a generator seeded from the host's clock, at
- * polls it picks by the host's clock again (so no two recordings are alike), one of them a
- * burst larger than a chardev's ring and a netdev's queue, so that the recorder keeps what
- * has no room and enters it later. A scripted chardev (string:) feeds a second port.
+ * read at, into RAM, and drives the port's output line with what it mixed. Both streams are
+ * TEST LIVE SOURCES: flagged nondeterministic, their input placed at the host loop's polls
+ * by a generator seeded from the host's clock, at polls it picks by the host's clock again
+ * (so no two recordings are alike), the second a burst larger than a chardev's ring and a
+ * netdev's queue, so that the recorder keeps what has no room and enters it later. A
+ * scripted chardev (string:) feeds a second port.
  *
- * On the instruction clock, a cycle clock of unit cost and a cycle clock with the 6502's cost
- * table, on the interpreter and on the JIT: a run is recorded, then replayed twice; the
- * world's state digest at every pause point (snapshots at four times) and the closing
- * digests are equal in all three, every entry entered, and the live sources are never
- * polled during a replay. Two recordings differ. Refusals: a log of another format, not a
- * log, truncated; a replay on a world whose brick list, start (kind, state) or scripted
- * stream differs; a tool's write while recording (the API, and the monitor's `write`) and a
- * restore while recording; a tool's write during a replay ends it as diverged; a world of
- * several machines, a machine of several harts, the threaded runner (recording and replay).
+ * Configurations: the instruction clock, a cycle clock of unit cost and a cycle clock with
+ * the 6502's cost table; the interpreter and the JIT; one hart, or two in rounds; a world of
+ * two machines (a cross wire each way between their ports), the second either busy as the
+ * first or a 65C02 asleep in WAI that only its console's input and the other machine's
+ * changes wake (its live source has a descriptor: host input wakes it on the turn runner),
+ * replayed on the turn runner and on the threaded runner. Each: a run recorded, then
+ * replayed; the world's state digest at every pause point and the closing digests equal,
+ * every entry entered, the live sources never polled in a replay. Snapshots: one taken
+ * mid-replay, restored and run on; one taken while recording, replayed from (the middle of
+ * the log); a restore while recording ends the log and begins the next, which replays.
+ * A recording ended where the host stopped it (uam_recorder_stop_input, run on to a bound).
+ * The tester-style loop: record and replay again and again over the configurations
+ * (`test_record N` runs N rounds; the default 100). Refusals: a log not read, the
+ * world's brick list, start or script, a tool's write while recording, a write during a
+ * replay ends it as diverged, recording on threads.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,7 +75,7 @@ static uint64_t rng_next(uint64_t *s)
 /* ---- the test live sources ---------------------------------------------------------- */
 
 /* At a poll the generator picks by the host clock, a few bytes (a chardev) or a frame (a
- * netdev) drawn from a host-seeded generator; at the fourth poll that gives anything, a
+ * netdev) drawn from a host-seeded generator; at the second poll that gives anything, a
  * burst larger than the stream's ring or queue. */
 typedef struct gen {
     uint64_t rng;
@@ -84,16 +91,18 @@ static void gen_seed(gen *g, unsigned salt)
 }
 
 /* Whether this poll gives: by the host clock's low bits and the generator, and every
- * fourth poll at least (so that a loaded host still gives often enough for the burst). */
+ * second poll at least (the polls come by the run's blocks: so many whatever the host's
+ * speed, and the burst always among them). */
 static bool gen_gives(gen *g)
 {
     g->polls++;
-    return ((host_ns() >> 6) ^ rng_next(&g->rng)) % 3 == 0 || g->polls % 4 == 0;
+    return ((host_ns() >> 6) ^ rng_next(&g->rng)) % 3 == 0 || g->polls % 2 == 0;
 }
 
 typedef struct live_cd {
     uam_chardev cd;
     gen         g;
+    int         fd;   /* a descriptor always readable (a sleeping machine's), or -1 */
 } live_cd;
 
 static size_t live_cd_write(uam_chardev *cd, const void *buf, size_t len)
@@ -102,15 +111,15 @@ static size_t live_cd_write(uam_chardev *cd, const void *buf, size_t len)
     return len;
 }
 
-static int no_fd(uam_chardev *cd) { (void)cd; return -1; }
+static int live_cd_fd(uam_chardev *cd) { return UAM_CONTAINER_OF(cd, live_cd, cd)->fd; }
 
 static void live_cd_poll(uam_chardev *cd)
 {
     live_cd *l = UAM_CONTAINER_OF(cd, live_cd, cd);
     if (!gen_gives(&l->g))
         return;
-    static uint8_t buf[UAM_CHARDEV_RXBUF + 1000];
-    const size_t n = ++l->g.given == 4 ? sizeof(buf) : 1 + rng_next(&l->g.rng) % 12;
+    static _Thread_local uint8_t buf[UAM_CHARDEV_RXBUF + 1000];
+    const size_t n = ++l->g.given == 2 ? sizeof(buf) : 1 + rng_next(&l->g.rng) % 12;
     for (size_t i = 0; i < n; i++)
         buf[i] = (uint8_t)rng_next(&l->g.rng);
     uam_stream_input(&cd->backend, uam_backend_now(&cd->backend), buf, n);
@@ -119,7 +128,7 @@ static void live_cd_poll(uam_chardev *cd)
 static const uam_chardev_ops live_cd_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-test-live",
                             .flags = UAM_BRICK_NONDETERMINISTIC } },
-    .write = live_cd_write, .fd = no_fd, .poll = live_cd_poll,
+    .write = live_cd_write, .fd = live_cd_fd, .poll = live_cd_poll,
 };
 
 typedef struct live_nd {
@@ -140,7 +149,7 @@ static void live_nd_poll(uam_netdev *nd)
     live_nd *l = UAM_CONTAINER_OF(nd, live_nd, nd);
     if (!gen_gives(&l->g))
         return;
-    const unsigned frames = ++l->g.given == 4 ? UAM_NETDEV_QUEUE + 20 : 1;
+    const unsigned frames = ++l->g.given == 2 ? UAM_NETDEV_QUEUE + 20 : 1;
     for (unsigned k = 0; k < frames && uam_netdev_can_input(nd); k++) {
         uint8_t f[64];
         const size_t n = 1 + rng_next(&l->g.rng) % sizeof(f);
@@ -158,8 +167,10 @@ static const uam_netdev_ops live_nd_ops = {
 
 /* ---- the port --------------------------------------------------------------------------- */
 
-/* 0: status (bit 0 a byte, bit 1 a frame's byte); 1: the next byte; 2: the frame's next
- * byte; 4: the low byte of the time of the read. Eight bytes of FIFO and one frame. */
+/* 0: status (bit 0 a byte, bit 1 a frame's byte, bit 2 a change on "in"); 1: the next byte;
+ * 2: the frame's next byte; 4: the low byte of the time of the read; 5: the changes seen on
+ * "in" (the read takes bit 2 back); write 8: the output line "out" (bit 0). Eight bytes of
+ * FIFO and one frame. Its line "irq" is high while bit 0 or bit 2 is. */
 typedef struct port {
     uam_device   dev;
     uam_chardev *cd;
@@ -168,7 +179,12 @@ typedef struct port {
     unsigned     n;
     uint8_t      frame[64];
     unsigned     flen, fpos;
+    uam_signal   irq, out;
+    uint32_t     edges;
+    bool         epend;
 } port;
+
+static void port_irq(port *p) { uam_signal_set(&p->irq, p->n || p->epend); }
 
 static size_t port_can(void *ctx) { return sizeof(((port *)ctx)->fifo) - ((port *)ctx)->n; }
 
@@ -177,6 +193,7 @@ static void port_rx(void *ctx, const uint8_t *b, size_t len)
     port *p = ctx;
     for (size_t i = 0; i < len && p->n < sizeof(p->fifo); i++)
         p->fifo[p->n++] = b[i];
+    port_irq(p);
 }
 
 static bool port_ncan(void *ctx) { return ((port *)ctx)->fpos == ((port *)ctx)->flen; }
@@ -189,16 +206,26 @@ static void port_nrx(void *ctx, const uint8_t *f, size_t len)
     p->fpos = 0;
 }
 
+static void port_in(void *ctx, unsigned input, int level)
+{
+    (void)input; (void)level;
+    port *p = ctx;
+    p->edges++;
+    p->epend = true;
+    port_irq(p);
+}
+
 static uam_status port_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     (void)size;
     port *p = UAM_CONTAINER_OF(d, port, dev);
     *val = 0;
     if (off == 0) {
-        *val = (p->n ? 1u : 0u) | (p->fpos < p->flen ? 2u : 0u);
+        *val = (p->n ? 1u : 0u) | (p->fpos < p->flen ? 2u : 0u) | (p->epend ? 4u : 0u);
     } else if (off == 1 && p->n) {
         *val = p->fifo[0];
         memmove(p->fifo, p->fifo + 1, --p->n);
+        port_irq(p);
         if (p->cd)
             uam_chardev_accept_input(p->cd);
     } else if (off == 2 && p->fpos < p->flen) {
@@ -207,13 +234,20 @@ static uam_status port_read(uam_device *d, uint64_t off, unsigned size, uint64_t
             uam_netdev_accept_input(p->nd);
     } else if (off == 4) {
         *val = uam_device_now(d) & 0xff;
+    } else if (off == 5) {
+        *val = p->edges & 0xff;
+        p->epend = false;
+        port_irq(p);
     }
     return UAM_OK;
 }
 
 static uam_status port_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
 {
-    (void)d; (void)off; (void)size; (void)val;
+    (void)size;
+    port *p = UAM_CONTAINER_OF(d, port, dev);
+    if (off == 8)
+        uam_signal_set(&p->out, (int)(val & 1));
     return UAM_OK;
 }
 
@@ -243,6 +277,10 @@ static void port_save(uam_brick *b, uam_state_writer *w)
     uam_state_put_u32(w, p->flen);
     uam_state_put_u32(w, p->fpos);
     uam_state_put_bytes(w, p->frame, sizeof(p->frame));
+    uam_state_put_u32(w, p->edges);
+    uam_state_put_bool(w, p->epend);
+    uam_state_put_signal(w, &p->irq);
+    uam_state_put_signal(w, &p->out);
 }
 
 static void port_restore(uam_brick *b, uam_state_reader *r)
@@ -253,6 +291,10 @@ static void port_restore(uam_brick *b, uam_state_reader *r)
     p->flen = uam_state_get_u32(r);
     p->fpos = uam_state_get_u32(r);
     uam_state_get_bytes(r, p->frame, sizeof(p->frame));
+    p->edges = uam_state_get_u32(r);
+    p->epend = uam_state_get_bool(r);
+    uam_state_get_signal(r, &p->irq);
+    uam_state_get_signal(r, &p->out);
 }
 
 static const uam_device_ops port_ops = {
@@ -261,50 +303,102 @@ static const uam_device_ops port_ops = {
     .read = port_read, .write = port_write,
 };
 
-/* ---- the machine ---------------------------------------------------------------------- */
+static port *port_new(uam_machine *m, const char *name)
+{
+    port *p = uam_device_new(m, name, sizeof(port), &port_ops);
+    if (p) {
+        uam_signal_init(&p->irq);
+        uam_signal_init(&p->out);
+        uam_line_out(&p->dev.brick, "irq", &p->irq);
+        uam_line_out(&p->dev.brick, "out", &p->out);
+        uam_line_in(&p->dev.brick, "in", port_in, p, 0);
+    }
+    return p;
+}
 
-/* At 0x0400: take a byte (mixed with the time of a read into $10, stored at $0200 + $11),
- * a frame's byte (summed into $12, counted in $13), count a pass in $14, and again. The
- * scripted port at 0xD010 is drained into $15 the same way. */
+/* ---- the machines --------------------------------------------------------------------- */
+
+/* At 0x0400: take a byte (mixed with the time of a read into $10, which drives the output
+ * line, stored at $0200 + $11), a frame's byte (summed into $12, counted in $13), count a
+ * pass in $14, drain the scripted port at 0xD010 into $15, the other machine's changes into
+ * $16, and again. */
 static const uint8_t program[] = {
     0xAD, 0x00, 0xD0,   /* 0400 LDA $D000 */
     0x29, 0x01,         /* 0403 AND #1 */
-    0xF0, 0x12,         /* 0405 BEQ 0419 */
+    0xF0, 0x15,         /* 0405 BEQ 041C */
     0xAD, 0x01, 0xD0,   /* 0407 LDA $D001 */
     0x4D, 0x04, 0xD0,   /* 040A EOR $D004 */
     0x18,               /* 040D CLC */
     0x65, 0x10,         /* 040E ADC $10 */
     0x85, 0x10,         /* 0410 STA $10 */
-    0xA6, 0x11,         /* 0412 LDX $11 */
-    0x9D, 0x00, 0x02,   /* 0414 STA $0200,X */
-    0xE6, 0x11,         /* 0417 INC $11 */
-    0xAD, 0x00, 0xD0,   /* 0419 LDA $D000 */
-    0x29, 0x02,         /* 041C AND #2 */
-    0xF0, 0x0A,         /* 041E BEQ 042A */
-    0xAD, 0x02, 0xD0,   /* 0420 LDA $D002 */
-    0x18,               /* 0423 CLC */
-    0x65, 0x12,         /* 0424 ADC $12 */
-    0x85, 0x12,         /* 0426 STA $12 */
-    0xE6, 0x13,         /* 0428 INC $13 */
-    0xE6, 0x14,         /* 042A INC $14 */
-    0xAD, 0x11, 0xD0,   /* 042C LDA $D011 (the scripted port's byte, 0 when none) */
-    0x18,               /* 042F CLC */
-    0x65, 0x15,         /* 0430 ADC $15 */
-    0x85, 0x15,         /* 0432 STA $15 */
-    0x4C, 0x00, 0x04,   /* 0434 JMP 0400 */
+    0x8D, 0x08, 0xD0,   /* 0412 STA $D008 (the output line) */
+    0xA6, 0x11,         /* 0415 LDX $11 */
+    0x9D, 0x00, 0x02,   /* 0417 STA $0200,X */
+    0xE6, 0x11,         /* 041A INC $11 */
+    0xAD, 0x00, 0xD0,   /* 041C LDA $D000 */
+    0x29, 0x02,         /* 041F AND #2 */
+    0xF0, 0x0A,         /* 0421 BEQ 042D */
+    0xAD, 0x02, 0xD0,   /* 0423 LDA $D002 */
+    0x18,               /* 0426 CLC */
+    0x65, 0x12,         /* 0427 ADC $12 */
+    0x85, 0x12,         /* 0429 STA $12 */
+    0xE6, 0x13,         /* 042B INC $13 */
+    0xE6, 0x14,         /* 042D INC $14 */
+    0xAD, 0x11, 0xD0,   /* 042F LDA $D011 (the scripted port's byte, 0 when none) */
+    0x18,               /* 0432 CLC */
+    0x65, 0x15,         /* 0433 ADC $15 */
+    0x85, 0x15,         /* 0435 STA $15 */
+    0xAD, 0x05, 0xD0,   /* 0437 LDA $D005 (the other machine's changes) */
+    0x85, 0x16,         /* 043A STA $16 */
+    0x4C, 0x00, 0x04,   /* 043C JMP 0400 */
 };
+
+/* A 65C02 asleep: at 0x0400 CLI, then WAI for ever; its interrupt (0x0500) drains the port's
+ * bytes as above (driving the output line with each), adds the other machine's changes into
+ * $16, and returns to sleep. */
+static const uint8_t sleeper[] = {
+    0x58,               /* 0400 CLI */
+    0xCB,               /* 0401 WAI */
+    0x4C, 0x01, 0x04,   /* 0402 JMP 0401 */
+};
+static const uint8_t sleeper_irq[] = {
+    0xAD, 0x00, 0xD0,   /* 0500 LDA $D000 */
+    0x29, 0x01,         /* 0503 AND #1 */
+    0xF0, 0x11,         /* 0505 BEQ 0518 */
+    0xAD, 0x01, 0xD0,   /* 0507 LDA $D001 */
+    0x4D, 0x04, 0xD0,   /* 050A EOR $D004 */
+    0x18,               /* 050D CLC */
+    0x65, 0x10,         /* 050E ADC $10 */
+    0x85, 0x10,         /* 0510 STA $10 */
+    0x8D, 0x08, 0xD0,   /* 0512 STA $D008 */
+    0x4C, 0x00, 0x05,   /* 0515 JMP 0500 */
+    0xAD, 0x05, 0xD0,   /* 0518 LDA $D005 */
+    0x18,               /* 051B CLC */
+    0x65, 0x16,         /* 051C ADC $16 */
+    0x85, 0x16,         /* 051E STA $16 */
+    0x40,               /* 0520 RTI */
+};
+static const uint8_t vectors[] = { 0x00, 0x04, 0x00, 0x05 };   /* FFFC reset, FFFE irq */
 
 typedef enum { CLOCK_INSN, CLOCK_UNIT, CLOCK_CYCLE } clock_kind;
 static const char *const kind_name[] = { "instruction clock", "cycle clock, unit cost",
                                          "cycle clock, cost table" };
 
+/* The shape of a world: one machine of one hart, of two harts in rounds, two machines
+ * busy, two of which the second sleeps. */
+typedef enum { SHAPE_ONE, SHAPE_HARTS, SHAPE_PAIR, SHAPE_SLEEPER } shape_kind;
+static const char *const shape_name[] = { "one hart", "two harts in rounds",
+                                          "a world of two", "a world of two, one asleep" };
+
 typedef struct rig {
     uam_world   *w;
-    uam_machine *m;
-    live_cd     *cd;
+    unsigned     nm;
+    uam_machine *m[2];
+    live_cd     *cd[2];
     live_nd     *nd;
     uam_chardev *script;
     uam_host    *host;
+    int          pipe[2];
 } rig;
 
 typedef enum { PLACE_NONE, PLACE_RECORDER, PLACE_REPLAYER } place_kind;
@@ -312,6 +406,8 @@ typedef enum { PLACE_NONE, PLACE_RECORDER, PLACE_REPLAYER } place_kind;
 typedef struct opts {
     clock_kind  k;
     bool        jit;
+    shape_kind  shape;
+    bool        threads;     /* the threaded runner (a world of two; replays only) */
     const char *script;      /* the scripted stream's text (NULL: "abc") */
     bool        extra;       /* a further device: another brick list */
     place_kind  place;
@@ -321,68 +417,136 @@ typedef struct opts {
 static uam_recorder *g_rec;
 static uam_replayer *g_rep;
 
-/* Built, sealed, the program loaded, the host loop attached; the recorder or replayer
- * placed before sealing. false: sealing refused (the rig freed). */
+static const uint64_t HZ = 1000000;
+static const uint64_t CROSS_PS = 40000000;   /* 40 ticks of a machine */
+
+static void machine_make(rig *g, unsigned i, const opts *o)
+{
+    const bool sleeper_m = o->shape == SHAPE_SLEEPER && i == 1;
+    uam_machine *m = g->m[i] = uam_machine_new(g->w, g->nm == 1 ? "main" : i ? "b" : "a");
+    const unsigned nh = o->shape == SHAPE_HARTS ? 2 : 1;
+    uam_space *sp = uam_machine_space(m);
+    CHECK(uam_space_map_ram(sp, "ram", 0, 0xD000) == UAM_OK, "ram");
+    CHECK(uam_space_map_ram(sp, "high", 0xE000, 0x2000) == UAM_OK, "high ram");
+    uam_clock *root = uam_machine_clock(m);
+    if (o->k != CLOCK_INSN || g->nm > 1)
+        CHECK(uam_clock_set_hz(root, HZ) == UAM_OK, "the clock");
+    for (unsigned h = 0; h < nh; h++) {
+        char name[16], cname[24];
+        snprintf(name, sizeof(name), "hart%u", h);
+        snprintf(cname, sizeof(cname), "hart%u.clock", h);
+        uam_hart *hart = uam_machine_add_hart(m, name, &uam_isa_m6502);
+        CHECK(hart && uam_m6502_configure(hart, sleeper_m ? &uam_m6502_w65c02
+                                                          : &uam_m6502_nmos) == UAM_OK, "hart");
+        if (o->k != CLOCK_INSN) {
+            uam_clock *hc = uam_cycle_clock(m, cname, root, 1, 1);
+            CHECK(hc && uam_hart_set_clock(hart, hc) == UAM_OK, "the hart on a cycle clock");
+            CHECK(uam_hart_set_unit_cost(hart, o->k == CLOCK_UNIT) == UAM_OK, "unit cost");
+        }
+    }
+    char tty[8];
+    snprintf(tty, sizeof(tty), i ? "tty%u" : "tty", i);
+    g->cd[i] = uam_chardev_new(g->w, tty, sizeof(live_cd), &live_cd_ops);
+    CHECK(g->cd[i], "the chardev");
+    gen_seed(&g->cd[i]->g, 1 + 2 * i);
+    g->cd[i]->fd = sleeper_m ? g->pipe[0] : -1;
+    port *p = port_new(m, "port");
+    port *q = port_new(m, "sport");
+    CHECK(p && q, "the ports");
+    p->cd = &g->cd[i]->cd;
+    if (i == 0) {
+        g->nd = uam_netdev_new(g->w, "net", sizeof(live_nd), &live_nd_ops);
+        g->script = uam_chardev_open(g->w, "script", o->script ? o->script : "string:abc");
+        CHECK(g->nd && g->script, "the streams");
+        gen_seed(&g->nd->g, 2);
+        p->nd = &g->nd->nd;
+        q->cd = g->script;
+    }
+    CHECK(uam_space_map_device(sp, &p->dev, 0xD000, 0x10, NULL) == UAM_OK, "map the port");
+    CHECK(uam_space_map_device(sp, &q->dev, 0xD010, 0x10, NULL) == UAM_OK, "map the sport");
+    if (sleeper_m)
+        CHECK(uam_wire_named(m, "port:irq", "hart0:irq0") == UAM_OK, "the sleeper's interrupt");
+    if (o->extra && i == 0)
+        CHECK(uam_device_new(m, "extra", sizeof(port), &port_ops) != NULL, "the extra");
+    uam_machine_set_reset_pc(m, 0x0400);
+}
+
+/* Built, sealed, the programs loaded and every hart reset to them, the host loop attached
+ * (not on threads); the recorder or replayer placed before sealing. false: sealing refused
+ * (the rig freed). */
 static bool rig_make(rig *g, const opts *o)
 {
     memset(g, 0, sizeof(*g));
+    g->pipe[0] = g->pipe[1] = -1;
     g_rec = NULL;
     g_rep = NULL;
     g->w = uam_world_new();
-    g->m = uam_machine_new(g->w, "main");
-    uam_hart *h = uam_machine_add_hart(g->m, "hart0", &uam_isa_m6502);
-    CHECK(h && uam_m6502_configure(h, &uam_m6502_nmos) == UAM_OK, "the hart");
-    uam_space *sp = uam_machine_space(g->m);
-    CHECK(uam_space_map_ram(sp, "ram", 0, 0xD000) == UAM_OK, "ram");
-    CHECK(uam_space_map_ram(sp, "high", 0xE000, 0x2000) == UAM_OK, "high ram");
-    if (o->k != CLOCK_INSN) {
-        uam_clock *root = uam_machine_clock(g->m);
-        CHECK(uam_clock_set_hz(root, 1000000) == UAM_OK, "the clock");
-        uam_clock *hc = uam_cycle_clock(g->m, "hart0.clock", root, 1, 1);
-        CHECK(hc && uam_hart_set_clock(h, hc) == UAM_OK, "the hart on a cycle clock");
-        CHECK(uam_hart_set_unit_cost(h, o->k == CLOCK_UNIT) == UAM_OK, "unit cost");
+    g->nm = o->shape >= SHAPE_PAIR ? 2 : 1;
+    if (o->shape == SHAPE_SLEEPER) {
+        CHECK(pipe(g->pipe) == 0 && write(g->pipe[1], "x", 1) == 1, "the sleeper's descriptor");
     }
-    g->cd = uam_chardev_new(g->w, "tty", sizeof(live_cd), &live_cd_ops);
-    g->nd = uam_netdev_new(g->w, "net", sizeof(live_nd), &live_nd_ops);
-    g->script = uam_chardev_open(g->w, "script", o->script ? o->script : "string:abc");
-    CHECK(g->cd && g->nd && g->script, "the streams");
-    gen_seed(&g->cd->g, 1);
-    gen_seed(&g->nd->g, 2);
-    port *p = uam_device_new(g->m, "port", sizeof(port), &port_ops);
-    port *q = uam_device_new(g->m, "sport", sizeof(port), &port_ops);
-    CHECK(p && q, "the ports");
-    p->cd = &g->cd->cd;
-    p->nd = &g->nd->nd;
-    q->cd = g->script;
-    CHECK(uam_space_map_device(sp, &p->dev, 0xD000, 0x10, NULL) == UAM_OK, "map the port");
-    CHECK(uam_space_map_device(sp, &q->dev, 0xD010, 0x10, NULL) == UAM_OK, "map the sport");
-    if (o->extra)
-        CHECK(uam_device_new(g->m, "extra", sizeof(port), &port_ops) != NULL, "the extra");
+    for (unsigned i = 0; i < g->nm; i++)
+        machine_make(g, i, o);
+    if (g->nm > 1) {
+        CHECK(uam_wire_cross_named(g->w, "a/port:out", "b/port:in", CROSS_PS) == UAM_OK, "a to b");
+        CHECK(uam_wire_cross_named(g->w, "b/port:out", "a/port:in", CROSS_PS) == UAM_OK, "b to a");
+    }
+    if (o->threads)
+        CHECK(uam_world_add_threaded_runner(g->w, "runner", NULL) != NULL, "the threaded runner");
     if (o->place == PLACE_RECORDER)
         CHECK((g_rec = uam_world_add_recorder(g->w, "rec", o->log)) != NULL, "the recorder");
     if (o->place == PLACE_REPLAYER)
         g_rep = uam_world_add_replayer(g->w, "rep", o->log);
-    uam_machine_set_reset_pc(g->m, 0x0400);
     if (uam_world_seal(g->w) != UAM_OK) {
         uam_world_free(g->w);
         g->w = NULL;
+        if (g->pipe[0] >= 0) {
+            close(g->pipe[0]);
+            close(g->pipe[1]);
+        }
         return false;
     }
-    uam_bus_load_bytes(uam_machine_bus(g->m), 0x0400, program, sizeof(program));
-    if (o->jit)
-        CHECK(uam_machine_set_jit(g->m, true), "the JIT");
-    g->host = uam_host_create();
-    CHECK(g->host && uam_host_add_chardev(g->host, &g->cd->cd) == UAM_OK
-          && uam_host_add_netdev(g->host, &g->nd->nd) == UAM_OK
-          && uam_host_attach(g->host, g->w) == UAM_OK, "the host loop");
+    for (unsigned i = 0; i < g->nm; i++) {
+        uam_bus *bus = uam_machine_bus(g->m[i]);
+        if (o->shape == SHAPE_SLEEPER && i == 1) {
+            uam_bus_load_bytes(bus, 0x0400, sleeper, sizeof(sleeper));
+            uam_bus_load_bytes(bus, 0x0500, sleeper_irq, sizeof(sleeper_irq));
+        } else {
+            uam_bus_load_bytes(bus, 0x0400, program, sizeof(program));
+        }
+        uam_bus_load_bytes(bus, 0xFFFC, vectors, sizeof(vectors));
+        CHECK(uam_machine_reset(g->m[i], 0x0400) == UAM_OK, "reset");
+        if (o->jit)
+            CHECK(uam_machine_set_jit(g->m[i], true), "the JIT");
+    }
+    if (!o->threads) {
+        g->host = uam_host_create();
+        CHECK(g->host && uam_host_add_netdev(g->host, &g->nd->nd) == UAM_OK, "the host loop");
+        for (unsigned i = 0; i < g->nm; i++)
+            CHECK(uam_host_add_chardev(g->host, &g->cd[i]->cd) == UAM_OK, "a chardev");
+        CHECK(uam_host_attach(g->host, g->w) == UAM_OK, "the host loop attached");
+    }
     return true;
 }
 
 static void rig_free(rig *g)
 {
-    uam_host_destroy(g->host);
+    if (g->host)
+        uam_host_destroy(g->host);
     uam_world_free(g->w);
+    if (g->pipe[0] >= 0) {
+        close(g->pipe[0]);
+        close(g->pipe[1]);
+    }
     memset(g, 0, sizeof(*g));
+}
+
+static unsigned rig_polls(const rig *g)
+{
+    unsigned n = g->nd->g.polls;
+    for (unsigned i = 0; i < g->nm; i++)
+        n += g->cd[i]->g.polls;
+    return n;
 }
 
 static uint64_t digest_now(uam_world *w)
@@ -400,15 +564,32 @@ static uint64_t digest_now(uam_world *w)
 #define NPAUSE 4
 static const uint64_t pause_at[NPAUSE] = { 30000, 90000, 160000, 240000 };
 
-/* Run to each pause point, the world's digest there. */
-static void run_pauses(rig *g, uint64_t *d)
+/* Run to pause point i: a world of one machine by its time limit, a world of two by the
+ * world's run to that time; the world's digest there. */
+static uint64_t run_to(rig *g, unsigned i)
 {
-    for (unsigned i = 0; i < NPAUSE; i++) {
-        uam_machine_set_max_time(g->m, pause_at[i]);
-        uam_stop_reason why = uam_machine_run(g->m, 0);
+    if (g->nm == 1) {
+        uam_machine_set_max_time(g->m[0], pause_at[i]);
+        uam_stop_reason why = uam_machine_run(g->m[0], 0);
         CHECK(why == UAM_STOP_TIME_LIMIT, "pause %u: stopped by %s", i, uam_stop_reason_str(why));
-        d[i] = digest_now(g->w);
+    } else {
+        const bool ended = uam_world_run(g->w, uam_machine_world_span(g->m[0], pause_at[i]));
+        CHECK(!ended, "pause %u: the world's run ended before its bound", i);
     }
+    return digest_now(g->w);
+}
+
+static void run_pauses(rig *g, uint64_t *d, unsigned from)
+{
+    for (unsigned i = from; i < NPAUSE; i++)
+        d[i] = run_to(g, i);
+}
+
+static void begin_rec(rig *g, uam_record_start start)
+{
+    CHECK(uam_recorder_watch_all(g_rec) == g->nm + 1, "the live streams watched");
+    CHECK(uam_recorder_script_spec(g_rec, &g->script->backend, "string:abc") == UAM_OK, "spec");
+    CHECK(uam_recorder_begin(g_rec, start) == UAM_OK, "begin");
 }
 
 /* Record a run into `log`: the digests at the pause points; the live sources' polls. */
@@ -416,26 +597,25 @@ static uint64_t record_run(const opts *base, const char *log, uint64_t *d, unsig
 {
     opts o = *base;
     o.place = PLACE_RECORDER;
+    o.threads = false;
     o.log = log;
     rig g;
     if (!rig_make(&g, &o)) {
         CHECK(false, "the recording's world sealed");
         return 0;
     }
-    CHECK(uam_recorder_watch_all(g_rec) == 2, "two live streams watched");
-    CHECK(uam_recorder_script_spec(g_rec, &g.script->backend, "string:abc") == UAM_OK, "spec");
-    CHECK(uam_recorder_begin(g_rec, UAM_RECORD_POWER_ON) == UAM_OK, "begin");
-    run_pauses(&g, d);
+    begin_rec(&g, UAM_RECORD_POWER_ON);
+    run_pauses(&g, d, 0);
     const uint64_t entries = uam_recorder_entries(g_rec);
     CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
-    *polls = g.cd->g.polls + g.nd->g.polls;
-    CHECK(g.cd->g.given >= 4 && g.nd->g.given >= 4, "the sources gave (%u, %u times), the "
-          "burst among them", g.cd->g.given, g.nd->g.given);
+    *polls = rig_polls(&g);
+    CHECK(g.cd[0]->g.given >= 2 && g.nd->g.given >= 2, "the sources gave (%u, %u times), the "
+          "burst among them", g.cd[0]->g.given, g.nd->g.given);
     rig_free(&g);
     return entries;
 }
 
-/* Replay `log`: the digests at the pause points; the result. */
+/* Replay `log` (on `o`'s runner): the digests at the pause points; the result. */
 static void replay_run(const opts *base, const char *log, uint64_t *d, uam_replay_result *res,
                        unsigned *polls)
 {
@@ -449,12 +629,12 @@ static void replay_run(const opts *base, const char *log, uint64_t *d, uam_repla
             rig_free(&g);
         return;
     }
-    char why[256];
+    char why[300];
     CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK,
           "begin: %s", why);
-    run_pauses(&g, d);
+    run_pauses(&g, d, 0);
     uam_replayer_result(g_rep, res);
-    *polls = g.cd->g.polls + g.nd->g.polls;
+    *polls = rig_polls(&g);
     rig_free(&g);
 }
 
@@ -487,38 +667,58 @@ static void write_all(const char *path, const uint8_t *data, size_t len)
         fclose(f);
 }
 
-/* ---- record and replay, every clock and executor ------------------------------------- */
-
-static void test_exact(clock_kind k, bool jit)
+static void set_where(char *buf, size_t n, const opts *o, const char *what)
 {
-    char buf[128];
-    snprintf(buf, sizeof(buf), "%s, %s", kind_name[k], jit ? "jit" : "interpreter");
+    snprintf(buf, n, "%s: %s, %s, %s%s", what, kind_name[o->k], o->jit ? "jit" : "interpreter",
+             shape_name[o->shape], o->threads ? ", replayed on threads" : "");
     where = buf;
-    const opts o = { .k = k, .jit = jit };
+}
+
+/* One replay of a recording checked against it. */
+static void check_replay(const uam_replay_result *res, uint64_t entries, unsigned polls,
+                         const uint64_t *rd, const uint64_t *pd, unsigned from, const char *what)
+{
+    CHECK(res->agree, "%s agrees: %s", what, res->why);
+    CHECK(res->reached_end && !res->diverged && res->have_digests && !res->ahead,
+          "%s: end %d diverged %d digests %d ahead %d", what, res->reached_end, res->diverged,
+          res->have_digests, res->ahead);
+    CHECK(res->entered == entries && res->entries == entries, "%s entered %llu of %llu "
+          "(recorded %llu)", what, ULL(res->entered), ULL(res->entries), ULL(entries));
+    CHECK(polls == 0, "%s polled the live sources %u times", what, polls);
+    for (unsigned i = from; i < NPAUSE; i++)
+        CHECK(pd[i] == rd[i], "%s: pause %u at %llu: digest 0x%016llx, recorded 0x%016llx",
+              what, i, ULL(pause_at[i]), ULL(pd[i]), ULL(rd[i]));
+}
+
+/* ---- record and replay, every configuration -------------------------------------------- */
+
+/* Record, replay `replays` times (the last on threads too for a world of two), compare. */
+static void round_trip(const opts *o, unsigned replays, bool differ)
+{
     char log[128], log2[128];
     path_of(log, sizeof(log), "a.log");
     path_of(log2, sizeof(log2), "b.log");
-    uint64_t rd[NPAUSE], pd[NPAUSE], qd[NPAUSE], sd[NPAUSE];
+    uint64_t rd[NPAUSE] = { 0 }, pd[NPAUSE] = { 0 }, sd[NPAUSE] = { 0 };
     unsigned polls = 0;
-    const uint64_t entries = record_run(&o, log, rd, &polls);
+    const uint64_t entries = record_run(o, log, rd, &polls);
     CHECK(entries > 8, "entries recorded: %llu", ULL(entries));
-    CHECK(polls > 20, "the sources were polled (%u)", polls);
-    for (unsigned r = 0; r < 2; r++) {
+    CHECK(polls > 8, "the sources were polled (%u)", polls);
+    for (unsigned r = 0; r < replays; r++) {
         uam_replay_result res;
-        replay_run(&o, log, r ? qd : pd, &res, &polls);
-        CHECK(res.agree, "replay %u agrees: %s", r + 1, res.why);
-        CHECK(res.reached_end && !res.diverged && res.have_digests, "replay %u: end %d "
-              "diverged %d digests %d", r + 1, res.reached_end, res.diverged, res.have_digests);
-        CHECK(res.entered == entries && res.entries == entries, "replay %u entered %llu of "
-              "%llu (recorded %llu)", r + 1, ULL(res.entered), ULL(res.entries), ULL(entries));
-        CHECK(polls == 0, "replay %u polled the live sources %u times", r + 1, polls);
-        for (unsigned i = 0; i < NPAUSE; i++)
-            CHECK((r ? qd : pd)[i] == rd[i], "replay %u: pause %u at %llu: digest 0x%016llx, "
-                  "recorded 0x%016llx", r + 1, i, ULL(pause_at[i]), ULL((r ? qd : pd)[i]),
-                  ULL(rd[i]));
+        replay_run(o, log, pd, &res, &polls);
+        check_replay(&res, entries, polls, rd, pd, 0, r ? "replay 2" : "replay 1");
     }
+    if (o->shape >= SHAPE_PAIR) {
+        opts t = *o;
+        t.threads = true;
+        uam_replay_result res;
+        replay_run(&t, log, pd, &res, &polls);
+        check_replay(&res, entries, polls, rd, pd, 0, "the replay on threads");
+    }
+    if (!differ)
+        return;
     /* Another recording: other input, other times. */
-    record_run(&o, log2, sd, &polls);
+    record_run(o, log2, sd, &polls);
     uint8_t *a = NULL, *b = NULL;
     size_t na = 0, nb = 0;
     CHECK(read_all(log, &a, &na) && read_all(log2, &b, &nb), "the logs");
@@ -526,6 +726,248 @@ static void test_exact(clock_kind k, bool jit)
     CHECK(memcmp(rd, sd, sizeof(rd)), "two recordings' digests differ");
     free(a);
     free(b);
+}
+
+static void test_exact(const opts *o)
+{
+    char buf[200];
+    set_where(buf, sizeof(buf), o, "exact");
+    round_trip(o, 2, true);
+}
+
+/* ---- snapshots ------------------------------------------------------------------------ */
+
+static void test_snapshots(const opts *base)
+{
+    char buf[200];
+    set_where(buf, sizeof(buf), base, "snapshots");
+    char log[128], log1[128], snap[128], snap2[128];
+    path_of(log, sizeof(log), "s.log");
+    path_of(log1, sizeof(log1), "s.log.1");
+    path_of(snap, sizeof(snap), "s.snap");
+    path_of(snap2, sizeof(snap2), "s2.snap");
+    uint64_t rd[NPAUSE] = { 0 }, pd[NPAUSE] = { 0 }, ad[NPAUSE] = { 0 };
+    char why[300];
+
+    /* A recording: a snapshot (to a file) at pause 1; on to pause 2; then a restore of it,
+     * which ends the log and begins s.log.1, recorded to the last pause. */
+    opts o = *base;
+    o.place = PLACE_RECORDER;
+    o.log = log;
+    o.threads = false;
+    rig g;
+    if (!rig_make(&g, &o))
+        return;
+    begin_rec(&g, UAM_RECORD_POWER_ON);
+    rd[0] = run_to(&g, 0);
+    rd[1] = run_to(&g, 1);
+    CHECK(uam_world_save_snapshot(g.w, snap) == UAM_OK, "a snapshot while recording: %s",
+          uam_snapshot_error());
+    rd[2] = run_to(&g, 2);
+    const uint64_t first_entries = uam_recorder_entries(g_rec);
+    CHECK(uam_world_load_snapshot(g.w, snap) == UAM_OK, "a restore while recording: %s",
+          uam_snapshot_error());
+    CHECK(!strcmp(uam_recorder_log(g_rec), log1), "the next log is %s (%s)", log1,
+          uam_recorder_log(g_rec));
+    CHECK(digest_now(g.w) == rd[1], "restored: the state of pause 1");
+    ad[1] = rd[1];
+    run_pauses(&g, ad, 2);
+    const uint64_t next_entries = uam_recorder_entries(g_rec);
+    CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+    rig_free(&g);
+
+    /* The first log replays to its end (pause 2, before the restore). */
+    o.place = PLACE_REPLAYER;
+    o.threads = base->threads;
+    if (rig_make(&g, &o) && g_rep) {
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK,
+              "begin: %s", why);
+        for (unsigned i = 0; i < 3; i++)
+            pd[i] = run_to(&g, i);
+        uam_replay_result res;
+        uam_replayer_result(g_rep, &res);
+        CHECK(res.agree && res.entered == first_entries, "the first log agrees: %s (%llu of "
+              "%llu)", res.why, ULL(res.entered), ULL(first_entries));
+        for (unsigned i = 0; i < 3; i++)
+            CHECK(pd[i] == rd[i], "the first log, pause %u", i);
+        rig_free(&g);
+    }
+
+    /* The first log from the snapshot taken while recording it: the middle of the log. */
+    if (rig_make(&g, &o) && g_rep) {
+        CHECK(uam_world_load_snapshot(g.w, snap) == UAM_OK, "the snapshot: %s",
+              uam_snapshot_error());
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK,
+              "begin in the middle: %s", why);
+        pd[2] = run_to(&g, 2);
+        uam_replay_result res;
+        uam_replayer_result(g_rep, &res);
+        CHECK(res.agree && pd[2] == rd[2], "from the middle of the log: %s", res.why);
+        rig_free(&g);
+    }
+
+    /* The log after the restore, from the snapshot restored (its start). */
+    o.log = log1;
+    if (rig_make(&g, &o) && g_rep) {
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_RESTORED, why, sizeof(why)) != UAM_OK,
+              "the next log without its snapshot refused");
+        rig_free(&g);
+    }
+    if (rig_make(&g, &o) && g_rep) {
+        CHECK(uam_world_load_snapshot(g.w, snap) == UAM_OK, "the snapshot");
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_RESTORED, why, sizeof(why)) == UAM_OK,
+              "begin the next log: %s", why);
+        run_pauses(&g, pd, 2);
+        uam_replay_result res;
+        uam_replayer_result(g_rep, &res);
+        CHECK(res.agree && res.entered == next_entries, "the next log agrees: %s", res.why);
+        for (unsigned i = 2; i < NPAUSE; i++)
+            CHECK(pd[i] == ad[i], "the next log, pause %u", i);
+
+        /* A snapshot mid-replay (pause 2), run to the end, restored, run on: the same. */
+        rig_free(&g);
+    }
+    o.log = log;
+    o.place = PLACE_RECORDER;
+    o.threads = false;
+    if (!rig_make(&g, &o))
+        return;
+    begin_rec(&g, UAM_RECORD_POWER_ON);
+    run_pauses(&g, rd, 0);
+    const uint64_t entries = uam_recorder_entries(g_rec);
+    CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+    rig_free(&g);
+    o.place = PLACE_REPLAYER;
+    o.threads = base->threads;
+    if (rig_make(&g, &o) && g_rep) {
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK,
+              "begin: %s", why);
+        pd[0] = run_to(&g, 0);
+        pd[1] = run_to(&g, 1);
+        uam_world_snapshot *ws = NULL;
+        CHECK(uam_world_snapshot_take(g.w, &ws) == UAM_OK, "a snapshot mid-replay");
+        CHECK(uam_world_snapshot_save(ws, snap2) == UAM_OK, "saved");
+        run_pauses(&g, pd, 2);
+        CHECK(ws && uam_world_snapshot_restore(g.w, ws) == UAM_OK, "restored mid-replay: %s",
+              uam_snapshot_error());
+        CHECK(digest_now(g.w) == rd[1], "restored: pause 1's state");
+        uint64_t qd[NPAUSE] = { 0 };
+        run_pauses(&g, qd, 2);
+        uam_replay_result res;
+        uam_replayer_result(g_rep, &res);
+        check_replay(&res, entries, 0, rd, pd, 0, "the replay");
+        check_replay(&res, entries, 0, rd, qd, 2, "the replay restored and run on");
+        /* A write ends it as diverged; a restore takes it back into the log. */
+        CHECK(uam_world_snapshot_restore(g.w, ws) == UAM_OK, "restored again");
+        uam_record_tool_write(g.w, "the test", "a write", why, sizeof(why));
+        uam_replayer_result(g_rep, &res);
+        CHECK(res.diverged, "a write diverged");
+        CHECK(uam_world_snapshot_restore(g.w, ws) == UAM_OK, "restored after diverging");
+        run_pauses(&g, qd, 2);
+        uam_replayer_result(g_rep, &res);
+        check_replay(&res, entries, 0, rd, qd, 2, "the replay back in the log");
+        uam_world_snapshot_forget(g.w, ws);
+        uam_world_snapshot_free(ws);
+        rig_free(&g);
+    }
+    /* From the snapshot taken mid-replay, in a world of its own. */
+    if (rig_make(&g, &o) && g_rep) {
+        CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "the mid-replay snapshot");
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK,
+              "begin from the mid-replay snapshot: %s", why);
+        run_pauses(&g, pd, 2);
+        uam_replay_result res;
+        uam_replayer_result(g_rep, &res);
+        check_replay(&res, entries, rig_polls(&g), rd, pd, 2, "from the mid-replay snapshot");
+        rig_free(&g);
+    }
+    /* A snapshot of another recording: not in this log. */
+    o.log = log1;
+    if (rig_make(&g, &o) && g_rep) {
+        CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "another run's snapshot");
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_RESTORED, why, sizeof(why)) == UAM_ERR_INVALID
+              && strstr(why, "not in this log"), "another run's place refused: %s", why);
+        rig_free(&g);
+    }
+}
+
+/* A recording the host stopped: no more input, run on to a bound, closed there; its replay
+ * ends there alike. */
+static void test_stopped(const opts *base)
+{
+    char buf[200];
+    set_where(buf, sizeof(buf), base, "stopped by the host");
+    char log[128];
+    path_of(log, sizeof(log), "h.log");
+    opts o = *base;
+    o.place = PLACE_RECORDER;
+    o.log = log;
+    rig g;
+    if (!rig_make(&g, &o))
+        return;
+    begin_rec(&g, UAM_RECORD_POWER_ON);
+    run_to(&g, 0);
+    /* (stand for a signal: the host's stop lands where host timing has the run) */
+    CHECK(uam_recorder_stop_input(g_rec) == UAM_OK, "stop input");
+    const uint64_t bound = pause_at[0] + 1 + (host_ns() >> 4) % 5000;
+    if (g.nm == 1) {
+        uam_machine_set_max_time(g.m[0], bound);
+        uam_machine_run(g.m[0], 0);
+    } else {
+        uam_world_run(g.w, uam_machine_world_span(g.m[0], bound));
+    }
+    const uint64_t d = digest_now(g.w), entries = uam_recorder_entries(g_rec);
+    CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+    rig_free(&g);
+    o.place = PLACE_REPLAYER;
+    if (!rig_make(&g, &o) || !g_rep)
+        return;
+    char why[300];
+    CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK, "begin");
+    /* Harts in rounds on a cost table are cut where the recording was (they are not
+     * cut-insensitive where an entry falls near a cut: REDESIGN 23.19); the others run
+     * whole to the log's end (one machine: the replayer's time limit). */
+    if (o.shape == SHAPE_HARTS) {
+        run_to(&g, 0);
+        uam_machine_set_max_time(g.m[0], bound);
+    }
+    if (g.nm == 1) {
+        uam_machine_run(g.m[0], 0);
+    } else {
+        uam_world_run(g.w, uam_replayer_until(g_rep));
+    }
+    uam_replay_result res;
+    uam_replayer_result(g_rep, &res);
+    CHECK(res.agree && res.entered == entries && digest_now(g.w) == d, "the replay: %s",
+          res.why);
+    rig_free(&g);
+}
+
+/* ---- the tester-style loop ------------------------------------------------------------ */
+
+static void test_loop(unsigned rounds)
+{
+    static const opts cfgs[] = {
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_ONE },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE },
+        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_HARTS },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_HARTS },
+        { .k = CLOCK_UNIT, .jit = false, .shape = SHAPE_PAIR },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_SLEEPER },
+    };
+    const uint64_t t0 = host_ns();
+    const int failed0 = n_failed;
+    unsigned done = 0;
+    for (unsigned r = 0; r < rounds && n_failed == failed0; r++) {
+        const opts *o = &cfgs[r % UAM_ARRAY_LEN(cfgs)];
+        char buf[200];
+        set_where(buf, sizeof(buf), o, "loop");
+        round_trip(o, 1, false);
+        done++;
+    }
+    printf("test_record: the loop: %u rounds (record, replay, compare; worlds of two also on "
+           "threads) in %.1f s%s\n", done, (double)(host_ns() - t0) / 1e9,
+           n_failed != failed0 ? ", stopped at the first failure" : "");
 }
 
 /* ---- refusals ------------------------------------------------------------------------- */
@@ -550,10 +992,10 @@ static void test_refusals(void)
     /* The file: another format, not a log, truncated. */
     uint8_t *c = malloc(len);
     memcpy(c, data, len);
-    c[8] = 2;
+    c[8] = 3;
     write_all(bad, c, len);
     r.log = bad;
-    CHECK(rig_make(&g, &r) && !g_rep, "a log of format 2 refused");
+    CHECK(rig_make(&g, &r) && !g_rep, "a log of format 3 refused");
     rig_free(&g);
     memcpy(c, data, len);
     c[0] = 'X';
@@ -566,7 +1008,7 @@ static void test_refusals(void)
     free(c);
 
     /* The world: another brick list, another start, another script. */
-    char why[256];
+    char why[300];
     r.log = log;
     r.extra = true;
     CHECK(rig_make(&g, &r) && g_rep, "the extra world");
@@ -580,7 +1022,7 @@ static void test_refusals(void)
     rig_free(&g);
     CHECK(rig_make(&g, &r) && g_rep, "the world");
     const uint8_t poke = 0x5a;
-    uam_bus_load_bytes(uam_machine_bus(g.m), 0x0300, &poke, 1);
+    uam_bus_load_bytes(uam_machine_bus(g.m[0]), 0x0300, &poke, 1);
     CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_ERR_INVALID
           && strstr(why, "digest"), "another start state refused: %s", why);
     rig_free(&g);
@@ -591,27 +1033,35 @@ static void test_refusals(void)
           "a changed script refused: %s", why);
     rig_free(&g);
     r.script = NULL;
+    opts two = r;
+    two.shape = SHAPE_PAIR;
+    CHECK(rig_make(&g, &two) && g_rep, "a world of two");
+    CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_ERR_INVALID
+          && strstr(why, "1 machines, the world has 2"), "a log of one machine on two: %s",
+          why);
+    rig_free(&g);
 
     /* A tool's write during a replay ends it as diverged; the live sources are polled again. */
     CHECK(rig_make(&g, &r) && g_rep, "the world");
     CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK, "begin");
-    uam_machine_set_max_time(g.m, pause_at[0]);
-    uam_machine_run(g.m, 0);
+    uam_machine_set_max_time(g.m[0], pause_at[0]);
+    uam_machine_run(g.m[0], 0);
     CHECK(uam_record_tool_write(g.w, "the test", "a memory write", why, sizeof(why)),
           "a write during a replay goes ahead");
-    uam_machine_set_max_time(g.m, pause_at[NPAUSE - 1]);
-    uam_machine_run(g.m, 0);
+    uam_machine_set_max_time(g.m[0], pause_at[NPAUSE - 1]);
+    uam_machine_run(g.m[0], 0);
     uam_replay_result res;
     uam_replayer_result(g_rep, &res);
     CHECK(res.diverged && !res.agree && strstr(res.why, "a memory write by the test"),
           "diverged: %s", res.why);
-    CHECK(!g.cd->cd.backend.gate && !g.nd->nd.backend.gate && uam_chardev_fd(&g.cd->cd) == -1
+    CHECK(!g.cd[0]->cd.backend.gate && !g.nd->nd.backend.gate
+          && uam_chardev_fd(&g.cd[0]->cd) == -1
           && uam_netdev_can_input(&g.nd->nd) == (g.nd->nd.q_len < UAM_NETDEV_QUEUE),
           "the streams are let go after the replay ended (live input read again)");
     rig_free(&g);
 
-    /* While recording: a tool's write refused (the API and the monitor), a restore refused,
-     * UAM_NEED_RESTORABLE refused. */
+    /* While recording: a tool's write refused (the API and the monitor); a restore is taken
+     * (the log ends, the next begins); UAM_NEED_RESTORABLE holds. */
     opts w = o;
     w.place = PLACE_RECORDER;
     w.log = bad;
@@ -620,11 +1070,11 @@ static void test_refusals(void)
     CHECK(uam_world_snapshot_take(g.w, &ws) == UAM_OK, "a snapshot before begin");
     uam_recorder_watch_all(g_rec);
     CHECK(uam_recorder_begin(g_rec, UAM_RECORD_POWER_ON) == UAM_OK, "begin");
-    uam_machine_set_max_time(g.m, 5000);
-    uam_machine_run(g.m, 0);
+    uam_machine_set_max_time(g.m[0], 5000);
+    uam_machine_run(g.m[0], 0);
     CHECK(!uam_record_tool_write(g.w, "the test", "a memory write", why, sizeof(why))
           && strstr(why, "/rec"), "a write while recording refused: %s", why);
-    uam_monitor *mon = uam_monitor_create(g.m, g.host, &(uam_monitor_config){ 0 });
+    uam_monitor *mon = uam_monitor_create(g.m[0], g.host, &(uam_monitor_config){ 0 });
     char *out = NULL;
     CHECK(mon && uam_monitor_execute(mon, "write 0x300 w1 7", &out) == UAM_ERR_REJECTED
           && out && strstr(out, "/rec"), "the monitor's write refused: %s", out ? out : "");
@@ -634,18 +1084,20 @@ static void test_refusals(void)
           out ? out : "");
     free(out);
     uam_monitor_destroy(mon);
-    CHECK(uam_world_snapshot_restore(g.w, ws) == UAM_ERR_INVALID
-          && strstr(uam_snapshot_error(), "B2"), "a restore while recording refused: %s",
-          uam_snapshot_error());
-    CHECK(uam_world_require(g.w, UAM_NEED_RESTORABLE, "the test") == UAM_ERR_INVALID,
-          "UAM_NEED_RESTORABLE refused");
+    CHECK(uam_world_require(g.w, UAM_NEED_RESTORABLE, "the test") == UAM_OK,
+          "UAM_NEED_RESTORABLE holds");
     CHECK(uam_world_require(g.w, UAM_NEED_DETERMINISTIC, "the test") == UAM_ERR_INVALID,
           "a recorded run is live");
+    CHECK(uam_world_snapshot_restore(g.w, ws) == UAM_OK, "a restore while recording");
+    char next[140];
+    snprintf(next, sizeof(next), "%s.1", bad);
+    CHECK(!strcmp(uam_recorder_log(g_rec), next), "recording on in %s", uam_recorder_log(g_rec));
     CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
     CHECK(uam_world_snapshot_restore(g.w, ws) == UAM_OK, "a restore after the end");
     uam_world_snapshot_forget(g.w, ws);
     uam_world_snapshot_free(ws);
     rig_free(&g);
+    unlink(next);
 
     /* A replayed run is deterministic. */
     CHECK(rig_make(&g, &r) && g_rep, "the world");
@@ -656,54 +1108,19 @@ static void test_refusals(void)
     free(data);
 }
 
-/* Stage B1 refuses at sealing: several machines, several harts, the threaded runner. */
-static void test_not_yet(void)
+/* Recording on threads is refused (decision 9); one recorder or replayer a world. */
+static void test_placing(void)
 {
-    where = "not yet";
+    where = "placing";
     char log[128];
     path_of(log, sizeof(log), "n.log");
-    for (int rep = 0; rep < 2; rep++) {
-        uam_world *w = uam_world_new();
-        uam_machine *a = uam_machine_new(w, "a"), *b = uam_machine_new(w, "b");
-        uam_machine_add_hart(a, "hart0", &uam_isa_rv32);
-        uam_machine_add_hart(b, "hart0", &uam_isa_rv32);
-        if (rep)
-            CHECK(uam_world_add_recorder(w, "rec", log) != NULL, "placed");
-        else
-            CHECK(uam_world_add_replayer(w, "rep", log) == NULL, "no such log: refused");
-        if (rep)
-            CHECK(uam_world_seal(w) == UAM_ERR_INVALID
-                  && strstr(uam_world_fit_error(w), "several machines"), "two machines: %s",
-                  uam_world_fit_error(w));
-        uam_world_free(w);
-
-        uam_machine *m = tm_new(&uam_isa_rv32);
-        uam_machine_add_hart(m, "hart1", &uam_isa_rv32);
-        CHECK(uam_world_add_recorder(uam_machine_world(m), "rec", log) != NULL, "placed");
-        CHECK(uam_world_seal(uam_machine_world(m)) == UAM_ERR_INVALID
-              && strstr(uam_world_fit_error(uam_machine_world(m)), "harts"), "two harts: %s",
-              uam_world_fit_error(uam_machine_world(m)));
-        tm_free(m);
-
-        m = tm_new(&uam_isa_rv32);
-        CHECK(uam_world_add_threaded_runner(uam_machine_world(m), "runner", NULL), "threads");
-        CHECK(uam_world_add_recorder(uam_machine_world(m), "rec", log) != NULL, "placed");
-        CHECK(uam_world_seal(uam_machine_world(m)) == UAM_ERR_INVALID
-              && strstr(uam_world_fit_error(uam_machine_world(m)), "decision 9"),
-              "the threaded runner: %s", uam_world_fit_error(uam_machine_world(m)));
-        tm_free(m);
-    }
-    /* The replayer on threads: stage B2. */
-    char good[128];
-    path_of(good, sizeof(good), "r.log");
     uam_machine *m = tm_new(&uam_isa_rv32);
     CHECK(uam_world_add_threaded_runner(uam_machine_world(m), "runner", NULL), "threads");
-    CHECK(uam_world_add_replayer(uam_machine_world(m), "rep", good) != NULL, "placed");
+    CHECK(uam_world_add_recorder(uam_machine_world(m), "rec", log) != NULL, "placed");
     CHECK(uam_world_seal(uam_machine_world(m)) == UAM_ERR_INVALID
-          && strstr(uam_world_fit_error(uam_machine_world(m)), "replay on threads"),
-          "replay on the threaded runner: %s", uam_world_fit_error(uam_machine_world(m)));
+          && strstr(uam_world_fit_error(uam_machine_world(m)), "decision 9"),
+          "recording on the threaded runner: %s", uam_world_fit_error(uam_machine_world(m)));
     tm_free(m);
-    /* One recorder or replayer a world; a scripted stream is not watched. */
     m = tm_new(&uam_isa_rv32);
     uam_world *w = uam_machine_world(m);
     uam_recorder *r = uam_world_add_recorder(w, "rec", log);
@@ -715,8 +1132,10 @@ static void test_not_yet(void)
     tm_free(m);
 }
 
-int main(void)
+
+int main(int argc, char **argv)
 {
+    const unsigned rounds = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 100;
     uam_log_set_threshold(UAM_LOG_ERROR);
     snprintf(logdir, sizeof(logdir), "/tmp/test_record.XXXXXX");
     if (getenv("TMPDIR"))
@@ -725,13 +1144,27 @@ int main(void)
         perror("mkdtemp");
         return 1;
     }
-    for (int k = CLOCK_INSN; k <= CLOCK_CYCLE; k++) {
-        test_exact((clock_kind)k, false);
-        test_exact((clock_kind)k, true);
+    for (int k = CLOCK_INSN; k <= CLOCK_CYCLE; k++)
+        for (int shape = SHAPE_ONE; shape <= SHAPE_SLEEPER; shape++)
+            for (int jit = 0; jit < 2; jit++) {
+                const opts o = { .k = (clock_kind)k, .jit = jit, .shape = (shape_kind)shape };
+                test_exact(&o);
+            }
+    for (int shape = SHAPE_ONE; shape <= SHAPE_SLEEPER; shape++) {
+        const opts o = { .k = CLOCK_CYCLE, .jit = false, .shape = (shape_kind)shape };
+        test_snapshots(&o);
+        test_stopped(&o);
+        if (shape >= SHAPE_PAIR) {
+            opts t = o;
+            t.threads = true;
+            test_snapshots(&t);
+        }
     }
     test_refusals();
-    test_not_yet();
-    const char *names[] = { "a.log", "b.log", "r.log", "bad.log", "n.log" };
+    test_placing();
+    test_loop(rounds);
+    const char *names[] = { "a.log", "b.log", "r.log", "bad.log", "n.log", "s.log", "s.log.1",
+                            "s.snap", "s2.snap", "h.log" };
     for (size_t i = 0; i < UAM_ARRAY_LEN(names); i++) {
         char p[128];
         path_of(p, sizeof(p), names[i]);
