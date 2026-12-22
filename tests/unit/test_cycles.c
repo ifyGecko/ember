@@ -452,16 +452,17 @@ static void test_deadlines(void)
         CHECK(m_tick(c, 2, 3) >= T && (c == 0 || m_tick(c - 1, 2, 3) < T), "the model's first");
         rig_free(&g);
     }
-    /* the time limit, at ratio 1 and 2/3 */
+    /* the time limit, at ratio 1 and 2/3: before the first instruction that would end past
+     * its last cycle at 1001 (a cost table: REDESIGN 22.17; test_limit_ends) */
     for (int r = 0; r < 2; r++) {
         const uint32_t mul = r ? 2 : 1, div = r ? 3 : 1;
         rig g = rig_new(mul, div, false, code, 2);
         uam_machine_set_max_time(g.m, 1001);
         uam_stop_reason why = uam_machine_run(g.m, 0);
-        const uint64_t f = m_first(1001, mul, div);
-        uint64_t want = f;   /* the first boundary at or past first(1001) */
-        while (want % 4 != 0 && want % 4 != 3)
-            want++;
+        const uint64_t end = 1001 * mul / div;   /* count(1001) */
+        uint64_t want = 0;   /* the boundaries: 4k (NOP, 3) and 4k + 3 (J, 1) */
+        while (want + (want % 4 == 0 ? 3 : 1) <= end)
+            want += want % 4 == 0 ? 3 : 1;
         CHECK(why == UAM_STOP_TIME_LIMIT && cycles(&g) == want && now(&g) == m_tick(want, mul, div),
               "time limit %u/%u: %s at %llu (now %llu), want %llu", mul, div,
               uam_stop_reason_str(why), ULL(cycles(&g)), ULL(now(&g)), ULL(want));
@@ -1433,6 +1434,171 @@ static void test_fit(void)
     rig_free(&g);
 }
 
+/* ---- the time limit on a cost table (REDESIGN 22.17) ------------------------------------ */
+
+/* count(T) of a clock at mul/div of the root from 0, 0: its last cycle at or before T. */
+static uint64_t m_count(uint64_t T, uint32_t mul, uint32_t div)
+{
+    return T * mul / div;
+}
+
+/* Where the model stops: from cycle `at`, instruction after instruction (`step` gives the
+ * next one's actual cost and its worst, advancing the program's state), the last boundary
+ * before an instruction whose end at its worst would pass `end`. */
+typedef struct lmodel {
+    unsigned pc;      /* the program's instruction index */
+    bool     guard;   /* x7 not 0 (the CYCG program) */
+} lmodel;
+
+/* program A: NOP 3, J -1 (costs 3 and 1, no dynamic cost) */
+static void step_a(lmodel *m, uint64_t *cost, uint64_t *worst)
+{
+    *cost = *worst = m->pc == 0 ? 3 : 1;
+    m->pc ^= 1;
+}
+/* program B: ADDI x7 (0 or 1), then CYCG x7 5, J -1 (CYCG: 1, 6 when x7 is not 0; worst 6) */
+static void step_b(lmodel *m, uint64_t *cost, uint64_t *worst)
+{
+    if (m->pc == 0 || m->pc == 2) {
+        *cost = *worst = 1;
+        m->pc = 1;
+        return;
+    }
+    *cost = m->guard ? 6 : 1;
+    *worst = 6;
+    m->pc = 2;
+}
+/* program C: BIG 1 (1000 cycles), J -1 */
+static void step_c(lmodel *m, uint64_t *cost, uint64_t *worst)
+{
+    *cost = *worst = m->pc == 0 ? 1000 : 1;
+    m->pc ^= 1;
+}
+
+static uint64_t model_stop(void (*step)(lmodel *, uint64_t *, uint64_t *), bool guard,
+                           uint64_t end)
+{
+    lmodel m = { .pc = 0, .guard = guard };
+    uint64_t at = 0;
+    for (;;) {
+        lmodel n = m;
+        uint64_t cost, worst;
+        step(&n, &cost, &worst);
+        if (at + worst > end)
+            return at;
+        at += cost;
+        m = n;
+    }
+}
+
+static void test_limit_ends(void)
+{
+    const uint32_t a[] = { INSN(NOP, 0, 3), INSN(J, 0, -1) };
+    const uint32_t b0[] = { INSN(ADDI, 7, 0), INSN(CYCG, 7, 5), INSN(J, 0, -1) };
+    const uint32_t b1[] = { INSN(ADDI, 7, 1), INSN(CYCG, 7, 5), INSN(J, 0, -1) };
+    static const struct { uint32_t mul, div; } ratios[] = { { 1, 1 }, { 2, 3 }, { 1, 12 } };
+    static const uint64_t far[] = { 1000001, 123456789, 999999999 };
+    /* One run to each limit T: the hart stands at the last instruction boundary before one
+     * whose end at its worst passes T (its last cycle at T, count(T)); never past T. The
+     * guarded cost counts at its worst: with x7 0 the hart stops before a CYCG that would
+     * take one cycle, where six would not fit. */
+    for (size_t r = 0; r < UAM_ARRAY_LEN(ratios); r++)
+    for (int prog = 0; prog < 3; prog++)
+    for (uint64_t k = 1; k < 60 + UAM_ARRAY_LEN(far); k++) {
+        const uint32_t mul = ratios[r].mul, div = ratios[r].div;
+        const uint64_t T = k < 60 ? k * div : far[k - 60];
+        rig g = prog == 0 ? rig_new(mul, div, false, a, 2)
+              : rig_new(mul, div, false, prog == 1 ? b0 : b1, 3);
+        uam_machine_set_max_time(g.m, T);
+        const uam_stop_reason why = uam_machine_run(g.m, 0);
+        const uint64_t want = model_stop(prog == 0 ? step_a : step_b, prog == 2,
+                                         m_count(T, mul, div));
+        CHECK(why == UAM_STOP_TIME_LIMIT && cycles(&g) == want && now(&g) == m_tick(want, mul, div)
+              && now(&g) <= T,
+              "limit %u/%u program %d T %llu: %s at %llu (now %llu), want %llu", mul, div, prog,
+              ULL(T), uam_stop_reason_str(why), ULL(cycles(&g)), ULL(now(&g)), ULL(want));
+        rig_free(&g);
+    }
+    /* In pieces: run on to limits a few ticks apart, each stop where one run there stops; a
+     * run to the limit it stands short of again moves nothing. */
+    for (size_t r = 0; r < UAM_ARRAY_LEN(ratios); r++)
+    for (int prog = 0; prog < 3; prog++) {
+        const uint32_t mul = ratios[r].mul, div = ratios[r].div;
+        rig g = prog == 0 ? rig_new(mul, div, false, a, 2)
+              : rig_new(mul, div, false, prog == 1 ? b0 : b1, 3);
+        bool ok = true;
+        for (uint64_t T = 1; T < 400 && ok; T += 1 + T % 5) {
+            uam_machine_set_max_time(g.m, T);
+            for (int again = 0; again < 2 && ok; again++) {
+                const uam_stop_reason why = uam_machine_run(g.m, 0);
+                const uint64_t want = model_stop(prog == 0 ? step_a : step_b, prog == 2,
+                                                 m_count(T, mul, div));
+                ok = why == UAM_STOP_TIME_LIMIT && cycles(&g) == want;
+                CHECK(ok, "pieces %u/%u program %d T %llu (%d): %s at %llu, want %llu", mul,
+                      div, prog, ULL(T), again, uam_stop_reason_str(why), ULL(cycles(&g)),
+                      ULL(want));
+            }
+        }
+        rig_free(&g);
+    }
+    /* Progress: an instruction of 1000 cycles, longer than each run's limit is ahead of the
+     * hart. Each run stops short at once until a limit reaches its end, then runs it; the
+     * hart never passes a limit, and every run returns. */
+    const uint32_t c[] = { INSN(BIG, 0, 1), INSN(J, 0, -1) };
+    for (size_t r = 0; r < UAM_ARRAY_LEN(ratios); r++) {
+        const uint32_t mul = ratios[r].mul, div = ratios[r].div;
+        rig g = rig_new(mul, div, false, c, 2);
+        bool ok = true;
+        unsigned moves = 0;
+        uint64_t last = 0;
+        for (uint64_t T = 100; T <= 12000 * div && ok; T += 100) {
+            uam_machine_set_max_time(g.m, T);
+            const uam_stop_reason why = uam_machine_run(g.m, 0);
+            const uint64_t want = model_stop(step_c, false, m_count(T, mul, div));
+            ok = why == UAM_STOP_TIME_LIMIT && cycles(&g) == want && now(&g) <= T;
+            CHECK(ok, "progress %u/%u T %llu: %s at %llu (now %llu), want %llu", mul, div, ULL(T),
+                  uam_stop_reason_str(why), ULL(cycles(&g)), ULL(now(&g)), ULL(want));
+            moves += cycles(&g) != last;
+            last = cycles(&g);
+        }
+        CHECK(moves >= 11 && last >= 11011, "progress %u/%u: %u moves, at %llu", mul, div, moves,
+              ULL(last));
+        rig_free(&g);
+    }
+    /* Two harts on cost tables, in rounds (hart 1 at half the rate, an instruction of 1000
+     * cycles): the time limit stops each where it falls in its own time, by the ends of its
+     * instructions, and the run returns (a hart short of the limit holds the round's timer,
+     * the other at its barrier); run on in pieces, they end where one run ends them. */
+    static const uint32_t quanta[] = { 7, 97, 4096 };
+    const uint32_t two[] = { INSN(NOP, 0, 3), INSN(J, 0, -1), INSN(BIG, 0, 1), INSN(J, 0, -1) };
+    const uint32_t m2[2] = { 1, 1 }, d2[2] = { 1, 2 };
+    for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
+        rig2 one = rig2_new(m2, d2, two, 4, 8, quanta[q]);
+        uam_clock_arm(one.p->clk, &one.p->t, 1500);   /* a timer: a barrier of both */
+        uam_machine_set_max_time(one.m, 9000);
+        CHECK(uam_machine_run(one.m, 0) == UAM_STOP_TIME_LIMIT, "two harts: one run");
+        rig2 g = rig2_new(m2, d2, two, 4, 8, quanta[q]);
+        uam_clock_arm(g.p->clk, &g.p->t, 1500);
+        bool ok = true;
+        for (uint64_t T = 1000; T <= 9000 && ok; T = T + 777 < 9000 ? T + 777 : T == 9000 ? T + 1 : 9000) {
+            uam_machine_set_max_time(g.m, T);
+            const uam_stop_reason why = uam_machine_run(g.m, 0);
+            const uint64_t c0 = cyc2(&g, 0), c1 = cyc2(&g, 1);
+            ok = why == UAM_STOP_TIME_LIMIT && c0 <= T && 2 * c1 <= T
+                 && uam_clock_now(uam_machine_clock(g.m)) <= T;
+            CHECK(ok, "two harts, quantum %u, T %llu: %s at %llu, %llu", quanta[q], ULL(T),
+                  uam_stop_reason_str(why), ULL(c0), ULL(c1));
+        }
+        CHECK(cyc2(&g, 0) == cyc2(&one, 0) && cyc2(&g, 1) == cyc2(&one, 1)
+              && g.p->fires == 1 && one.p->fires == 1,
+              "two harts, quantum %u: in pieces at %llu, %llu (fired %llu), one run %llu, %llu",
+              quanta[q], ULL(cyc2(&g, 0)), ULL(cyc2(&g, 1)), ULL(g.p->fires), ULL(cyc2(&one, 0)),
+              ULL(cyc2(&one, 1)));
+        rig2_free(&g);
+        rig2_free(&one);
+    }
+}
+
 int main(void)
 {
     toy_init();
@@ -1444,6 +1610,7 @@ int main(void)
         test_readers();
         test_snapshots();
         test_rounds();
+        test_limit_ends();
     }
     test_bound();
     test_bound_blocks();

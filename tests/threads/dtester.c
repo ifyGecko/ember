@@ -80,6 +80,13 @@
  *             on a cycle clock in rounds, an RV32 on a cycle clock at 2/3 of its root (the
  *             device on it), an RV32 on the instruction clock; a bus and cross wires among
  *             them
+ *   cycle-costs  two 6502s on their cost tables taking events in (a bus, a cross wire) beside
+ *             an RV32: an instruction of several cycles never carries a machine past its
+ *             grant (REDESIGN 22.17)
+ *   held      three 6502s on their cost tables joined by cross wires shorter than their
+ *             instructions: every machine often held short of its grant at once, the one
+ *             furthest behind made to move (uam_world_turns_forced), late events as many
+ *             in every run
  *   takeback  a relay asleep in wfi hearing two senders on one bus, passing on to a folding
  *             machine: messages queued to it as it parks, due at its turn's end (T4b)
  *   stops     six machines at unlike rates, three of them stopping (205, 210, 430 us),
@@ -427,8 +434,11 @@ typedef struct dt_world {
     dt_tap     tap[DT_MACHINES];          /* m NULL: no tap */
 } dt_world;
 
-enum { DT_IMG_A = 1, DT_IMG_B = 2, DT_IMG_MIPS = 4, DT_IMG_KNOWN = 8 };   /* KNOWN: a known
+enum { DT_IMG_A = 1, DT_IMG_B = 2, DT_IMG_MIPS = 4, DT_IMG_KNOWN = 8,   /* KNOWN: a known
                                                                      * defect, named only */
+       DT_LATE_SAME = 16 };   /* late events allowed, as many in every run as the reference's
+                               * but a restored one (held: machines made to move, REDESIGN
+                               * 22.17) */
 
 typedef struct dt_spec {
     const char *name;
@@ -764,12 +774,13 @@ static void cycles_ready(dt_world *dw)
 }
 
 /*
- * Not exact, a known defect (left out unless named: --world cycle-costs): machines that take
- * events in while their harts run on their costs. A hart on a cycle clock stops at a time
- * limit before an instruction that STARTS at or past it, so an instruction of several cycles
- * begun before a turn's end carries the machine past its grant; an event due in that
- * stretch, sent later by a machine the grant waited on, is late, and where the turns are
- * cut changes the result (on the turn runner as on threads).
+ * cycle-costs: machines that take events in while their harts run on their costs. A known
+ * defect until 22.17's fix: a hart on a cycle clock stopped at a time limit before an
+ * instruction that STARTS at or past it, so an instruction of several cycles begun before a
+ * turn's end carried the machine past its grant; an event due in that stretch, sent later by
+ * a machine the grant waited on, was late, and where the turns were cut changed the result
+ * (on the turn runner as on threads). A hart on a cost table now stops before an instruction
+ * that would END past its time limit (run.c, limit_rule).
  */
 static void cycle_costs_build(dt_world *dw)
 {
@@ -797,6 +808,46 @@ static void cycle_costs_ready(dt_world *dw)
     put_guest(uam_world_machine(dw->w, 0), G_FOLD6502);
     put_guest(uam_world_machine(dw->w, 1), G_FOLD6502);
     put_guest(uam_world_machine(dw->w, 2), G_FOLD);
+}
+
+/*
+ * held: machines on their cost tables joined by cross wires shorter than their instructions
+ * (1 to 2 us; a 6502 at 1 MHz takes 2 to 7 us an instruction), and a bus: a machine stops
+ * before an instruction that would end past its grant (REDESIGN 22.17), and every machine
+ * is often held so at once, each waiting for another to move. The one furthest behind is
+ * then made to move, past its grant by that instruction (uam_world_turns_forced), wherever
+ * the runs are cut and on either runner: the records equal, no run hangs. Events due in such
+ * a stretch arrive late, the same in every run (DT_LATE_SAME).
+ */
+static void held_build(dt_world *dw)
+{
+    uam_machine *k0 = dt_6502(dw, 1000000u);
+    dt_cycles(k0, 0, 1, 1, false);
+    dtdev *d0 = dt_device(dw, k0, 45);
+    d0->port = dt_port(d0, "h", "h", 3000000);
+    dt_lines(d0);
+    d0->wire = true;
+    uam_machine *k1 = dt_6502(dw, 1000000u);
+    uam_clock *c1 = dt_cycles(k1, 0, 1, 1, false);
+    dtdev *d1 = dt_device(dw, k1, 50);
+    dt_on_clock(d1, c1);
+    d1->port = dt_port(d1, "h", "h", 3000000);
+    dt_lines(d1);
+    d1->wire = true;
+    uam_machine *k2 = dt_6502(dw, 1500000u);
+    dt_cycles(k2, 0, 1, 1, false);
+    dtdev *d2 = dt_device(dw, k2, 70);
+    dt_lines(d2);
+    d2->wire = true;
+    dt_cross(dw, "m0/dev:out", "m1/dev:in0", 1000000);
+    dt_cross(dw, "m1/dev:out", "m0/dev:in0", 1000000);
+    dt_cross(dw, "m1/dev:out", "m2/dev:in0", 1500000);
+    dt_cross(dw, "m2/dev:out", "m0/dev:in1", 2000000);
+}
+static void held_ready(dt_world *dw)
+{
+    for (unsigned i = 0; i < dw->n; i++)
+        put_guest(uam_world_machine(dw->w, i), G_FOLD6502);
 }
 
 /* stops: machines that stop (m1 at 205 us, m3 at 210 us, m5 at 430 us), beside machines
@@ -938,7 +989,9 @@ static const dt_spec worlds[] = {
     { "cycles", cycles_build, cycles_ready, 3000000000u, 0x1D8E4E27C47D124Fu, NULL, 0,
       2500000, NULL, 0, false },
     { "cycle-costs", cycle_costs_build, cycle_costs_ready, 3000000000u, 0x2F3D9F8C1B6A0E57u,
-      NULL, DT_IMG_KNOWN, 0, NULL, 0, false },
+      NULL, 0, 0, NULL, 0, false },
+    { "held", held_build, held_ready, 6000000000u, 0x243F6A8885A308D3u, NULL, DT_LATE_SAME,
+      0, NULL, 0, false },
     { "takeback", takeback_build, takeback_ready, 600000000, 0x6A09E667F3BCC908u, NULL, 0, 0,
       NULL, 0, false },
     { "stops", stops_build, stops_ready, 600000000, 0x3C6EF372FE94F82Bu, NULL, 0, 700000, NULL,
@@ -1605,7 +1658,8 @@ static int check(void)
         uint64_t events = 0;
         for (unsigned i = 0; i < ref.n; i++)
             events += ref.pt[DT_POINTS - 1].events[i];
-        bool ok = ref.late == 0 && events > 0;
+        const bool same = worlds[w].images & DT_LATE_SAME;
+        bool ok = (same || ref.late == 0) && events > 0;
         if (!ok)
             printf("dtester: %s: the reference: %llu late, %llu events\n", worlds[w].name,
                    (unsigned long long)ref.late, (unsigned long long)events);
@@ -1626,14 +1680,16 @@ static int check(void)
                        got.stop_bad ? got.stop_why : "no run ended by a stop");
                 ok = false;
             }
-            if (got.late) {
-                printf("dtester: %s, %s run: %llu late events\n", worlds[w].name, runs[k].name,
-                       (unsigned long long)got.late);
+            /* (late counts are no snapshot's: a restored run counts its second half twice) */
+            if (same ? got.late != ref.late && !runs[k].restored : got.late != 0) {
+                printf("dtester: %s, %s run: %llu late events%s\n", worlds[w].name,
+                       runs[k].name, (unsigned long long)got.late,
+                       same ? ", not the reference's" : "");
                 ok = false;
             }
         }
         wd_disarm();
-        ok = ok && atomic_load(&late_msgs) == 0;
+        ok = ok && (same || atomic_load(&late_msgs) == 0);
         printf("dtester: %s: %u machines, %u pause points, %llu events, digest %016llx at "
                "the last, %u runs compared with the reference: %s (%.2f s)\n", worlds[w].name,
                ref.n, ref.k, (unsigned long long)events,
@@ -1690,7 +1746,11 @@ static bool dt_compare(const dt_spec *spec, const dt_record *ref, route r, bool 
     wd_arm(wd, fmt_replay(line, sizeof(line), spec, r, restored, cfg, hooks));
     dt_run_on(spec, (int)r, restored, g, cfg, hooks, spec->stops);
     wd_disarm();
-    const uint64_t late = g->late += atomic_load(&late_msgs);   /* (and flagged ones) */
+    const uint64_t own_late = g->late;
+    uint64_t late = g->late += atomic_load(&late_msgs);   /* (and flagged ones) */
+    if (spec->images & DT_LATE_SAME)   /* as many as the reference's, none else (a restored
+                                        * run: its second half counted twice) */
+        late = own_late != ref->late && !restored;
     bool eq = dt_equal(ref, g, why, sizeof(why));
     if (eq && (g->stop_bad || (spec->stops && !g->first_ends))) {   /* (22.6's promise) */
         snprintf(why, sizeof(why), "%s", g->stop_bad ? g->stop_why : "no run ended by a stop");

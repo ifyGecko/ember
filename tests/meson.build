@@ -453,16 +453,17 @@ test('tester-planted', dtester, args: ['planted', '16'], suite: 'unit', timeout:
   workdir: src_root)
 test('tester-draws', dtester, args: ['draws', '4'] + dtester_images, suite: 'unit',
   timeout: 120, workdir: src_root)
-# A known defect, pinned (REDESIGN 22.17): machines that take events in while their harts run
-# on cycle costs are not exact under cuts (an instruction of several cycles carries a machine
-# past its grant), on the turn runner as on threads. Expected to fail until it is fixed.
+# Machines that take events in while their harts run on cycle costs, exact under cuts: a hart
+# on a cost table stops before an instruction that would end past its time limit (REDESIGN
+# 22.17, the defect this test pinned as an expected failure until it was fixed). Also among
+# tester-reference's worlds; kept by name.
 test('tester-cycle-costs', dtester, args: ['check', '--world', 'cycle-costs'], suite: 'unit',
-  should_fail: true, kwargs: std)
+  kwargs: std)
 # The long mode (REDESIGN 22.10): 200 perturbed seeds a world on every route, restored runs
 # among them; a test a world, one at a time. Not in the default run:
 # meson test -C build --suite threads-long
-foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles', 'takeback',
-             'stops', 'parks', 'mates']
+foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles',
+             'cycle-costs', 'held', 'takeback', 'stops', 'parks', 'mates']
   test('tester-long-' + w, dtester,
     args: ['threaded', '200', '--long', '--draws', '--world', w] + dtester_images,
     suite: 'threads-long', timeout: 600, is_parallel: false, workdir: src_root)
