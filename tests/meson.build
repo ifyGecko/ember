@@ -215,6 +215,15 @@ endforeach
 test('audio', executable('test_audio', 'unit/test_audio.c', 'boards/tone.c',
     include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
+# Input streams (unit/test_input.c, REDESIGN 23.9, stage B5): the encoding, the scripted input
+# file's grammar and refusals, its entries at their times across runs, backends and snapshots,
+# the 8042 on rv32-test -o kbd=1 with a guest reading it (firmware/kbdtest.c), a live test
+# source recorded and replayed (one machine, a world of two, threads), the recorder naming the
+# script.
+test('input', executable('test_input', 'unit/test_input.c', 'boards/test_boards.c',
+    'boards/heap_hooks.c', 'boards/tone.c', include_directories: include_directories('boards'),
+    dependencies: core_dep),
+  args: have_rv ? [fw_rv['kbdtest']] : [], suite: 'unit', kwargs: std)
 # uam-run --audio end to end (runner/audio-run.sh): rv32-test -o tone=1 and a few raw
 # instructions; the digest line, the state the same with any sink or none, the WAV header,
 # the pipe's chunks, a run cut by a snapshot, a recording and its replay, the refusals.
@@ -848,6 +857,12 @@ if have_rv
   test('record-run', sh,
     args: [files('runner/record-run.sh'), uam_test_run, fw_rv['echotest'],
            fw_rv['consoletest']],
+    suite: 'runner', kwargs: std)
+  # uam-run --input end to end (runner/input-run.sh, REDESIGN 23.9, stage B5): rv32-test -o
+  # kbd=1 and a guest printing what its 8042 gives (firmware/kbdtest.c), interpreter and JIT;
+  # a recording naming the script and its replay; runs cut by snapshots; the refusals.
+  test('input-run', sh,
+    args: [files('runner/input-run.sh'), uam_test_run, fw_rv['kbdtest']],
     suite: 'runner', kwargs: std)
   # The tools that write, end to end (runner/record-tools.py, REDESIGN 23.13): gdb's and the
   # monitor's writes refused while recording, ending a replay as diverged (exit 133).
