@@ -31,6 +31,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -158,10 +159,13 @@ static void take(tdev *d, uint64_t v)
     uam_space_write(d->space, FOLD, 4, 0, d->fold);
 }
 
+static void one_meet(tdev *d, uint64_t now);   /* (test_stop_one) */
+
 static void d_tick(void *ctx)
 {
     tdev *d = ctx;
     const uint64_t now = uam_clock_now(d->clock);
+    one_meet(d, now);
     if (d->stop_at && now >= d->stop_at) {
         d->stop_at = 0;
         uam_machine_stop(d->m, 5);
@@ -792,22 +796,47 @@ static uint64_t now_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
+/*
+ * The stopper of a run, on a thread of its own. Where the stop lands is placed, not left to
+ * the host's timing: a stop asked between a sleep and a run of a few hundred microseconds
+ * lands inside it only as the host schedules the two threads (under load most stops came
+ * after the run had ended). In the middle: m0's device, inside the run on the thread running
+ * the world, lets the stopper go at its tick `go` (none: 0) and, at its first tick at or
+ * past `hold`, waits until the stop has been asked, so the stop is asked while the run is
+ * in progress, at a host moment anywhere between the two ticks, and before the run can end.
+ */
 typedef struct one_stopper {
     uam_world       *w;
-    unsigned         us;
-    _Atomic uint64_t at;   /* when it called uam_world_stop */
+    tdev            *dev;         /* m0's device */
+    uint64_t         go, hold;    /* m0's ticks (go 0: the stopper is not waiting) */
+    _Atomic bool     going, asked;
+    _Atomic uint64_t at;          /* when it called uam_world_stop */
 } one_stopper;
+
+static one_stopper *_Atomic one_rdv;   /* the run's stopper, met by d_tick (NULL: none) */
 
 static void *one_stop(void *arg)
 {
     one_stopper *s = arg;
-    if (s->us) {
-        struct timespec ts = { s->us / 1000000, (long)(s->us % 1000000) * 1000 };
-        nanosleep(&ts, NULL);
-    }
+    while (s->go && !atomic_load(&s->going))
+        sched_yield();
     atomic_store(&s->at, now_ns());
     uam_world_stop(s->w, 9);
+    atomic_store(&s->asked, true);
     return NULL;
+}
+
+/* d_tick of m0's device in a run with a stopper in the middle. */
+static void one_meet(tdev *d, uint64_t now)
+{
+    one_stopper *s = atomic_load_explicit(&one_rdv, memory_order_relaxed);
+    if (!s || s->dev != d || !s->go)
+        return;
+    if (now >= s->go)
+        atomic_store(&s->going, true);
+    if (now >= s->hold)
+        while (!atomic_load(&s->asked))
+            sched_yield();
 }
 
 static void on_alarm(int sig)
@@ -821,16 +850,22 @@ static void on_alarm(int sig)
 }
 
 #define ONE_END   UINT64_C(1000000000)   /* 1 ms */
+#define ONE_TICKS UINT64_C(1000000)      /* m0's ticks (1 GHz) to ONE_END */
 #define ONE_REPS  40u
 #define ONE_LATE  UINT64_C(2000000000)   /* a stopped run returns within 2 s of the stop */
 
 /*
- * uam_world_stop from another thread at drawn host times on a threaded world that runs on
- * one worker: the six machines with threads 1, three machines in one thread group, one
- * machine alone. Before the fix the stop took the turn runner's path there, writing the
- * running machine's run state from the other thread (the thread sanitizer's report). Each
- * run ends promptly, stopped (or, the stop late, the next returns at once), no machine
- * stopped and no stop left standing; run on to the bound, the turn runner's digest.
+ * uam_world_stop from another thread on a threaded world that runs on one worker: the six
+ * machines with threads 1, three machines in one thread group, one machine alone. Before
+ * the fix the stop took the turn runner's path there, writing the running machine's run
+ * state from the other thread (the thread sanitizer's report). The stop is placed: one run
+ * in eight before the run (it returns at once), one in eight after it (it stands, and the
+ * next returns at once), the rest in the middle (one_stopper: asked from the other thread
+ * at a host moment between two drawn ticks of m0, the run in progress), every such run
+ * ending stopped, promptly. Each time no machine stopped and no stop left standing; run on
+ * to the bound, the turn runner's digest. (The stops were drawn over the run's host time
+ * until 2026-12-21, and a quarter of the runs had to end stopped: under load the stopper's
+ * sleep often outlasted a run of a few hundred microseconds, and the count fell short.)
  */
 static void test_stop_one(void)
 {
@@ -842,14 +877,11 @@ static void test_stop_one(void)
     for (int kind = ONE_WORKER; kind <= ONE_MACHINE; kind++) {
         tw r = one_build(kind, false);
         const bool ok = ready(&r);
-        const uint64_t t0 = now_ns();
         CHECK(ok && !uam_world_run(r.w, ONE_END), "%s: the turn runner's reference",
               names[kind]);
-        /* the stops drawn over the run's host time, and a fifth past it */
-        const uint64_t span = (now_ns() - t0) / 1000 * 6 / 5 + 1;
         const uint64_t ref = digest(&r);
         uam_world_free(r.w);
-        unsigned stopped = 0, after = 0;
+        unsigned stopped = 0, after = 0, middle = 0;
         for (unsigned rep = 0; rep < ONE_REPS; rep++) {
             tw x = one_build(kind, true);
             CHECK(ready(&x), "%s: sealed", names[kind]);
@@ -857,25 +889,48 @@ static void test_stop_one(void)
                                                   || uam_world_thread_groups(x.w) == 1),
                   "%s: %u workers, %u thread groups", names[kind], uam_world_workers(x.w),
                   uam_world_thread_groups(x.w));
-            s ^= s << 13, s ^= s >> 7, s ^= s << 17;
-            one_stopper st = { .w = x.w, .us = rep % 8 == 0 ? 0 : (unsigned)(s % span) };
+            const int where = rep % 8 == 0 ? 0 : rep % 8 == 7 ? 2 : 1;   /* before, in, after */
+            one_stopper st = { .w = x.w, .dev = x.d[0] };
+            if (where == 1) {   /* m0's device ticks every 700 of its ticks, from 700 */
+                s ^= s << 13, s ^= s >> 7, s ^= s << 17;
+                st.go = 700 + s % (ONE_TICKS - 1400);
+                s ^= s << 13, s ^= s >> 7, s ^= s << 17;
+                st.hold = st.go + s % (ONE_TICKS - 700 - st.go);
+                middle++;
+            }
+            atomic_init(&st.going, false);
+            atomic_init(&st.asked, false);
             atomic_init(&st.at, 0);
             alarm(60);
             pthread_t th;
-            pthread_create(&th, NULL, one_stop, &st);
+            if (where == 0) {
+                pthread_create(&th, NULL, one_stop, &st);
+                pthread_join(th, NULL);
+            }
+            atomic_store(&one_rdv, where == 1 ? &st : NULL);
+            if (where == 1)
+                pthread_create(&th, NULL, one_stop, &st);
             const bool ended = uam_world_run(x.w, ONE_END);
             const uint64_t back = now_ns();
-            pthread_join(th, NULL);
+            if (where == 1)
+                pthread_join(th, NULL);
+            atomic_store(&one_rdv, NULL);
+            if (where == 2) {
+                pthread_create(&th, NULL, one_stop, &st);
+                pthread_join(th, NULL);
+            }
             int64_t status = 0;
             if (ended) {
                 const uint64_t at = atomic_load(&st.at);
-                CHECK(uam_world_stopped(x.w, &status) && status == 9,
+                CHECK(where < 2 && uam_world_stopped(x.w, &status) && status == 9,
                       "%s: the run returned stopped, its status given (%lld)", names[kind],
                       (long long)status);
                 CHECK(back < at || back - at < ONE_LATE, "%s: the run ended %llu us after the "
                       "stop", names[kind], (unsigned long long)((back - at) / 1000));
                 stopped++;
             } else {   /* the bound reached first: the stop waits for the next run */
+                CHECK(where == 2, "%s: a stop asked %s the run did not end it", names[kind],
+                      where ? "in the middle of" : "before");
                 CHECK(uam_world_stop_pending(x.w, &status) && status == 9,
                       "%s: a stop after the run stands (%lld)", names[kind], (long long)status);
                 CHECK(uam_world_run(x.w, ONE_END) && uam_world_stopped(x.w, &status)
@@ -893,8 +948,9 @@ static void test_stop_one(void)
             alarm(0);
             uam_world_free(x.w);
         }
-        CHECK(stopped > ONE_REPS / 4, "%s: runs stopped in the middle or at once: %u of %u "
-              "(%u after the bound)", names[kind], stopped, ONE_REPS, after);
+        CHECK(stopped == ONE_REPS - ONE_REPS / 8 && middle == ONE_REPS - 2 * (ONE_REPS / 8),
+              "%s: runs stopped before or in the middle: %u of %u, %u of them in the middle "
+              "(%u after the bound)", names[kind], stopped, ONE_REPS, middle, after);
     }
     signal(SIGALRM, SIG_DFL);
 }
