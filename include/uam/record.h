@@ -49,51 +49,102 @@
  *     uam_machine_run(m, 0);                     (stops at the log's end time)
  *     uam_replayer_result(p, &res);              (res.agree: every digest equal)
  *
- * The log, format 1 (integers little-endian; str = u16 length + bytes, no NUL):
- *     "UAMRLOG\0", u32 format (1), u32 flags (0), str ember's version ("ABI N")
+ * The log, format 2 (integers little-endian; str = u16 length + bytes, no NUL):
+ *     "UAMRLOG\0", u32 format (2), u32 flags (0), str ember's version ("ABI N")
  *     u32 machine count, then per machine in the order created: str name, u32 brick count,
  *         per brick: u8 kind, str type, str name; u32 altering instrument count, per
  *         instrument: str type, str name (the brick list as format 5 snapshots write it)
  *     u8 start (uam_record_start), u8 has digest, u64 digest of the world's state when
  *         recording began (a restored start: the restored snapshot's digest)
  *     u32 stream count, per stream: u8 class (uam_backend_class), str name, u32 the index
- *         of the machine whose device took it
+ *         of the machine whose device took it, u64 entries and u64 hash of its place at the
+ *         log's start (below; 0, 0 for a stream that entered nothing before)
  *     u32 script count, per script: str stream name, str spec, u64 digest
  *     records, each a u8 tag:
  *         1, an entry: u64 time (the taking machine's root ticks), u32 stream index,
- *            u32 length, the bytes (a chardev's bytes as one entry, a netdev's one frame)
+ *            u32 length, the bytes (a chardev's bytes as one entry, a netdev's one frame);
+ *            each machine's entries in its time order
  *         2, the closing record, the last: u64 end time (machine 0's root ticks), u32
- *            machine count, per machine: u64 its root ticks, u8 has digest, u64 digest
+ *            machine count, per machine: u64 its root ticks, u8 has digest, u64 digest;
+ *            then u8 has the world's digest, u64 the world's state digest (its machines',
+ *            its turns), u64 the world's time (world.h), u64 the time bound of the world's
+ *            last uam_world_run when that run ended there (UAM_LINK_NEVER: it did not);
+ *            then per machine: u32 pending count, u64 each pending time (ascending), u8
+ *            waits (below, "End")
  *     and nothing after the closing record.
+ * Format 1 (stage B1) is read too: no places at the start (0, 0), no world digest, no bound.
  * A replay refuses (at uam_world_add_replayer) a file that is not a log, of a format it
  * does not read, truncated, or without its closing record; and (at uam_replayer_begin) a
  * world whose machines or brick lists differ from the log's, whose start differs (the kind,
  * or the digest), without a stream the log names (of its class, taken by a device of the
- * machine the log names), or whose scripted stream has another digest: each naming the
- * first difference. ember's version is written and shown, not compared.
+ * machine the log names), whose scripted stream has another digest, or that stands at a
+ * place not in the log (below): each naming the first difference. ember's version is
+ * written and shown, not compared.
+ *
+ * The place. Each stream a recorder or a replayer takes counts the entries it entered and
+ * chains a hash over them (time, length, bytes): its PLACE, state of the taking machine,
+ * saved in its snapshots as the record "replay/STREAM" (u64 entries, u64 hash; none while
+ * it entered nothing). A recorder and a replayer write the same records at the same point of
+ * a run, so the state digests of a recording and of its replay are equal at every pause
+ * point. A snapshot taken during a recording or a replay, restored before
+ * uam_replayer_begin, puts the replay in the middle of the log: begin finds each machine's
+ * next entry from the places (refusing places no prefix of the log gives, "a snapshot of
+ * another run"), and the start's kind and digest are not compared then (a snapshot taken
+ * before the log's first entry replays from the log's start only). A snapshot restored
+ * DURING a replay puts the replay at the snapshot's place, whatever happened since (a
+ * replay that diverged goes on again); one whose place is not in the log ends it as
+ * diverged. A snapshot restored while RECORDING ends the log (its closing record of the
+ * state before the restore) and begins the next, of start UAM_RECORD_RESTORED, whose
+ * start digest is the restored state's: the first log is PATH, the next PATH.1, PATH.2...
+ * (uam_recorder_log). A run of such a snapshot without a recorder or replayer passes its
+ * places over.
+ *
+ * Worlds. A world of several machines records (on the turn runner) and replays (on the
+ * turn runner or the threaded runner): each taking machine's entries are timers of its
+ * own clock, fired by the thread that runs it. Under a recorder, a machine that host input
+ * wakes after it waited with nothing armed (the turn runner, world.h) skips no further than
+ * the earliest time a message can still reach it, so nothing reaches it late; and when a
+ * world's run ends at a time bound (its until_time, or under UAM_WORLD_END_FIRST the first
+ * stop's time), a machine taking a recorded or replayed stream that waits with nothing
+ * armed is run on, waiting, to that bound: as it does in the replay, where the next entry
+ * is armed. A world of one machine stops at the log's end by itself (above); a world of
+ * several is run by its caller to uam_replayer_until (the recording's last bound), or
+ * unbounded when the recording ended at a stop. A replay on threads that ends at a
+ * machine's stop with machines ahead of it compares no digests (REDESIGN 22.6): the result
+ * says so (`ahead`).
  *
  * End and agreement. A replay stops at the closing record as a time limit does: begin sets
- * the machine's time limit (uam_machine_set_max_time) to the log's end time unless it has
- * an earlier one. uam_replayer_result then says whether the machine reached it, every
- * entry entered, and every machine's state digest equal to the log's.
+ * a world of one machine's time limit (uam_machine_set_max_time) to the log's end time
+ * unless it has an earlier one. uam_replayer_result then says whether every machine reached
+ * its end, every entry entered, and every machine's state digest (and the world's, format
+ * 2) equal to the log's. Where the recording's last run stood decides the end: a machine
+ * held short of its time limit by a hart on a cost table ends at that limit (the replay run
+ * to it is held at the same place); one whose harts all wait with nothing armed ("waits")
+ * is given one tick more, to stop as the recording did (an idle round, then the stop); an
+ * entry armed and not entered when the log closed (a PENDING time) is a timer of the replay
+ * that enters nothing, since it bounds how far harts in rounds run. Harts in rounds on a
+ * cost table are not cut-insensitive where an entry falls near a cut (REDESIGN 23.19): a
+ * replay of such a recording cut at other points may stand elsewhere and says so.
  *
  * The tools (decision 8 of REDESIGN 23.16). The monitor and gdb read a recorded or replayed
  * run freely. A write they make (memory, a register, gdb's continue at an address, a
  * monitor `write`, `load`, `send`, `input`, `link inject`, `irq`, `reset`, `rule`,
  * `mmio-rule`) is refused while recording, naming the recorder, and ends a replay as
  * "diverged": the replayer enters nothing more, and its streams take host input again from
- * then on. uam_record_tool_write is the check a tool makes. A snapshot restore (the
- * monitor's `snap load` among them) is refused in both (below).
+ * then on. uam_record_tool_write is the check a tool makes. A restore is the place's
+ * (above).
  *
- * Not yet (stage B2 of REDESIGN 23.13), each refused with a line rather than run
- * inexactly: a world of several machines, a machine of several harts, the threaded runner
- * (recording on threads is refused for good with live input, decision 9), a snapshot
- * restore while a recorder or replayer is begun (a replay's place is not in snapshots
- * yet; UAM_NEED_RESTORABLE refuses such a world, so does the fuzz harness). A snapshot may
- * be taken while recording or replaying (its digest is the run's); the recorder's and the
- * replayer's timers are the host's (uam_timer.host): not in it.
+ * Stopping a recording from outside (a signal): uam_recorder_stop_input lets go of what is
+ * kept, reads no more input, and the caller runs on to a bound of its choosing (uam-run: one
+ * tick past the machine furthest on) where uam_recorder_end closes the log; the replay ends
+ * there in the same state.
  *
- * Threads: the world's thread, as its backends.
+ * Refused, with a line rather than run inexactly: recording on the threaded runner (for
+ * good with live input, decision 9). A snapshot may be taken while recording or replaying
+ * (its digest is the run's); the recorder's and the replayer's timers are the host's
+ * (uam_timer.host): not in it, the places are.
+ *
+ * Threads: the world's thread, as its backends; a replay's timers each machine's.
  *
  * Dependencies: world.h, backend.h.
  */
@@ -106,7 +157,7 @@
 typedef struct uam_recorder uam_recorder;
 typedef struct uam_replayer uam_replayer;
 
-#define UAM_RECORD_FORMAT 1u
+#define UAM_RECORD_FORMAT 2u
 
 /* How the recorded run began: from power-on (sealing, an image loaded, a reset), or from a
  * snapshot restored. Written in the log with the state's digest; a replay is begun the same
@@ -121,7 +172,7 @@ typedef enum uam_record_start {
 /* Place a recorder named `name` in w, writing its log to `path` (created or truncated at
  * uam_recorder_begin). Before or after sealing. NULL, with the reason logged: the name is
  * not one or is taken, the world has a recorder or a replayer already. Placed before
- * sealing, sealing refuses (a "fit:" line) what it does not take yet (above). */
+ * sealing, sealing refuses (a "fit:" line) the threaded runner (above). */
 uam_recorder *uam_world_add_recorder(uam_world *w, const char *name, const char *path);
 uam_brick    *uam_recorder_brick(uam_recorder *r);
 /* Watch stream b (a chardev or a netdev of r's world a device took): from begin on, its live
@@ -143,28 +194,43 @@ uam_status    uam_recorder_begin(uam_recorder *r, uam_record_start start);
  * written (a snapshot of the world for the digests), the log closed. Once; a world freed
  * with its recorder begun ends it. UAM_ERR_INVALID: not begun, or writing failed (logged). */
 uam_status    uam_recorder_end(uam_recorder *r);
-/* Entries written so far. */
+/* Entries written to the current log so far. */
 uint64_t      uam_recorder_entries(const uam_recorder *r);
+/* The current log's path: PATH, or PATH.N after N restores while recording (above). */
+const char   *uam_recorder_log(const uam_recorder *r);
+/* Read no more host input: what is kept and not entered is dropped, and the streams take
+ * nothing more (as a replay's past its last entry). For a recording that must end where the
+ * host stopped it (a signal): run it on to a time bound after this, then end it; the
+ * replay ends at that bound in the same state. UAM_ERR_INVALID: not begun, or ended. */
+uam_status    uam_recorder_stop_input(uam_recorder *r);
 
 /* ---- the replayer ---- */
 
 /* Place a replayer named `name` in w with the log at `path`, which is read whole now. NULL,
  * with the reason logged: the file (not a log, another format, truncated, no closing
- * record), the name, the world has a recorder or a replayer already. Placed before
- * sealing, sealing refuses what it does not take yet. */
+ * record), the name, the world has a recorder or a replayer already. */
 uam_replayer *uam_world_add_replayer(uam_world *w, const char *name, const char *path);
 uam_brick    *uam_replayer_brick(uam_replayer *p);
-/* Begin, where the recording began (sealed, the same image loaded or snapshot restored):
- * checks the world against the log (above), takes the streams it names, arms its first
- * entry and the end. UAM_ERR_INVALID with the first difference in why[n] (and logged). */
+/* Begin, where the recording began (sealed, the same image loaded or snapshot restored), or
+ * at a snapshot taken during the recording or a replay of it (restored before): checks the
+ * world against the log (above), takes the streams it names, arms each machine's next entry
+ * and, on a world of one machine, the end. UAM_ERR_INVALID with the first difference in
+ * why[n] (and logged). */
 uam_status    uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why, size_t n);
+/* The time bound (world units) of the recording's last uam_world_run, when that run ended
+ * there: a world of several machines replays to it. UAM_LINK_NEVER: that run ended
+ * otherwise (a machine's stop, every machine waiting), or the log is of format 1. */
+uint64_t      uam_replayer_until(const uam_replayer *p);
 
 typedef struct uam_replay_result {
     bool     reached_end;   /* every machine stands at the log's end time */
     bool     diverged;      /* a tool wrote, or a stream took other than the log says */
     bool     have_digests;  /* the log has every machine's digest and the world took one */
-    bool     agree;         /* reached_end, not diverged, every entry entered, and every
-                             * digest equal when have_digests (without them, unchecked) */
+    bool     ahead;         /* on threads, the run ended at a stop with machines ahead of it:
+                             * those are left out of reached_end, no digest compared */
+    bool     world_differs; /* the machines' digests agree, the world's (format 2) not */
+    bool     agree;         /* reached_end, not diverged, every entry entered, not ahead, and
+                             * every digest equal when have_digests (without them, unchecked) */
     uint64_t end_time;      /* the log's (machine 0's root ticks) */
     uint64_t now;           /* where machine 0 stands */
     uint64_t entries, entered;

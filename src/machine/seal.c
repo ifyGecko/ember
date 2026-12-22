@@ -154,14 +154,6 @@ static void check_needs(uam_world *w, unsigned needs, const char *who, unsigned 
         else
             refuse_text(w, count, "the world", NULL, reason);
     }
-    /* A recorder or replayer: a restore while it runs is refused (record.h, stage B2). */
-    if (needs & UAM_NEED_RESTORABLE && w->rec) {
-        const uam_brick *rb = (const uam_brick *)(const void *)w->rec;
-        snprintf(reason, sizeof(reason), "%s: a snapshot restore while it does comes with "
-                 "stage B2 (REDESIGN 23.13), and restores are needed",
-                 !strcmp(rb->type->type, "replayer") ? "replays" : "records");
-        refuse_text(w, count, brick_text(rb, a, sizeof(a)), who, reason);
-    }
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
         for (uint32_t k = 0; needs & UAM_NEED_RESTORABLE && k < m->n_unrestorable; k++) {

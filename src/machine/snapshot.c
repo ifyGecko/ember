@@ -956,6 +956,9 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         save_stream(be, w);
         uam_state_end(w);
     }
+    /* The places of the streams a recorder or replayer takes (record.h): "replay/STREAM". */
+    if (m->world->rec)
+        uam_record_save_(m, w);
     if (!uam_state_writer_ok(w)) {
         snap_err("out of memory saving the machine state");
         return false;
@@ -1115,7 +1118,7 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
 /* ---- restore -------------------------------------------------------------- */
 
 typedef enum { REC_CPU, REC_ISA, REC_SCHED, REC_TIMELINE, REC_EXEC, REC_SMP, REC_CLOCK, REC_DEV, REC_PART,
-               REC_STREAM, REC_UNKNOWN, REC_ROUNDS } rec_kind;
+               REC_STREAM, REC_UNKNOWN, REC_ROUNDS, REC_REPLAY } rec_kind;
 
 /* "base" (processor 0) or "base/<n>" for a processor this machine has: its number in *idx. */
 static bool per_cpu(const uam_machine *m, const char *name, const char *base, uint32_t *idx)
@@ -1167,6 +1170,8 @@ static rec_kind classify(uam_machine *m, dev_table *devs, const char *name, uam_
     }
     if (!strncmp(name, "backend/", 8))
         return REC_STREAM;
+    if (!strncmp(name, "replay/", 7))
+        return REC_REPLAY;   /* a stream's place (record.h): the recorder's or replayer's */
     return REC_UNKNOWN;
 }
 
@@ -1270,6 +1275,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
             }
             break;
         case REC_PART: n_part++; break;
+        case REC_REPLAY: break;
         case REC_STREAM: {
             uam_backend *be;
             ok = record_stream(m, name, &be) && stream_record(m, be, rd, false);
@@ -1356,6 +1362,8 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
     /* Owners re-arm their own timers; anything they do not re-arm stays idle. */
     uam_sched_cancel_all(&m->sched);
     streams_empty(m);
+    if (m->world->rec)
+        uam_record_restore_begin_(m);
     const char *name;
     while ((name = uam_state_next(r))) {
         uam_device *d = NULL;
@@ -1397,6 +1405,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
                 uam_state_fail(r, "%s", uam_snapshot_error());
             break;
         }
+        case REC_REPLAY: uam_record_place_(m, name + 7, r); break;
         case REC_UNKNOWN: uam_state_fail(r, "unexpected record"); break;
         }
         uam_state_leave(r, name);
@@ -1590,6 +1599,8 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
             uam_cpu_xlate_changed(cpu);
     }
     set_baseline(m, s);
+    if (m->world->rec)
+        uam_record_restored_(m);   /* the streams' places (record.h) */
     /* Restored from a PC hook in the middle of a slice: the scheduler resumes
      * from the restored slice state rather than the one in flight. */
     if (m->nharts > 1 && run->running)
@@ -1602,10 +1613,6 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     clear_error();
     if (!m->nharts)
         return UAM_ERR_INVALID;
-    if (m->world->rec && uam_record_restore_refused_(m->world)) {   /* record.h */
-        snap_err("%s", uam_record_restore_refused_(m->world));
-        return UAM_ERR_INVALID;
-    }
     if (m->world->n > 1) {
         snap_err("machine %s is one of the %u machines of its world: restored alone it would "
                  "break the world's time (a remote window's owner ahead of its reader, a "
@@ -1613,8 +1620,15 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
                  "(uam_world_snapshot_restore)", uam_machine_name(m), m->world->n);
         return UAM_ERR_INVALID;
     }
-    const uam_status st = restore_prepare(m, s);
-    return st == UAM_OK ? restore_apply(m, s) : st;
+    uam_status st = restore_prepare(m, s);
+    if (st != UAM_OK)
+        return st;
+    if (m->world->rec)
+        uam_record_before_restore_(m->world);   /* a recorder ends its log (record.h) */
+    st = restore_apply(m, s);
+    if (m->world->rec)
+        uam_record_after_restore_(m->world);
+    return st;
 }
 
 /* ---- files ---------------------------------------------------------------- */
@@ -2577,10 +2591,6 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     clear_error();
     if (!world_between_runs(w, "restored"))
         return UAM_ERR_INVALID;
-    if (w->rec && uam_record_restore_refused_(w)) {   /* record.h */
-        snap_err("%s", uam_record_restore_refused_(w));
-        return UAM_ERR_INVALID;
-    }
     if (ws->n != w->n) {
         const char *a[8], *b[8];
         char ta[200], tb[200];
@@ -2648,6 +2658,8 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
             }
         uam_world_unlink(w);
     }
+    if (w->rec)
+        uam_record_before_restore_(w);   /* a recorder ends its log (record.h) */
     uam_status st = UAM_OK;
     for (unsigned i = 0; i < w->n && st == UAM_OK; i++) {
         if (kp[i])
@@ -2679,6 +2691,8 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     r->stopped = false;
     r->ended_by = r->end_pending = -1;
     uam_threaded_restored(w);   /* no machine stands ahead of a stop now */
+    if (w->rec)
+        uam_record_after_restore_(w);   /* ... and begins the next from here */
     return UAM_OK;
 }
 

@@ -182,7 +182,7 @@ bool uam_backend_live(const uam_backend *b)
         return false;
     if (b->cls == UAM_BACKEND_CHARDEV && ((const uam_chardev *)(const void *)b)->held)
         return false;
-    if (b->gate && b->gate->replay)
+    if ((b->gate && b->gate->replay) || (b->world && b->world->rec && uam_record_replays_(b)))
         return false;   /* replayed: its input is the log's (record.h) */
     const uam_backend_ops *ops = (const uam_backend_ops *)(const void *)b->brick.type;
     if (ops->brick.flags & UAM_BRICK_NONDETERMINISTIC)

@@ -19,6 +19,7 @@
 #include "uam/port.h"
 #include "uam/sched.h"
 #include "uam/signal.h"
+#include "uam/state.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 #include "uam/xq.h"
@@ -199,6 +200,10 @@ typedef struct uam_runner {
     bool             threads_on;    /* its runs go on two workers or more (set at sealing):
                                      * the turn runner's paths leave the turns' shared counts
                                      * and a catch-up's bookkeeping to it */
+    /* The last uam_world_run: its until_time, and whether it ended there (a recorder's
+     * closing record, record.h). */
+    uint64_t         last_until;
+    bool             last_bounded;
 } uam_runner;
 
 struct uam_world {
@@ -625,7 +630,8 @@ void       uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, 
  * recorder enters it from its timer, `entering` set around that call; while `kept` the
  * source is not read. Under a replayer the source is never read and what it passes is
  * dropped: the replayer enters the log's. A replay that ends (diverged) takes its gates
- * off, and input enters as without one. */
+ * off, and input enters as without one. A recorder that stopped reading input
+ * (uam_recorder_stop_input) sets `replay` on its gates: they take nothing more. */
 struct uam_stream_gate {
     bool   replay;     /* a replayer's; else a recorder's */
     bool   entering;   /* the gate's own entry, passing through */
@@ -643,10 +649,23 @@ static inline bool uam_gate_reads_(const uam_backend *b)
     return !g || (!g->replay && !g->kept);
 }
 /* The world's recorders and replayers (record.c): freed with the world, before its
- * machines; whether a snapshot restore is refused now (the reason, or NULL); whether
- * UAM_NEED_RESTORABLE holds (the reason it does not, or NULL). */
+ * machines. uam_record_replays_: whether the world's replayer replays stream b (placed and
+ * not begun: named in its log), which is then not live (uam_backend_live).
+ * uam_record_takes_: whether a recorder or replayer begun takes a stream of machine m
+ * (the turn runner's rules for such a machine, record.h "Worlds"). Snapshots (w->rec set):
+ * uam_record_save_ writes machine m's places ("replay/STREAM"); a restore of m calls
+ * uam_record_restore_begin_, uam_record_place_ for each such record, uam_record_restored_
+ * when it succeeded; a restore of the world (or of its machine) is bracketed by
+ * uam_record_before_restore_ (after every check passed) and uam_record_after_restore_. */
 void        uam_world_records_free(uam_world *w);
-const char *uam_record_restore_refused_(const uam_world *w);
+bool        uam_record_replays_(const uam_backend *b);
+bool        uam_record_takes_(const uam_world *w, const uam_machine *m);
+void        uam_record_save_(const uam_machine *m, uam_state_writer *w);
+void        uam_record_restore_begin_(uam_machine *m);
+void        uam_record_place_(uam_machine *m, const char *name, uam_state_reader *r);
+void        uam_record_restored_(uam_machine *m);
+void        uam_record_before_restore_(uam_world *w);
+void        uam_record_after_restore_(uam_world *w);
 /* World time (world.h): tick `now` of a clock of `hz` in world units (`unit` a second),
  * rounding down; a world time in the clock's ticks, rounding up (UINT64_MAX for
  * UAM_LINK_NEVER). per_tick: world units a tick where that is whole, else 0. As a link node

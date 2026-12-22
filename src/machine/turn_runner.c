@@ -646,6 +646,14 @@ static bool wake(uam_world *w, uam_runner *r)
                 if (v > far)
                     far = v;
             }
+            /* Under a recorder (record.h): no further than the earliest time a message can
+             * still reach it (its act in the grants: the others ran on that), so that none
+             * reaches it late and the replay, its entry armed, goes the same way. */
+            if (__builtin_expect(w->rec != NULL, 0) && uam_record_takes_(w, t->m)) {
+                const uint64_t h = heard(r, i);
+                if (h < far)
+                    far = h > t->time ? h : t->time;
+            }
             const uint64_t at = uam_world_to_ticks(far, t->hz, t->per_tick, r->unit_hz);
             if (at > uam_clock_now(c) && at != UINT64_MAX) {
                 uam_clock_skip_to(c, at);
@@ -661,7 +669,6 @@ static bool wake(uam_world *w, uam_runner *r)
         if (!t->parked)
             publish(r, i);
     }
-    (void)w;
     return any;
 }
 
@@ -914,11 +921,66 @@ static bool world_run(uam_world *w, uint64_t until_time);
 
 /* The runner's type tested once a call: the threaded runner's own run, or the turn
  * runner's. */
+/*
+ * A run under a recorder or a replayer ended at a time bound (record.h, "Worlds"): its
+ * until_time, or under UAM_WORLD_END_FIRST the first stop's time. A machine taking a
+ * recorded or replayed stream that waits parked (nothing armed) is run on, waiting, to the
+ * bound, as the turn would have run it with its next entry armed past the bound (the
+ * replay's case): so a pause point of a recording and of its replay stand alike.
+ */
+static void hold_fire(void *ctx) { (void)ctx; }
+
+static void record_paused(uam_world *w, uint64_t until_time, bool ended)
+{
+    uam_runner *r = w->runner;
+    uint64_t bound = until_time;
+    if (ended) {
+        if (r->ended_by < 0 || r->stopped || r->caught_stop >= 0)
+            return;
+        bound = r->turns[r->ended_by].time;
+    }
+    for (unsigned i = 0; i < r->n_turns; i++) {
+        uam_turn *t = &r->turns[i];
+        if (!t->parked || t->done || t->time >= bound || !uam_record_takes_(w, t->m))
+            continue;
+        uam_machine *m = t->m;
+        uam_clock *c = uam_machine_clock(m);
+        const uint64_t saved = uam_machine_max_time(m);
+        uint64_t limit = uam_world_to_ticks(bound, t->hz, t->per_tick, r->unit_hz);
+        if (saved && saved < limit)
+            limit = saved;
+        if (limit == UINT64_MAX || limit <= t->now)
+            continue;
+        uam_timer hold;
+        uam_timer_init(&hold, hold_fire, NULL);
+        hold.host = true;
+        uam_clock_arm(c, &hold, limit + 1);
+        uam_machine_set_max_time(m, limit);
+        m->snap_touched = true;
+        uam_machine_run(m, 0);
+        uam_machine_set_max_time(m, saved);
+        uam_clock_cancel(c, &hold);
+        t->now = uam_clock_now(c);
+        t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
+        t->need = uam_turn_need(t, UAM_STOP_NONE, r->unit_hz);
+        t->parked = false;
+        if (!r->threads_on && r->n_parked)
+            r->n_parked--;
+        publish(r, i);
+    }
+}
+
 bool uam_world_run(uam_world *w, uint64_t until_time)
 {
-    if (w->runner && w->runner->thr)
-        return uam_threaded_run(w, until_time);
-    return uam_world_turns_run(w, until_time);
+    const bool ended = w->runner && w->runner->thr ? uam_threaded_run(w, until_time)
+                                                   : uam_world_turns_run(w, until_time);
+    if (w->runner) {
+        w->runner->last_until = until_time;
+        w->runner->last_bounded = !ended;
+        if (__builtin_expect(w->rec != NULL, 0))
+            record_paused(w, until_time, ended);
+    }
+    return ended;
 }
 
 /* A pause point holds nothing in a crossing queue: every machine takes its queues in
