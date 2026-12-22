@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include "uam/audio.h"
+#include "uam/input.h"
 #include "uam/boards.h"
 #include "uam/coverage.h"
 #include "uam/debug.h"
@@ -656,6 +657,15 @@ static void usage(FILE *out)
         "                          string: and in= take a last ,after=PATTERN: each input line\n"
         "                          waits until the guest prints PATTERN (a prompt)\n"
         "      --uart-input STR    shorthand for --console string:STR\n"
+        "      --input FILE        the board's input (keys, buttons, pointer motion; a device\n"
+        "                          such as a keyboard controller) from a scripted input file,\n"
+        "                          one step a line: expect TEXT (the console prints it), wait\n"
+        "                          TIME, at TIME (TIME: ticks, or N ns/us/ms/s), down/up/press\n"
+        "                          KEY..., type TEXT, button N down|up, click N, move DX DY,\n"
+        "                          wheel D, axis N VALUE, device N (uam/input.h). It begins\n"
+        "                          when the run starts; deterministic: named, not recorded, by\n"
+        "                          --record. The world's stream /input; a board with no device\n"
+        "                          to take it is refused\n"
         "      --audio SINK        the board's audio (a device that makes sound) to SINK: digest\n"
         "                          (at exit, one line: chunks, sample frames and a running\n"
         "                          digest of every chunk's time and samples, to compare runs),\n"
@@ -1935,12 +1945,38 @@ typedef struct world_opts {
     const opt_mach         *map_mach;
     const char             *load_snap, *save_snap;
     const char             *record_path, *replay_path;   /* --record, --replay (record.h) */
+    uam_input              *input;                     /* --input FILE (input.h; held) */
+    const char             *input_path;
 
     /* What run_world made that outlives the world (world_done frees it after). */
     struct wmach           *wm;
     unsigned                nm;
     log_pc_ctx             *hits;
 } world_opts;
+
+/* --input FILE, once the world is sealed: a device of the board took /input (else the board
+ * offers no input stream), and the script's expect steps watch `cd`, the console of the
+ * machine that took it (NULL, or another machine's: none). false after saying why. */
+static bool input_taken(uam_input *in, const char *path, const char *board, uam_chardev *cd)
+{
+    if (!in)
+        return true;
+    const uam_brick *by = uam_backend_taker(&in->backend);
+    if (!by || !by->machine) {
+        fprintf(stderr, "uam-run: --input %s: board '%s' offers no input stream (no device of "
+                "it takes /input)\n", path, board);
+        return false;
+    }
+    const uam_brick *cby = cd ? uam_backend_taker(&cd->backend) : NULL;
+    if (!cby || cby->machine != by->machine)
+        cd = NULL;
+    if (uam_input_script_watch(in, cd) != UAM_OK) {
+        fprintf(stderr, "uam-run: --input %s: its expect steps wait for a console of machine "
+                "%s, which has none\n", path, uam_machine_name(by->machine));
+        return false;
+    }
+    return true;
+}
 
 /* ---- run_world: a board of several machines (REDESIGN 21.6) -------------------------- */
 
@@ -2522,6 +2558,15 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         threads_warn(w);
         threads_warn_snapshot(o, w);
     }
+    if (o->input) {
+        const uam_brick *by = uam_backend_taker(&o->input->backend);
+        uam_chardev *cd = o->cfg->console;
+        for (unsigned k = 0; by && k < nm; k++)
+            if (o->wm[k].m == by->machine && o->wm[k].console)
+                cd = o->wm[k].console;
+        if (!input_taken(o->input, o->input_path, board, cd))
+            return 2;
+    }
     for (size_t i = 0; i < o->cfg->n_netdevs; i++)
         if (!o->cfg->netdevs[i].nd->receive)
             fprintf(stderr, "uam-run: board '%s' has no network port '%s'; --nic %s=... is unused\n",
@@ -2757,6 +2802,8 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
                 if (!strcmp(o->cons[i].m.name, o->wm[k].name))
                     uam_recorder_script_spec(recorder, &o->wm[k].console->backend,
                                              o->cons[i].spec);
+        if (o->input)
+            uam_recorder_script_spec(recorder, &o->input->backend, o->input_path);
         uam_recorder_watch_all(recorder);
         if (uam_recorder_begin(recorder, rec_start) != UAM_OK) {
             fprintf(stderr, "uam-run: --record %s: cannot begin the recording\n",
@@ -2782,6 +2829,7 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
     for (unsigned k = 0; k < nm; k++)
         if (o->wm[k].console)
             uam_chardev_hold(o->wm[k].console, false);   /* set up: input may flow */
+    uam_input_hold(o->input, false);                      /* the script begins */
 
     uam_world_set_end(w, UAM_WORLD_END_FIRST);
     /* The tools (REDESIGN 21.6): one monitor over the world, or a gdb stub per machine on
@@ -3131,7 +3179,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
            OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
            OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_MAX_TIME, OPT_THREADS, OPT_THREADS_GROUP,
-           OPT_RECORD, OPT_REPLAY, OPT_AUDIO,
+           OPT_RECORD, OPT_REPLAY, OPT_AUDIO, OPT_INPUT,
            OPT_EXT_BASE = 1000 };
     static const struct option opts[] = {
         { "board", required_argument, NULL, 'b' },
@@ -3147,6 +3195,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "record", required_argument, NULL, OPT_RECORD },
         { "replay", required_argument, NULL, OPT_REPLAY },
         { "audio", required_argument, NULL, OPT_AUDIO },
+        { "input", required_argument, NULL, OPT_INPUT },
         { "max-stall", required_argument, NULL, OPT_MAX_STALL },
         { "quantum", required_argument, NULL, OPT_QUANTUM },
         { "ram", required_argument, NULL, OPT_RAM },
@@ -3242,6 +3291,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
     const char *record_path = NULL, *replay_path = NULL;   /* --record, --replay (record.h) */
     const char *audio_spec = NULL;   /* --audio SINK (audio.h) */
     uam_audio *audio = NULL;
+    const char *input_path = NULL;   /* --input FILE (input.h) */
+    uam_input *input = NULL;
     uam_recorder *recorder = NULL;
     uam_replayer *replayer = NULL;
     static uam_mmio_rule mmio_rules[UAM_MAX_MMIO_RULES];
@@ -3796,6 +3847,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         case OPT_RECORD: record_path = optarg; break;
         case OPT_REPLAY: replay_path = optarg; break;
         case OPT_AUDIO: audio_spec = optarg; break;
+        case OPT_INPUT: input_path = optarg; break;
         case OPT_SAVE_SNAP: save_snap = optarg; break;
         case OPT_STATE_DIGEST: state_digest = true; break;
         case OPT_SNAP_AT: {
@@ -4279,6 +4331,18 @@ static int run_main(int argc, char **argv, const ext_set *es)
      * input (--console string:..., file:...,in=...) handed over while the
      * board attaches its UART. */
     uam_chardev_hold(console, true);
+    /* --input FILE: the world's input stream "/input", a scripted input file, which a board's
+     * input controller takes when it is sealed (input.h); held as the console is, so that
+     * the script begins when the run starts. Opened after the consoles its expect steps
+     * watch. */
+    if (input_path) {
+        char why[300];
+        if (!(input = uam_input_script_open(w, "input", input_path, why, sizeof(why)))) {
+            fprintf(stderr, "uam-run: --input %s: refused: %s\n", input_path, why);
+            goto out_world;
+        }
+        uam_input_hold(input, true);
+    }
     bool host_net = false;   /* a port is wired to a host interface */
     for (size_t i = 0; i < cfg.n_netdevs; i++) {
         if (!strncmp(nic_specs[i], "link:", 5)) {
@@ -4428,6 +4492,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         wo.save_snap = save_snap;
         wo.record_path = record_path;
         wo.replay_path = replay_path;
+        wo.input = input;
+        wo.input_path = input_path;
         wo.monitor_specs = monitor_specs;
         wo.n_monitor = n_monitor;
         wo.monitor_wait = monitor_wait;
@@ -4512,6 +4578,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 uam_status_str(st));
         goto out_world;
     }
+    if (!input_taken(input, input_path, board_name, console))
+        goto out_world;
     /* The runner's own --link nodes get the machine's clock, and their state a place in
      * its snapshots, before anything runs or a snapshot is loaded. What a tick is worth on
      * them is --link-tick-hz, else --realtime's rate, else 100 M, whatever the board's
@@ -5057,6 +5125,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
     const uam_record_start rec_start = load_snap ? UAM_RECORD_RESTORED : UAM_RECORD_POWER_ON;
     if (recorder && !monitor_failed) {
         uam_recorder_script_spec(recorder, &console->backend, console_spec);   /* if scripted */
+        if (input)
+            uam_recorder_script_spec(recorder, &input->backend, input_path);
         uam_recorder_watch_all(recorder);
         if (uam_recorder_begin(recorder, rec_start) != UAM_OK) {
             fprintf(stderr, "uam-run: --record %s: cannot begin the recording\n", record_path);
@@ -5071,6 +5141,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
     }
     uam_chardev_hold(console, false);   /* the machine is set up: input may flow */
+    if (!monitor_failed)
+        uam_input_hold(input, false);   /* the script begins */
     struct timespec run_t0, run_t1;
     const uint64_t run_icount0 = uam_machine_icount(m);
     clock_gettime(CLOCK_MONOTONIC, &run_t0);
