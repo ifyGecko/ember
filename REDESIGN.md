@@ -9386,7 +9386,8 @@ holds the bus); a **log** is the recorder's file; an **entry** is input entering
 
 ### 23.1 What step 10 covers, and what the study found
 
-**Status.** Specified, not started. Two steps of unequal size and unrelated code: bus timing
+**Status.** In progress: 10a's stage B1 landed on 2026-12-22 (ABI 75, 23.19); B2 to B6
+and 10b not started. Two steps of unequal size and unrelated code: bus timing
 (the IR, both executors, the lifters, the scheduler's bridge) and the backends (the stream
 contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b with the backends first.
 
@@ -9769,7 +9770,7 @@ Step 10a, the backends (first: it gives every board with a live port repeatable 
 
 | Stage | What it changes | Gate |
 |---|---|---|
-| B1 | the recorder and replayer for chardev and netdev; the input order class; the log format 1; `--record`, `--replay` | `test_record` on one hart; identity; recbench bar |
+| B1 | the recorder and replayer for chardev and netdev; the input order class; the log format 1; `--record`, `--replay` | `test_record` on one hart; identity; recbench bar. **Landed** 2026-12-22, ABI 75 (23.19) |
 | B2 | replay places in snapshots; restores while recording; several harts, worlds, replay on threads; the tester-style loop | `test_record` whole; `threads-long` unchanged |
 | B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity |
 | B4 | the audio stream class, digest, WAV and pipe sinks; a sample-generating test device | `test_audio`; identity |
@@ -9906,3 +9907,68 @@ chosen from and what it costs, for the record.
 - How many boards need the multi-master executor: not settled by documentation (23.6).
 - The stepped interpreter's speed and a frame digest's cost: estimates.
 - The compare-first form of the due-timer check: not measured.
+
+### 23.19 As landed
+
+**B1** (2026-12-22, ABI 75; commits `ca4a302` the decisions as taken, `b61e735` the input
+order class, `022ce12` the recorder, the replayer and the log, `a3ff58e` the tools,
+`bf1dc84` `--record` and `--replay`, `f07bd87` the tests, `cc172fb` recbench, `40e23db` a
+refusal's wording, and this section's commit).
+
+What landed: `uam/record.h` (`uam_world_add_recorder`, `uam_recorder_watch`, `_watch_all`,
+`_script_spec`, `_begin`, `_end`, `_entries`; `uam_world_add_replayer`, `uam_replayer_begin`,
+`uam_replayer_result` with `uam_replay_result`; `uam_record_tool_write`); a brick kind,
+`UAM_KIND_RECORDER` (types `recorder`, `NONDETERMINISTIC`, and `replayer`), one per world, of
+no machine and in no snapshot's brick list; `UAM_TIMER_ORDER_INPUT` (clock.h); a gate pointer
+in `uam_backend`, NULL without a recorder or replayer (the ABI change), tested once in
+`uam_stream_input` and in a chardev's and a netdev's poll and descriptor; a `digest` op on
+`uam_backend_ops`, which the scripted chardevs (`string:`, `script:`, `in=`) have;
+`uam_chardev_room`; the log format 1 as record.h writes it out; `uam-run --record FILE`,
+`--replay FILE`, exit 133 for a replay that diverged or whose digests differ;
+`tests/unit/test_record.c`, `tests/runner/record-run.sh`, `tests/bench/recbench.c`.
+
+Figures: recbench (one-byte entries, a tick between them, best of seven, one core) 6.1 ns
+an entry with no recorder, 28.7 ns recording (22.6 ns over), 11.4 ns replaying (5.3 ns
+over): under the 30 ns bar. The identity gate (`base` and `code` against `3cb9d5c`)
+identical: a world without a recorder runs as before.
+
+Departures from 23.8, and why:
+
+- **One replay timer, armed again per entry**, not one per entry armed at begin: the next
+  entry is armed when the last fires, in the same order class, so a device timer armed by
+  an entry for the same tick fires before the next entry, as it did when recorded (each
+  recorded stream's timer was armed by its own poll); one timer is a few bytes whatever the
+  log's length.
+- **The recorder's and the replayer's timers are host timers** (`uam_timer.host`): written as
+  not armed, counted in no rank, and skipped by the snapshot's check that every armed timer
+  was saved by its owner (that check now skips host timers; a link node's, the other host
+  timer, is saved by its node as before). So a snapshot taken while recording and one taken
+  at the same time in the replay have the same digest, which the pause-point test checks;
+  the replayer's place in snapshots (`replay/NAME`) is B2's.
+- **An entry's time is the timer's**, the poll's time plus one, whatever time the source
+  stamped; a kept remainder is armed again at the next poll (plus one). Input kept and not
+  entered when the recording ends is dropped, not logged, so a replay ends where the
+  recording did.
+- **The start's digest is written for a power-on start too** (the world's state digest at
+  begin): a replay on another image, reset entry or board option is refused at begin
+  rather than diverging in silence. `uam_record_start` says which start it was, and a replay
+  must begin the same way.
+- **ember's version** is written as `ABI N` and not compared: the brick lists and the digests
+  are what a replay needs to be exact.
+- **A scripted stream's digest** is of its steps (what it sends and waits for), the same for
+  `string:` and `script:FILE` with the same steps; the replay checks the digests before the
+  start's, so a changed script is named as such.
+- **The tools' writes** are more than 23.8 lists: a monitor `write`, `load`, `reg` with a
+  value, `send`, `input`, `link inject`, `irq`, `reset`, `rule`, `mmio-rule`, and gdb's `G`,
+  `P`, `M` and a continue at an address. A snapshot restore is refused while a recorder or
+  replayer is begun (B1; 23.8's "a restore while recording ends the log" is B2's), and
+  `UAM_NEED_RESTORABLE` refuses a world with one placed.
+- **A replayed chardev entry that does not fit** (the ring took fewer bytes than the log
+  holds) ends the replay as diverged rather than running on inexactly.
+- **Refused in B1, for B2**: a world of several machines, a machine of several harts, replay on
+  the threaded runner (recording on threads is refused for good, decision 9), a restore
+  while begun, the tester-style loop; `uam-run` refuses `--record`/`--replay` with
+  `--threads`, fuzzing, `--fuzz-snapshot`, each other, and on boards of several machines.
+- **Commits**: the gate, the recorder, the replayer and the log landed as one commit, since
+  the gate's functions are the recorder's and replayer's; the tools, the runner, the tests
+  and the bench are separate.
