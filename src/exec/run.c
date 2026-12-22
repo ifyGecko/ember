@@ -1418,8 +1418,10 @@ bool uam_exec_instrumented(const uam_exec *x)
  * none woke skips time as the instruction clock's does (idle). The timeline the devices
  * read is monotone, the latest time a hart has shown it (sched.h, uam_cycle_node). Every
  * stop is a function of the harts' times and the timers, so the interleaving is the same
- * on either backend and however a run is cut; a hart's turn ends only at its barrier or
- * when it waits, never at an instruction limit, which only stops the run.
+ * on either backend and however a run is cut by an instruction limit, a snapshot or a
+ * hook; a hart's turn ends only at its barrier or when it waits, never at an instruction
+ * limit, which only stops the run. The time limit is a barrier: a run cut at one and run
+ * on interleaves otherwise than one run whole past it (REDESIGN 23.19, "After B2").
  */
 
 /* The barrier of a turn that ends at `end` at the latest (the round's end or the time

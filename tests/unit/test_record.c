@@ -924,9 +924,9 @@ static void test_stopped(const opts *base)
         return;
     char why[300];
     CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK, "begin");
-    /* Harts in rounds on a cost table are cut where the recording was (they are not
-     * cut-insensitive where an entry falls near a cut: REDESIGN 23.19); the others run
-     * whole to the log's end (one machine: the replayer's time limit). */
+    /* Harts in rounds on cycle clocks are cut where the recording was (a time limit ends
+     * their turns, so they are not cut-insensitive at one: REDESIGN 23.19, "After B2");
+     * the others run whole to the log's end (one machine: the replayer's time limit). */
     if (o.shape == SHAPE_HARTS) {
         run_to(&g, 0);
         uam_machine_set_max_time(g.m[0], bound);

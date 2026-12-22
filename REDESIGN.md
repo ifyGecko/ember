@@ -10008,9 +10008,8 @@ determinism tester's round four times 140 of 140. `xbench.sh --world`: every bar
 `xbench.sh --threads`, alternated three times each against `3cb9d5c` and against B1 (host
 load 2 to 4): the two- and four-machine rows equal or a little faster; the eight busy
 machines at lookahead 1024 row 38 to 42 ms on threads against 35 to 38 (B1 and `3cb9d5c`),
-under its 2.5 bar in some runs; not explained (the code it runs is unchanged; the
-threaded workers' functions are not under `UAM_HOT`, so code placement is the first
-suspect), left open.
+under its 2.5 bar in some runs; not code placement but false sharing, fixed after B2
+(below).
 
 Departures from 23.8 and 23.13, and why:
 
@@ -10058,11 +10057,102 @@ Departures from 23.8 and 23.13, and why:
   `--fuzz-snapshot` (a fuzz input leaves the log's run; logs as seeds are 23.17's).
 - **`uam-run`**: a replay cut short by a time bound of the run's own (`--max-time`, `-n`,
   `--max-ticks`) says so and keeps exit 124, so that its `--save-snapshot` replays on.
-- **Found, open**: two harts in rounds on a cost table are not cut-insensitive where a
-  timer falls near a cut. Two replays of one log, one run whole and one cut at another
-  point, end in different states (`test_record`'s host-stop case cuts the replay where the
-  recording was cut for that configuration). A signal while recording such a board cuts it
-  where host timing has it; its replay then says it disagrees (exit 133) rather than
-  passing. The replayer's timers are plain timers of the input class, so any timer near a
-  cut is expected to do the same (not checked without a replayer): the rounds' (19.9)
-  rather than B2's; to look at with 19.22's list.
+- **Found, open**: several harts in rounds are not cut-insensitive at a time limit (the
+  rounds' (19.9), not B2's; found by a replay, reproduced without one, and on the threaded
+  runner nondeterministic: below, "After B2").
+  `test_record`'s host-stop case cuts the replay where the recording was cut for that
+  configuration. A signal while recording such a board cuts it where host timing has it;
+  its replay then says it disagrees (exit 133) rather than passing.
+
+**After B2** (2026-12-22; the three things B2 left open looked at; commit `2272cc4` the
+threaded workers' arrays in lines of their own, and this section's commit).
+
+- **Eight busy machines on threads** (`xbench.sh --threads`, "eight busy machines,
+  lookahead 1024", bar 2.5). Real, not host noise: `wbench tbusy 8 1024` against `3cb9d5c`
+  (and B1 in three of the rounds), alternated 11 times a round, 17 rounds at loads of 1.1 to
+  2.7, took 37 to 40 ms on threads at `ca865fd` against 29 to 37 ms for `3cb9d5c` and B1 in
+  the same rounds (the turn runner's 98 to 100 ms alike), and more processor time (279 to
+  308 ms against 214 to 283). Not code placement: `3cb9d5c` with 832 bytes of
+  padding ahead of the threaded runner, which puts its code where `ca865fd` has it, ran as
+  `3cb9d5c`. False sharing: each worker's arrays that it writes at every look (`view`,
+  `rd_act`, `rd_state`, `rd_park`, `vpark`) were allocated by `malloc`, one worker's after
+  another's, so a line could hold the end of one worker's and the start of the next one's;
+  which did was where the heap stood, and B2's `uam_runner.last_until`/`last_bounded` (16
+  bytes in an allocation made earlier) moved it. Removing those two fields ran as
+  `3cb9d5c`; aligning the runner, or the machines' records (`tr_mach`), did not. Fix: the
+  arrays (and `ms`, `deps`) each in cache lines of their own. Then 29.5 to 30.3 ms against
+  `3cb9d5c`'s 29.3 to 30.1 (three rounds of 11, load 1.2); `3cb9d5c` with the arrays so (and
+  the machines' records too) ran as before, 29.2 to 31.0 ms. Nothing computed changes.
+  `xbench.sh --threads` alternated with `3cb9d5c` (four runs of it, three of this tree, load
+  1 to 1.8): eight busy machines at 1024 3.20 to 3.56 (28.2 to 31.3 ms on threads) against
+  2.65 to 2.84 (35.0 to 37.5 ms; `3cb9d5c` has the old allocation, its luck varying with the
+  host); the messages row 3.87 to 3.99 against 3.66 to 3.79, under its 4.0 bar in every run
+  of both; every other bar passes.
+- **The fuzz rate about 1 % low for a board with no recorder.** Real (`fz.py` against
+  `3cb9d5c`: 0.986 to 0.989 in three runs, 0.989 in a 16-round rotation), and all of it in
+  the snapshot restore: timing each phase of `uam_fuzz_run_one` (`rdtsc`, the same harness
+  patch on each tree, eight runs) put the restore at 5164 cycles on `3cb9d5c`, 5331 on B1
+  and 5361 on `ca865fd`, the run, the input's delivery and the rest unchanged. Inside it,
+  the devices' restore callbacks (the PLIC's 978 to 1057, the UART's 100 to 145) and the
+  record loop; the code they run is the same instruction for instruction (`objdump`), on a
+  byte-identical snapshot, and B1 and B2 add only two or three tests of `world->rec` on the
+  path. Bisected over B1: `b61e735` as `3cb9d5c`, `022ce12` (the recorder, the gate, 33 KB
+  of code ahead of the rest of the machine module) +140 cycles, `bf1dc84` (`uam-run` alone,
+  nothing on the restore path) about +60 more. And `3cb9d5c` with 1728 bytes of padding after
+  `chardev.c` (code nothing runs) restored in 5321 cycles and fuzzed at 0.986 of itself: a
+  shift of code alone costs as much as B1 and B2 do. Tried without effect on the gap: the
+  restore split off a cold path (GCC split `uam_snapshot_restore`), `idle()`'s B2 lines
+  reverted, `world->rec` in the world's first line, the heap moved by 32 bytes, padding of
+  2 to 32 KB at `backend.c` on either tree; with the restore path's core functions grouped
+  under `UAM_HOT` both trees restored faster (5030 and 5222) and the gap stayed. Code and
+  heap placement, which nothing done here controls; not removed. After `2272cc4`, `fz.py`
+  against `3cb9d5c` five times: 0.990, 0.990, 0.991, 0.982, 0.990. (No hardware counters on
+  this host: `perf_event_paranoid` 3.)
+- **Several harts in rounds and a cut at a time limit.** Reproduced without a recorder or
+  replayer: a 6502 machine (RAM, a device whose timer ticks every 37 root ticks, whose
+  counter and the low byte of the time the harts read and mix into shared RAM), run whole to
+  2000 ticks against run to T1 then on to 2000, T1 swept over 1 to 1999, state digests
+  compared. Two harts in rounds on a cost table: 1607 of 1999 cuts end in another state
+  (guest RAM differs, the harts' cycles not); on unit cost 1874; at a fixed ratio of 2/3
+  (unit cost) 1848; with no timer at all 1998 and 1992. One hart on a cost table, one on
+  unit cost, one at 2/3, two on the instruction clock: 0 of 1999. Interpreter and JIT
+  alike. The mechanism is 19.9's own rule: a hart's turn runs to its barrier, min(round
+  end, time limit, next timer), so a time limit ends every hart's turn. Run whole, hart 0
+  runs [a, B) and then hart 1 [a, B); cut at T1 inside that stretch, hart 0 runs [a, T1),
+  hart 1 [a, T1), and the next run hart 0 [T1, B), hart 1 [T1, B): hart 1's accesses in
+  [a, T1) come before hart 0's in [T1, B), and what hart 1 reads of the timeline (the
+  monotone timeline, 19.9) is T1 rather than B. A cut that falls on a round's end or a
+  timer moves nothing on unit cost (no counterexample at quantum 8, 64 or 4096); on a cost
+  table it still can, since the limit holds a hart before an instruction that would END past
+  it (22.17) where a barrier stops one that STARTS at or past it: 40 of the 54 timers' ticks
+  are cuts that differ (B2's "near a timer"). The instruction limit, snapshots and hooks
+  stay cut-insensitive (19.9, `test_cut`). **On threads it is a determinism defect**: a
+  machine's grants are its time limits, and on the threaded runner they fall where the
+  other workers have got to. The same machine beside a one-hart machine, a cross wire of 3
+  us each way, run to 200000 ticks: on unit cost, 40 threaded runs (two workers, no
+  perturbation) gave two final states (37 and 3), neither the turn runner's; with the
+  tester's perturbation seeds 0 to 39, 40 states. On the instruction clock, and with one
+  hart on a cost table, all 40 equal the turn runner's; two harts on a cost table also did
+  here (not explained, and not to be relied on given the single machine's figures). The
+  tester's `cycles` world has such a machine (m2) but its guest cannot tell an
+  interleaving from another (each hart folds what the device wrote at timers, which are
+  barriers in every run). Not changed: every way out changes the results of
+  uncut runs or what a time limit means. The options, for the owner:
+  (a) keep it, and make the limits part of a run's definition: a replay cuts where the
+  recording was cut (the log keeps each machine's bounds), as `test_record`'s host-stop
+  case does by hand; free, exact for replays and snapshots (a snapshot at a cut and run on is
+  the cut run), but a pause at a time (the monitor, gdb, `--max-time` then on) still
+  changes such a board's run, and on threads it leaves the defect below as it is.
+  (b) a time limit stops the run as the instruction limit does, inside the running hart's
+  turn: the later harts stand behind the limit at the stop, up to a round, and the next run
+  goes on in the turn order the uncut run has; cut-insensitive by construction, no speed
+  cost, but every bounded run ends in another state than today (digests, pause-point
+  snapshots, the identity rows of several harts), and a world's grant no longer brings all
+  of a machine's harts to it (the turn runner and the threaded runner take the machine's time
+  as the timeline, and what a message to a hart behind it means needs settling).
+  (c) time limits honoured only at round ends (the quantum's grid): cut-insensitive where the
+  grid is the only cut, but a limit lands up to a quantum early or late (4096 root ticks by
+  default), every bounded run changes, and worlds whose lookahead is below the quantum need
+  the forced turn often.
+  (d) a quantum of one root tick: (c)'s grid everywhere at a large speed cost, and on a cost
+  table the hold rule still differs from the barrier's.
