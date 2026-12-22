@@ -204,7 +204,7 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
              'instrument',
              'backends', 'name',
              'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80', 'cycles_avr',
-             'cycles_6502', 'cycles_pic', 'record']
+             'cycles_6502', 'cycles_pic', 'record', 'video']
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
