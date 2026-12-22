@@ -9386,8 +9386,8 @@ holds the bus); a **log** is the recorder's file; an **entry** is input entering
 
 ### 23.1 What step 10 covers, and what the study found
 
-**Status.** In progress: 10a's stage B1 landed on 2026-12-22 (ABI 75, 23.19); B2 to B6
-and 10b not started. Two steps of unequal size and unrelated code: bus timing
+**Status.** In progress: 10a's stages B1 (ABI 75) and B2 (ABI 76) landed on 2026-12-22
+(23.19); B3 to B6 and 10b not started. Two steps of unequal size and unrelated code: bus timing
 (the IR, both executors, the lifters, the scheduler's bridge) and the backends (the stream
 contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b with the backends first.
 
@@ -9771,7 +9771,7 @@ Step 10a, the backends (first: it gives every board with a live port repeatable 
 | Stage | What it changes | Gate |
 |---|---|---|
 | B1 | the recorder and replayer for chardev and netdev; the input order class; the log format 1; `--record`, `--replay` | `test_record` on one hart; identity; recbench bar. **Landed** 2026-12-22, ABI 75 (23.19) |
-| B2 | replay places in snapshots; restores while recording; several harts, worlds, replay on threads; the tester-style loop | `test_record` whole; `threads-long` unchanged |
+| B2 | replay places in snapshots; restores while recording; several harts, worlds, replay on threads; the tester-style loop | `test_record` whole; `threads-long` unchanged. **Landed** 2026-12-22, ABI 76 (23.19) |
 | B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity |
 | B4 | the audio stream class, digest, WAV and pipe sinks; a sample-generating test device | `test_audio`; identity |
 | B5 | the input stream class, the scripted input file, i8042 glue on a test board; recorded and replayed | `test_input`; identity |
@@ -9972,3 +9972,97 @@ Departures from 23.8, and why:
 - **Commits**: the gate, the recorder, the replayer and the log landed as one commit, since
   the gate's functions are the recorder's and replayer's; the tools, the runner, the tests
   and the bench are separate.
+
+**B2** (2026-12-22, ABI 76; commits `b14f953` the idle's skip and the stall under an armed
+entry, `bf9b853` the cross wires' order class, `8535e14` the recorder's and replayer's B2,
+`f75dcf1` `uam-run`, `230c8f5` the tests, and this section's commit).
+
+What landed: the PLACE of each stream a recorder or replayer takes (the entries entered
+and a hash chained over time, length and bytes), state of the taking machine, written alike
+by both as the snapshot record `replay/STREAM` (none while it entered nothing), so the
+pause-point digests of a recording and its replay are equal; a snapshot taken while
+recording or replaying replays from the middle of the log (`uam_replayer_begin` finds each
+machine's next entry from the places, refusing places no prefix of the log gives); a
+restore during a replay puts it at the snapshot's place; a restore while recording closes
+the log and begins the next (`uam_recorder_log`: `PATH`, then `PATH.1`, `PATH.2`, ...) of a
+restored start whose digest is the restored state's; `UAM_NEED_RESTORABLE` holds with
+either placed. Several harts and worlds of several machines record on the turn runner and
+replay on it and on the threaded runner, each machine's entries timers of its own clock
+(fired by its own worker on threads); `uam_replayer_until`; `uam_replay_result.ahead` and
+`.world_differs`; `uam_recorder_stop_input`. The log's format 2 (format 1 still read).
+`uam-run`: `--record` and `--replay` on any board, `--replay --threads`, with
+`--load-snapshot` and `--save-snapshot`; SIGINT or SIGTERM while recording closes the log
+where the run went on to (exit 130). Tests: `test_record` whole (one hart, two in rounds,
+two machines busy or one asleep, every clock kind, interpreter and JIT, snapshots, the
+host's stop, the loop), `record-run.sh` extended, `record-tools.py` new.
+
+Figures: recbench (as B1's) 6.4 ns an entry plain, 28.1 ns recording (21.7 over), 12.6 ns
+replaying (6.1 over): under the 30 ns bar. The tester-style loop, 100 rounds of record,
+replay on the turn runner (and on threads for the worlds) and compare over six
+configurations, takes 1.3 s in `test_record` (2.3 s whole), so it runs in the unit suite.
+Fuzz rate (`tests/fuzz/throughput.py`, rv32-ref, one core, three alternations against
+`3cb9d5c`): havoc 0.993, i2s 0.997, trim 0.988 of the reference, plain 1295 against 1299 M
+instructions/s: noise; B1's checks in the hot path cost nothing measurable. The identity
+gate (`base` and `code` against `3cb9d5c`) identical. `threads-long` 13 of 13; the
+determinism tester's round four times 140 of 140. `xbench.sh --world`: every bar passes.
+`xbench.sh --threads`, alternated three times each against `3cb9d5c` and against B1 (host
+load 2 to 4): the two- and four-machine rows equal or a little faster; the eight busy
+machines at lookahead 1024 row 38 to 42 ms on threads against 35 to 38 (B1 and `3cb9d5c`),
+under its 2.5 bar in some runs; not explained (the code it runs is unchanged; the
+threaded workers' functions are not under `UAM_HOT`, so code placement is the first
+suspect), left open.
+
+Departures from 23.8 and 23.13, and why:
+
+- **The log's format 2.** Format 1 could not hold what B2 needs: a log after a restore does
+  not begin at the streams' zero, so the header carries each stream's place at the start;
+  the closing record carries the world's digest and time, the bound of its last run (a
+  world's replay runs to it), each machine's PENDING times (entries armed and not entered
+  when the log closed: a replay arms a timer at each that enters nothing, since such a
+  timer bounds how far harts in rounds run, a hart on a cost table held short of the limit
+  keeping the others at the timer) and whether its harts all waited with nothing armed
+  (the replay is given one tick more to stop the same way, an idle round and then the
+  stop). A machine held short of its limit by a hart on a cost table ends at the limit.
+- **The place is written only once a stream entered something**, so a snapshot of a run
+  without input has the record list of one without a recorder; a snapshot taken before the
+  log's first entry replays from the log's start only (the start's kind and digest are
+  compared then, not in the middle).
+- **A restore during a replay re-enters the log** at the snapshot's place even after the
+  replay diverged; a place not in the log ends it as diverged. Divergence still lets the
+  streams go (B1).
+- **The next log's name**: `PATH.1`, `PATH.2`, ... (`uam-run` says which is the last).
+- **Worlds end at the recording's last bound** (`uam_replayer_until`), not by a time limit
+  on each machine: a machine's own limit would mark its turn done and change how
+  `UAM_WORLD_END_FIRST` and the turn records go.
+- **Where host input meets the turns** two rules keep a recording and its replay alike:
+  a machine woken by host input after waiting parked skips no further than the earliest
+  time a message can still reach it (the others ran on grants that took it to wait), and at
+  the end of a bounded run (or an `END_FIRST` run's first stop) a parked machine taking a
+  recorded or replayed stream runs on, waiting, to the bound (the replay, its next entry
+  armed, runs it so). Both only under a recorder or replayer.
+- **Three fixes the replay exposed**, none changing a run without a recorder (the identity
+  gate): the idle's skip went past a timer the host's poll had just armed (the entry fired
+  late, at another time than its log's); a stalled machine waited on the host while its
+  input was armed already; a cross wire's inbox re-armed itself before an input-class
+  timer at its tick for ever (it now waits only for timers of an earlier class).
+- **A signal while recording** (`uam-run`): the input stops (what is kept dropped), the
+  signal's stop and status are taken back (they are state, and the replay has none), the
+  run goes on to one tick past the machine furthest on, and the log closes there; exit
+  130, the replay agrees.
+- **On threads**, a replay that ends at a machine's stop with machines ahead (22.6)
+  compares no digests and `uam-run` keeps the run's exit status, not 133; bounded in world
+  time it compares them as on the turn runner. A replayed stream is no live input to the
+  threaded fit.
+- **Refused, with the reason**: recording on threads (decision 9: record on the turn
+  runner, replay with `--threads`); `uam-run --replay` (and `--record`) with fuzzing or
+  `--fuzz-snapshot` (a fuzz input leaves the log's run; logs as seeds are 23.17's).
+- **`uam-run`**: a replay cut short by a time bound of the run's own (`--max-time`, `-n`,
+  `--max-ticks`) says so and keeps exit 124, so that its `--save-snapshot` replays on.
+- **Found, open**: two harts in rounds on a cost table are not cut-insensitive where a
+  timer falls near a cut. Two replays of one log, one run whole and one cut at another
+  point, end in different states (`test_record`'s host-stop case cuts the replay where the
+  recording was cut for that configuration). A signal while recording such a board cuts it
+  where host timing has it; its replay then says it disagrees (exit 133) rather than
+  passing. The replayer's timers are plain timers of the input class, so any timer near a
+  cut is expected to do the same (not checked without a replayer): the rounds' (19.9)
+  rather than B2's; to look at with 19.22's list.

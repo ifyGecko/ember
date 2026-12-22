@@ -298,6 +298,19 @@ scripted consoles (`string:`, `script:`, `file:,in=`) have no descriptor and sta
 deterministic. One machine's console at most is on stdio (the process has one stdin), and
 `--monitor stdio` is refused when one is.
 
+**Recording it.** `uam-run --record FILE` on a world (turn runner) logs each live input
+where it enters its machine, as a timer of that machine's clock, and closes with every
+machine's state digest, the world's, and the bound of the last run; `--replay FILE` runs the
+world again from the log, on the turn runner or with `--threads`, reading no live input,
+and says whether the digests agree (`uam/record.h`, `docs/architecture.md`). Two rules keep
+a recording and its replay alike where host input meets the turns: a machine woken by
+host input after waiting with nothing armed skips no further than the earliest time a
+message could still reach it, and at the end of a bounded run a machine taking a recorded
+stream that waits parked is run on, waiting, to the bound, as the replay (its next entry
+armed) runs it. A replay on threads that ends by a machine's stop with others ahead of it
+(the stop is not where host timing left them, see [`threads.md`](threads.md)) compares no
+digests and keeps the run's exit status; bound it in world time (`--max-time`) for digests.
+
 ## uam-run on a world
 
 `uam-run` builds the board's machines, seals them and runs them with `UAM_WORLD_END_FIRST`;
@@ -490,6 +503,7 @@ rest.
 | a window onto a device or MMIO, two readers of one owner, a cycle | a catch-up must reach memory and end |
 | `uam_machine_new` after sealing; one machine's snapshot restored alone | the graph and the turns are the world's |
 | with `--threads`: `--gdb`, `--monitor`, a fuzz run, a console or `--nic` that reads the host, a board of one machine; on two threads or more an arbitrated or custom bus | the tools, host input and the hub's arbitration run a world from one thread ([`threads.md`](threads.md)); drop `--threads`, the result is the same |
+| `--record` with `--threads`; `--record` or `--replay` with fuzzing | live input arrives at host timing (record on the turn runner, replay with `--threads`); a fuzz input leaves the log's run |
 
 ## The test boards and tests
 

@@ -160,7 +160,8 @@ the turn runner with the same result.
 |---|---|---|
 | `threads` above the online processors or above 64 | sealing | more threads than processors run many times slower than one thread |
 | a bus of the world's hub with an arbitrated or custom medium, on two workers or more | sealing | such a bus holds and settles messages in the hub, which the workers do not share |
-| a live backend (a console or network port read from the host as the machine runs) taken by a device | sealing | host input arrives at host timing; scripted input (`string:`, `script:`, `file:OUT,in=FILE`) is taken |
+| a live backend (a console or network port read from the host as the machine runs) taken by a device | sealing | host input arrives at host timing; scripted input (`string:`, `script:`, `file:OUT,in=FILE`) is taken, and so is a live stream a replayer replays (its input is the log's, entered by a timer of the taking machine, fired by that machine's worker) |
+| a recorder (`uam_world_add_recorder`, `uam-run --record`) | sealing | it logs host input where host timing has it enter (decision 9): record on the turn runner, replay with `--threads` |
 | the fuzz harness, the monitor, the gdb stub, the host loop (`uam_host_attach`) | when made or attached | each runs a world from one thread and stops it there; all-stop on threads is not built |
 | `uam_world_step`, `_step_until`, `_resume` | the call, with a line | the tools' calls of the turn runner |
 
@@ -241,9 +242,21 @@ behind the stop, and then everything is printed. Bound the run with `--max-time`
 the stop for digests and a snapshot, or drop `--threads`; the run warns of this before it
 starts ([Snapshots and digests on threads](#snapshots-and-digests-on-threads)).
 
+**A replay on threads** (`--replay FILE --threads`, a log recorded on the turn runner):
+the log's input enters each machine from a timer of its own clock, fired by the worker
+that runs it, so a console or `--nic` the log replays reads nothing from the host and is
+taken. A replay bounded in world time (the recording's last run ended at its `--max-time`,
+or a SIGINT's bound) is exact: the same digests and the replay line ("every machine's
+state digest agrees"). One that ends by a machine's stop is as above: a machine ahead of
+the stop stands where host timing left it, the replay line says that no digests were
+compared (`... entries entered; no digests compared: the run ended at a machine's stop
+with machines ahead of it ...`) and the run keeps its exit status (not 133); where no
+machine stands ahead, the digests are compared as on the turn runner. Recording on
+threads is refused (`--record --threads`: record without it, replay with it).
+
 **Refused** before the run, a line each naming `--threads` and the other option: `--gdb`,
 `--monitor`, a fuzz run, a console or `--nic` that reads the host (`stdio`, `pty`, a
-socket, a host interface), a board of one machine, K above 64 or above the online
+socket, a host interface) unless a replay replays it, `--record`, a board of one machine, K above 64 or above the online
 processors, `--threads=0`, `--threads-group` without `--threads`. An arbitrated or custom
 bus on two workers is refused at sealing, the line naming the runner and the bus.
 
