@@ -9387,7 +9387,8 @@ holds the bus); a **log** is the recorder's file; an **entry** is input entering
 ### 23.1 What step 10 covers, and what the study found
 
 **Status.** In progress: 10a's stages B1 (ABI 75) and B2 (ABI 76) landed on 2026-12-22
-(23.19); B3 to B6 and 10b not started. Two steps of unequal size and unrelated code: bus timing
+(23.19); B3 in part (ABI 77: the video stream class and its sinks; the VGA presenter held
+for a decision, 23.19); B4 to B6 and 10b not started. Two steps of unequal size and unrelated code: bus timing
 (the IR, both executors, the lifters, the scheduler's bridge) and the backends (the stream
 contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b with the backends first.
 
@@ -9772,7 +9773,7 @@ Step 10a, the backends (first: it gives every board with a live port repeatable 
 |---|---|---|
 | B1 | the recorder and replayer for chardev and netdev; the input order class; the log format 1; `--record`, `--replay` | `test_record` on one hart; identity; recbench bar. **Landed** 2026-12-22, ABI 75 (23.19) |
 | B2 | replay places in snapshots; restores while recording; several harts, worlds, replay on threads; the tester-style loop | `test_record` whole; `threads-long` unchanged. **Landed** 2026-12-22, ABI 76 (23.19) |
-| B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity |
+| B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity. **In part** 2026-12-22, ABI 77: the class and the sinks; the presenter and `--video` held (23.19) |
 | B4 | the audio stream class, digest, WAV and pipe sinks; a sample-generating test device | `test_audio`; identity |
 | B5 | the input stream class, the scripted input file, i8042 glue on a test board; recorded and replayed | `test_input`; identity |
 | B6 | docs (a recorder and media guide), skills, the fit rule of section 7, this section made true | review |
@@ -10156,3 +10157,94 @@ threaded workers' arrays in lines of their own, and this section's commit).
   the forced turn often.
   (d) a quantum of one root tick: (c)'s grid everywhere at a large speed cost, and on a cost
   table the hold rule still differs from the barrier's.
+
+**B3, in part** (2026-12-22, ABI 77; the library, the tests, and this section's commit).
+
+What landed: `uam/video.h`, a fourth backend class `UAM_BACKEND_VIDEO` (`uam_video`,
+`uam_video_ops` with a `frame` op, `uam_video_new`, `uam_brick_video`): `uam_video_frame(v,
+time, w, h, format, pixels, stride)`, `uam_video_frames`, `uam_video_dropped`; two pixel
+formats, `UAM_PIXEL_XRGB8888` (a host `uint32_t` 0x00RRGGBB, `uam_vga_render`'s) and
+`UAM_PIXEL_RGB888` (what the file and pipe sinks write); the frame digest
+(`uam_video_frame_digest`: width, height and each pixel's red, green and blue, the same in
+either format, at any stride, on any host); the sinks in `src/host/video_backends.c` and
+`uam_video_open`'s specs: `digest` (each frame's time and digest, `uam_video_digest_marks`;
+a running digest chaining them and the count, `uam_video_digest_get`), `file:PREFIX` (a binary
+PPM, netpbm's P6, a frame: `PREFIX<n>.ppm`), `pipe:PATH` and `fd:N` (a 32-byte header,
+"UAMV", version, time, index, width, height, little-endian, then RGB888 rows; video.h spells it
+out). A video stream is never live, takes no input and no observer, is not watched by a
+recorder, and holds nothing a snapshot keeps (`machine_stream` and the record reader skip
+the class). `tests/unit/test_video.c`.
+
+Figures: the digest sink, one core, best of seven rounds of 200 frames of XRGB8888: 21.4 us a
+frame at 320x240, 85 us at 640x480 (23.11 estimated 50 to 100 us at 320x240; four lanes of
+the snapshot digest's multiply and shift, two pixels a word). The identity gate (`base` and
+`code` against `3cb9d5c`) identical; nothing places a video stream by default.
+
+Decisions, local, with the reason:
+
+- **Nothing of a sink in snapshots; a restore leaves a sink as it is.** A sink is the host's
+  record of what was shown, in the host's order, as a console's output file is: a snapshot
+  that held a sink's place would depend on which sinks a run opened (backends are in no brick
+  list) and would change the guest's state digest with a sink against without one. A test
+  compares the frames presented after a restore with the first pass's (`uam_video_digest_marks`
+  keeps each frame's time). If a replay or a cut run must end with the uncut run's running
+  digest, the digest sink's chain would have to be machine state (`backend/NAME`, only when
+  begun): not done, for the owner if wanted.
+- **One file a frame, PPM.** Every image tool opens one as it is, and a file is whole once
+  written; a stream of frames for a program is the pipe's. An existing file of the name is
+  replaced.
+- **The pipe drops, never blocks.** A frame the descriptor has no room for is dropped whole; a
+  frame a write took in part is finished before any later frame (later ones dropped until it
+  is), so a reader always finds a header where a frame begins; SIGPIPE is kept from the
+  process (blocked around the write and taken back if the write raised it); a FIFO without a
+  reader drops frames and is opened again at the next frame, so a viewer can come and go; on
+  any other descriptor a closed reader drops every later frame. Blocking would tie the run's
+  speed to a viewer's; the guest's state depends on neither, since nothing returns.
+- **The `digest` op of `uam_backend_ops` is not the video digest.** B1 gave it to scripted
+  streams: its presence names a stream in a recorder's log, and a replay compares it at begin.
+  A video digest is the run's output, known at its end, so a video sink has no `digest` op;
+  a replay compares frames by placing a digest sink in each run and comparing
+  `uam_video_digest_get` (what a presenter's test would do; `uam-run` would print it).
+
+**Held: the VGA presenter, and with it `uam-run --video`.** A presenter as 23.9 and 23.13 have
+it, a timer brick at the board's rate, is not invisible to the guest's run, whether or not its
+timer is a host timer (`uam_timer.host` only keeps a timer out of snapshots and ranks; it is
+still on the scheduler's list). Shown with a scratch program on this tree (RV32, no presenter
+code, a host timer re-armed every 1000 ticks standing for one): (1) one hart in WFI with
+nothing armed stops with `UAM_STOP_DEADLOCK` at tick 1; with the timer it runs to the time
+limit (`--max-time`), its state digest another, and with a stall bound instead (`max_stall`
+1000) it ends in `UAM_STOP_LIVELOCK` at tick 1000000; a timer firing while every hart waits is a stall
+round, so it also moves where a livelock is declared for a guest that has timers of its own;
+(2) two harts in rounds on unit-cost cycle clocks running a shared counter: 64570 without the
+timer, 78030 with it, at the same time limit, since a timer is a barrier that ends every hart's
+turn (19.9; the same mechanism as "After B2"'s cut); (3) on the instruction clock, two harts in
+slices, and one hart on any clock that does not wait: no difference. A world adds a fourth
+(argued, not run): a machine whose harts all wait with nothing armed parks; with the timer it
+runs on through its grants. So the rule "a run with and without a presenter has the same guest state" cannot hold
+for a presenter on a timer of the scheduler. Options, for the owner:
+(a) a **passive timer** class in the scheduler: a timer on a list of its own that never is a
+deadline for anything the guest's run depends on (not a barrier of rounds, not a target of the
+idle's skip, not a stall round, not counted for parking or a world's grants); on one hart and
+on the instruction clock it still ends a block at its tick (invisible there: the instruction
+limit, snapshots and hooks are cut-insensitive, `test_cut`), so a frame is the state at its
+time exactly; in rounds on cycle clocks it fires between turns once every hart has passed it,
+so the frame is the state at the first turn boundary past its time (deterministic for a run
+not cut by a time limit, which moves the guest's run there anyway); while every hart waits its
+ticks are fired as the idle skips over them; with no guest timer armed and nothing to wait for
+the run ends as it does today and the frames end with it. Cost: a second next-time read where
+a block's deadline is computed and in the idle's skip, and changes to the run loops, the
+scheduler and the idle that the identity gate must show change nothing unplaced; invisible by
+construction; frames on several harts in rounds are of the turn boundary, not of the tick.
+(b) a presenter on a **guest timer** as 23.9 says, documented as changing the run of a waiting
+or multi-hart machine (and its digest), opt-in only for boards that accept it: simplest, but
+breaks "a board without it is byte-identical" only in the sense that a board with it is
+another run, and a recording made with a presenter replays only with one.
+(c) a presenter **driven by the host**, at host polls or the run's stops, frames stamped with
+the time rendered: invisible, costs nothing in the run loop, but the frames (and so their
+digests) are not deterministic, which a replay cannot compare.
+(d) a presenter **driven by the guest's own events**: a device that presents at its own
+accesses (vertical retrace read, a register write), as `test_video`'s test device does;
+invisible and deterministic, but it presents only what a guest touches, and the VGA's
+retrace bit is read by polling loops at the guest's pace, not at a rate the board names.
+Nothing of (a) to (d) is built. `--video SINK` waits for it: no board offers a video stream
+until a presenter or a device presents.
