@@ -26,7 +26,8 @@
 #                 network frontend, a parallel campaign
 #   gdb           the gdb stub over the remote protocol; a stub per ISA on a machine of two
 #   monitor       the monitor (--monitor, uam-mon, Ctrl-A m) on a few bytes of x86 code
-#   runner        uam-run's debugging options, traces and --on rules
+#   runner        uam-run's debugging options, traces and --on rules, --record and --replay,
+#                 --audio
 #   world         boards of several machines under uam-run (pair-test, rv32-mips-pair-test):
 #                 one process against two on an exact hub (world-hub), names, refusals,
 #                 the first stop, world snapshots, repeated runs (world-run), the same on
@@ -208,6 +209,17 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
+# Audio streams (unit/test_audio.c, REDESIGN 23.9, stage B4): the chunk digest, the digest, WAV
+# and pipe sinks, and the sample-generating test device (boards/tone.c) presenting on a
+# machine, a snapshot and a world of two; `test_audio --bench` reports a digest sink's cost.
+test('audio', executable('test_audio', 'unit/test_audio.c', 'boards/tone.c',
+    include_directories: include_directories('boards'), dependencies: core_dep),
+  suite: 'unit', kwargs: std)
+# uam-run --audio end to end (runner/audio-run.sh): rv32-test -o tone=1 and a few raw
+# instructions; the digest line, the state the same with any sink or none, the WAV header,
+# the pipe's chunks, a run cut by a snapshot, a recording and its replay, the refusals.
+test('audio-run', sh, args: [files('runner/audio-run.sh'), uam_test_run], suite: 'runner',
+  kwargs: std)
 # A stop asked from a device's timer while every hart waits (REDESIGN 21.17's run-loop quirk,
 # fixed by step 9's T1, 22.13): seen at the tick asked, in a world and on a board of one,
 # whole and cut, one hart and several, instruction and cycle clocks; and the idle's stall
