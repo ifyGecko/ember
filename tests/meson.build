@@ -202,7 +202,7 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
              'instrument',
              'backends', 'name',
              'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80', 'cycles_avr',
-             'cycles_6502', 'cycles_pic']
+             'cycles_6502', 'cycles_pic', 'record']
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
@@ -824,6 +824,12 @@ if have_rv
     args: [files('world/world-input.sh'), uam_test_run, fw_rv['echotest'],
            fw_rv['consoletest']],
     suite: 'world', kwargs: std)
+  # uam-run --record and --replay end to end (runner/record-run.sh, REDESIGN 23.8): a piped
+  # console recorded, replayed with the same output and digest; a script named, not recorded;
+  # the refusals.
+  test('record-run', sh,
+    args: [files('runner/record-run.sh'), uam_test_run, fw_rv['echotest']],
+    suite: 'runner', kwargs: std)
   # One monitor over pair-test (tests/world/world-monitor-check.py): machine parts, all-stop
   # at a breakpoint, step, a world snapshot saved and loaded from the monitor, stops while
   # a machine waits and while every machine waits for host input.
