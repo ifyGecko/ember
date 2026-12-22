@@ -1817,7 +1817,8 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    `uam-run --threads`; harts of one machine stay on one thread (step 13); what is open is
    in 22.17.
 10. **Bus timing** (5.4) with the stepped interpreter as its reference; video, audio, input
-    and the recorder (5.9). Specified in section 23 (not started).
+    and the recorder (5.9). Specified in section 23; 10a (the backends) in progress
+    (2026-12-22), 10b (bus timing) not started.
 11. **Peripheral buses, storage, device bases** (6.2 to 6.6), as boards ask; **slots and
     hot-plug** (5.1) with region add and remove, after in-machine ports.
 12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
@@ -9373,7 +9374,7 @@ written on 2026-12-22 from the tree at `3cb9d5c` (ABI 74) and a sizing study mad
 `plans/step10/sizing.md` and `plans/step10/proto/`, untracked). It replaces 5.4's
 paragraphs on bus timing and 5.9's paragraphs on the recorder, video, audio and input
 wherever they differ, and answers, in general terms, section 14's question on the stepped
-interpreter (23.6). Nothing of it is built; its decisions (23.16) are the owner's.
+interpreter (23.6). Its decisions (23.16) were taken by the owner on 2026-12-22.
 
 Words used throughout: an access's **offset** is the cycle inside its instruction at which a
 memory or I/O access is made, counted from the instruction's start; a **schedule** is the
@@ -9818,58 +9819,62 @@ rule), the identity gate identical at each.
   how live input enters (a timer one tick on) so replay is exact on several harts.
 - Section 7's pacer refusal is dropped (23.9).
 
-### 23.16 Decisions for the owner
+### 23.16 Decisions, as taken
+
+The owner took all twelve on 2026-12-22, each as recommended: 1(a), 2(a), 3(a), 4(a), 5(a),
+6(a), 7(a), 8(a), 9(a), 10(a), 11(a) and 12(a). Each is kept below with the options it was
+chosen from and what it costs, for the record.
 
 1. **The shape of step 10.** (a) Two steps, 10a the backends (recorder, replayer, video,
-   audio, input) then 10b bus timing. (b) One step, both. (c) Bus timing first. *Recommended:
+   audio, input) then 10b bus timing. (b) One step, both. (c) Bus timing first. *Taken:
    (a).* Repeatability: 10a gives every board with a live console or port a reproducible
    session at once; bus timing helps a class of machine no board in the tree is. Speed and
    control: unaffected by the order.
 2. **Where the offset lives.** (a) In LD/ST's `aux` (offset + 1, 0 = today). (b) A new op
-   before each access. (c) A side table per block. *Recommended: (a):* no new op, no field,
+   before each access. (c) A side table per block. *Taken: (a):* no new op, no field,
    the IR of every unplaced block byte-identical, the JIT change an immediate. (b) costs an op
    per access in every pass; (c) separates the time from the access it times.
 3. **Timers due inside an instruction.** (a) Bus-timed bridges fire due timers before a
    device access. (b) Every device does its timer work in `sync`. (c) Leave it (a read can
-   miss a timer by up to an instruction). *Recommended: (a):* correct for every device as it
+   miss a timer by up to an instruction). *Taken: (a):* correct for every device as it
    is; (b) rewrites devices; (c) is the defect 23.1 found. Speed: 2 ns a device access as a
    call, less with a compare first; nothing on unplaced harts.
 4. **Stalls and the time limit.** (a) Devices declare their most per access and the limit
    rule adds it. (b) Allow a stall past the limit, counted and documented. (c) Owe the
-   overrun to the next grant. *Recommended: (a):* keeps "never past the limit" exact
+   overrun to the next grant. *Taken: (a):* keeps "never past the limit" exact
    (repeatability on worlds and threads); cost in `limit_rule` only. (b) is today's
    documented gap; (c) puts debt in the turn runner.
 5. **What the stepped interpreter is.** (a) The IR interpreter per cycle from an independent
    bus-cycle table, a test executor. (b) A resumable per-cycle executor per ISA, exact for
-   shared RAM. (c) None: schedules checked by hand. *Recommended: (a):* independent where
+   shared RAM. (c) None: schedules checked by hand. *Taken: (a):* independent where
    bus-timing errors are, one engine for every ISA; (b) waits for a board (23.17).
-6. **Which ISAs in step 10.** (a) 6502 and Z80. (b) 6502 only. (c) All five. *Recommended:
+6. **Which ISAs in step 10.** (a) 6502 and Z80. (b) 6502 only. (c) All five. *Taken:
    (a):* the two whose documentation gives every cycle and whose offsets matter most; the
    others when a board asks.
 7. **How live input enters under a recorder.** (a) By a timer one tick after the poll, in a
    late order class, recorded at entry. (b) At the poll as today, recorded with every hart's
    instruction count, replayed by stopping there. (c) Record only on machines of one hart.
-   *Recommended: (a):* exact on every clock, hart count and runner by one path; (b) needs a
+   *Taken: (a):* exact on every clock, hart count and runner by one path; (b) needs a
    stop at a per-hart position, which rounds do not have; (c) leaves out every board of
    several harts.
 8. **What a log holds.** (a) Live streams' entries only; scripted sources named by spec and
    digest; tool writes refused while recording and ending a replay. (b) Every stream's
    entries, scripted ones as timers (not exact: a script enters inside a guest write). (c)
-   (a) plus tool writes as records applied at pause points on a time barrier. *Recommended:
+   (a) plus tool writes as records applied at pause points on a time barrier. *Taken:
    (a)* in step 10, (c) reopened (23.17). Control: a monitor write during recording is
    refused, the cost of exact logs.
 9. **Recording on threads.** (a) Refused, as live input is; replay accepted. (b) Allowed: the
-   recorder's timers make the recorded run deterministic on threads too. *Recommended: (a)*
+   recorder's timers make the recorded run deterministic on threads too. *Taken: (a)*
    in step 10: live input on threads also needs parking and waking work 22.8 refused; (b)
    reopened with it.
 10. **A live window and host audio.** (a) Not in the library: ember's pipe sinks, and an
     optional program outside libuam built only where its host libraries are present. (b) An
-    optional brick in libuam behind a host dependency. (c) The board's. *Recommended: (a):*
+    optional brick in libuam behind a host dependency. (c) The board's. *Taken: (a):*
     libuam keeps no host graphics or audio dependency; any viewer reads the pipe.
 11. **Pacing and fuzzing.** (a) Pacing never refused; only live input is. (b) Keep section
-    7's refusal. *Recommended: (a):* pacing only sleeps.
+    7's refusal. *Taken: (a):* pacing only sleeps.
 12. **Bus timing on several harts in rounds.** (a) Refused in step 10. (b) Allowed, with
-    shared devices at the timeline's time. *Recommended: (a):* (b) gives times that look
+    shared devices at the timeline's time. *Taken: (a):* (b) gives times that look
     exact and are not.
 
 ### 23.17 Deferred, with the rule that reopens each
