@@ -1,34 +1,20 @@
 /*
  * video_backends.c - Sinks for video streams (uam/video.h): digest, file (one binary PPM a
- * frame) and pipe (raw frames with a header, to a FIFO, a file or a descriptor); the frame
- * digest. Each is a brick of the world (uam/backend.h), its type named after its
- * constructor; the world frees the instance after the type's destroy op.
+ * frame) and pipe (raw frames with a header, to a FIFO, a file or a descriptor; the writer
+ * is media_sink.c's, shared with the audio sinks); the frame digest. Each is a brick of the
+ * world (uam/backend.h), its type named after its constructor; the world frees the instance
+ * after the type's destroy op.
  */
-#define _POSIX_C_SOURCE 200809L   /* pthread_sigmask, sigtimedwait */
 #include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <pthread.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
 
 #include "uam/video.h"
 
+#include "media_sink.h"
+
 /* ---- the frame digest --------------------------------------------------------------------- */
-
-#define VK UINT64_C(0x9E3779B97F4A7C15)
-
-/* One step of a chain: the snapshot digest's (snapshot.c). */
-static inline uint64_t mix(uint64_t h, uint64_t v)
-{
-    h = (h ^ v) * VK;
-    return h ^ (h >> 29);
-}
 
 /* The pixels as 0x00RRGGBB values in row order, two to a 64-bit word (the first in the low
  * half), word k into lane k mod 4; an odd last pixel alone in its word. Then the width, the
@@ -42,7 +28,7 @@ typedef struct fdig {
 
 static void fdig_word(fdig *d, uint64_t w)
 {
-    d->l[d->k & 3] = mix(d->l[d->k & 3], w);
+    d->l[d->k & 3] = media_mix(d->l[d->k & 3], w);
     d->k++;
 }
 
@@ -60,10 +46,10 @@ static void fdig_px(fdig *d, const uint32_t *p, size_t n)
     /* Four independent lanes: the chains run side by side. */
     uint64_t a = d->l[0], b = d->l[1], c = d->l[2], e = d->l[3];
     for (; i + 8 <= n; i += 8) {
-        a = mix(a, (p[i] & 0xFFFFFFu) | (uint64_t)(p[i + 1] & 0xFFFFFFu) << 32);
-        b = mix(b, (p[i + 2] & 0xFFFFFFu) | (uint64_t)(p[i + 3] & 0xFFFFFFu) << 32);
-        c = mix(c, (p[i + 4] & 0xFFFFFFu) | (uint64_t)(p[i + 5] & 0xFFFFFFu) << 32);
-        e = mix(e, (p[i + 6] & 0xFFFFFFu) | (uint64_t)(p[i + 7] & 0xFFFFFFu) << 32);
+        a = media_mix(a, (p[i] & 0xFFFFFFu) | (uint64_t)(p[i + 1] & 0xFFFFFFu) << 32);
+        b = media_mix(b, (p[i + 2] & 0xFFFFFFu) | (uint64_t)(p[i + 3] & 0xFFFFFFu) << 32);
+        c = media_mix(c, (p[i + 4] & 0xFFFFFFu) | (uint64_t)(p[i + 5] & 0xFFFFFFu) << 32);
+        e = media_mix(e, (p[i + 6] & 0xFFFFFFu) | (uint64_t)(p[i + 7] & 0xFFFFFFu) << 32);
         d->k += 4;
     }
     d->l[0] = a, d->l[1] = b, d->l[2] = c, d->l[3] = e;
@@ -92,7 +78,7 @@ static const uint32_t *row_xrgb(const uam_video_frame_info *f, uint32_t y, uint3
 
 static uint64_t digest_of(const uam_video_frame_info *f, uint32_t *tmp)
 {
-    fdig d = { .l = { VK, 2 * VK, 3 * VK, 4 * VK } };
+    fdig d = { .l = { MEDIA_K, 2 * MEDIA_K, 3 * MEDIA_K, 4 * MEDIA_K } };
     if (f->format == UAM_PIXEL_XRGB8888 && f->stride == (size_t)f->w * 4
         && !((uintptr_t)f->pixels & 3)) {
         fdig_px(&d, f->pixels, (size_t)f->w * f->h);   /* rows back to back: one run */
@@ -102,9 +88,9 @@ static uint64_t digest_of(const uam_video_frame_info *f, uint32_t *tmp)
     }
     if (d.has)
         fdig_word(&d, d.carry);
-    uint64_t h = mix(0, f->w | (uint64_t)f->h << 32);
+    uint64_t h = media_mix(0, f->w | (uint64_t)f->h << 32);
     for (unsigned i = 0; i < 4; i++)
-        h = mix(h, d.l[i]);
+        h = media_mix(h, d.l[i]);
     return h;
 }
 
@@ -141,19 +127,6 @@ static const uint8_t *row_rgb(const uam_video_frame_info *f, uint32_t y, uint8_t
     return tmp;
 }
 
-/* A buffer kept between frames, grown to the largest asked. */
-static void *buf_at_least(void **buf, size_t *cap, size_t n)
-{
-    if (n <= *cap)
-        return *buf;
-    void *nb = realloc(*buf, n);
-    if (!nb)
-        return NULL;
-    *buf = nb;
-    *cap = n;
-    return nb;
-}
-
 /* ---- digest ------------------------------------------------------------------------------- */
 
 typedef struct digest_sink {
@@ -168,7 +141,7 @@ typedef struct digest_sink {
 static bool digest_frame(uam_video *v, const uam_video_frame_info *f)
 {
     digest_sink *s = UAM_CONTAINER_OF(v, digest_sink, v);
-    uint32_t *tmp = buf_at_least(&s->tmp, &s->tmp_cap, (size_t)f->w * 4);
+    uint32_t *tmp = media_buf_at_least(&s->tmp, &s->tmp_cap, (size_t)f->w * 4);
     if (!tmp)
         return false;
     if (s->n == s->cap) {
@@ -181,7 +154,7 @@ static bool digest_frame(uam_video *v, const uam_video_frame_info *f)
     }
     const uint64_t d = digest_of(f, tmp);
     s->marks[s->n++] = (uam_video_mark){ f->time, d };
-    s->running = mix(mix(s->running, f->time), d);
+    s->running = media_mix(media_mix(s->running, f->time), d);
     return true;
 }
 
@@ -240,7 +213,7 @@ static bool file_frame(uam_video *v, const uam_video_frame_info *f)
     file_sink *s = UAM_CONTAINER_OF(v, file_sink, v);
     const size_t len = strlen(s->prefix) + 32;
     char *path = malloc(len);
-    uint8_t *row = buf_at_least(&s->row, &s->row_cap, (size_t)f->w * 3);
+    uint8_t *row = media_buf_at_least(&s->row, &s->row_cap, (size_t)f->w * 3);
     FILE *out = path && row ? (snprintf(path, len, "%s%06llu.ppm", s->prefix,
                                         (unsigned long long)f->index), fopen(path, "wb")) : NULL;
     bool ok = out && fprintf(out, "P6\n%u %u\n255\n", f->w, f->h) > 0;
@@ -292,126 +265,35 @@ uam_video *uam_video_file_create(uam_world *w, const char *name, const char *pre
 #define HDR 32u
 
 typedef struct pipe_sink {
-    uam_video v;
-    int       fd;
-    bool      own;        /* the sink opened fd, and closes it */
-    char     *fifo;       /* a FIFO not open yet (no reader): opened again at each frame */
-    bool      gone;       /* the reader closed: every later frame is dropped */
-    uint8_t  *msg;        /* the frame being written: header and pixels */
-    size_t    cap;
-    size_t    len, done;  /* its length, and what of it is written (done < len: mid-frame) */
+    uam_video  v;
+    media_pipe p;
 } pipe_sink;
-
-static void put_le(uint8_t *p, uint64_t v, unsigned n)
-{
-    for (unsigned i = 0; i < n; i++)
-        p[i] = (uint8_t)(v >> (8 * i));
-}
-
-/* Write what is left of the frame begun, as much as the descriptor takes now, SIGPIPE kept
- * from the process: a reader that closed is EPIPE here, and the run goes on. */
-static void pipe_push(pipe_sink *s)
-{
-    sigset_t pipe_set, old, pending;
-    sigemptyset(&pipe_set);
-    sigaddset(&pipe_set, SIGPIPE);
-    pthread_sigmask(SIG_BLOCK, &pipe_set, &old);
-    sigpending(&pending);
-    const bool was_pending = sigismember(&pending, SIGPIPE);
-    bool epipe = false;
-    while (s->done < s->len) {
-        ssize_t n = write(s->fd, s->msg + s->done, s->len - s->done);
-        if (n > 0) {
-            s->done += (size_t)n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0 && errno == EPIPE)
-            epipe = true;
-        if (epipe && s->fifo) {
-            /* A FIFO's reader closed: the frame begun is given up, and the FIFO is opened
-             * again at a later frame, for the next reader to start at a frame's header. */
-            close(s->fd);
-            s->fd = -1;
-            s->len = s->done = 0;
-            break;
-        }
-        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-            s->gone = true;
-            uam_log(UAM_LOG_WARN, "video", "/%s: %s (every later frame is dropped)",
-                    s->v.backend.brick.name, epipe ? "the reader has closed" : strerror(errno));
-        }
-        break;
-    }
-    if (epipe && !was_pending) {
-        const struct timespec zero = { 0, 0 };
-        while (sigtimedwait(&pipe_set, NULL, &zero) < 0 && errno == EINTR)
-            ;
-    }
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
-}
 
 static bool pipe_frame(uam_video *v, const uam_video_frame_info *f)
 {
     pipe_sink *s = UAM_CONTAINER_OF(v, pipe_sink, v);
-    if (s->gone)
-        return false;
-    if (s->done < s->len) {   /* a frame begun: finish it first; this one waits for nothing */
-        pipe_push(s);
-        return false;
-    }
-    if (s->fd < 0) {   /* a FIFO no reader had open */
-        s->fd = open(s->fifo, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-        if (s->fd < 0) {
-            if (errno != ENXIO) {
-                s->gone = true;
-                uam_log(UAM_LOG_WARN, "video", "/%s: cannot open %s: %s (every later frame is "
-                        "dropped)", v->backend.brick.name, s->fifo, strerror(errno));
-            }
-            return false;
-        }
-    }
     const size_t len = HDR + (size_t)f->w * f->h * 3;
-    if (!buf_at_least((void **)&s->msg, &s->cap, len))
+    uint8_t *p = media_pipe_begin(&s->p, len);
+    if (!p)
         return false;
-    uint8_t *p = s->msg;
     memcpy(p, "UAMV", 4);
-    put_le(p + 4, 1, 4);
-    put_le(p + 8, f->time, 8);
-    put_le(p + 16, f->index, 8);
-    put_le(p + 24, f->w, 4);
-    put_le(p + 28, f->h, 4);
+    media_put_le(p + 4, 1, 4);
+    media_put_le(p + 8, f->time, 8);
+    media_put_le(p + 16, f->index, 8);
+    media_put_le(p + 24, f->w, 4);
+    media_put_le(p + 28, f->h, 4);
     for (uint32_t y = 0; y < f->h; y++) {
         uint8_t *dst = p + HDR + (size_t)y * f->w * 3;
         const uint8_t *src = row_rgb(f, y, dst);
         if (src != dst)
             memcpy(dst, src, (size_t)f->w * 3);
     }
-    s->len = len;
-    s->done = 0;
-    pipe_push(s);
-    if (s->done == 0) {   /* no room at all (or no reader any more): dropped whole */
-        s->len = 0;
-        return false;
-    }
-    return !s->gone;
+    return media_pipe_send(&s->p, len);
 }
 
 static void pipe_destroy(uam_brick *b)
 {
-    pipe_sink *s = (pipe_sink *)(void *)b;
-    /* The rest of a frame begun, a second at most, so that the stream ends whole. */
-    for (int waited = 0; s->fd >= 0 && !s->gone && s->done < s->len && waited < 1000; ) {
-        struct pollfd pf = { .fd = s->fd, .events = POLLOUT };
-        if (poll(&pf, 1, 50) == 0)
-            waited += 50;
-        pipe_push(s);
-    }
-    if (s->own && s->fd >= 0)
-        close(s->fd);
-    free(s->fifo);
-    free(s->msg);
+    media_pipe_close(&((pipe_sink *)(void *)b)->p);
 }
 
 static const uam_video_ops pipe_ops = {
@@ -420,64 +302,29 @@ static const uam_video_ops pipe_ops = {
     .frame = pipe_frame,
 };
 
-static pipe_sink *pipe_new(uam_world *w, const char *name, int fd, bool own)
+/* The sink around an opened pipe writer, which it then owns (closed if the sink is not made). */
+static uam_video *pipe_new(uam_world *w, const char *name, media_pipe *p)
 {
     pipe_sink *s = uam_video_new(w, name, sizeof(pipe_sink), &pipe_ops);
-    if (s) {
-        s->fd = fd;
-        s->own = own;
+    if (!s) {
+        media_pipe_close(p);
+        return NULL;
     }
-    return s;
+    s->p = *p;
+    s->p.name = s->v.backend.brick.name;
+    return &s->v;
 }
 
 uam_video *uam_video_pipe_create(uam_world *w, const char *name, const char *path)
 {
-    if (!path || !*path) {
-        uam_log(UAM_LOG_ERROR, "video", "pipe:PATH: the path is empty");
-        return NULL;
-    }
-    struct stat st;
-    if (stat(path, &st) == 0 && S_ISFIFO(st.st_mode)) {
-        char *fifo = strdup(path);
-        int fd = fifo ? open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC) : -1;
-        if (!fifo || (fd < 0 && errno != ENXIO)) {
-            uam_log(UAM_LOG_ERROR, "video", "cannot open %s: %s", path,
-                    fifo ? strerror(errno) : "out of memory");
-            free(fifo);
-            return NULL;
-        }
-        pipe_sink *s = pipe_new(w, name, fd, true);
-        if (!s) {
-            if (fd >= 0)
-                close(fd);
-            free(fifo);
-            return NULL;
-        }
-        s->fifo = fifo;
-        return &s->v;
-    }
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK | O_CLOEXEC, 0644);
-    if (fd < 0) {
-        uam_log(UAM_LOG_ERROR, "video", "cannot open %s: %s", path, strerror(errno));
-        return NULL;
-    }
-    pipe_sink *s = pipe_new(w, name, fd, true);
-    if (!s)
-        close(fd);
-    return s ? &s->v : NULL;
+    media_pipe p;
+    return media_pipe_open_path(&p, "video", "frame", path) ? pipe_new(w, name, &p) : NULL;
 }
 
 uam_video *uam_video_fd_create(uam_world *w, const char *name, int fd)
 {
-    int fl = fd >= 0 ? fcntl(fd, F_GETFL) : -1;
-    if (fl < 0 || (fl & O_ACCMODE) == O_RDONLY) {
-        uam_log(UAM_LOG_ERROR, "video", "fd:%d: %s", fd, fl < 0 ? "not an open descriptor"
-                : "not open for writing");
-        return NULL;
-    }
-    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-    pipe_sink *s = pipe_new(w, name, fd, false);
-    return s ? &s->v : NULL;
+    media_pipe p;
+    return media_pipe_open_fd(&p, "video", "frame", fd) ? pipe_new(w, name, &p) : NULL;
 }
 
 /* ---- spec ----------------------------------------------------------------------------------- */
@@ -493,14 +340,8 @@ uam_video *uam_video_open(uam_world *w, const char *name, const char *spec)
     if (!strncmp(spec, "pipe:", 5))
         return uam_video_pipe_create(w, name, spec + 5);
     if (!strncmp(spec, "fd:", 3)) {
-        char *end = NULL;
-        errno = 0;
-        long fd = strtol(spec + 3, &end, 10);
-        if (end == spec + 3 || *end || errno || fd < 0 || fd > 1 << 20) {
-            uam_log(UAM_LOG_ERROR, "video", "fd:N: '%s' is not a descriptor number", spec + 3);
-            return NULL;
-        }
-        return uam_video_fd_create(w, name, (int)fd);
+        int fd;
+        return media_fd_number("video", spec + 3, &fd) ? uam_video_fd_create(w, name, fd) : NULL;
     }
     uam_log(UAM_LOG_ERROR, "video", "unknown video sink '%s' (digest, file:PREFIX, pipe:PATH, "
             "fd:N)", spec);
