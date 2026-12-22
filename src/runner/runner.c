@@ -705,9 +705,11 @@ static void usage(FILE *out)
         "                          remote window's two machines share a thread. A run ended\n"
         "                          by a machine's stop marks the machines ahead of it (where\n"
         "                          host timing left them): no -d of theirs, no state digest,\n"
-        "                          no --save-snapshot there. Not with --gdb, --monitor, a fuzz\n"
-        "                          run, consoles or --nic reading the host, an arbitrated bus,\n"
-        "                          a board of one; K at most the processors (docs/threads.md)\n"
+        "                          no --save-snapshot there; take those at a time budget\n"
+        "                          (--max-time), not at a stop. Not with --gdb, --monitor, a\n"
+        "                          fuzz run, consoles or --nic reading the host, an arbitrated\n"
+        "                          bus, a board of one; K at most the processors\n"
+        "                          (docs/threads.md)\n"
         "      --threads-group TIME  with --threads, machines joined by a link bus or cross\n"
         "                          wire of a latency below TIME share a thread (default: only\n"
         "                          a remote window joins them)\n"
@@ -2305,6 +2307,28 @@ static void threads_warn(uam_world *w)
             "slower (--threads=K fewer, or without --threads)\n", workers, procs, load);
 }
 
+/* --threads with --save-snapshot or --state-digest and no world-time bound, once the world is
+ * sealed: a line before the run that such a run, ended by a machine's stop, may leave other
+ * machines past the stop (they run side by side) and then gives neither (REDESIGN 22.6,
+ * 22.17); a time budget (--max-time) or the turn runner gives them. Only where a machine can
+ * be ahead: two workers or more (one worker, or one thread group, runs the turn runner's
+ * code). With --max-time nothing here: the end of the run says it if the stop comes first. */
+static void threads_warn_snapshot(const world_opts *o, uam_world *w)
+{
+    if (o->max_time_ps || (!o->save_snap && !o->state_digest) || uam_world_workers(w) < 2)
+        return;
+    const bool both = o->save_snap && o->state_digest;
+    fprintf(stderr, "uam-run: --threads: warning: a run ended by a machine's stop gives %s when "
+            "other machines have already run past that stop (on threads machines run side by "
+            "side); to take %s at a time budget, bound the run with --max-time short of the "
+            "stop, or run without --threads (docs/threads.md, \"Snapshots and digests on "
+            "threads\")\n",
+            both ? "no world snapshot (--save-snapshot) and no state digest (--state-digest)"
+                 : o->save_snap ? "no world snapshot (--save-snapshot)"
+                                : "no state digest (--state-digest)",
+            both ? "them" : "it");
+}
+
 static int run_world(world_opts *o, uam_world *w, uam_host *host)
 {
     const char *board = o->board_name;
@@ -2389,8 +2413,10 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
                 uam_status_str(st));
         return 2;
     }
-    if (o->threads)
+    if (o->threads) {
         threads_warn(w);
+        threads_warn_snapshot(o, w);
+    }
     for (size_t i = 0; i < o->cfg->n_netdevs; i++)
         if (!o->cfg->netdevs[i].nd->receive)
             fprintf(stderr, "uam-run: board '%s' has no network port '%s'; --nic %s=... is unused\n",
@@ -2787,7 +2813,7 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
     /* On threads, a run ended by a machine's stop leaves the machines ahead of it where host
      * timing left them (REDESIGN 22.6, decision 5): marked in their closing lines, their -d
      * and --dump-mem left out, no state digest and no snapshot (a machine behind holds what
-     * they sent it, 22.17), each said in a line. */
+     * they sent it), each said in a line with the remedy (docs/threads.md). */
     bool ahead[MAX_LIST] = { false };
     char ahead_list[512] = "";
     unsigned n_ahead = 0;
@@ -2862,7 +2888,7 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         fflush(stderr);
         if (k < MAX_LIST && ahead[k]) {
             fprintf(stderr, "uam-run: %s: no -d: it stands ahead of the stop that ended the run, "
-                    "where host timing left it (--threads; REDESIGN 22.6)\n", x->name);
+                    "where host timing left it (--threads; docs/threads.md)\n", x->name);
             continue;
         }
         for (unsigned i = 0, n = uam_machine_ncpus(x->m); i < n; i++) {
@@ -2880,7 +2906,7 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
             k++;
         if (k < nm && k < MAX_LIST && ahead[k]) {
             fprintf(stderr, "uam-run: %s: no --dump-mem: it stands ahead of the stop that ended "
-                    "the run, where host timing left it (--threads; REDESIGN 22.6)\n",
+                    "the run, where host timing left it (--threads; docs/threads.md)\n",
                     o->wm[k].name);
             continue;
         }
@@ -2888,12 +2914,19 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         if (!dump_memory(&mem_where[i], &o->mem_dumps[i]) && rc == 0)
             rc = 2;
     }
+    /* The machine whose stop ended the run, and what to do instead: a bound short of the stop
+     * ends the run at that time budget (exact on threads), the turn runner at the stop. */
+    const char *stopper = by >= 0 ? o->wm[by].name : "a machine";
+    char past[640] = "";
+    if (n_ahead)
+        snprintf(past, sizeof(past), "the run ended at %s's stop, and %s %s ahead of it (on "
+                 "threads machines run side by side: %s had already run past the stop)",
+                 stopper, ahead_list, n_ahead == 1 ? "stands" : "stand",
+                 n_ahead == 1 ? "it" : "they");
     if (o->state_digest && n_ahead) {
-        fprintf(stderr, "uam-run: no state digest: %s %s ahead of the stop that ended the run, "
-                "where host timing left %s, and what %s sent the machines behind it is in "
-                "theirs (--threads; REDESIGN 22.6, 22.17); --max-time short of the stop gives the "
-                "turn runner's digests\n", ahead_list, n_ahead == 1 ? "stands" : "stand",
-                n_ahead == 1 ? "it" : "them", n_ahead == 1 ? "it" : "they");
+        fprintf(stderr, "uam-run: no state digest: %s; rerun with --max-time short of the stop "
+                "for a digest at that time budget, or without --threads for one at the stop "
+                "(docs/threads.md)\n", past);
     } else if (o->state_digest) {
         uam_world_snapshot *ws = NULL;
         if (uam_world_snapshot_take(w, &ws) == UAM_OK) {
@@ -2917,11 +2950,10 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         if (internal)
             fprintf(stderr, "uam-run: not saving a snapshot after an internal error\n");
         else if (n_ahead) {
-            fprintf(stderr, "uam-run: not saving a world snapshot to %s: %s %s ahead of the stop "
-                    "that ended the run, where host timing left %s (--threads; REDESIGN 22.6, "
-                    "decision 5); --max-time short of the stop, or the run without --threads, "
-                    "saves one\n", o->save_snap, ahead_list, n_ahead == 1 ? "stands" : "stand",
-                    n_ahead == 1 ? "it" : "them");
+            fprintf(stderr, "uam-run: not saving a world snapshot to %s: %s; rerun with "
+                    "--max-time short of the stop for a snapshot at that time budget, or "
+                    "without --threads for one at the stop (docs/threads.md)\n", o->save_snap,
+                    past);
             if (rc == 0)
                 rc = 2;
         }

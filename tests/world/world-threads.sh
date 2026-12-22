@@ -22,8 +22,13 @@
 #   first      frames to the first stop (a's, status 0), and to a breakpoint in b (127):
 #              the exit status; the machine that stopped and every one not ahead of it the
 #              turn runner's; a machine ahead marked so, its -d left out, no state digest
-#              and no snapshot (exit 2), each said in a line; one machine's lines in the two
+#              and no snapshot (exit 2), each said in a line with the remedy (--max-time
+#              short of the stop, or without --threads); one machine's lines in the two
 #              runs one a prefix of the other
+#   warning    --threads with --save-snapshot and/or --state-digest and no --max-time, on
+#              two workers: one warning line before the run, naming what was asked and the
+#              remedy; none with --max-time, without --threads, with --threads alone or on
+#              one thread group (not on a host of one processor)
 #   refusals   each a line naming --threads and the other option, exit 2, nothing run:
 #              --gdb, --monitor, a fuzz run, consoles and --nic reading the host, an
 #              arbitrated bus on two threads, a board of one, K out of range,
@@ -31,7 +36,8 @@
 #   help       --help names --threads[=K] and --threads-group TIME
 #
 # What a threaded run may print besides: one warning line (uam-run: --threads: warning:)
-# when the host's load leaves fewer idle processors than threads; taken out before comparing.
+# when the host's load leaves fewer idle processors than threads, and one before a run with
+# --save-snapshot or --state-digest and no --max-time; taken out before comparing.
 # --stats' blocks translated and executed count translations and entries, which follow where
 # turns are cut (a block stopped at a turn's end is translated again from there), on the
 # turn runner as on threads: taken out of the comparison as the host's time is.
@@ -237,8 +243,9 @@ checkfirst() {
     fi
     if grep -q "^uam-run: $o: .*(ahead of the stop: where host timing left it)$" "$T/$x.err"; then
         has "$x" "^uam-run: $o: no -d: it stands ahead of the stop that ended the run"
-        has "$x" "^uam-run: no state digest: $o stands ahead of the stop that ended the run"
-        has "$x" "^uam-run: not saving a world snapshot to .*: $o stands ahead of the stop"
+        R="the run ended at $s's stop, and $o stands ahead of it \\(on threads machines run side by side: it had already run past the stop\\); rerun with --max-time short of the stop"
+        has "$x" "^uam-run: no state digest: $R for a digest at that time budget, or without --threads for one at the stop \\(docs/threads.md\\)$"
+        has "$x" "^uam-run: not saving a world snapshot to [^ ]+: $R for a snapshot at that time budget, or without --threads for one at the stop \\(docs/threads.md\\)$"
         hasnt "$x" 'state digest [0-9a-f]{16}$'
         [ ! -e "$T/$x.snap" ] || fail "$x: a snapshot saved with $o ahead"
         expect "$x" "$5"
@@ -271,6 +278,37 @@ for k in 1 2 3; do
     checkfirst k0 "k$k" b a 127 127
 done
 
+# ---- the warning before the run --------------------------------------------------------
+# --threads with --save-snapshot and/or --state-digest and no --max-time, where a machine can
+# end up ahead (two workers or more): one line before the run, the run goes on. Not with
+# --max-time, not without --threads, not with --threads alone, not on one thread group.
+WN='^uam-run: --threads: warning: a run ended by a machine.s stop gives '
+WT=' when other machines have already run past that stop \(on threads machines run side by side\); to take (it|them) at a time budget, bound the run with --max-time short of the stop, or run without --threads \(docs/threads.md, "Snapshots and digests on threads"\)$'
+hasnt e0 '^uam-run: --threads: warning: a run ended'
+hasnt p1 '^uam-run: --threads: warning: a run ended'   # one thread group: the turn runner's code
+P=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
+if [ "$P" -ge 2 ]; then
+    for x in e1 e2 e3 k1 k2 k3; do
+        has "$x" "${WN}no world snapshot \(--save-snapshot\) and no state digest \(--state-digest\)$WT"
+        [ "$(grep -c '^uam-run: --threads: warning: a run ended' "$T/$x.err")" -eq 1 ] \
+            || fail "$x: not one warning line"
+    done
+    frames w1 --threads=2 --save-snapshot "$T/w1.snap"
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || fail "w1: exit $rc: $(cat "$T/w1.err")"
+    has w1 "${WN}no world snapshot \(--save-snapshot\)$WT"
+    has w1 '^uam-run: a: stop requested \(status 0\)'
+    frames w2 --threads=2 --state-digest
+    expect w2 0
+    has w2 "${WN}no state digest \(--state-digest\)$WT"
+    frames w3 --threads=2 --max-time 1ms --save-snapshot "$T/w3.snap" --state-digest
+    expect w3 124
+    hasnt w3 '^uam-run: --threads: warning: a run ended'
+    has w3 '^uam-run: world snapshot saved to '
+    frames w4 --threads=2
+    expect w4 0
+    hasnt w4 '^uam-run: --threads: warning: a run ended'
+fi
+
 # ---- refusals ----------------------------------------------------------------------------
 refuse() {
     n=$1 pat=$2
@@ -294,7 +332,6 @@ refuse r5 "^uam-run: --threads: not with --nic a/net0: a network port that reads
     --threads --nic a/net0=udp:0:127.0.0.1:9
 refuse r6 '^uam-run: bad --threads=0 ' --threads=0
 refuse r7 '^uam-run: --threads=65: at most 64 host threads' --threads=65
-P=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
 if [ "$P" -gt 0 ] && [ "$P" -lt 64 ]; then
     refuse r8 "^uam-run: --threads=$((P + 1)): more than the host's $P online processors" \
         --threads=$((P + 1))
