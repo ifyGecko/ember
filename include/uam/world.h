@@ -187,9 +187,11 @@ uam_brick   *uam_world_runner(uam_world *w);
  * its time are the turn runner's in their own state (clock, harts, memory, devices), not in
  * their snapshots' bytes: what is in flight to such a machine may include what machines
  * ahead of the stop sent it at host timing. The machines ahead stand where host timing
- * left them (uam_world_ahead), and a world snapshot there is refused. A run ended by
- * uam_world_stop: every machine where host timing left it. Ties: of two machines stopping
- * at one world time under UAM_WORLD_END_FIRST, the one created first ends the run.
+ * left them (uam_world_ahead), and a world snapshot there is refused until a run to a bound
+ * at or past them, or a restore: take a snapshot at a bound in world time, not at a
+ * machine's stop (docs/threads.md). A run ended by uam_world_stop: every machine where host
+ * timing left it. Ties: of two machines stopping at one world time under
+ * UAM_WORLD_END_FIRST, the one created first ends the run.
  *
  * Refused at sealing, each naming the runner and the other brick: `threads` above the
  * online processors (or above 64); on two workers or more, a bus of the world's hub with

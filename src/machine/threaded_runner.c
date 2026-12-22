@@ -1543,8 +1543,9 @@ const char *uam_threaded_snapshot_refusal(const uam_world *w, const char *what, 
         if (t->m[i].ahead) {
             snprintf(buf, n, "machine %s stands ahead of the stop that ended the last run "
                      "(UAM_WORLD_END_FIRST on runner \"%s\", threaded-runner): where host "
-                     "timing left it, which a snapshot would keep (REDESIGN 22.6, decision 5); "
-                     "run the world on to a bound, or restore a snapshot",
+                     "timing left it, which a snapshot would keep (docs/threads.md); run the "
+                     "world on to a bound at or past the machines ahead (uam_world_run), or "
+                     "restore a snapshot",
                      uam_machine_name(w->machines[i]), w->runner->brick.name);
             return buf;
         }
