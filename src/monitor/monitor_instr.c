@@ -364,6 +364,8 @@ static void cmd_rule(uam_monitor_call *c, void *ctx)
                                   (unsigned long long)ri.failed);
         return;
     }
+    if (!mon_may_write(c, "rule: a rule changed"))
+        return;
     if (!strcmp(sub, "add") || !strcmp(sub, "load")) {
         const char *text = uam_monitor_rest(c, 2);
         if (!text) {

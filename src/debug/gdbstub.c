@@ -24,6 +24,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "uam/record.h"
 #include "uam/debug.h"
 #include "uam/gdbstub.h"
 #include "uam/guard.h"
@@ -265,6 +266,17 @@ static bool write_one(uam_gdb *g, uam_cpu *cpu, const char **pp, unsigned r)
     }
     uint64_t v;
     return get_reg(g, pp, n, &v) && uam_debug_reg_write(cpu, r, v, NULL);
+}
+
+/* A write gdb asks for (`what`): refused while recording (a line naming the recorder), and
+ * ending a replay as diverged (record.h). */
+static bool may_write(uam_gdb *g, const char *what)
+{
+    char why[320];
+    if (uam_record_tool_write(uam_machine_world(g->m), "gdb", what, why, sizeof(why)))
+        return true;
+    uam_log(UAM_LOG_WARN, "gdb", "%s", why);
+    return false;
 }
 
 static void read_mem(uam_gdb *g, uint64_t addr, uint64_t len)
@@ -632,6 +644,10 @@ static gdb_act handle_packet(uam_gdb *g)
         break;
     }
     case 'G': {
+        if (!may_write(g, "a register write")) {
+            put_packet(g, "E01");
+            break;
+        }
         /* Registers that cannot be written (x86 selectors) keep their value. */
         const char *q = p + 1;
         for (unsigned r = 0; r < a->n_regs && strlen(q) >= 2 * reg_size(a, r); r++) {
@@ -657,7 +673,8 @@ static gdb_act handle_packet(uam_gdb *g)
         char *eq = strchr(p, '=');
         unsigned r = (unsigned)strtoul(p + 1, NULL, 16);
         const char *q = eq ? eq + 1 : "";
-        put_packet(g, eq && r < a->n_regs && write_one(g, cpu, &q, r) ? "OK" : "E01");
+        put_packet(g, eq && r < a->n_regs && may_write(g, "a register write")
+                      && write_one(g, cpu, &q, r) ? "OK" : "E01");
         break;
     }
     case 'm': {
@@ -670,7 +687,7 @@ static gdb_act handle_packet(uam_gdb *g)
         unsigned long long addr = 0, len = 0;
         char *colon = strchr(p, ':');
         sscanf(p + 1, "%llx,%llx", &addr, &len);
-        if (!colon || strlen(colon + 1) < 2 * len)
+        if (!colon || strlen(colon + 1) < 2 * len || !may_write(g, "a memory write"))
             put_packet(g, "E01");
         else
             write_mem(g, addr, len, colon + 1);
@@ -678,6 +695,10 @@ static gdb_act handle_packet(uam_gdb *g)
     }
     case 'c':
     case 's': {
+        if (p[1] && !may_write(g, "a pc write (continue at an address)")) {
+            put_packet(g, "E01");
+            break;
+        }
         if (p[1])   /* an address, in the current instruction-set state */
             uam_cpu_set_pc(cpu, (strtoull(p + 1, NULL, 16) & ~state_bits(g))
                                 | (cpu->pc & state_bits(g)));

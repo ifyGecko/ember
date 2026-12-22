@@ -21,6 +21,7 @@
 #include "uam/name.h"
 #include "uam/snapshot.h"
 #include "uam/world.h"
+#include "uam/record.h"
 #include "monitor_int.h"
 
 #ifndef MSG_NOSIGNAL
@@ -956,6 +957,16 @@ static const char *harts_list(uam_machine *m, char *buf, size_t n)
 }
 
 static bool world_dispatch(uam_monitor *mon, client *cl, const char *id, const char *p);
+
+bool mon_may_write(uam_monitor_call *c, const char *what)
+{
+    char why[320];
+    if (uam_record_tool_write(uam_machine_world(c->mon->m), "the monitor", what, why,
+                              sizeof(why)))
+        return true;
+    uam_monitor_fail(c, "%s", why);
+    return false;
+}
 
 static void run_line(uam_monitor *mon, client *cl, char *line)
 {

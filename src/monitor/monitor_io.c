@@ -341,6 +341,8 @@ static void cmd_send(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "send: %s", why);
         return;
     }
+    if (!mon_may_write(c, "send"))
+        return;
     cursor(io, mon_call_serial(c), (unsigned)k);   /* an expect after this sees the answer */
     uam_backend *b = &io->cd[k].cd->backend;
     size_t queued = uam_stream_input(b, uam_backend_now(b), buf, n);
@@ -475,6 +477,8 @@ static void cmd_input(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "input [NAME DATA] (DATA: TEXT with escapes, or hex:BYTES)");
         return;
     }
+    if (!mon_may_write(c, "input"))
+        return;
     const uam_machine_input *in = uam_machine_find_input(m, uam_monitor_arg(c, 1));
     if (!in) {
         uam_monitor_fail(c, "input: no input '%s' (input lists them)", uam_monitor_arg(c, 1));
@@ -550,6 +554,8 @@ static void cmd_link(uam_monitor_call *c, void *ctx)
             uam_monitor_fail(c, "link inject PORT DATA (a DATA message, now)");
             return;
         }
+        if (!mon_may_write(c, "link inject"))
+            return;
         uam_link_port *p = find_port(io, uam_monitor_arg(c, 2));
         if (!p) {
             uam_monitor_fail(c, "link: no port '%s'", uam_monitor_arg(c, 2));

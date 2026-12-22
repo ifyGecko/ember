@@ -244,6 +244,8 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "reset [system|cpu|[MACHINE/]DOMAIN] [hart=NAME]");
         return;
     }
+    if (!mon_may_write(c, "reset"))
+        return;
     uam_reset_kind k = UAM_RESET_SYSTEM;
     uam_brick *domain = NULL;
     if (kind && !strcmp(kind, "cpu")) {
@@ -654,6 +656,8 @@ static void cmd_irq(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "irq [[MACHINE/]BRICK:LINE 0|1]");
         return;
     }
+    if (!mon_may_write(c, "irq: a line held"))
+        return;
     uam_line *l = find_end(c, st->m, uam_monitor_arg(c, 1));
     if (!l)
         return;

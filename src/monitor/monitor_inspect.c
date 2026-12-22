@@ -178,6 +178,8 @@ static void cmd_reg(uam_monitor_call *c, void *ctx)
             uam_monitor_fail(c, "reg: %s is wider than 64 bits; it cannot be set here", name);
             return;
         }
+        if (!mon_may_write(c, "reg: a register write"))
+            return;
         if (!uam_debug_reg_write(cpu, r, v, NULL)) {
             uam_monitor_fail(c, "reg: %s cannot be written", name);
             return;
@@ -383,6 +385,10 @@ static void cmd_write(uam_monitor_call *c, void *ctx)
             p[k] = (uint8_t)(v >> (8 * (big ? w - 1 - k : k)));
     }
     char why[256] = "";
+    if (!mon_may_write(c, "write: a memory write")) {
+        free(buf);
+        return;
+    }
     uint64_t done = mem_write(&wh, addr, phys, buf, n, why, sizeof(why));
     free(buf);
     if (done < n)
@@ -404,7 +410,7 @@ static void cmd_load(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "load: [p:]ADDR FILE [hart=NAME] [space=NAME]");
         return;
     }
-    if (!get_addr(c, 1, &addr, &phys))
+    if (!get_addr(c, 1, &addr, &phys) || !mon_may_write(c, "load: a memory write"))
         return;
     const char *path = uam_monitor_arg(c, 2);
     FILE *f = fopen(path, "rb");

@@ -40,6 +40,11 @@ uint64_t         mon_instr_limit(uam_monitor *mon, uint64_t limit);
  * "" if it was only the step over a guard (go on); NULL otherwise. */
 const char      *mon_instr_claim(uam_monitor *mon, uam_stop_reason why);
 
+/* A command is about to write to the machine (`what`: "a memory write"): true, go ahead
+ * (ending a replay as diverged, record.h); false: refused while recording, the call failed
+ * with the reason. */
+bool             mon_may_write(uam_monitor_call *c, const char *what);
+
 /* monitor_state.c: snap, reset, bricks, dev, heap, lines, ports, irq, cpustate */
 typedef struct mon_state mon_state;
 mon_state      **mon_state_slot(uam_monitor *mon);
