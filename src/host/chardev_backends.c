@@ -21,6 +21,8 @@
 
 #include "uam/host.h"
 
+#include "script_text.h"
+
 static void set_nonblock(int fd)
 {
     int fl = fcntl(fd, F_GETFL);
@@ -112,11 +114,7 @@ static void buf_match(buf_cd *b, const uint8_t *p, size_t len)
         if (b->cur >= b->n_steps || !b->steps[b->cur].expect)
             return;   /* done, or a SEND still waiting for ring room */
         const buf_step *st = &b->steps[b->cur];
-        size_t k = b->off;
-        while (k && st->data[k] != p[i])
-            k = st->fail[k - 1];
-        if (st->data[k] == p[i])
-            k++;
+        const size_t k = script_match_step(st->data, st->fail, b->off, p[i]);
         b->off = k;
         if (k == st->len) {
             b->cur++;
@@ -261,16 +259,8 @@ static uam_chardev *script_new(uam_world *w, const char *name, const uam_chardev
         memcpy(st->data, steps[i].data, st->len);
         if (!st->expect)
             continue;
-        if (!(st->fail = malloc(st->len * sizeof(*st->fail))))
+        if (!(st->fail = script_match_table(st->data, st->len)))
             goto fail;
-        st->fail[0] = 0;
-        for (size_t j = 1, k = 0; j < st->len; j++) {
-            while (k && st->data[j] != st->data[k])
-                k = st->fail[k - 1];
-            if (st->data[j] == st->data[k])
-                k++;
-            st->fail[j] = (uint32_t)k;
-        }
     }
     b->digest = steps_digest(b->steps, b->n_steps);
     buf_run(b);
@@ -676,38 +666,6 @@ fail:
 
 /* ---- spec parser ---------------------------------------------------------- */
 
-/* Decode \n \r \t \\ \xHH escapes. Returns the decoded length. */
-static size_t unescape(const char *s, uint8_t *out)
-{
-    size_t n = 0;
-    while (*s) {
-        if (*s == '\\' && s[1]) {
-            s++;
-            switch (*s) {
-            case 'n': out[n++] = '\n'; s++; break;
-            case 'r': out[n++] = '\r'; s++; break;
-            case 't': out[n++] = '\t'; s++; break;
-            case 'x': {
-                char hex[3] = { 0 };
-                if (s[1] && s[2]) {
-                    hex[0] = s[1];
-                    hex[1] = s[2];
-                    out[n++] = (uint8_t)strtoul(hex, NULL, 16);
-                    s += 3;
-                } else {
-                    s++;
-                }
-                break;
-            }
-            default: out[n++] = (uint8_t)*s++; break;
-            }
-        } else {
-            out[n++] = (uint8_t)*s++;
-        }
-    }
-    return n;
-}
-
 /* Fixed input `in`, each line of it (through its \n) after `after` when given. */
 static uam_chardev *create_input(uam_world *w, const char *name, FILE *out, const uint8_t *in,
                                  size_t len, const char *after)
@@ -721,7 +679,7 @@ static uam_chardev *create_input(uam_world *w, const char *name, FILE *out, cons
     uam_chardev_step *steps = calloc(2 * lines + 1, sizeof(*steps));
     uam_chardev *cd = NULL;
     if (pat && steps) {
-        size_t plen = unescape(after, pat), n = 0;
+        size_t plen = script_unescape(after, pat), n = 0;
         for (size_t i = 0; i < len;) {
             const uint8_t *nl = memchr(in + i, '\n', len - i);
             size_t end = nl ? (size_t)(nl - in) + 1 : len;
@@ -736,68 +694,63 @@ static uam_chardev *create_input(uam_world *w, const char *name, FILE *out, cons
     return cd;
 }
 
-/* An expect/send script file (uam/host.h). */
+/* An expect/send script file (uam/host.h): its steps, as they are read. */
+typedef struct script_read {
+    const char        *path;
+    uam_chardev_step  *steps;
+    uint8_t          **bufs;
+    size_t             n, cap;
+} script_read;
+
+static bool script_step(void *ctx, size_t lineno, char *line)
+{
+    script_read *sr = ctx;
+    uam_chardev_step_kind kind;
+    const char *text;
+    if ((text = script_word(line, "send"))) {
+        kind = UAM_CHARDEV_SEND;
+    } else if ((text = script_word(line, "expect"))) {
+        kind = UAM_CHARDEV_EXPECT;
+    } else {
+        uam_log(UAM_LOG_ERROR, "chardev", "%s:%zu: expected 'send TEXT' or 'expect TEXT'",
+                sr->path, lineno);
+        return false;
+    }
+    if (sr->n == sr->cap) {
+        sr->cap = sr->cap ? 2 * sr->cap : 16;
+        uam_chardev_step *ns = realloc(sr->steps, sr->cap * sizeof(*sr->steps));
+        uint8_t **nb = ns ? realloc(sr->bufs, sr->cap * sizeof(*sr->bufs)) : NULL;
+        if (ns)
+            sr->steps = ns;
+        if (nb)
+            sr->bufs = nb;
+        if (!ns || !nb)
+            return false;
+    }
+    if (!(sr->bufs[sr->n] = malloc(strlen(text) + 1)))
+        return false;
+    sr->steps[sr->n] = (uam_chardev_step){ kind, sr->bufs[sr->n],
+                                           script_unescape(text, sr->bufs[sr->n]) };
+    sr->n++;
+    return true;
+}
+
 static uam_chardev *open_script(uam_world *w, const char *name, FILE *out, const char *path)
 {
-    FILE *f = fopen(path, "r");
-    if (!f) {
+    char *text;
+    size_t len;
+    if (!script_read_file(path, &text, &len)) {
         uam_log(UAM_LOG_ERROR, "chardev", "cannot open %s", path);
         return NULL;
     }
-    uam_chardev_step *steps = NULL;
-    uint8_t **bufs = NULL;
-    size_t n = 0, cap = 0, lineno = 0;
-    char *line = NULL;
-    size_t line_cap = 0;
-    ssize_t got;
-    bool ok = true;
-    while (ok && (got = getline(&line, &line_cap, f)) >= 0) {
-        lineno++;
-        while (got && (line[got - 1] == '\n' || line[got - 1] == '\r'))
-            line[--got] = 0;
-        if (!got || line[0] == '#')
-            continue;
-        uam_chardev_step_kind kind;
-        const char *text;
-        if (!strncmp(line, "send ", 5) || !strcmp(line, "send")) {
-            kind = UAM_CHARDEV_SEND;
-            text = line[4] ? line + 5 : "";
-        } else if (!strncmp(line, "expect ", 7) || !strcmp(line, "expect")) {
-            kind = UAM_CHARDEV_EXPECT;
-            text = line[6] ? line + 7 : "";
-        } else {
-            uam_log(UAM_LOG_ERROR, "chardev", "%s:%zu: expected 'send TEXT' or 'expect TEXT'",
-                    path, lineno);
-            ok = false;
-            break;
-        }
-        if (n == cap) {
-            cap = cap ? 2 * cap : 16;
-            uam_chardev_step *ns = realloc(steps, cap * sizeof(*steps));
-            uint8_t **nb = ns ? realloc(bufs, cap * sizeof(*bufs)) : NULL;
-            if (ns)
-                steps = ns;
-            if (nb)
-                bufs = nb;
-            if (!ns || !nb) {
-                ok = false;
-                break;
-            }
-        }
-        if (!(bufs[n] = malloc(strlen(text) + 1))) {
-            ok = false;
-            break;
-        }
-        steps[n] = (uam_chardev_step){ kind, bufs[n], unescape(text, bufs[n]) };
-        n++;
-    }
-    fclose(f);
-    free(line);
-    uam_chardev *cd = ok ? uam_chardev_script_create(w, name, out, steps, n) : NULL;
-    for (size_t i = 0; i < n; i++)
-        free(bufs[i]);
-    free(bufs);
-    free(steps);
+    script_read sr = { .path = path };
+    const bool ok = script_lines(text, len, script_step, &sr);
+    free(text);
+    uam_chardev *cd = ok ? uam_chardev_script_create(w, name, out, sr.steps, sr.n) : NULL;
+    for (size_t i = 0; i < sr.n; i++)
+        free(sr.bufs[i]);
+    free(sr.bufs);
+    free(sr.steps);
     return cd;
 }
 
@@ -888,7 +841,7 @@ uam_chardev *uam_chardev_open(uam_world *w, const char *name, const char *spec)
                 *after = 0;
                 after += 7;
             }
-            cd = create_input(w, name, stdout, buf, unescape(text, buf), after);
+            cd = create_input(w, name, stdout, buf, script_unescape(text, buf), after);
         }
         free(buf);
         free(text);
