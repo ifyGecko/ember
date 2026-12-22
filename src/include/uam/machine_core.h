@@ -102,6 +102,11 @@ typedef struct uam_turn {
      * its world time, the earliest it can act (act: its time; a waiting machine the earliest
      * a message can reach it; a stopped one never), and its grant. */
     uint64_t        now, time, act, grant;
+    /* Where a turn of it must reach for it to move (uam_turn_need): time + 1, or past where
+     * a hart on a cost table stopped short of its last turn's limit would end the
+     * instruction it stands before (REDESIGN 22.17). Made after each turn and at each run's
+     * start (time + 1 then: a turn finds it again). */
+    uint64_t        need;
     uint64_t        hz, per_tick;   /* its clock's rate; world units a tick when whole, or 0 */
     unsigned        g_first, g_n;   /* the groups it is in: runner->mgroups[g_first, +g_n) */
     int             member;         /* its node's member of the world's hub (-1: none) */
@@ -637,6 +642,16 @@ static inline uint64_t uam_world_to_ticks(uint64_t time, uint64_t hz, uint64_t p
     unsigned __int128 v = ((unsigned __int128)time * hz + unit - 1) / unit;
     return v > UINT64_MAX ? UINT64_MAX : (uint64_t)v;
 }
+/* Machine t's need (uam_turn.need) after a run that ended with `res`: past its time, or,
+ * where a hart on a cost table stopped short of the run's time limit (uam_run_hold), the
+ * least world time whose ticks (uam_world_to_ticks, rounding up) reach the tick the
+ * instruction it stands before would end at. Its time must be made first. */
+static inline uint64_t uam_turn_need(const uam_turn *t, uam_stop_reason res, uint64_t unit)
+{
+    const uint64_t hold = res == UAM_STOP_TIME_LIMIT && t->m->cycle ? uam_run_hold(&t->m->run) : 0;
+    const uint64_t v = hold ? uam_world_from_ticks(hold - 1, t->hz, t->per_tick, unit) : t->time;
+    return v == UINT64_MAX ? v : v + 1;
+}
 /* The world's unit: picoseconds, or its hub's unit (uam_link_hub_config.unit_hz). */
 uint64_t   uam_world_unit(const uam_world *w);
 
@@ -733,6 +748,10 @@ void        uam_threaded_free(uam_runner *r);
 /* The turn runner's run (turn_runner.c), which the threaded runner calls for a world on
  * one worker. */
 bool        uam_world_turns_run(uam_world *w, uint64_t until_time);
+/* No machine can take a turn: the one made to, past its grant by the instruction it is held
+ * before (REDESIGN 22.17), or -1 (none: the run ends) or -2 (one can). `fresh`: grants made
+ * again from the turn records first (the threaded runner, its workers parked). */
+int         uam_world_turns_forced(uam_world *w, uint64_t bound, bool fresh);
 /* The test-only hooks of the threaded runner (tests/threads/dtester.c's planted race):
  * UAM_THREADED_TAKE_IN_FIRST takes a machine's queues in before its grant is read, the
  * order REDESIGN 22.1 found wrong, with every other worker's step between the two (the

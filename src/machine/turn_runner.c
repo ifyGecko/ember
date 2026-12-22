@@ -651,6 +651,7 @@ static bool wake(uam_world *w, uam_runner *r)
             }
             t->now = uam_clock_now(c);
             t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
+            t->need = uam_turn_need(t, UAM_STOP_NONE, r->unit_hz);
             t->parked = false;
             r->n_parked--;
             any = true;
@@ -671,12 +672,14 @@ static bool turn_ran(uam_runner *r, uam_turn *t, uam_stop_reason res, uint64_t s
     uam_machine *m = t->m;
     t->now = uam_clock_now(uam_machine_clock(m));
     t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
+    t->need = uam_turn_need(t, res, r->unit_hz);
     switch (res) {
     case UAM_STOP_NONE:
     case UAM_STOP_INSN_LIMIT:
         return false;
     case UAM_STOP_TIME_LIMIT:
-        if (saved && t->now >= saved) {
+        /* at its own limit, or short of it before an instruction that would end past it */
+        if (saved && (t->now >= saved || uam_run_hold(&m->run) > saved)) {
             t->done = true;
             t->reason = res;
             return true;
@@ -926,6 +929,46 @@ bool uam_world_turns_run(uam_world *w, uint64_t until_time)
     return ended;
 }
 
+/*
+ * No machine can take a turn (REDESIGN 22.17): may one be made to? A machine with a hart on
+ * a cost table that stopped short of its turn's limit, before an instruction that would end
+ * past it, runs only on a grant that reaches its need. Where instructions are longer than
+ * the latencies between machines, every machine may be held so at once, each waiting for
+ * another to move. Then, and only then, the machine furthest behind (ties: the first
+ * created) takes one turn to its need, past its grant by that one instruction: the one
+ * place a machine stands past a grant. Not while a machine is held only by `bound` (it would
+ * run on in a run not cut there) or the one furthest behind needs to pass the bound: the
+ * run ends there, and the next goes on. So whether and where it happens depends only on
+ * where the machines stand when none can move, not on where runs are cut, nor on the
+ * runner: the threaded runner, finding its workers all waiting, asks the same (`fresh`:
+ * the grants made again here from the turn records). Its index; -1: none (the run ends);
+ * -2: a machine can take a turn.
+ */
+int uam_world_turns_forced(uam_world *w, uint64_t bound, bool fresh)
+{
+    uam_runner *r = w->runner;
+    if (fresh) {
+        r->n_parked = 0;
+        for (unsigned i = 0; i < r->n_turns; i++)
+            r->n_parked += r->turns[i].parked && !r->turns[i].done;
+        grants_all(w, r);
+    }
+    int least = -1;
+    for (unsigned i = 0; i < r->n_turns; i++) {
+        const uam_turn *t = &r->turns[i];
+        if (t->done || t->parked)
+            continue;
+        if (t->grant >= t->need)
+            return t->need <= bound ? -2 : -1;   /* it may run, or only the bound holds it */
+        if (t->time < bound && (least < 0 || t->time < r->turns[least].time))
+            least = (int)i;
+    }
+    if (least < 0)
+        return -1;
+    const uam_turn *t = &r->turns[least];
+    return t->need <= bound && t->need > sat_add(t->time, 1) ? least : -1;
+}
+
 static bool world_run(uam_world *w, uint64_t until_time)
 {
     uam_runner *r = w->runner;
@@ -943,6 +986,7 @@ static bool world_run(uam_world *w, uint64_t until_time)
         uam_turn *t = &r->turns[i];
         t->now = uam_clock_now(uam_machine_clock(t->m));
         t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, unit);
+        t->need = uam_turn_need(t, UAM_STOP_NONE, unit);
         r->n_parked += t->parked && !t->done;
         publish(r, i);   /* (a restore may have moved it back) */
     }
@@ -981,13 +1025,16 @@ static bool world_run(uam_world *w, uint64_t until_time)
             if (t->done || t->parked)
                 continue;
             any = true;
-            if (t->time >= bound || t->grant <= t->time)
+            if (t->need > bound || t->grant < t->need)
                 continue;
             if (t->time < pick_time) {
                 pick_time = t->time;
                 pick = (int)i;
             }
         }
+        bool forced = false;
+        if (pick < 0 && (pick = uam_world_turns_forced(w, bound, false)) >= 0)
+            forced = true;
         if (pick < 0) {
             /* Every machine waits (or has stopped): host input may still wake one, the host
              * loop's wait says (none for a world without host input: such a run ends). */
@@ -1000,7 +1047,8 @@ static bool world_run(uam_world *w, uint64_t until_time)
         uam_turn *t = &r->turns[pick];
         uam_machine *m = t->m;
         uint64_t saved = uam_machine_max_time(m);
-        uint64_t limit = uam_world_to_ticks(t->grant, t->hz, t->per_tick, unit);
+        uint64_t limit = uam_world_to_ticks(forced ? t->need : t->grant, t->hz, t->per_tick,
+                                            unit);
         uint64_t until_tick = uam_world_to_ticks(bound, t->hz, t->per_tick, unit);
         if (until_tick < limit)
             limit = until_tick;

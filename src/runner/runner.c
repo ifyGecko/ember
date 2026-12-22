@@ -4869,7 +4869,9 @@ static int run_main(int argc, char **argv, const ext_set *es)
      * snapshot saved below is then one state of them all. */
     bool link_stopped = false;
     if (!fuzzing && have_link_stop && why == UAM_STOP_TIME_LIMIT
-        && uam_clock_now(uam_machine_clock(m)) >= link_stop_tick) {
+        && (uam_clock_now(uam_machine_clock(m)) >= link_stop_tick
+            /* short of it, before an instruction that would end past it (a cost table) */
+            || uam_machine_max_time(m) == link_stop_tick)) {
         link_stopped = true;
         for (unsigned k = 0; k < n_link_nodes; k++)
             link_stopped &= uam_link_node_barrier(link_nodes[k],

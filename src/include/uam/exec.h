@@ -302,6 +302,13 @@ typedef struct uam_exec {
     /* A hart on a cycle clock: the most instructions (n_guest) of a block it translated,
      * and so of any block a chained jump enters (run.c, bound_by_blocks). */
     uint32_t         max_guest;
+    /* A hart on a cost table (b.costs), whose time limit is the end of its instructions
+     * (run.c, limit_rule; REDESIGN 22.17): the most cycles an instruction of a block it
+     * translated can take, every dynamic cost taken (and so of any block a chained jump
+     * enters); and, after a run that stopped at the time limit before an instruction that
+     * would have ended past it, the root tick that instruction would end at (0: not so). */
+    uint64_t         max_cost;
+    uint64_t         hold;
 } uam_exec;
 
 /*
@@ -371,6 +378,21 @@ typedef struct uam_run {
     uint64_t         idle_ticks, resets;
     const char      *machine_name;   /* its machine's, which uam_origin reports (NULL: none) */
 } uam_run;
+
+/* After a run that stopped with UAM_STOP_TIME_LIMIT: 0 if it stood at its time limit; else
+ * a hart on a cost table stopped short of it, before an instruction that would have ended
+ * past it (REDESIGN 22.17), and this is the least root tick such an instruction would end
+ * at: a later run reaches past that limit only if its own reaches this tick. */
+static inline uint64_t uam_run_hold(const uam_run *r)
+{
+    uint64_t h = 0;
+    for (uint32_t i = 0; i < r->n_harts; i++) {
+        const uint64_t v = r->harts[i]->hold;
+        if (v && (!h || v < h))
+            h = v;
+    }
+    return h;
+}
 
 uam_status      uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched);
 void            uam_exec_fini(uam_exec *x);

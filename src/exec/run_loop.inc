@@ -22,6 +22,7 @@
     /* The instruction bound's anchor (below): cycles - icount where it was last set. */
     uint64_t slack = 0;
     bool anchored = false;
+    x->hold = 0;   /* (limit_rule: set where the run stops short of its time limit) */
 #endif
     for (;;) {
 #if UAM_RUN_CYCLES
@@ -168,6 +169,12 @@
             /* the most instructions a block of this hart has (the bound by blocks, 7) */
             if (blk->n_guest > x->max_guest)
                 x->max_guest = blk->n_guest;
+            /* and its longest instruction, where it has a cost table (limit_rule) */
+            if (x->b.costs) {
+                const uint64_t w = block_worst(blk);
+                if (w > x->max_cost)
+                    x->max_cost = w;
+            }
 #endif
         }
 
@@ -181,6 +188,7 @@
             deadline = cpu->icount + (tlimit - now);
         cpu->icount_deadline = deadline < limit ? deadline : limit;
 #if UAM_RUN_CYCLES
+        bool tail = false;   /* limit_rule: blk alone, its groups that fit before the limit */
         {
             /* The cycle form: in the hart's cycles, the first at whose tick the timer is due
              * (the time limit reached); now is tick(at), so both are past at. The
@@ -212,6 +220,18 @@
                                                            : uam_cycle_first(cc, next);
                 if (deadline > end)
                     deadline = end;
+            }
+            /* A hart on a cost table: no instruction ends past the run's time limit (with
+             * several harts the run's, not the round's end, run.c), limit_rule. */
+            if (x->b.costs) {
+                const uint64_t T = smp ? time_limit(c) : tlimit;
+                if (T < UAM_SCHED_TIME_MAX) {
+                    const uint64_t lim = limit_rule(x, cc, blk, T, &tail);
+                    if (lim == LIMIT_HELD)
+                        return smp ? STOP_SLICE : UAM_STOP_TIME_LIMIT;
+                    if (lim < deadline)
+                        deadline = lim;
+                }
             }
             cpu->icount_deadline = deadline - at > room ? at + room : deadline;
         }
@@ -289,7 +309,7 @@
         /* The instruction bound by whole blocks (bound_by_blocks) where it is what stops the
          * hart (6: icount_deadline below the timers' deadline) and instructions may cost more
          * than one cycle (at a cost of one the time bound stops exactly at the limit). */
-        const uint32_t hops = x->b.costs && cpu->icount_deadline < deadline
+        const uint32_t hops = tail ? 0 : x->b.costs && cpu->icount_deadline < deadline
                             ? bound_by_blocks(x, blk, limit - cpu->icount, deadline) : UINT32_MAX;
 #endif
         if (blk->backend && blk->backend != UAM_JIT_INTERP) {
@@ -303,7 +323,9 @@
                           && !(spin && *spin > 0);
             }
 #if UAM_RUN_CYCLES
-            if (ch.budget > hops) {
+            if (tail) {
+                ch.budget = 0;   /* blk alone: its groups were found to fit, no other's */
+            } else if (ch.budget > hops) {
                 /* blk fits whole (bound_by_blocks gave hops): the chain's budget is refilled
                  * in native code by the same rule (jit.c, jit_br_refill) up to what it had */
                 if (blk->n_guest <= limit - cpu->icount)

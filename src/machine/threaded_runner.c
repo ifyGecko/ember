@@ -100,6 +100,7 @@ typedef struct tr_worker {
     /* touched by other threads */
     _Alignas(64) _Atomic uint32_t wseq;   /* bumped by every kick: the word it sleeps on */
     _Atomic uint32_t sleeping;            /* asleep (or about to be) on wseq */
+    _Atomic uint32_t slept_on;            /* the wseq it sleeps on, counted in `asleep` */
     _Atomic int      running;             /* the machine in a turn (-1: none) */
     /* its own */
     _Alignas(64) tr *t;
@@ -153,6 +154,15 @@ struct uam_threaded {
     _Atomic int   caught_stop;
     _Atomic int64_t stop_status;
     _Alignas(64) _Atomic unsigned token;   /* the planted race's schedule: whose step it is */
+    /* REDESIGN 22.17: a world with a hart on a cost table (`holds`) may have every machine
+     * held at once, each waiting for another to move (uam_world_turns_forced). Then every
+     * worker sleeps: `asleep` counts those about to, and the last ends the run (`stuck`);
+     * the calling thread finds the machine made to move (`force`, -1: none), whose worker
+     * gives it its need for a grant until it has moved. */
+    bool          holds;
+    _Alignas(64) _Atomic unsigned asleep;
+    _Atomic bool  stuck;
+    _Atomic int   force;
 };
 
 /* The worker running a turn on this thread (NULL: none). */
@@ -203,6 +213,9 @@ tr *uam_threaded_new(uam_world *w, const uam_threaded_runner_config *cfg)
     atomic_init(&t->caught_stop, -1);
     atomic_init(&t->token, 0);
     atomic_init(&t->stop_status, 0);
+    atomic_init(&t->asleep, 0);
+    atomic_init(&t->stuck, false);
+    atomic_init(&t->force, -1);
     return t;
 }
 
@@ -578,6 +591,7 @@ uam_status uam_threaded_seal(uam_world *w)
         tr_worker *wk = &t->wk[k];
         atomic_init(&wk->wseq, 0);
         atomic_init(&wk->sleeping, 0);
+        atomic_init(&wk->slept_on, 0);
         atomic_init(&wk->running, -1);
         wk->t = t;
         wk->id = k;
@@ -727,6 +741,7 @@ static void ran(tr_worker *k, unsigned i, uam_stop_reason res, uint64_t saved)
     uam_machine *m = tt->m;
     tt->now = uam_clock_now(uam_machine_clock(m));
     tt->time = uam_world_from_ticks(tt->now, tt->hz, tt->per_tick, r->unit_hz);
+    tt->need = uam_turn_need(tt, res, r->unit_hz);
     if (t->m[i].mates)
         wake_mates(k, i);
     bool done = false;
@@ -734,8 +749,8 @@ static void ran(tr_worker *k, unsigned i, uam_stop_reason res, uint64_t saved)
     case UAM_STOP_NONE:
     case UAM_STOP_INSN_LIMIT:
         break;
-    case UAM_STOP_TIME_LIMIT:
-        done = saved && tt->now >= saved;
+    case UAM_STOP_TIME_LIMIT:   /* (as turn_runner.c's turn_ran) */
+        done = saved && (tt->now >= saved || uam_run_hold(&m->run) > saved);
         break;
     case UAM_STOP_DEADLOCK:
         tt->parked = true;
@@ -764,7 +779,7 @@ static void ran(tr_worker *k, unsigned i, uam_stop_reason res, uint64_t saved)
     publish(t, i, tt->time, UAM_PUB_RUNNING);
     if (k->rng && UAM_THREADED_PUBLISH_PAUSES(k->look_x))
         pause_drawn(k, UAM_THREADED_DRAW_PUBLISH_PAUSES, UAM_THREADED_PUBLISH_PAUSE_US(k->look_x));
-    if (t->m[i].counted && tt->time >= k->bound)
+    if (t->m[i].counted && tt->need > k->bound)
         count_out(t, i);
 }
 
@@ -874,7 +889,7 @@ static void take_in(tr_worker *k)
         if (uam_clock_next(uam_machine_clock(tt->m)) != UINT64_MAX
             || (node && uam_link_node_received(node) != tt->seen)) {
             tt->parked = false;
-            if (tt->time >= k->bound)
+            if (tt->need > k->bound)
                 count_out(t, i);
         } else {
             park(k, i);   /* woken by what it had already taken in */
@@ -921,11 +936,15 @@ static void grants(tr_worker *k)
         if (!changed)
             break;
     }
+    const int force = t->holds ? atomic_load_explicit(&t->force, memory_order_relaxed) : -1;
     for (unsigned a = 0; a < k->n_ms; a++) {
         const unsigned i = k->ms[a];
         uam_turn *tt = &r->turns[i];
-        if (!tt->done && !tt->parked)
+        if (!tt->done && !tt->parked) {
             tt->grant = vheard(r, view, i);
+            if ((int)i == force && tt->grant < tt->need)   /* made to move: its need */
+                tt->grant = tt->need;
+        }
     }
     /* Remote windows: the reader is bounded by what bounds its owner but the reader (both
      * of this worker's group). */
@@ -972,6 +991,41 @@ static bool slots_moved(const tr_worker *k, memory_order mo)
     return false;
 }
 
+/* Every worker about to sleep on the word it was last kicked to (`asleep` all of them, none
+ * kicked since): nothing runs, so nothing will publish, send or kick (a stop, the first stop
+ * and the run's end kick: seen as a word moved, or after, harmlessly). */
+static bool all_asleep(tr *t)
+{
+    for (unsigned j = 0; j < t->n_workers; j++)
+        if (atomic_load_explicit(&t->wk[j].wseq, memory_order_seq_cst)
+            != atomic_load_explicit(&t->wk[j].slept_on, memory_order_seq_cst))
+            return false;
+    return atomic_load_explicit(&t->asleep, memory_order_seq_cst) == t->n_workers
+        && !atomic_load_explicit(&t->end, memory_order_seq_cst);
+}
+
+/* Asleep on wseq at s0. In a world with a hart on a cost table, the last worker to go to
+ * sleep with every other asleep and none kicked ends the run instead (`stuck`): every
+ * machine that may run waits for a grant only another's move can give (22.17), which the
+ * calling thread looks into (uam_threaded_run). A false alarm (a worker woken without a
+ * kick) only ends the run early: the calling thread runs it on. */
+static void sleep_on(tr_worker *k, uint32_t s0)
+{
+    tr *t = k->t;
+    if (!t->holds) {
+        uam_hostwait_wait(&k->wseq, s0);
+        return;
+    }
+    atomic_store_explicit(&k->slept_on, s0, memory_order_seq_cst);
+    if (atomic_fetch_add_explicit(&t->asleep, 1, memory_order_seq_cst) + 1 == t->n_workers
+        && all_asleep(t)) {
+        atomic_store_explicit(&t->stuck, true, memory_order_relaxed);
+        end_run(t);   /* (kicks this worker too: the wait returns at once) */
+    }
+    uam_hostwait_wait(&k->wseq, s0);
+    atomic_fetch_sub_explicit(&t->asleep, 1, memory_order_seq_cst);
+}
+
 /* 5: nothing of its own to run. `blocked`: a machine of it waits for its grant (the slots
  * it read must move); else only a kick can give it work. */
 static void wait_look(tr_worker *k, uint32_t s0, bool blocked)
@@ -998,7 +1052,7 @@ static void wait_look(tr_worker *k, uint32_t s0, bool blocked)
     if (!(blocked && slots_moved(k, memory_order_acquire))) {
         atomic_store_explicit(&k->sleeping, 1, memory_order_seq_cst);
         if (atomic_load_explicit(&k->wseq, memory_order_seq_cst) == s0)
-            uam_hostwait_wait(&k->wseq, s0);
+            sleep_on(k, s0);
         atomic_store_explicit(&k->sleeping, 0, memory_order_relaxed);
     }
     for (unsigned d = 0; blocked && d < k->n_deps; d++)
@@ -1038,9 +1092,10 @@ static void turn(tr_worker *k, unsigned i, uint64_t x)
     const uint64_t until_tick = uam_world_to_ticks(k->bound, tt->hz, tt->per_tick, unit);
     if (until_tick < limit)
         limit = until_tick;
-    if (t->m[i].half) {
-        const uint64_t h = uam_world_to_ticks(sat_add(tt->time, t->m[i].half), tt->hz,
-                                              tt->per_tick, unit);
+    if (t->m[i].half) {   /* (never short of its need: it would not move) */
+        uint64_t to = sat_add(tt->time, t->m[i].half);
+        to = to < tt->need ? tt->need : to;
+        const uint64_t h = uam_world_to_ticks(to, tt->hz, tt->per_tick, unit);
         if (h < limit)
             limit = h;
     }
@@ -1073,7 +1128,11 @@ static void turn(tr_worker *k, unsigned i, uint64_t x)
         if (res == UAM_STOP_REQUEST)
             res = UAM_STOP_NONE;
     }
+    const uint64_t was = tt->now;
     ran(k, i, res, saved);
+    if (t->holds && (int)i == atomic_load_explicit(&t->force, memory_order_relaxed)
+        && (tt->now != was || tt->done || tt->parked))
+        atomic_store_explicit(&t->force, -1, memory_order_relaxed);   /* it moved */
     if (k->end_pending >= 0) {
         k->end_pending = -1;
         atomic_store_explicit(&t->caught_stop, (int)i, memory_order_relaxed);
@@ -1092,7 +1151,7 @@ static int quick_pick(const tr_worker *k)
     for (unsigned a = 0; a < k->n_ms; a++) {
         const unsigned i = k->ms[a];
         const uam_turn *tt = &r->turns[i];
-        if (tt->done || tt->parked || !t->m[i].counted || tt->time >= k->bound)
+        if (tt->done || tt->parked || !t->m[i].counted || tt->need > k->bound)
             continue;
         if (tt->time < best) {
             best = tt->time;
@@ -1103,6 +1162,8 @@ static int quick_pick(const tr_worker *k)
         return -1;
     const uam_turn *tt = &r->turns[pick];
     const uint64_t half = t->m[pick].half;
+    if (tt->grant < tt->need)
+        return -1;
     return tt->grant >= k->bound || (half && tt->grant >= sat_add(tt->time, half)) ? pick : -1;
 }
 
@@ -1123,7 +1184,7 @@ static bool look_count(tr_worker *k)
         if (tt->parked && !t->m[i].counted
             && !atomic_load_explicit(&r->pub[i].park, memory_order_acquire))
             t->m[i].counted = true;   /* a sender woke it and counted it */
-        if (t->m[i].counted && !tt->parked && tt->time >= k->bound)
+        if (t->m[i].counted && !tt->parked && tt->need > k->bound)
             count_out(t, i);
         counted |= t->m[i].counted;
     }
@@ -1143,9 +1204,9 @@ static int look_pick(tr_worker *k, bool *blocked)
     for (unsigned a = 0; a < k->n_ms; a++) {
         const unsigned i = k->ms[a];
         const uam_turn *tt = &r->turns[i];
-        if (tt->done || tt->parked || !t->m[i].counted || tt->time >= k->bound)
+        if (tt->done || tt->parked || !t->m[i].counted || tt->need > k->bound)
             continue;
-        if (tt->grant <= tt->time) {
+        if (tt->grant < tt->need) {
             *blocked = true;
             continue;
         }
@@ -1369,111 +1430,135 @@ bool uam_threaded_run(uam_world *w, uint64_t until)
         solo_seal(w);
         return solo_run(w, until);
     }
-    /* Where every machine stands; a parked one something reached runs; what each
-     * publishes; which may run. Nothing is in a queue at a pause point. */
-    unsigned active = 0;
-    for (unsigned i = 0; i < n; i++) {
-        uam_turn *tt = &r->turns[i];
-        tr_mach *mm = &t->m[i];
-        tt->now = uam_clock_now(uam_machine_clock(tt->m));
-        tt->time = uam_world_from_ticks(tt->now, tt->hz, tt->per_tick, r->unit_hz);
-        if (tt->parked && !tt->done) {
-            uam_link_node *node = tt->m->link_node;
-            if (uam_clock_next(uam_machine_clock(tt->m)) != UINT64_MAX
-                || (node && uam_link_node_received(node) != tt->seen))
-                tt->parked = false;
-        }
-        const bool parked = tt->parked && !tt->done;
-        uam_pub *p = &r->pub[i];
-        atomic_store_explicit(&p->act, tt->done ? NEVER : tt->time, memory_order_relaxed);
-        mm->state = parked ? UAM_PUB_PARKED : UAM_PUB_RUNNING;
-        atomic_store_explicit(&p->state, mm->state, memory_order_relaxed);
-        atomic_store_explicit(&p->park, parked, memory_order_relaxed);
-        atomic_store_explicit(&p->sleepers, 0, memory_order_relaxed);
-        atomic_store_explicit(&t->inj[i], false, memory_order_relaxed);
-        mm->counted = !tt->done && !parked && tt->time < until;
-        tt->grant = 0;   /* the first look reads: a restore may have moved every machine */
-        mm->stopped_now = false;
-        /* A machine an earlier run left ahead of its first stop stays marked while it stands
-         * past this run's bound: where it stands is still host timing's */
-        mm->ahead = mm->ahead && tt->now > uam_world_to_ticks(until, tt->hz, tt->per_tick,
-                                                               r->unit_hz);
-        t->any_ahead |= mm->ahead;
-        active += mm->counted;
+    t->holds = false;   /* a hart on a cost table (22.17) */
+    for (unsigned i = 0; i < n && !t->holds; i++) {
+        const uam_run *run = &r->turns[i].m->run;
+        for (uint32_t h = 0; h < run->n_harts && !t->holds; h++)
+            t->holds = run->harts[h]->b.costs;
     }
-    if (!active) {   /* nothing may run: as the turn runner, which finds no turn */
+    atomic_store_explicit(&t->force, -1, memory_order_relaxed);
+    bool again = false;   /* the run goes on after all its workers waited (22.17) */
+    for (;;) {
+        /* Where every machine stands; a parked one something reached runs; what each
+         * publishes; which may run. Nothing is in a queue at a pause point. */
+        unsigned active = 0;
+        for (unsigned i = 0; i < n; i++) {
+            uam_turn *tt = &r->turns[i];
+            tr_mach *mm = &t->m[i];
+            tt->now = uam_clock_now(uam_machine_clock(tt->m));
+            tt->time = uam_world_from_ticks(tt->now, tt->hz, tt->per_tick, r->unit_hz);
+            if (!again)   /* (going on: where its last turn left it; else a turn finds it) */
+                tt->need = uam_turn_need(tt, UAM_STOP_NONE, r->unit_hz);
+            if (tt->parked && !tt->done) {
+                uam_link_node *node = tt->m->link_node;
+                if (uam_clock_next(uam_machine_clock(tt->m)) != UINT64_MAX
+                    || (node && uam_link_node_received(node) != tt->seen))
+                    tt->parked = false;
+            }
+            const bool parked = tt->parked && !tt->done;
+            uam_pub *p = &r->pub[i];
+            atomic_store_explicit(&p->act, tt->done ? NEVER : tt->time, memory_order_relaxed);
+            mm->state = parked ? UAM_PUB_PARKED : UAM_PUB_RUNNING;
+            atomic_store_explicit(&p->state, mm->state, memory_order_relaxed);
+            atomic_store_explicit(&p->park, parked, memory_order_relaxed);
+            atomic_store_explicit(&p->sleepers, 0, memory_order_relaxed);
+            atomic_store_explicit(&t->inj[i], false, memory_order_relaxed);
+            mm->counted = !tt->done && !parked && tt->need <= until;
+            tt->grant = 0;   /* the first look reads: a restore may have moved every machine */
+            mm->stopped_now = false;
+            /* A machine an earlier run left ahead of its first stop stays marked while it stands
+             * past this run's bound: where it stands is still host timing's */
+            mm->ahead = mm->ahead && tt->now > uam_world_to_ticks(until, tt->hz, tt->per_tick,
+                                                                   r->unit_hz);
+            t->any_ahead |= mm->ahead;
+            active += mm->counted;
+        }
+        if (!active) {   /* nothing may run: as the turn runner, which finds no turn */
+            bool any = false;
+            for (unsigned i = 0; i < n; i++)
+                any |= !r->turns[i].done && !r->turns[i].parked;
+            return !any;
+        }
+        t->until = until;
+        atomic_store_explicit(&t->active, active, memory_order_relaxed);
+        atomic_store_explicit(&t->end, false, memory_order_relaxed);
+        atomic_store_explicit(&t->first, NEVER, memory_order_relaxed);
+        atomic_store_explicit(&t->saw_stop, false, memory_order_relaxed);
+        atomic_store_explicit(&t->caught_stop, -1, memory_order_relaxed);
+        atomic_store_explicit(&t->token, 0, memory_order_relaxed);
+        atomic_store_explicit(&t->asleep, 0, memory_order_relaxed);
+        atomic_store_explicit(&t->stuck, false, memory_order_relaxed);
+        atomic_store_explicit(&t->busy, t->n_workers - 1, memory_order_relaxed);
+        t->in_run = true;
+        atomic_fetch_add_explicit(&t->gen, 1, memory_order_release);
+        for (unsigned k = 1; k < t->n_workers; k++)
+            kick(t, k);
+        tr_worker *k0 = &t->wk[0];
+        work(k0);
+        /* Every other worker parked (its busy decrement, acquire), the last kicking worker 0. */
+        const uint64_t start = uam_host_now_ns();
+        for (unsigned it = 1;; it++) {
+            const uint32_t s = atomic_load_explicit(&k0->wseq, memory_order_seq_cst);
+            if (!atomic_load_explicit(&t->busy, memory_order_acquire))
+                break;
+            if ((it & 15) || uam_host_now_ns() - start < t->cfg.spin_ns) {
+                uam_host_pause();
+                continue;
+            }
+            atomic_store_explicit(&k0->sleeping, 1, memory_order_seq_cst);
+            if (atomic_load_explicit(&k0->wseq, memory_order_seq_cst) == s
+                && atomic_load_explicit(&t->busy, memory_order_acquire))
+                uam_hostwait_wait(&k0->wseq, s);
+            atomic_store_explicit(&k0->sleeping, 0, memory_order_relaxed);
+        }
+        t->in_run = false;
+
+        /* The pause point: every queue taken in by its receiver, the stops withdrawn, the turn
+         * records read. */
+        uam_world_take_in(w);
+        for (unsigned i = 0; i < n; i++)
+            if (atomic_exchange_explicit(&t->inj[i], false, memory_order_relaxed)
+                && !r->turns[i].done)
+                uam_machine_cancel_stop(r->turns[i].m);
+        if (atomic_load_explicit(&t->saw_stop, memory_order_relaxed)
+            && atomic_exchange_explicit(&r->stop, false, memory_order_acquire)) {
+            r->stopped = true;
+            r->stop_status = atomic_load_explicit(&t->stop_status, memory_order_relaxed);
+        }
+        r->caught_stop = atomic_load_explicit(&t->caught_stop, memory_order_relaxed);
+        if (r->end == UAM_WORLD_END_FIRST) {   /* the first stop in world time; ties: the first
+                                                * created */
+            for (unsigned i = 0; i < n; i++)
+                if (t->m[i].stopped_now
+                    && (r->ended_by < 0 || r->turns[i].time < r->turns[r->ended_by].time))
+                    r->ended_by = (int)i;
+            if (r->ended_by >= 0) {   /* ahead: past the stop's first tick of its clock */
+                const uint64_t at = r->turns[r->ended_by].time;
+                for (unsigned i = 0; i < n; i++) {
+                    const uam_turn *tt = &r->turns[i];
+                    if ((int)i != r->ended_by
+                        && tt->now > uam_world_to_ticks(at, tt->hz, tt->per_tick, r->unit_hz))
+                        t->any_ahead |= t->m[i].ahead = true;
+                }
+            }
+        }
+        if (r->stopped || r->caught_stop >= 0)
+            return true;
+        if (atomic_load_explicit(&t->stuck, memory_order_relaxed) && r->ended_by < 0) {
+            /* Every worker waited (sleep_on): the machine made to move, as the turn runner
+             * would make it (its worker gives it the grant), or, a false alarm, the run on. */
+            const int f = uam_world_turns_forced(w, until, true);
+            if (f != -1) {
+                atomic_store_explicit(&t->force, f, memory_order_relaxed);
+                again = true;
+                continue;
+            }
+        }
         bool any = false;
         for (unsigned i = 0; i < n; i++)
             any |= !r->turns[i].done && !r->turns[i].parked;
-        return !any;
+        return r->ended_by >= 0 || !any;
     }
-    t->until = until;
-    atomic_store_explicit(&t->active, active, memory_order_relaxed);
-    atomic_store_explicit(&t->end, false, memory_order_relaxed);
-    atomic_store_explicit(&t->first, NEVER, memory_order_relaxed);
-    atomic_store_explicit(&t->saw_stop, false, memory_order_relaxed);
-    atomic_store_explicit(&t->caught_stop, -1, memory_order_relaxed);
-    atomic_store_explicit(&t->token, 0, memory_order_relaxed);
-    atomic_store_explicit(&t->busy, t->n_workers - 1, memory_order_relaxed);
-    t->in_run = true;
-    atomic_fetch_add_explicit(&t->gen, 1, memory_order_release);
-    for (unsigned k = 1; k < t->n_workers; k++)
-        kick(t, k);
-    tr_worker *k0 = &t->wk[0];
-    work(k0);
-    /* Every other worker parked (its busy decrement, acquire), the last kicking worker 0. */
-    const uint64_t start = uam_host_now_ns();
-    for (unsigned it = 1;; it++) {
-        const uint32_t s = atomic_load_explicit(&k0->wseq, memory_order_seq_cst);
-        if (!atomic_load_explicit(&t->busy, memory_order_acquire))
-            break;
-        if ((it & 15) || uam_host_now_ns() - start < t->cfg.spin_ns) {
-            uam_host_pause();
-            continue;
-        }
-        atomic_store_explicit(&k0->sleeping, 1, memory_order_seq_cst);
-        if (atomic_load_explicit(&k0->wseq, memory_order_seq_cst) == s
-            && atomic_load_explicit(&t->busy, memory_order_acquire))
-            uam_hostwait_wait(&k0->wseq, s);
-        atomic_store_explicit(&k0->sleeping, 0, memory_order_relaxed);
-    }
-    t->in_run = false;
-
-    /* The pause point: every queue taken in by its receiver, the stops withdrawn, the turn
-     * records read. */
-    uam_world_take_in(w);
-    for (unsigned i = 0; i < n; i++)
-        if (atomic_exchange_explicit(&t->inj[i], false, memory_order_relaxed)
-            && !r->turns[i].done)
-            uam_machine_cancel_stop(r->turns[i].m);
-    if (atomic_load_explicit(&t->saw_stop, memory_order_relaxed)
-        && atomic_exchange_explicit(&r->stop, false, memory_order_acquire)) {
-        r->stopped = true;
-        r->stop_status = atomic_load_explicit(&t->stop_status, memory_order_relaxed);
-    }
-    r->caught_stop = atomic_load_explicit(&t->caught_stop, memory_order_relaxed);
-    if (r->end == UAM_WORLD_END_FIRST) {   /* the first stop in world time; ties: the first
-                                            * created */
-        for (unsigned i = 0; i < n; i++)
-            if (t->m[i].stopped_now
-                && (r->ended_by < 0 || r->turns[i].time < r->turns[r->ended_by].time))
-                r->ended_by = (int)i;
-        if (r->ended_by >= 0) {   /* ahead: past the stop's first tick of its clock */
-            const uint64_t at = r->turns[r->ended_by].time;
-            for (unsigned i = 0; i < n; i++) {
-                const uam_turn *tt = &r->turns[i];
-                if ((int)i != r->ended_by
-                    && tt->now > uam_world_to_ticks(at, tt->hz, tt->per_tick, r->unit_hz))
-                    t->any_ahead |= t->m[i].ahead = true;
-            }
-        }
-    }
-    if (r->stopped || r->caught_stop >= 0)
-        return true;
-    bool any = false;
-    for (unsigned i = 0; i < n; i++)
-        any |= !r->turns[i].done && !r->turns[i].parked;
-    return r->ended_by >= 0 || !any;
 }
 
 /* ---- stops -------------------------------------------------------------------------------- */

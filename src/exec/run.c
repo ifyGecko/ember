@@ -1265,6 +1265,101 @@ static __attribute__((noinline)) uint32_t bound_by_blocks(uam_exec *x, const uam
     cpu->icount_deadline = at < timed ? at : timed;
     return 0;
 }
+
+/*
+ * The time limit of a hart on a cost table (REDESIGN 22.17): no instruction ends past it.
+ * Every other deadline (a timer, a round's end, the instruction bound) stops a hart before
+ * an instruction that starts at or past it; the time limit stops it before one that would
+ * end past it, so that a machine never stands past the limit of its run (a world's grant),
+ * whatever its instructions cost. An instruction's end is taken at its worst: its static
+ * cost and every dynamic cost of it taken (a branch taken, a repeat, a skip), so a hart may
+ * stop before an instruction that would have fit, never after one that does not.
+ */
+
+/* An instruction group of blk at insn index i (an IMARK and its continuations, which run
+ * whole): its static cost and its worst, every dynamic cost (UAM_OP_COST) of an immediate
+ * taken. A computed one (a temp: no lifter of an ISA's cost table emits one) is not
+ * foreseen, as a device's stall is not. The index past the group. */
+static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t *st, uint64_t *worst)
+{
+    uint64_t s = 0, w = 0;
+    bool seen = false;
+    for (; i < blk->n_insn; i++) {
+        const uam_insn *in = &blk->insn[i];
+        if (in->op == UAM_OP_IMARK) {
+            if (seen && !(in->flags & UAM_IMARK_CONT))
+                break;
+            seen = true;
+            s += uam_imark_cost(in);
+        } else if (in->op == UAM_OP_COST) {
+            const uint64_t c = uam_ref_is_imm(in->a)
+                             ? blk->imm[uam_ref_index(in->a)] & uam_mask(in->width) : 0;
+            w = c > UINT64_MAX - w ? UINT64_MAX : w + c;
+        }
+    }
+    *st = s;
+    *worst = w > UINT64_MAX - s ? UINT64_MAX : s + w;
+    return i;
+}
+
+/* The worst of blk's instruction groups (x->max_cost is the most over the blocks the hart
+ * translated). */
+static uint64_t block_worst(const uam_block *blk)
+{
+    uint64_t most = 1;
+    for (uint32_t i = 0; i < blk->n_insn;) {
+        uint64_t st, w;
+        const uint32_t next = group_cost(blk, i, &st, &w);
+        if (w > most)
+            most = w;
+        i = next > i ? next : i + 1;
+    }
+    return most;
+}
+
+#define LIMIT_HELD UINT64_MAX   /* limit_rule: the next instruction does not fit */
+
+/* The deadline the time limit T (< UAM_SCHED_TIME_MAX) puts on blk, about to run on x's
+ * hart (a cost table), in its cycles; its last cycle at T is `end` (the last whose tick is
+ * at or before T). Far from it (more than the worst instruction the hart has away), a
+ * deadline at which any instruction that starts before it ends by `end`: blocks chain as
+ * they do. Within that (*tail set), blk alone, as many of its groups as fit by their
+ * worst: the deadline where the first that does not would start had no dynamic cost run
+ * before it (one before it may stop sooner, which is safe: the loop comes round with the
+ * rest), and no chained jump. LIMIT_HELD if blk's first group does not fit: x->hold is
+ * then the root tick it would end at, and the run stops at the time limit short of T. */
+static uint64_t limit_rule(uam_exec *x, uam_cycle_node *cc, const uam_block *blk, uint64_t T,
+                           bool *tail)
+{
+    const uint64_t at = x->cpu->cycles;
+    const uint64_t end = uam_cycle_first(cc, T + 1) - 1;   /* count(T): T > now >= t0 */
+    const uint64_t most = x->max_cost ? x->max_cost : 1;
+    if (end >= at && end - at >= most)
+        return end - (most - 1);
+    uint64_t worst_at = at, st_at = at;
+    unsigned k = 0;
+    for (uint32_t i = 0; i < blk->n_insn;) {
+        uint64_t st, w;
+        const uint32_t next = group_cost(blk, i, &st, &w);
+        if (next == i)
+            break;
+        if (worst_at > end || w > end - worst_at) {
+            if (!k) {
+                const uint64_t e = w > UINT64_MAX - at ? UINT64_MAX : at + w;
+                const uint64_t h = uam_cycle_tick(cc, e);
+                x->hold = h ? h : 1;
+                return LIMIT_HELD;
+            }
+            break;
+        }
+        worst_at += w;
+        st_at += st;
+        k++;
+        i = next;
+    }
+    *tail = true;
+    return st_at;
+}
 #endif
 
 /* Run x's processor until `limit` (its icount) or a stop. In a slice (smp),
@@ -1334,6 +1429,24 @@ static uint64_t floor_of(const uam_run *x)
     return f;
 }
 
+/* What the harts have run and waited, summed: it moves whenever a hart does. */
+static uint64_t harts_moved(const uam_run *x)
+{
+    uint64_t v = 0;
+    for (uint32_t i = 0; i < x->n_harts; i++)
+        v += x->harts[i]->cpu->cycles + x->harts[i]->cpu->icount;
+    return v;
+}
+
+/* A hart stands short of the time limit before an instruction that would end past it. */
+static bool run_held(const uam_run *x)
+{
+    for (uint32_t i = 0; i < x->n_harts; i++)
+        if (x->harts[i]->hold)
+            return true;
+    return false;
+}
+
 static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
 {
     const uint64_t tlimit = time_limit(x);
@@ -1345,6 +1458,7 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
     run_on(x, NULL);
 
     while (why == UAM_STOP_NONE) {
+        const uint64_t moved = harts_moved(x);
         /* The rest of the round, from where the last run left it. */
         while (x->slice_cpu < x->n_harts && why == UAM_STOP_NONE) {
             if (!x->slice_left) {   /* a round begins (now: no hart runs) */
@@ -1395,7 +1509,7 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                     uam_cycle_moved(cc);
                 }
             }
-            if (r == STOP_IDLE || cpu->cycles >= uam_cycle_first(cc, barrier(x, end))) {
+            if (r == STOP_IDLE || e->hold || cpu->cycles >= uam_cycle_first(cc, barrier(x, end))) {
                 /* Its turn is over and other harts run next: they may write what it holds
                  * a reservation on, so it is lost (as on the instruction clock, only here,
                  * so that split runs interleave identically). */
@@ -1416,11 +1530,20 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
             why = UAM_STOP_TIME_LIMIT;
             break;
         }
-        if (uam_sched_run_due_to(s, floor) == UAM_SCHED_MAX_FIRE && uam_sched_next(s) <= floor) {
+        const unsigned fired = uam_sched_run_due_to(s, floor);
+        if (fired == UAM_SCHED_MAX_FIRE && uam_sched_next(s) <= floor) {
             x->stall = stall_rounds(x) + 1;   /* a timer storm, as in run_loop */
             if (stalled(x))
                 why = UAM_STOP_LIVELOCK;
             continue;
+        }
+        if (!fired && moved == harts_moved(x) && run_held(x)) {
+            /* A hart on a cost table stands short of the time limit before an instruction
+             * that would end past it (limit_rule), and nothing moved since the turns began:
+             * no hart can, the others at their barriers (a timer that waits for it, the
+             * limit). The run stops at the limit, where the next goes on. */
+            why = UAM_STOP_TIME_LIMIT;
+            break;
         }
         if (floor < x->slice_left)
             continue;   /* the round goes on past the timer */
@@ -1572,6 +1695,9 @@ uam_stop_reason uam_run_harts(uam_run *x, uint64_t max_insns)
         e->fault_stop = false;     /* requests from outside a run are dropped */
         e->fault_stop_pc = NULL;
         e->n_calls = 0;
+#if UAM_RUN_CYCLES
+        e->hold = 0;               /* uam_run_hold: this run's */
+#endif
     }
     const bool was_in_run = x->in_run;
     x->in_run = true;

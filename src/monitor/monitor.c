@@ -3023,8 +3023,13 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
             mine = mon->why_buf;
         } else if (why == UAM_STOP_HOOK && mon->until_hit) {
             mine = "until";
-        } else if (why == UAM_STOP_TIME_LIMIT && mon->runfor_on && now >= mon->runfor_end
-                   && (!mon->saved_max_time || now < mon->saved_max_time)) {
+        } else if (why == UAM_STOP_TIME_LIMIT && mon->runfor_on
+                   && (now >= mon->runfor_end
+                       ? !mon->saved_max_time || now < mon->saved_max_time
+                       /* short of it: a hart on a cost table stopped before an instruction
+                        * that would end past the limit in force (REDESIGN 22.17), the
+                        * run-for's where it came before the machine's own */
+                       : !mon->saved_max_time || mon->runfor_end < mon->saved_max_time)) {
             mine = "run-for";
         }
         if (!mine && (claimed || timed) && why == UAM_STOP_INSN_LIMIT && icount < end)
