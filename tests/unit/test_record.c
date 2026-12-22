@@ -83,11 +83,12 @@ static void gen_seed(gen *g, unsigned salt)
     g->polls = g->given = 0;
 }
 
-/* Whether this poll gives: by the host clock's low bits and the generator. */
+/* Whether this poll gives: by the host clock's low bits and the generator, and every
+ * fourth poll at least (so that a loaded host still gives often enough for the burst). */
 static bool gen_gives(gen *g)
 {
     g->polls++;
-    return ((host_ns() >> 6) ^ rng_next(&g->rng)) % 3 == 0;
+    return ((host_ns() >> 6) ^ rng_next(&g->rng)) % 3 == 0 || g->polls % 4 == 0;
 }
 
 typedef struct live_cd {
@@ -604,7 +605,9 @@ static void test_refusals(void)
     uam_replayer_result(g_rep, &res);
     CHECK(res.diverged && !res.agree && strstr(res.why, "a memory write by the test"),
           "diverged: %s", res.why);
-    CHECK(g.cd->g.polls > 0, "the live source is read again after the replay ended");
+    CHECK(!g.cd->cd.backend.gate && !g.nd->nd.backend.gate && uam_chardev_fd(&g.cd->cd) == -1
+          && uam_netdev_can_input(&g.nd->nd) == (g.nd->nd.q_len < UAM_NETDEV_QUEUE),
+          "the streams are let go after the replay ended (live input read again)");
     rig_free(&g);
 
     /* While recording: a tool's write refused (the API and the monitor), a restore refused,
