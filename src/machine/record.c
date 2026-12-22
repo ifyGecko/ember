@@ -386,6 +386,8 @@ static const char *unwatchable(const uam_recorder *r, const uam_backend *b)
 {
     if (!b || b->world != r->head.w || b->cls == UAM_BACKEND_BLOCKDEV)
         return "not a stream of the recorder's world";
+    if (b->cls == UAM_BACKEND_VIDEO)
+        return "a video stream (output only: nothing enters it)";
     const uam_backend_ops *ops = (const uam_backend_ops *)(const void *)b->brick.type;
     if (ops->digest)
         return "scripted (it is named in the log, not recorded)";

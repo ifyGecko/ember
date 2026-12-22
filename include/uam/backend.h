@@ -11,12 +11,14 @@
  * is refused, with a line naming the holder. A backend is opened at any time, before or
  * after the world's machines exist and after sealing.
  *
- * Every backend is one of three classes, each with its header: a character stream
- * (uam_chardev, chardev.h), a network stream (uam_netdev, netdev.h) or a block store
- * (uam_blockdev, blockdev.h). Each begins with a uam_backend, which begins with its brick,
- * and each type's ops begin with a uam_backend_ops, which begins with its brick type
- * ("chardev-stdio", "netdev-udp", "blockdev-file", ...). The constructors live in
- * src/host (uam/host.h, blockdev.h) and take the world and a name first:
+ * Every backend is one of four classes, each with its header: a character stream
+ * (uam_chardev, chardev.h), a network stream (uam_netdev, netdev.h), a block store
+ * (uam_blockdev, blockdev.h) or a video stream (uam_video, video.h: frames out of a
+ * machine, output only, holding nothing a snapshot keeps). Each begins with a uam_backend,
+ * which begins with its brick, and each type's ops begin with a uam_backend_ops, which begins
+ * with its brick type ("chardev-stdio", "netdev-udp", "blockdev-file", "video-digest", ...).
+ * The constructors live in src/host (uam/host.h, blockdev.h, video.h) and take the world
+ * and a name first:
  *
  *     uam_chardev *cd = uam_chardev_open(w, "console", "stdio");
  *
@@ -77,6 +79,7 @@ typedef enum uam_backend_class {
     UAM_BACKEND_CHARDEV,    /* a character stream (chardev.h) */
     UAM_BACKEND_NETDEV,     /* a network stream (netdev.h) */
     UAM_BACKEND_BLOCKDEV,   /* a block store (blockdev.h) */
+    UAM_BACKEND_VIDEO,      /* a video stream, output only (video.h) */
 } uam_backend_class;
 
 typedef enum uam_store_mode {
@@ -141,7 +144,7 @@ uam_brick  *uam_backend_taker(const uam_backend *b);
  * call's. A storage controller calls it when a store is attached; a stream records its
  * taker when its frontend is set. */
 uam_status  uam_backend_take(uam_backend *b, uam_brick *by);
-/* Whether the stream is live now (above); false for a store. */
+/* Whether the stream is live now (above); false for a store and a video stream. */
 bool        uam_backend_live(const uam_backend *b);
 /* A store's mode; streams are not stores (uam_backend_is_store). */
 bool        uam_backend_is_store(const uam_backend *b);
@@ -170,7 +173,7 @@ uam_brick  *uam_backend_sealing(const uam_backend *b);
  *
  * A chardev takes as many bytes as its receive ring has room for and returns how many; a
  * netdev takes `data` as one frame and returns len, or 0 when it drops it (too long, the
- * line down, the queue full). 0 for a store.
+ * line down, the queue full). 0 for a store and a video stream, which take no input.
  */
 size_t      uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t len);
 /* The time on the clock of the machine whose device took b (uam_backend_taker), or 0 while
@@ -182,7 +185,8 @@ uint64_t    uam_backend_now(const uam_backend *b);
 typedef void (*uam_stream_observer_fn)(void *ctx, uam_backend *b, uint64_t time,
                                        const uint8_t *data, size_t len);
 /* Observers of a stream's input, any number: a subscriber list (common.h), called in the
- * order added. add returns an id (>= 0; -1 when out of memory, fn is NULL or b is a store);
+ * order added. add returns an id (>= 0; -1 when out of memory, fn is NULL, or b is a store
+ * or a video stream);
  * remove takes that id off, inside a call round too. Closing the stream frees the list. */
 int         uam_stream_add_observer(uam_backend *b, uam_stream_observer_fn fn, void *ctx);
 void        uam_stream_remove_observer(uam_backend *b, int id);

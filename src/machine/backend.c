@@ -1,7 +1,7 @@
 /*
  * backend.c - Backends as bricks of the world (uam/backend.h): opening one under a name,
  * the world's list of them, taking, liveness, stores, closing; stream input and its
- * observers.
+ * observers; a video stream's frames (uam/video.h).
  *
  * A backend is one allocation: the instance its implementation asked for, then its name.
  * The world links it into its own bricks (after its runner, if placed before) and closes
@@ -16,6 +16,7 @@
 #include "uam/chardev.h"
 #include "uam/machine_core.h"
 #include "uam/netdev.h"
+#include "uam/video.h"
 
 static const char *class_name(uam_backend_class cls)
 {
@@ -23,6 +24,7 @@ static const char *class_name(uam_backend_class cls)
     case UAM_BACKEND_CHARDEV:  return "chardev";
     case UAM_BACKEND_NETDEV:   return "netdev";
     case UAM_BACKEND_BLOCKDEV: return "blockdev";
+    case UAM_BACKEND_VIDEO:    return "video";
     }
     return "backend";
 }
@@ -110,6 +112,17 @@ void *uam_blockdev_new(uam_world *w, const char *name, size_t size, const uam_bl
     return bd;
 }
 
+void *uam_video_new(uam_world *w, const char *name, size_t size, const uam_video_ops *ops)
+{
+    if (size < sizeof(uam_video))
+        size = sizeof(uam_video);
+    uam_video *v = (uam_video *)backend_new(w, name, size, ops ? &ops->backend : NULL,
+                                            UAM_BACKEND_VIDEO);
+    if (v)
+        v->ops = ops;
+    return v;
+}
+
 /* ---- closing ----------------------------------------------------------------------------- */
 
 static void netdev_fini(uam_netdev *nd)
@@ -137,6 +150,7 @@ void uam_backend_close(uam_backend *b)
     case UAM_BACKEND_CHARDEV:  uam_subs_free(&((uam_chardev *)(void *)b)->taps); break;
     case UAM_BACKEND_NETDEV:   netdev_fini((uam_netdev *)(void *)b); break;
     case UAM_BACKEND_BLOCKDEV: break;
+    case UAM_BACKEND_VIDEO:    break;
     }
     if (b->brick.type->destroy)
         b->brick.type->destroy(&b->brick);
@@ -178,7 +192,7 @@ uam_status uam_backend_take(uam_backend *b, uam_brick *by)
 
 bool uam_backend_live(const uam_backend *b)
 {
-    if (b->cls == UAM_BACKEND_BLOCKDEV)
+    if (b->cls == UAM_BACKEND_BLOCKDEV || b->cls == UAM_BACKEND_VIDEO)
         return false;
     if (b->cls == UAM_BACKEND_CHARDEV && ((const uam_chardev *)(const void *)b)->held)
         return false;
@@ -220,6 +234,7 @@ size_t uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t 
     case UAM_BACKEND_CHARDEV:  return uam_chardev_enter_((uam_chardev *)(void *)b, time, data, len);
     case UAM_BACKEND_NETDEV:   return uam_netdev_enter_((uam_netdev *)(void *)b, time, data, len);
     case UAM_BACKEND_BLOCKDEV: break;
+    case UAM_BACKEND_VIDEO:    break;
     }
     return 0;
 }
@@ -242,7 +257,7 @@ void uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, size_t
 
 int uam_stream_add_observer(uam_backend *b, uam_stream_observer_fn fn, void *ctx)
 {
-    return b && fn && b->cls != UAM_BACKEND_BLOCKDEV
+    return b && fn && b->cls != UAM_BACKEND_BLOCKDEV && b->cls != UAM_BACKEND_VIDEO
            ? uam_subs_add(&b->observers, (uam_sub_fn)fn, NULL, ctx) : -1;
 }
 
@@ -251,3 +266,33 @@ void uam_stream_remove_observer(uam_backend *b, int id)
     if (b)
         uam_subs_remove(&b->observers, id);
 }
+
+/* ---- video streams (uam/video.h) ---------------------------------------------------------- */
+
+size_t uam_pixel_size(uam_pixel_format format)
+{
+    switch (format) {
+    case UAM_PIXEL_XRGB8888: return 4;
+    case UAM_PIXEL_RGB888:   return 3;
+    }
+    return 0;
+}
+
+uam_status uam_video_frame(uam_video *v, uint64_t time, unsigned w, unsigned h,
+                           uam_pixel_format format, const void *pixels, size_t stride)
+{
+    const size_t px = uam_pixel_size(format);
+    if (!v || !pixels || !px || !w || !h || w > UAM_VIDEO_MAX_DIM || h > UAM_VIDEO_MAX_DIM
+        || stride < (size_t)w * px)
+        return UAM_ERR_INVALID;
+    const uam_video_frame_info f = { .time = time, .index = v->frames, .w = w, .h = h,
+                                     .format = format, .pixels = pixels, .stride = stride };
+    v->frames++;
+    if (!v->ops->frame || !v->ops->frame(v, &f))
+        v->dropped++;
+    return UAM_OK;
+}
+
+uint64_t uam_video_frames(const uam_video *v) { return v ? v->frames : 0; }
+
+uint64_t uam_video_dropped(const uam_video *v) { return v ? v->dropped : 0; }

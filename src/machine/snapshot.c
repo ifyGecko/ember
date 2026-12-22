@@ -611,11 +611,13 @@ static const char *cpu_key(char *buf, size_t n, const char *base, uint32_t i)
 /* ---- streams: what a backend holds undelivered (uam/backend.h) ------------------------------ */
 
 /* The world's brick b as a stream whose queue m's snapshots hold: a chardev or netdev a
- * brick of m took, whose queue is not kept elsewhere (UAM_BRICK_STATELESS). */
+ * brick of m took, whose queue is not kept elsewhere (UAM_BRICK_STATELESS). A video stream
+ * holds nothing a snapshot keeps (video.h). */
 static uam_backend *machine_stream(const uam_machine *m, uam_brick *b)
 {
     uam_backend *be = uam_brick_backend(b);
-    if (!be || be->cls == UAM_BACKEND_BLOCKDEV || (b->type->flags & UAM_BRICK_STATELESS)
+    if (!be || be->cls == UAM_BACKEND_BLOCKDEV || be->cls == UAM_BACKEND_VIDEO
+        || (b->type->flags & UAM_BRICK_STATELESS)
         || !be->taker || be->taker->machine != m)
         return NULL;
     return be;
@@ -698,9 +700,10 @@ static bool record_stream(const uam_machine *m, const char *name, uam_backend **
         if (!strcmp(o->name, bname) && o->type->kind == UAM_KIND_BACKEND)
             b = o;
     uam_backend *be = uam_brick_backend(b);
-    if (!be || be->cls == UAM_BACKEND_BLOCKDEV) {
+    if (!be || be->cls == UAM_BACKEND_BLOCKDEV || be->cls == UAM_BACKEND_VIDEO) {
         snap_err("the snapshot holds input queued for the stream /%s, which this run %s", bname,
-                 be ? "has as a store" : "does not have");
+                 !be ? "does not have" : be->cls == UAM_BACKEND_VIDEO ? "has as a video stream"
+                 : "has as a store");
         return false;
     }
     if (b->type->flags & UAM_BRICK_STATELESS) {
@@ -718,12 +721,12 @@ static bool record_stream(const uam_machine *m, const char *name, uam_backend **
 static bool stream_record(const uam_machine *m, uam_backend *be, uam_state_reader *r,
                           bool apply)
 {
-    static const char *const cls_name[] = { "chardev", "netdev", "store" };
+    static const char *const cls_name[] = { "chardev", "netdev", "store", "video stream" };
     const char *bname = be->brick.name;
     uint8_t cls = uam_state_get_u8(r);
     if (uam_state_ok(r) && cls != (uint8_t)be->cls) {
         snap_err("the snapshot holds input queued for the %s /%s; this run's /%s is a %s (%s)",
-                 cls < 3 ? cls_name[cls] : "stream", bname, bname, cls_name[be->cls],
+                 cls < 4 ? cls_name[cls] : "stream", bname, bname, cls_name[be->cls],
                  be->brick.type->type);
         return false;
     }
