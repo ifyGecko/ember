@@ -330,7 +330,9 @@ running are of a point on its way. With `--threads`, where a machine ahead stand
 timing: its closing line ends `(ahead of the stop: where host timing left it)`, its `-d`
 and `--dump-mem` are left out, no state digest is printed and `--save-snapshot` is refused
 ([`threads.md`](threads.md), "Running it"); at `--max-time` everything is the turn
-runner's.
+runner's. So on threads, take a snapshot or digest at a time budget (`--max-time` short of
+the stop), not at a machine's stop, or run without `--threads`; `uam-run` warns of this
+before such a run ([`threads.md`](threads.md), "Snapshots and digests on threads").
 
 ## Snapshots
 

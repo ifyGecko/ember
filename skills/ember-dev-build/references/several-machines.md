@@ -116,7 +116,9 @@ snapshots and exit status; only two machines' lines may come in another order.
   each is refused with a line; drop `--threads` for those (the result is the same).
 - At a run's end by a machine's stop, a machine that ran **ahead** of the stop is marked
   `(ahead of the stop: where host timing left it)`, and no state digest or snapshot is
-  given: bound the run with `--max-time` for those.
+  given. On threads, take a snapshot or digest at a time budget, not at a stop: bound the
+  run with `--max-time` short of the stop, or drop `--threads`. `uam-run` warns of this
+  before the run (`--threads` with `--save-snapshot` or `--state-digest`, no `--max-time`).
 
 A worked command, ember's test board `pair-test` with its window left out and the frame
 test firmware on both machines, each machine's `net0` on one bus at 50 us (two thread

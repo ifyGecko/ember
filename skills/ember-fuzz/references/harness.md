@@ -549,7 +549,9 @@ option naming another machine is refused, but `--mmio-rule`, `--caches` and `--q
   target runs, a hang while it waits.
 - Refused while fuzzing such a board: a console with host input (`--console M/stdio`; keep
   `null`, `stdout`, `file:PATH`), `--nic`, `--gdb`, the monitor, `--threads` (a bring-up
-  command that had it: drop it, the run is the same).
+  command that had it: drop it, the run is the same). A world snapshot to fuzz from, saved
+  by a bring-up run on `--threads`, is taken at a `--max-time` bound, not at a machine's
+  stop (refused there: ember's `docs/threads.md`).
 
 ember's test board `pair-test` (two RV32 machines, `a` under test, `b` its peer, in the
 ember checkout's `build/tests/`) shows it:

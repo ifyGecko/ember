@@ -94,7 +94,9 @@ with nothing to run spins about 50 us, then sleeps until a machine it depends on
   bytes or digests: a machine's snapshot holds what is in flight to it, and the machines
   **ahead** of the stop, which stand where host timing left them, may have sent it more
   than on the turn runner. The machines ahead are marked (`uam_world_ahead`), and a world
-  snapshot is refused until the world is run to a bound at or past them, or restored.
+  snapshot is refused until the world is run to a bound at or past them, or restored: take
+  snapshots and digests at a time budget, not at a stop ([Snapshots and digests on
+  threads](#snapshots-and-digests-on-threads)).
 - **A run ended by `uam_world_stop`** leaves every machine where host timing left it, as a
   signal's stop on the turn runner leaves them where the turns were cut. Run on to a bound,
   the result is the uninterrupted run's.
@@ -104,6 +106,50 @@ with nothing to run spins about 50 us, then sleeps until a machine it depends on
 The guarantee rests on an argument (a machine never runs past what a message sent after
 the read could reach) and on the determinism tester, which samples schedules; it is not a
 proof. `REDESIGN.md` 22.3 has the argument, and 22.17 what the tester cannot see.
+
+## Snapshots and digests on threads
+
+**Take a snapshot at a time budget, not at a machine's stop.** On threads, machines of
+different thread groups run side by side. When one machine stops and ends the run, the
+others may already have run past that point in world time: they stand **ahead** of the
+stop, where host timing left them, and a machine behind may hold in flight what they sent
+it. A world snapshot there, and its state digest, would not be the turn runner's and would
+change from run to run, so it is refused.
+
+| How the run ended | World snapshot and state digest |
+|---|---|
+| at a bound in world time (`--max-time`; `uam_world_run` returned false) | given, byte for byte the turn runner's |
+| every machine stopped or waiting | given, byte for byte the turn runner's |
+| at the first machine's stop (`UAM_WORLD_END_FIRST`, what `uam-run` uses) | refused when a machine stands ahead, given when none does: host timing decides which, run by run |
+
+**What `uam-run` says.** With `--threads` and `--save-snapshot` or `--state-digest` but no
+`--max-time`, one warning before the run (only on two workers or more: one worker, or one
+thread group, runs the turn runner's code, where nothing is ahead); the run goes on:
+
+```
+uam-run: --threads: warning: a run ended by a machine's stop gives no world snapshot (--save-snapshot) and no state digest (--state-digest) when other machines have already run past that stop (on threads machines run side by side); to take them at a time budget, bound the run with --max-time short of the stop, or run without --threads (docs/threads.md, "Snapshots and digests on threads")
+```
+
+If the run then ends at a machine's stop with a machine ahead, the end of the run names
+both and the remedy (an example is under [Running it](#running-it-uam-run---threads)): no
+state digest is printed (the exit status unchanged), and `--save-snapshot` is refused
+(exit 2 where the run's status was 0). With `--max-time` there is no warning; if a stop
+still comes first, the same end-of-run lines say so.
+
+**The two remedies.**
+
+- **Bound the run with `--max-time` short of the stop.** The run ends at that time budget,
+  which is exact on threads: the snapshot and digest are the turn runner's at that time. A
+  bound past the stop does not help: the stop still ends the run first.
+- **Run without `--threads`.** The turn runner stops the world at the stop, and gives the
+  snapshot and digest there.
+
+**In a program.** After a run ended by a stop, `uam_world_ahead(w, i)` says which machines
+stand ahead. `uam_world_snapshot_take` and `uam_world_save_snapshot` refuse (the log line
+names a machine ahead and the remedy) until the world is run on to a bound at or past the
+machines ahead (`uam_world_run(w, until)`; the result is then the turn runner's), or a
+snapshot is restored. The behaviour is decided and kept: no stricter contract behind the
+stop is planned (`REDESIGN.md` 22.17).
 
 ## What is refused, and why
 
@@ -183,8 +229,8 @@ stops; `b`, ahead of the stop, says so, and what depends on it is left out:
 ```
 uam-run: b: running at pc=0x800002aa after 40179 instructions, world time 5575000000 (ahead of the stop: where host timing left it)
 uam-run: a: stop requested (status 0) at pc=0x80000044 after 40484 instructions, world time 5525730000
-uam-run: b: no -d: it stands ahead of the stop that ended the run, where host timing left it (--threads; REDESIGN 22.6)
-uam-run: no state digest: b stands ahead of the stop that ended the run, where host timing left it, and what it sent the machines behind it is in theirs (--threads; REDESIGN 22.6, 22.17); --max-time short of the stop gives the turn runner's digests
+uam-run: b: no -d: it stands ahead of the stop that ended the run, where host timing left it (--threads; docs/threads.md)
+uam-run: no state digest: the run ended at a's stop, and b stands ahead of it (on threads machines run side by side: it had already run past the stop); rerun with --max-time short of the stop for a digest at that time budget, or without --threads for one at the stop (docs/threads.md)
 ```
 
 (with `-d --state-digest`). The machine ahead has its `-d` and `--dump-mem` left out, no
@@ -192,7 +238,8 @@ state digest is printed (a machine behind holds, in its snapshot, what machines 
 it at host timing), and `--save-snapshot` is refused (exit 2 where the run's status was 0).
 Whether a machine stands ahead, and where, is host timing: on another run `b` may stand
 behind the stop, and then everything is printed. Bound the run with `--max-time` short of
-the stop for digests and a snapshot, or drop `--threads`.
+the stop for digests and a snapshot, or drop `--threads`; the run warns of this before it
+starts ([Snapshots and digests on threads](#snapshots-and-digests-on-threads)).
 
 **Refused** before the run, a line each naming `--threads` and the other option: `--gdb`,
 `--monitor`, a fuzz run, a console or `--nic` that reads the host (`stdio`, `pty`, a
