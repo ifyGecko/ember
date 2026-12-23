@@ -355,6 +355,10 @@ typedef struct uam_run {
     uint64_t         slice_left;     /* instructions left in it (0: a fresh slice); harts on
                                       * cycle clocks: the round's end tick (0: not begun) */
     bool             round_ran;      /* a processor has run in the current round */
+    uint64_t         fire_floor;     /* several harts on cycle clocks: the floor at the last
+                                      * point between turns, or the end of the last idle's
+                                      * skip (every passive timer before it fired:
+                                      * uam_machine_settled, clock.h) */
     uint64_t         slice_base;     /* the running processor's icount when slice_left was set */
     bool             in_run;         /* inside uam_run_harts */
     /* Bounds on virtual time, which (unlike icount) advances while the harts

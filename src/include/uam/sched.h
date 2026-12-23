@@ -60,6 +60,13 @@ typedef struct uam_sched {
     uam_timer        *head;     /* armed timers, sorted by `when` */
     uam_sched_kick_fn kick;
     void             *kick_ctx;
+    /* Passive timers (clock.h, uam_clock_arm_passive), sorted by `when`, ties in the order
+     * armed: never a deadline of anything the guest's run reads (uam_sched_next never sees
+     * them: not a barrier of rounds, an idle's target, a stall round or a wake), in no
+     * snapshot. NULL: none, and then nothing of them is read but this pointer. */
+    uam_timer        *passive;
+    uam_timer        *passive_firing;   /* the one whose callback runs (re-armed after it
+                                         * unless the callback armed or cancelled it) */
 } uam_sched;
 
 /* A clock brick: the machine's clock (the root: type "instruction-clock", name "clock")
@@ -320,6 +327,30 @@ unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T);
 /* Idle: advance time to `when` (no-op if in the past), saturating at
  * UAM_SCHED_TIME_MAX. */
 void     uam_sched_skip_to(uam_sched *s, uint64_t when);
+
+/* Passive timers (clock.h; run.c says where each form of the run fires them). Arm t to
+ * fire at the multiples of `period` (>= 1) from the first at or past `settled` (and
+ * `period`), re-armed a period on after each fire: its period kept in t->due, t->clock
+ * NULL; cancel it. */
+void     uam_sched_arm_passive(uam_sched *s, uam_timer *t, uint64_t settled, uint64_t period);
+void     uam_sched_cancel_passive(uam_sched *s, uam_timer *t);
+/* The tick at whose completion the first fires, when + 1 (UINT64_MAX: none; a passive
+ * timer's tick is at most UAM_SCHED_TIME_MAX). */
+static inline uint64_t uam_sched_passive_end(const uam_sched *s)
+{
+    return s->passive ? s->passive->when + 1 : UINT64_MAX;
+}
+/* Fire every passive timer due before T (when < T: its tick complete), in order, each
+ * re-armed a period on; one re-armed before T fires in the same call. Out of line. */
+void     uam_sched_run_passive(uam_sched *s, uint64_t T);
+static inline void uam_sched_run_passive_before(uam_sched *s, uint64_t T)
+{
+    if (__builtin_expect(s->passive != NULL, 0) && s->passive->when < T)
+        uam_sched_run_passive(s, T);
+}
+/* After a restore: every passive timer to its first tick at or past `settled` (and its
+ * period), the phase k * period (uam_machine_settled, clock.h). */
+void     uam_sched_passive_rearm(uam_sched *s, uint64_t settled);
 
 /* Consistency checks for tests: the timer list is acyclic, sorted, and every
  * linked timer is marked armed. */

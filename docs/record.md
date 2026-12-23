@@ -287,7 +287,7 @@ The format is written out in `uam/record.h`; in short, integers little-endian:
 ```
 $ xxd session.log | head -3
 00000000: 5541 4d52 4c4f 4700 0200 0000 0000 0000  UAMRLOG.........
-00000010: 0600 4142 4920 3739 0100 0000 0400 6d61  ..ABI 79......ma
+00000010: 0600 4142 4920 3830 0100 0000 0400 6d61  ..ABI 80......ma
 00000020: 696e 0800 0000 0108 0072 7633 3269 6d61  in.......rv32ima
 ```
 

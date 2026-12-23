@@ -326,6 +326,50 @@ load-reserved reservation ends with each turn. Unlike harts at unlike rates
 are allowed: `rv32-mips-test -o clock=unit -o mips-div=2` runs its MIPS hart at
 half the root's rate.
 
+## Passive timers
+
+A **passive timer** (`uam_clock_arm_passive`, `clock.h`) is a timer for the
+host's sake that the guest's run never sees: a presenter that renders a display
+to a video sink at the board's frame rate (`video.h`). It
+fires at every multiple of its period in root ticks, from the first at or past
+the machine's settled tick, and the clock arms it a period on after each fire.
+It is on a list of its own that nothing the guest's run reads looks at: it ends
+no turn of harts in rounds, is no target of an idle's skip, counts no stall
+round, keeps no machine of a world from parking, is no clock's next deadline,
+and is in no snapshot. So a machine runs exactly as without it, on every clock,
+cut anywhere, restored and on threads. Its callback must not change the
+guest's state: it reads (memory, a device's display) and hands what it read to
+the host. A debug build aborts where a callback armed or cancelled a guest's
+timer; a callback that writes guest memory or drives a line is not caught.
+
+A fire at tick `p` (its time stamp, `t->when`) shows tick `p` complete:
+
+- **one hart, or harts on the instruction clock:** exactly. A block ends where
+  tick `p` is complete and the timer fires there, before anything of `p + 1`
+  (the guest's timers due then, a stop), or as the run returns;
+- **every hart waiting:** at its tick, on the way through the idle's skip;
+- **several harts on cycle clocks:** between turns, once every hart has passed
+  `p`, before the guest's timers due there: the state at the first point
+  between turns past `p`, **up to a round (`--quantum`) late**, earlier where a
+  guest's timer makes such a point; never at a pause inside a turn. A board
+  that wants frames nearer their tick lowers its quantum (at a speed cost) or
+  presents from a guest event (a retrace read) instead.
+
+After a snapshot is restored the clock re-arms each passive timer at its first
+tick at or past the restored **settled tick** (`uam_machine_settled`: the
+machine's time on one hart or the instruction clock, the floor of the last point
+between turns on several harts on cycle clocks, which the `rounds` record
+keeps), so its phase follows from virtual time and a run restored anywhere fires
+the frames of the run that was not. A machine that parks in a world fires none
+while parked (a message that wakes it fires those it slept through, at their
+ticks, as its idle skips them); one that waits for ever with nothing armed
+fires none after its stop.
+
+What it costs: a board that places none pays one test of a pointer where the
+run loop fires timers and computes a block's deadline (not in the rounds' turn
+loop), and in the idle's skip. With one placed, a block ends at each of its
+ticks; the rest is the callback's own work.
+
 ## What is and is not cycle-exact
 
 Exact, on a cycle clock:
@@ -361,7 +405,8 @@ A machine that holds no node and no cycle clock saves exactly what it saved
 before. A machine that holds them adds one `clock/NAME` record per clock (its
 epoch, ratio, gate, parent and, for a cycle clock, its hart's cycles) and saves
 each timer with its clock; with cycle clocks `timeline` and, on several harts,
-`rounds` replace `sched` and `smp`. A snapshot of a cycle machine restores only
+`rounds` replace `sched` and `smp` (`rounds` holds the settled tick of passive
+timers too: format 6). A snapshot of a cycle machine restores only
 into a machine with the same clocks (the brick list says so), and resumes at
 the same cycle and the same point of the round.
 
@@ -417,6 +462,7 @@ hot path.
 | `uam_cycle_clock(m, name, parent, mul, div)` | `clock.h` | place a hart's cycle clock, before sealing |
 | `uam_clock_now`, `uam_clock_arm`, `uam_clock_cancel`, `uam_clock_next` | `clock.h` | a clock's count and its timers |
 | `uam_clock_parent`, `uam_clock_rate` | `clock.h` | a clock's parent and exact rate |
+| `uam_clock_arm_passive`, `uam_clock_cancel_passive`, `uam_machine_settled` | `clock.h` | a timer the guest's run never sees (a presenter's) |
 | `uam_hart_set_clock`, `uam_hart_set_unit_cost` | `hart.h` | put a hart on a clock, before sealing |
 | `uam_hart_clock`, `uam_hart_cycles`, `uam_hart_idle_cycles` | `hart.h` | a hart's clock and time |
 | `uam_device_set_clock`, `uam_device_clock`, `uam_device_now`, `uam_device_stall` | `machine.h`, `device.h` | a device's clock, the time of an access, wait states |

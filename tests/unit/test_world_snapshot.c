@@ -1,6 +1,6 @@
 /*
  * test_world_snapshot.c - A world's snapshot (uam/snapshot.h, uam_world_snapshot_take):
- * every machine of a world and the world's turns, in one snapshot and one file (format 5).
+ * every machine of a world and the world's turns, in one snapshot and one file (format 6).
  *
  * Two machines at unlike clock rates, each sending link messages on an in-process bus and
  * changing a cross wire into the other on a timer, each guest folding what reached it into
@@ -704,13 +704,13 @@ static void test_shapes(void)
     /* An older format. */
     f = fopen(file, "wb");
     if (f) {
-        const uint8_t old[] = { 'U', 'A', 'M', 'S', 'N', 'A', 'P', 0, 4, 0, 0, 0, 0, 0, 0, 0 };
+        const uint8_t old[] = { 'U', 'A', 'M', 'S', 'N', 'A', 'P', 0, 5, 0, 0, 0, 0, 0, 0, 0 };
         fwrite(old, 1, sizeof(old), f);
         fclose(f);
     }
     CHECK(uam_world_snapshot_load(file, &bad) == UAM_ERR_INVALID
-          && strstr(uam_snapshot_error(), "older ember (format version 4; this one reads "
-                    "version 5)"), "format 4: refused: %s", uam_snapshot_error());
+          && strstr(uam_snapshot_error(), "older ember (format version 5; this one reads "
+                    "version 6)"), "format 5: refused: %s", uam_snapshot_error());
     remove(file);
     uam_world_snapshot_free(ws);
 }

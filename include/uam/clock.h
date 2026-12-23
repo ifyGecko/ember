@@ -103,6 +103,47 @@ void     uam_clock_cancel(uam_clock *c, uam_timer *t);
  * earliest count a timer is armed for on it. UINT64_MAX if none. */
 uint64_t uam_clock_next(const uam_clock *c);
 
+/* ---- Passive timers ----
+ * A timer for the host's sake that the guest's run never sees: a presenter rendering a
+ * display to a video sink at the board's frame rate (video.h). It is on a list of its own,
+ * which nothing the guest's run reads looks at: it ends no turn of harts in rounds, is
+ * no target of an idle's skip, counts no stall round, keeps no machine from parking in a
+ * world and is no clock's next deadline (uam_clock_next). It is in no snapshot. Its
+ * callback must not change the guest's state (no access the guest could tell, no line
+ * driven, no timer of the guest's armed or cancelled, no time moved); it reads (memory,
+ * a device's display through the device's own reader) and hands what it read to the
+ * host. A debug build aborts where a callback armed or cancelled a guest's timer.
+ *
+ * uam_clock_arm_passive arms t (initialised with uam_timer_init, not armed as a guest's)
+ * on the machine of clock c (any of its clocks: its ticks are the root's) to fire at every
+ * multiple of `period` root ticks (period >= 1; UAM_ERR_INVALID, nothing armed, for 0),
+ * from the first at or past the machine's settled tick (below) and `period` itself:
+ * t->when is the tick of the fire, its frame's time stamp. The clock arms it a period on
+ * after each fire (unless the callback cancelled it or armed it anew), and after a
+ * snapshot is restored at the first multiple at or past the restored settled tick: its
+ * phase follows from virtual time and is never stored. Several of one tick fire in the
+ * order armed. A fire at tick p shows tick p complete and nothing of a later one:
+ *   - one hart, or harts on the instruction clock: exactly so. A block ends where tick p
+ *     is complete; the timer fires there, before what is due at p + 1 (the guest's timers,
+ *     a stop), or as the run returns, so that no pause leaves a complete tick unfired;
+ *   - every hart waiting (an idle's skip): at its tick on the way, nothing of the guest
+ *     moving;
+ *   - several harts on cycle clocks, taking turns in rounds: between turns, once every
+ *     hart has passed p, before the guest's timers due there: the state at the first
+ *     point between turns past p, up to a round (uam_machine_set_quantum) late, earlier
+ *     where a guest's timer makes such a point; never at a pause inside a turn.
+ * A machine that parks in a world fires none while parked; one that waits with nothing
+ * armed for ever fires none after it stopped. Cut runs, snapshot restores and the threaded
+ * runner fire the same timers at the same points as one run.
+ * uam_clock_cancel_passive takes it off (a timer not armed: nothing). */
+uam_status uam_clock_arm_passive(uam_clock *c, uam_timer *t, uint64_t period);
+void       uam_clock_cancel_passive(uam_clock *c, uam_timer *t);
+/* The machine's settled tick: every passive timer of a tick before it has fired, none of a
+ * later tick. Its time (uam_clock_now) on one hart or the instruction clock; on several
+ * harts on cycle clocks the floor of the last point between turns (or the end of the last
+ * idle's skip), which a snapshot keeps. */
+uint64_t   uam_machine_settled(const uam_machine *m);
+
 /* ---- Clock nodes (above) ----
  * uam_clock_node places a node named `name` in m, below `parent` (a clock of m), at
  * parent * mul / div (mul, div >= 1), its gate open; before sealing (NULL, logged, if

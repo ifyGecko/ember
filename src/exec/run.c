@@ -1063,6 +1063,15 @@ static bool input_armed(const uam_sched *s)
     return false;
 }
 
+/* The passive timers due before `to` (an idle's skip), each at its tick. */
+static __attribute__((noinline, cold)) void idle_passive(uam_sched *s, uint64_t to)
+{
+    while (s->passive && s->passive->when < to) {
+        uam_sched_skip_to(s, s->passive->when);
+        uam_sched_run_passive(s, s->passive->when + 1);
+    }
+}
+
 /* Every hart is idle: advance virtual time (never past tlimit, which is above
  * now), or block on host input. Returns UAM_STOP_NONE to keep running. `count`: the
  * stall round is counted here on reaching the timer (several harts on cycle clocks, whose
@@ -1113,6 +1122,10 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit, bool count)
         skip = 0;
     if (skip > tlimit - now)
         skip = tlimit - now;
+    /* Passive timers (clock.h) of ticks before the skip's end fire at their ticks, nothing
+     * of the guest moving; one at its end once its tick is complete, as anywhere. */
+    if (__builtin_expect(x->sched->passive != NULL, 0))
+        idle_passive(x->sched, now + skip);
     if (skip) {
         uam_sched_skip_to(x->sched, now + skip);
         x->idle_ticks += skip;
@@ -1560,6 +1573,11 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                 why = UAM_STOP_TIME_LIMIT;
                 break;
             }
+            /* Passive timers (clock.h) of the ticks every hart has completed, before the
+             * guest's timers due at the floor. */
+            uam_sched_run_passive_before(s, floor);
+            if (floor > x->fire_floor)
+                x->fire_floor = floor;
             const unsigned fired = uam_sched_run_due_to(s, floor);
             if (fired == UAM_SCHED_MAX_FIRE && uam_sched_next(s) <= floor) {
                 x->stall = stall_rounds(x) + 1;   /* a timer storm, as in run_loop */
@@ -1582,6 +1600,8 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                        !x->harts[i]->cpu->waiting;
             if (!woke) {
                 why = idle(x, tlimit, true);
+                if (why == UAM_STOP_NONE && uam_sched_now(s) > x->fire_floor)
+                    x->fire_floor = uam_sched_now(s);   /* its skip fired the passive ones */
                 if (why == UAM_STOP_NONE && uam_sched_now(s) >= tlimit
                     && uam_sched_next(s) > uam_sched_now(s)) {
                     /* The idle stopped at the time limit short of the timer. Each hart waits
@@ -1730,12 +1750,18 @@ uam_stop_reason uam_run_harts(uam_run *x, uint64_t max_insns)
     uam_stop_reason r;
     if (x->n_harts > 1) {
         r = run_smp(x, max_insns);
+#if !UAM_RUN_CYCLES
+        /* passive timers (clock.h) of the ticks complete as the run returns (never in rounds
+         * of time: a pause inside a turn is no point between turns) */
+        uam_sched_run_passive_before(x->sched, uam_sched_now(x->sched));
+#endif
     } else {
         uam_cpu *cpu = x->harts[0]->cpu;
         uint64_t before = cpu->icount;
         run_on(x, cpu);
         r = run_loop(x->harts[0], max_insns ? cpu->icount + max_insns : UINT64_MAX, time_limit(x),
                      false);
+        uam_sched_run_passive_before(x->sched, uam_sched_now(x->sched));
         run_on(x, NULL);
         x->retired += cpu->icount - before;
     }

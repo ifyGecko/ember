@@ -55,7 +55,7 @@
  *     "UAMRLOG\0", u32 format (2), u32 flags (0), str ember's version ("ABI N")
  *     u32 machine count, then per machine in the order created: str name, u32 brick count,
  *         per brick: u8 kind, str type, str name; u32 altering instrument count, per
- *         instrument: str type, str name (the brick list as format 5 snapshots write it)
+ *         instrument: str type, str name (the brick list as snapshots write it, format 5 on)
  *     u8 start (uam_record_start), u8 has digest, u64 digest of the world's state when
  *         recording began (a restored start: the restored snapshot's digest)
  *     u32 stream count, per stream: u8 class (uam_backend_class), str name, u32 the index

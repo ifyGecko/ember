@@ -287,7 +287,7 @@ Rules:
   sees its line drop and come back), so a protocol can resynchronise as after
   a pulled cable.
 - **Several machines in one process**: the world's snapshot holds every machine and the
-  world's turns, in one file (format 5): [`world.md`](world.md#snapshots). One machine of
+  world's turns, in one file (format 6): [`world.md`](world.md#snapshots). One machine of
   such a world restored alone is refused.
 - **What a node saves holds nothing of its hub's progress** (the grant it had
   reached, which on a hub of other processes the host's timing decides): a

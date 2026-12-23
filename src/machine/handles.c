@@ -620,6 +620,26 @@ uint64_t uam_clock_next(const uam_clock *c)
 }
 void     uam_clock_skip_to(uam_clock *c, uint64_t when)       { uam_sched_skip_to(c->sched, when); }
 
+uam_status uam_clock_arm_passive(uam_clock *c, uam_timer *t, uint64_t period)
+{
+    if (!c || !t || !period || !c->brick.machine) {
+        uam_log(UAM_LOG_ERROR, "machine", "arming a passive timer: %s", !c || !t ? "no clock or "
+                "timer" : !period ? "a period of 0" : "a clock of no machine");
+        return UAM_ERR_INVALID;
+    }
+    uam_sched_arm_passive(c->sched, t, uam_machine_settled(c->brick.machine), period);
+    return UAM_OK;
+}
+
+void uam_clock_cancel_passive(uam_clock *c, uam_timer *t) { uam_sched_cancel_passive(c->sched, t); }
+
+uint64_t uam_machine_settled(const uam_machine *m)
+{
+    if (m->nharts > 1 && m->cycle)
+        return m->run.fire_floor;
+    return uam_clock_now(&((uam_machine *)m)->clock);
+}
+
 uint64_t uam_clock_next_other(const uam_clock *c, const uam_timer *t)
 {
     for (const uam_timer *p = c->sched->head; p; p = p->next)

@@ -36,9 +36,9 @@
  * record "state/cross-wires" (both armed timers of that machine, saved and armed again by
  * its own stream); a remote window holds nothing.
  *
- * File layout, format version 5, one format for every snapshot (all integers
+ * File layout, format version 6, one format for every snapshot (all integers
  * little-endian; str = u16 length + bytes, no NUL inside):
- *     "UAMSNAP\0", u32 version (5), u32 flags (0)
+ *     "UAMSNAP\0", u32 version (6), u32 flags (0)
  *     str board, u32 machine count, u64 world time (the least of the machines', in the
  *         world's unit)
  *     u64 world state length, world state stream (empty in a world of one machine)
@@ -79,7 +79,7 @@
 #include "uam/netdev.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */
-#define SNAP_VERSION 5u
+#define SNAP_VERSION 6u
 
 typedef struct snap_region {
     char     *name;
@@ -961,10 +961,11 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
     }
     if (m->nharts > 1 && m->cycle) {
         /* Where the rounds of time stand (run.c): the hart whose turn it is, the round's
-         * end (0: not begun), whether a hart has retired an instruction in it. Mid-turn (a
-         * pc hook), the running hart's turn goes on; what it ran so far counts. The part of
-         * the round before a timer is not kept: it is the round's end or the next timer,
-         * both restored. */
+         * end (0: not begun), whether a hart has retired an instruction in it, the settled
+         * tick (fire_floor: where passive timers are re-armed from, clock.h; format 6).
+         * Mid-turn (a pc hook), the running hart's turn goes on; what it ran so far counts.
+         * The part of the round before a timer is not kept: it is the round's end or the
+         * next timer, both restored. */
         const uam_run *x = &m->run;
         bool ran = x->round_ran;
         if (x->running)
@@ -973,6 +974,7 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         uam_state_put_u32(w, x->slice_cpu);
         uam_state_put_u64(w, x->slice_left);
         uam_state_put_bool(w, ran);
+        uam_state_put_u64(w, x->fire_floor);   /* the settled tick (clock.h), format 6 */
         uam_state_end(w);
     } else if (m->nharts > 1) {
         /* Where the interleaving stands. Mid-slice (a PC hook), the running
@@ -1472,6 +1474,8 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
             run->slice_cpu = uam_state_get_u32(r);
             run->slice_left = uam_state_get_u64(r);
             run->round_ran = uam_state_get_bool(r);
+            if (m->cycle)   /* rounds: the settled tick */
+                run->fire_floor = uam_state_get_u64(r);
             /* (rounds: every hart may have had its turn, what is due not yet fired) */
             if (run->slice_cpu > m->nharts || (!m->cycle && run->slice_cpu == m->nharts))
                 uam_state_fail(r, "%s: processor out of range", m->cycle ? "rounds" : "smp");
@@ -1682,6 +1686,10 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
     streams_restored(m);
     if (m->world->rec)
         uam_record_restored_(m);   /* the streams' places (record.h) */
+    /* Passive timers (clock.h) are in no snapshot: each to its first tick at or past the
+     * settled tick restored, its phase following from virtual time. */
+    if (m->sched.passive)
+        uam_sched_passive_rearm(&m->sched, uam_machine_settled(m));
     /* Restored from a PC hook in the middle of a slice: the scheduler resumes
      * from the restored slice state rather than the one in flight. */
     if (m->nharts > 1 && run->running)

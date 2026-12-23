@@ -652,7 +652,7 @@ uam-run: fuzz: 1 crash (peer); machines restored 10, left as they stood 6
 - **Determinism.** An input gives the same verdict, detail and map every time, whatever ran
   before it, on every backend: the world runs in exact time, and the restore leaves no state
   of an earlier input behind (`world-fuzz`, `world-fuzz-run` in the `world` suite).
-- **`--fuzz-snapshot FILE`** saves and loads the world's snapshot (format 5, every machine
+- **`--fuzz-snapshot FILE`** saves and loads the world's snapshot (format 6, every machine
   and the turns); its fingerprint covers the command line, every image and the ABI version,
   which together fix the world's shape (its machines, their names and joins), and loading
   checks that shape again.

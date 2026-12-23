@@ -368,7 +368,7 @@ before such a run ([`threads.md`](threads.md), "Snapshots and digests on threads
 ## Snapshots
 
 A world's snapshot is every machine and the world's turns (each machine stopped or not
-and why, waiting or not, what reached it and was not yet seen), in one file of format 5,
+and why, waiting or not, what reached it and was not yet seen), in one file of format 6,
 the format of every snapshot (a world of one machine writes the file its machine always
 wrote, byte for byte).
 
@@ -400,7 +400,7 @@ In a program: `uam_world_snapshot_take(w)` between two calls of `uam_world_run`,
 - A message held on an arbitrated bus is not in the snapshot: a restore with one held loses
   it.
 - An older file is refused with one line: `the file is from an older ember (format version
-  4; this one reads version 5)`.
+  5; this one reads version 6)`.
 
 ## The monitor and gdb
 
@@ -573,5 +573,5 @@ list what is open, with the defects known.
 
 Sources: `src/machine/turn_runner.c` (the graph, grants, turns),
 `src/machine/threaded_runner.c` and `src/machine/crossing.c` (threads), `src/machine/wire.c`
-(cross wires), `src/machine/remote.c` (windows), `src/machine/snapshot.c` (format 5),
+(cross wires), `src/machine/remote.c` (windows), `src/machine/snapshot.c` (format 6),
 `src/runner/runner.c` (`run_world`), `src/runner/prefix.c` (the `MACHINE: ` heads).

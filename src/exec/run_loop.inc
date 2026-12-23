@@ -86,11 +86,13 @@
         /* 1. Time: fire due timers. Host input is polled periodically. A timer
          * that keeps re-arming itself in the past fills the firing budget:
          * go round again, so that stop requests (signals) are still seen. (Several harts on
-         * cycle clocks: between turns, run.c.) */
+         * cycle clocks: between turns, run.c.) First the passive timers of the ticks
+         * complete here (clock.h): before anything of now. */
 #if UAM_RUN_CYCLES
         if (!smp)
 #endif
         {
+            uam_sched_run_passive_before(x->sched, uam_sched_now(x->sched));
             const unsigned fired = uam_sched_run_due(x->sched);
             if (fired) {
                 if (cpu->waiting)
@@ -183,8 +185,15 @@
         }
 
         /* 6. Deadline: stop the block when the next timer comes due, or at
-         * the time limit (now < tlimit <= UAM_SCHED_TIME_MAX: no overflow). */
+         * the time limit (now < tlimit <= UAM_SCHED_TIME_MAX: no overflow), or where the
+         * tick of the next passive timer is complete (clock.h; not in rounds, run.c). */
         uint64_t next = uam_sched_next(x->sched), now = uam_sched_now(x->sched);
+#if !UAM_RUN_CYCLES
+        if (__builtin_expect(x->sched->passive != NULL, 0)) {
+            const uint64_t pe = uam_sched_passive_end(x->sched);
+            next = pe < next ? pe : next;
+        }
+#endif
         uint64_t deadline = next == UINT64_MAX ? UINT64_MAX
                           : next <= now        ? cpu->icount
                                                : cpu->icount + (next - now);
@@ -221,6 +230,10 @@
                     continue;
             } else {
                 const uint64_t end = uam_cycle_first(cc, tlimit);
+                if (__builtin_expect(x->sched->passive != NULL, 0)) {
+                    const uint64_t pe = uam_sched_passive_end(x->sched);
+                    next = pe < next ? pe : next;
+                }
                 deadline = next == UINT64_MAX ? UINT64_MAX : next <= now ? at
                                                            : uam_cycle_first(cc, next);
                 if (deadline > end)

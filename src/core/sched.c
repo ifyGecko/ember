@@ -17,6 +17,8 @@ void uam_sched_init(uam_sched *s, const uint64_t *icount)
     s->head = NULL;
     s->kick = NULL;
     s->kick_ctx = NULL;
+    s->passive = NULL;
+    s->passive_firing = NULL;
 }
 
 void uam_sched_set_kick(uam_sched *s, uam_sched_kick_fn fn, void *ctx)
@@ -38,16 +40,34 @@ void uam_timer_init(uam_timer *t, uam_timer_fn fn, void *ctx)
     t->due = 0;
 }
 
-static void unlink_timer(uam_sched *s, uam_timer *t)
+/* Take t off the list at *head; whether it was on it. */
+static bool unlink_from(uam_timer **head, uam_timer *t)
 {
-    for (uam_timer **pp = &s->head; *pp; pp = &(*pp)->next) {
+    bool found = false;
+    for (uam_timer **pp = head; *pp; pp = &(*pp)->next) {
         if (*pp == t) {
             *pp = t->next;
+            found = true;
             break;
         }
     }
     t->next = NULL;
     t->armed = false;
+    return found;
+}
+
+static void unlink_timer(uam_sched *s, uam_timer *t)
+{
+#ifndef NDEBUG
+    if (!unlink_from(&s->head, t) && (s->passive_firing == t || unlink_from(&s->passive, t))) {
+        fprintf(stderr, "uam sched: passive timer %p armed or cancelled as a guest's "
+                        "(uam_clock_arm_passive's are cancelled with uam_clock_cancel_passive)\n",
+                (const void *)t);
+        abort();
+    }
+#else
+    (void)unlink_from(&s->head, t);
+#endif
 }
 
 #ifndef NDEBUG
@@ -151,6 +171,114 @@ unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T)
         fired++;
     }
     return fired;
+}
+
+/* ---- passive timers (clock.h) ------------------------------------------------------- */
+
+/* Link t (its when set) after every passive timer of no later tick: ties in the order armed. */
+static void passive_insert(uam_sched *s, uam_timer *t)
+{
+    uam_timer **pp = &s->passive;
+    while (*pp && (*pp)->when <= t->when)
+        pp = &(*pp)->next;
+    t->next = *pp;
+    *pp = t;
+    t->armed = true;
+}
+
+/* The first multiple of `period` (at least `period` itself) at or past `from`, saturating
+ * at the time horizon (where it never fires: time stands there). */
+static uint64_t passive_first(uint64_t from, uint64_t period)
+{
+    if (from <= period)
+        return period < UAM_SCHED_TIME_MAX ? period : UAM_SCHED_TIME_MAX;
+    const uint64_t k = from / period + (from % period != 0);
+    return k > UAM_SCHED_TIME_MAX / period ? UAM_SCHED_TIME_MAX : k * period;
+}
+
+void uam_sched_arm_passive(uam_sched *s, uam_timer *t, uint64_t settled, uint64_t period)
+{
+    if (s->passive_firing == t)
+        s->passive_firing = NULL;   /* armed anew from its callback: not re-armed after it */
+    if (t->armed && !unlink_from(&s->passive, t)) {
+#ifndef NDEBUG
+        fprintf(stderr, "uam sched: timer %p armed as a guest's, then as a passive one "
+                        "(cancel it first)\n", (const void *)t);
+        abort();
+#endif
+    }
+    t->due = period;   /* a passive timer's period (clock.h) */
+    t->clock = NULL;
+    t->when = passive_first(settled, period);
+    passive_insert(s, t);
+}
+
+void uam_sched_cancel_passive(uam_sched *s, uam_timer *t)
+{
+    if (s->passive_firing == t)
+        s->passive_firing = NULL;
+    if (t->armed)
+        (void)unlink_from(&s->passive, t);
+}
+
+#ifndef NDEBUG
+/* What a passive callback must leave as it found it, as far as the scheduler can tell: the
+ * guest's timers (which are armed, the first and its tick). */
+typedef struct passive_seen {
+    const uam_timer *head;
+    uint64_t         when;
+    unsigned         n;
+} passive_seen;
+
+static passive_seen passive_look(const uam_sched *s)
+{
+    passive_seen v = { .head = s->head, .when = s->head ? s->head->when : 0, .n = 0 };
+    for (const uam_timer *t = s->head; t; t = t->next)
+        v.n++;
+    return v;
+}
+#endif
+
+void uam_sched_run_passive(uam_sched *s, uint64_t T)
+{
+    while (s->passive && s->passive->when < T) {
+        uam_timer *t = s->passive;
+        s->passive = t->next;
+        t->next = NULL;
+        s->passive_firing = t;
+#ifndef NDEBUG
+        const passive_seen before = passive_look(s);
+#endif
+        t->fn(t->ctx);
+#ifndef NDEBUG
+        const passive_seen after = passive_look(s);
+        if (after.head != before.head || after.when != before.when || after.n != before.n) {
+            fprintf(stderr, "uam sched: passive timer %p (tick %llu) changed the guest's "
+                            "timers: a passive callback must not (clock.h)\n",
+                    (const void *)t, (unsigned long long)t->when);
+            abort();
+        }
+#endif
+        if (s->passive_firing == t) {   /* neither cancelled nor armed anew: a period on */
+            s->passive_firing = NULL;
+            const uint64_t period = t->due;
+            t->when = t->when >= UAM_SCHED_TIME_MAX - period ? UAM_SCHED_TIME_MAX
+                                                             : t->when + period;
+            passive_insert(s, t);
+        }
+    }
+}
+
+void uam_sched_passive_rearm(uam_sched *s, uint64_t settled)
+{
+    uam_timer *list = s->passive;
+    s->passive = NULL;
+    while (list) {   /* in list order: equal ticks keep their order */
+        uam_timer *t = list;
+        list = t->next;
+        t->when = passive_first(settled, t->due);
+        passive_insert(s, t);
+    }
 }
 
 void uam_sched_skip_to(uam_sched *s, uint64_t when)

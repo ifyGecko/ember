@@ -159,7 +159,7 @@ const char *uam_snapshot_error(void);
  * file and not cryptographic. */
 uint64_t   uam_snapshot_digest(const uam_snapshot *s);
 
-/* Files. The format (version 5) is host-independent, carries a checksum and is one for
+/* Files. The format (version 6) is host-independent, carries a checksum and is one for
  * every snapshot: a world's, of its machines in the order created; a machine's saved alone
  * is the file of a world of that one machine. Save writes a temporary file next to `path`
  * and renames it into place. Load refuses a file from an older ember (another format

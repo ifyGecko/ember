@@ -861,7 +861,7 @@ static void load_refused(const char *path, const uint8_t *d, size_t len, const c
     uam_snapshot_free(s);
 }
 
-/* The file layout (version 5: board, the machine count (one), the world's time and its
+/* The file layout (version 6: board, the machine count (one), the world's time and its
  * state (none), then the machine: its name, the brick list in two parts - the sealed
  * bricks, then the altering instruments, none here - the state, then the regions, each
  * naming its space after its own name), and a file that is from an older ember
@@ -895,7 +895,7 @@ static void test_file_format(void)
     };
     size_t o = 0;
     CHECK(!memcmp(d, "UAMSNAP", 8), "file: magic");
-    CHECK(le32(d + 8) == 5 && le32(d + 12) == 0, "file: version 5, flags 0");
+    CHECK(le32(d + 8) == 6 && le32(d + 12) == 0, "file: version 6, flags 0");
     o = 16;
     CHECK(le16(d + o) == 9 && !memcmp(d + o + 2, "snap-test", 9), "file: board");
     o += 2 + 9;
@@ -960,10 +960,12 @@ static void test_file_format(void)
     t[8] = 3;
     load_refused(bad, t, len, "from an older ember (format version 3", "file: version 3");
     t[8] = 4;
-    load_refused(bad, t, len, "from an older ember (format version 4; this one reads version 5)",
-                 "file: version 4");
-    t[8] = 6;
-    load_refused(bad, t, len, "format version 6 is not one", "file: a later version");
+    load_refused(bad, t, len, "from an older ember (format version 4", "file: version 4");
+    t[8] = 5;
+    load_refused(bad, t, len, "from an older ember (format version 5; this one reads version 6)",
+                 "file: version 5");
+    t[8] = 7;
+    load_refused(bad, t, len, "format version 7 is not one", "file: a later version");
     memcpy(t, d, len);
     t[machines_at] = 2;
     load_refused(bad, t, len, "the file is a snapshot of a world of 2 machines",

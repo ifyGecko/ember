@@ -456,11 +456,15 @@ test('world-threads-shapes', wbench, args: ['tsmoke'], suite: 'unit', kwargs: st
 # 6502 machines of one to four harts on every clock kind, interpreter and JIT, cut at a time
 # (once, in pieces, by a snapshot restored in a new world, a hart that waits), each ending as
 # the run not cut; a world with such a machine the same on the turn runner and the threaded
-# runner (two and three workers, perturbation seeds, in one run and in seven).
+# runner (two and three workers, perturbation seeds, in one run and in seven). Passive timers
+# (clock.h, REDESIGN 23.19 P2a) from a stand-in presenter: the guest's state the same with and
+# without one, the same deadlock, and its frames the same across cuts, pieces, restores, the
+# two backends and the two runners (turn-cut-passive).
 # `build/tests/test_turn_cut --long`: every cut and 40 seeds.
 test_turn_cut = executable('test_turn_cut', 'unit/test_turn_cut.c', dependencies: core_dep)
 test('turn-cut', test_turn_cut, args: ['cuts'], suite: 'unit', kwargs: std)
 test('turn-cut-world', test_turn_cut, args: ['world'], suite: 'unit', kwargs: std)
+test('turn-cut-passive', test_turn_cut, args: ['passive'], suite: 'unit', kwargs: std)
 
 # The determinism tester of REDESIGN 22.10, its reference half (tests/threads/dtester.c):
 # worlds run on the turn runner to pause points bounded in world time, the records (world
@@ -1441,15 +1445,16 @@ custom_target('identity-list', output: 'identity.list',
 test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
   dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
-# digest, on every backend and host. A change that moves the rounds' interleaving moves it.
+# digest, on every backend and host. A change that moves the rounds' interleaving moves it
+# (and one of the rounds record: its settled tick, format 6, REDESIGN 23.19).
 cut_pins = {
-  'rv32-smptest-unit': '9554274e8cd10df6',
-  'mips-smptest-be-unit': '8b4c50a47d87703f',
-  'arm-smptest-thumb-be-unit': '001a1e272eab4443',
-  'x86-smp-unit': '8c575563c7decea1',
-  'ppc-smptest-unit': '51a1e9a484b88872',
-  'rv32-mips-unit': 'd42e8ae4d1603e3b',
-  'rv32-mips-div2': 'f1786c6411edd781',
+  'rv32-smptest-unit': 'db4f306617754ce5',
+  'mips-smptest-be-unit': 'c4f8a19643d9c9ee',
+  'arm-smptest-thumb-be-unit': '7fca701bcb5952df',
+  'x86-smp-unit': 'f35cdc337f9ac128',
+  'ppc-smptest-unit': '82b3e42c85d99b79',
+  'rv32-mips-unit': 'ec4370478b26163b',
+  'rv32-mips-div2': '48af617a577fe2bc',
 }
 foreach s : snapshots
   extra = []

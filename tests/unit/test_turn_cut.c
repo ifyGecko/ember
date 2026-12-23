@@ -28,11 +28,25 @@
  * threaded runner on two and three workers with perturbation seeds, in one run and in
  * seven: every digest the same.
  *
- * test_turn_cut [cuts | world]   the short mode (every clock kind, 1 to 4 harts, both
- *                                backends, cuts at a stride and on and beside every
- *                                barrier's tick; the world to 60000 ticks, 4 seeds); the
- *                                cuts or the world alone (the unit suite's turn-cut and
- *                                turn-cut-world tests)
+ * And passive timers (clock.h, uam_clock_arm_passive), from a stand-in presenter: a passive
+ * timer every P ticks whose callback reads guest RAM 0..0x2ff (uam_space_read) and chains
+ * its tick and a digest of what it read into the host's record of frames:
+ *   invisible  the guest's state (the world snapshot's digest) at T the same with and
+ *              without it, P 167, 111 and 64, every clock kind, 1 to 3 harts, busy or with
+ *              hart 0 waiting between interrupts, interpreter and JIT; a hart that waits
+ *              with nothing armed deadlocks at the same tick with and without
+ *   frames     the frames (count and chain) the same across single cuts, pieces and
+ *              snapshot restores (the presenter re-armed by the clock from the restored
+ *              settled tick), and on the interpreter as on the JIT
+ *   world      the world above with a presenter on each machine (c parks): the digest the
+ *              same with and without on the turn runner, and the frames and digest of the
+ *              threaded runner on two and three workers the turn runner's
+ *
+ * test_turn_cut [cuts | world | passive]   the short mode (every clock kind, 1 to 4 harts,
+ *                                both backends, cuts at a stride and on and beside every
+ *                                barrier's tick; the world to 60000 ticks, 4 seeds); one
+ *                                part alone (the unit suite's turn-cut, turn-cut-world and
+ *                                turn-cut-passive tests)
  * test_turn_cut ... --long       every cut, every piece length to 150, the world to 200000
  *                                ticks, 40 seeds, a machine of three harts too
  */
@@ -254,7 +268,121 @@ static uint64_t digest(uam_world *w)
     return v;
 }
 
+/* ---- the stand-in presenter: a passive timer every `period` ticks ------------------------ */
+
+typedef struct presenter {
+    uam_timer    t;
+    uam_machine *m;
+    uint64_t     n, chain;   /* frames fired, and a chain of each one's tick and RAM digest */
+} presenter;
+
+static uint64_t mix(uint64_t h, uint64_t v)
+{
+    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h * 0xBF58476D1CE4E5B9ull;
+}
+
+static void pres_fire(void *ctx)
+{
+    presenter *p = ctx;
+    uint64_t acc = 1469598103934665603ull;
+    for (uint64_t a = 0; a < 0x300; a += 8) {
+        uint64_t v = 0;
+        uam_space_read(uam_machine_space(p->m), a, 8, 0, &v);
+        acc = mix(acc, v);
+    }
+    p->n++;
+    p->chain = mix(mix(p->chain, p->t.when), acc);
+}
+
+/* A presenter on m every `period` ticks (none for 0); the record carried on from `from`. */
+static presenter *pres_new(uam_machine *m, uint64_t period, const presenter *from)
+{
+    presenter *p = calloc(1, sizeof(*p));
+    if (!p)
+        die("out of memory");
+    p->m = m;
+    if (from) {
+        p->n = from->n;
+        p->chain = from->chain;
+    }
+    uam_timer_init(&p->t, pres_fire, p);
+    if (period && uam_clock_arm_passive(uam_machine_clock(m), &p->t, period) != UAM_OK)
+        die("cannot arm a passive timer");
+    return p;
+}
+
+static void pres_free(presenter *p)
+{
+    uam_clock_cancel_passive(uam_machine_clock(p->m), &p->t);
+    free(p);
+}
+
 enum { CUT_ONE, CUT_PIECES, CUT_SNAPSHOT };
+
+/* The digest at T of a run cut as `how` says at t1 (0: whole); with a presenter every
+ * `period` ticks (0: none), its frames into *fr (NULL: not kept), and the stop into *why. */
+static uint64_t run_p(const cfg *c, int how, uint64_t t1, uint64_t T, uint64_t period,
+                      presenter *fr, uam_stop_reason *why, bool armed)
+{
+    uam_machine *m;
+    uam_world *w = uam_world_new();
+    if (!w)
+        die("cannot make a world");
+    tick *d = add_machine(w, "main", c->harts, c->kind, c->wait, false, c);
+    if (uam_world_seal(w) != UAM_OK)
+        die("cannot seal");
+    load(d, c->wait, c->jit, armed);
+    m = d->dev.brick.machine;
+    presenter *p = pres_new(m, period, NULL);
+    if (t1 && how == CUT_PIECES) {
+        for (uint64_t at = t1; at < T; at += t1) {
+            uam_machine_set_max_time(m, at);
+            if (uam_machine_run(m, 0) != UAM_STOP_TIME_LIMIT)
+                break;
+        }
+    } else if (t1) {
+        uam_machine_set_max_time(m, t1);
+        const uam_stop_reason r = uam_machine_run(m, 0);
+        if (how == CUT_SNAPSHOT && r == UAM_STOP_TIME_LIMIT) {
+            /* restored in a new world, whose presenter the clock re-arms */
+            uam_world_snapshot *ws = NULL;
+            if (uam_world_snapshot_take(w, &ws) != UAM_OK)
+                die("cannot take a snapshot");
+            uam_world *w2 = uam_world_new();
+            tick *d2 = w2 ? add_machine(w2, "main", c->harts, c->kind, c->wait, false, c) : NULL;
+            if (!d2 || uam_world_seal(w2) != UAM_OK)
+                die("cannot make a world");
+            load(d2, c->wait, c->jit, armed);
+            uam_machine *m2 = d2->dev.brick.machine;
+            presenter *p2 = pres_new(m2, period, p);
+            if (uam_world_snapshot_restore(w2, ws) != UAM_OK)
+                die("cannot restore a snapshot");
+            uam_world_snapshot_forget(w, ws);
+            uam_world_snapshot_free(ws);
+            pres_free(p);
+            uam_world_free(w);
+            w = w2;
+            m = m2;
+            p = p2;
+        }
+    }
+    uam_machine_set_max_time(m, T);
+    const uam_stop_reason r = uam_machine_run(m, 0);
+    if (why)
+        *why = r;
+    else if (r != UAM_STOP_TIME_LIMIT)
+        die("a run did not stop at its time limit");
+    const uint64_t v = digest(w);
+    if (fr) {
+        fr->n = p->n;
+        fr->chain = p->chain;
+        fr->t.when = uam_clock_now(uam_machine_clock(m));   /* (where it stopped) */
+    }
+    pres_free(p);
+    uam_world_free(w);
+    return v;
+}
 
 /* The digest at T of a run cut as `how` says at t1 (0: whole). */
 static uint64_t run(const cfg *c, int how, uint64_t t1, uint64_t T)
@@ -331,6 +459,9 @@ static void sweep(const cfg *c, int how, uint64_t T)
 
 /* ---- the world ----------------------------------------------------------------------------- */
 
+static uint64_t world_period;   /* a presenter on each machine every so many ticks (0: none) */
+static uint64_t world_frames;   /* their frames' chains, mixed, of the last world_run */
+
 static uint64_t world_run(const cfg *c, unsigned workers, uint64_t seed, int pieces,
                           uint64_t T)
 {
@@ -355,10 +486,22 @@ static uint64_t world_run(const cfg *c, unsigned workers, uint64_t seed, int pie
     load(b, false, c->jit, true);
     load(cc, true, c->jit, false);
     uam_machine *ma = a->dev.brick.machine;
+    presenter *pr[3] = { NULL, NULL, NULL };
+    if (world_period) {
+        pr[0] = pres_new(ma, world_period, NULL);
+        pr[1] = pres_new(b->dev.brick.machine, world_period, NULL);
+        pr[2] = pres_new(cc->dev.brick.machine, world_period, NULL);
+    }
     for (int k = 1; k < pieces; k++)
         uam_world_run(w, uam_machine_world_span(ma, T * (uint64_t)k / (uint64_t)pieces));
     uam_world_run(w, uam_machine_world_span(ma, T));
     const uint64_t v = digest(w);
+    world_frames = 0;
+    for (int k = 0; k < 3; k++)
+        if (pr[k]) {
+            world_frames = mix(mix(world_frames, pr[k]->n), pr[k]->chain);
+            pres_free(pr[k]);
+        }
     uam_world_free(w);
     return v;
 }
@@ -385,18 +528,156 @@ static void world_check(const cfg *c)
     }
 }
 
+/* ---- passive timers ---------------------------------------------------------------------- */
+
+/* The guest's state at T the same with a presenter every `period` ticks as without. */
+static void passive_invisible(const cfg *c, uint64_t period, uint64_t T)
+{
+    char name[128];
+    cfg_name(c, name, sizeof(name));
+    presenter fr = { .n = 0 };
+    const uint64_t without = run_p(c, CUT_ONE, 0, T, 0, NULL, NULL, true);
+    const uint64_t with = run_p(c, CUT_ONE, 0, T, period, &fr, NULL, true);
+    CHECK(with == without && fr.n > 0, "%s: a presenter every %llu ticks: the guest's state "
+          "%016llx, %016llx without (%llu frames)", name, (unsigned long long)period,
+          (unsigned long long)with, (unsigned long long)without, (unsigned long long)fr.n);
+}
+
+/* One hart that waits with nothing armed: the same stop at the same tick, and the same state,
+ * with a presenter as without. */
+static void passive_deadlock(int kind, bool jit, uint64_t T)
+{
+    const cfg c = { .harts = 1, .kind = kind, .jit = jit, .wait = true, .irq = true,
+                    .period = 37 };
+    char name[128];
+    cfg_name(&c, name, sizeof(name));
+    presenter fa = { .n = 0 }, fb = { .n = 0 };
+    uam_stop_reason ra, rb;
+    const uint64_t da = run_p(&c, CUT_ONE, 0, T, 0, &fa, &ra, false);
+    const uint64_t db = run_p(&c, CUT_ONE, 0, T, 167, &fb, &rb, false);
+    CHECK(ra == UAM_STOP_DEADLOCK && rb == ra && fa.t.when == fb.t.when && da == db,
+          "%s, nothing armed: stop %d at %llu without a presenter, %d at %llu with (state %s)",
+          name, (int)ra, (unsigned long long)fa.t.when, (int)rb, (unsigned long long)fb.t.when,
+          da == db ? "the same" : "differs");
+}
+
+/* Cuts as cut_here, and on every frame's tick and a tick either side. */
+static bool pcut_here(const cfg *c, uint64_t period, uint64_t t1)
+{
+    const uint64_t rp = t1 % period;
+    return cut_here(c, t1) || rp <= 1 || rp == period - 1;
+}
+
+/* The frames, and the guest's state, of the run to T cut as `how` says: the whole run's.
+ * *whole: the whole run's frames (for the backends' comparison). */
+static void passive_frames(const cfg *c, int how, uint64_t period, uint64_t T,
+                           presenter *whole)
+{
+    char name[128];
+    cfg_name(c, name, sizeof(name));
+    const uint64_t dw = run_p(c, CUT_ONE, 0, T, period, whole, NULL, true);
+    unsigned tried = 0, bad = 0;
+    uint64_t first = 0;
+    const uint64_t top = how == CUT_PIECES ? (long_mode ? 150 : 60) : T - 1;
+    for (uint64_t t1 = 1; t1 <= top; t1++) {
+        if (how != CUT_PIECES && !pcut_here(c, period, t1))
+            continue;
+        if (how == CUT_PIECES && !long_mode && t1 > 12 && t1 % 5 != 1)
+            continue;
+        tried++;
+        presenter fr = { .n = 0 };
+        const uint64_t d = run_p(c, how, t1, T, period, &fr, NULL, true);
+        if ((d != dw || fr.n != whole->n || fr.chain != whole->chain) && !bad++)
+            first = t1;
+    }
+    static const char *const how_name[] = { "cut at", "pieces of", "snapshot at" };
+    CHECK(bad == 0, "%s, a presenter every %llu ticks: %u of %u runs (%s T1, then on to %llu) "
+          "differ from the whole run in frames or state, the first at %llu", name,
+          (unsigned long long)period, bad, tried, how_name[how], (unsigned long long)T,
+          (unsigned long long)first);
+}
+
+static void passive_world(const cfg *c)
+{
+    char name[128];
+    cfg_name(c, name, sizeof(name));
+    const uint64_t T = long_mode ? 200000 : 60000;
+    world_period = 0;
+    const uint64_t without = world_run(c, 0, 0, 1, T);
+    world_period = 1009;
+    const uint64_t ref = world_run(c, 0, 0, 1, T), fref = world_frames;
+    CHECK(ref == without, "world, a of %s, presenters every %llu ticks: the guest's state "
+          "differs from the run without", name, (unsigned long long)world_period);
+    CHECK(world_run(c, 0, 0, 7, T) == ref && world_frames == fref, "world, a of %s, "
+          "presenters: the turn runner in seven runs differs from one", name);
+    const unsigned seeds = long_mode ? 40 : 4;
+    for (unsigned workers = 2; workers <= 3; workers++) {
+        unsigned bad = 0, tried = 0;
+        for (unsigned sd = 0; sd < seeds; sd++)
+            for (int pieces = 1; pieces <= 7; pieces += 6) {
+                tried++;
+                bad += world_run(c, workers, sd, pieces, T) != ref || world_frames != fref;
+            }
+        CHECK(bad == 0, "world, a of %s, presenters: %u of %u threaded runs on %u workers "
+              "differ from the turn runner in frames or state", name, bad, tried, workers);
+    }
+    world_period = 0;
+}
+
+static void passive_part(uint64_t T)
+{
+    static const uint64_t periods[] = { 167, 111, 64 };
+    for (int jit = 0; jit <= 1; jit++)
+        for (int kind = K_INSN; kind <= K_FIXED; kind++) {
+            for (int harts = 1; harts <= 3; harts++)
+                for (int wait = 0; wait <= 1; wait++)
+                    for (unsigned k = 0; k < 3; k++) {
+                        const cfg c = { .harts = harts, .kind = kind, .jit = jit, .wait = wait,
+                                        .irq = wait, .period = 37 };
+                        passive_invisible(&c, periods[k], T);
+                    }
+            passive_deadlock(kind, jit, T);
+        }
+    /* frames across cuts, pieces and restores; interpreter = JIT */
+    for (int kind = K_INSN; kind <= K_FIXED; kind++)
+        for (int harts = 1; harts <= 3; harts++)
+            for (int wait = 0; wait <= 1; wait++) {
+                presenter w[2][3];
+                for (int jit = 0; jit <= 1; jit++) {
+                    const cfg c = { .harts = harts, .kind = kind, .jit = jit, .wait = wait,
+                                    .irq = wait, .period = 37 };
+                    passive_frames(&c, CUT_ONE, 111, T, &w[jit][0]);
+                    passive_frames(&c, CUT_PIECES, 111, T, &w[jit][1]);
+                    passive_frames(&c, CUT_SNAPSHOT, 111, T, &w[jit][2]);
+                }
+                const cfg c = { .harts = harts, .kind = kind, .wait = wait, .irq = wait,
+                                .period = 37 };
+                char name[128];
+                cfg_name(&c, name, sizeof(name));
+                CHECK(w[0][0].n == w[1][0].n && w[0][0].chain == w[1][0].chain,
+                      "%s: the frames on the JIT differ from the interpreter's", name);
+            }
+    for (int jit = 0; jit <= 1; jit++)
+        for (int kind = K_INSN; kind <= K_FIXED; kind++) {
+            const cfg c = { .harts = 2, .kind = kind, .jit = jit, .period = 37 };
+            passive_world(&c);
+        }
+}
+
 int main(int argc, char **argv)
 {
-    bool cuts = true, world = true;
+    bool cuts = true, world = true, passive = true;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--long"))
             long_mode = true;
         else if (!strcmp(argv[i], "cuts"))
-            world = false;
+            world = passive = false;
         else if (!strcmp(argv[i], "world"))
-            cuts = false;
+            cuts = passive = false;
+        else if (!strcmp(argv[i], "passive"))
+            cuts = world = false;
         else {
-            fprintf(stderr, "usage: test_turn_cut [cuts | world] [--long]\n");
+            fprintf(stderr, "usage: test_turn_cut [cuts | world | passive] [--long]\n");
             return 2;
         }
     }
@@ -438,7 +719,10 @@ int main(int argc, char **argv)
                 world_check(&c3);
             }
         }
-    printf("test_turn_cut%s%s: %d checks, %d failed\n", cuts && !world ? " cuts" :
-           world && !cuts ? " world" : "", long_mode ? " --long" : "", n_checks, n_failed);
+    if (passive)
+        passive_part(T);
+    printf("test_turn_cut%s%s: %d checks, %d failed\n", cuts && !world && !passive ? " cuts" :
+           world && !cuts && !passive ? " world" : passive && !cuts && !world ? " passive" : "",
+           long_mode ? " --long" : "", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

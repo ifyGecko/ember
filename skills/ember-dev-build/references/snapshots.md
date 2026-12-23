@@ -18,7 +18,7 @@ fails, naming the culprit:
 | restore: `X left N bytes of its saved state unread (save and restore disagree)`, `state ends early`, `saved array is N bytes, expected M`, `... is N in the snapshot but M in this machine` | the device's `save` and `restore` read different fields, or its layout changed since the snapshot was taken: fix the pair, then take a new snapshot |
 | restore: `snapshot is of board ...`, `brick N is TYPE "NAME", the machine has TYPE "NAME"`, `the machine has N bricks, the snapshot M: ...`, `memory region N differs`, `snapshot holds state for 'X', which this machine ...` | load with the same board build, `-o` options, `--image`s, `--ram`, `--mmio-rule`s, `--nic` ports and `--link` ports the snapshot was taken with; a snapshot lists every hart (its type is its ISA), the space, the clock and every device in the order the board placed them, so a board that places one device more, fewer or of another type, or in another order, refuses it |
 | restore: `the snapshot was taken with the altering instrument TYPE "NAME", which the machine does not have`, `the machine has the altering instrument TYPE "NAME", which the snapshot was taken without` | an instrument that changes the guest (an MMIO rule, a board's `uam_hook_create` hook, a guarded heap, a rule set with a `set`, an armed uninit check) is part of the snapshot's brick list: load with the same `--mmio-rule`s, `--on` rules, `-o` options that place hooks or the heap; the monitor's `bricks` lists them |
-| load: `the file is from an older ember (format version 4; this one reads version 5)`, `truncated or unreadable`, `checksum mismatch` | take the snapshot again with this ember; snapshots are not carried across format versions |
+| load: `the file is from an older ember (format version 5; this one reads version 6)`, `truncated or unreadable`, `checksum mismatch` | take the snapshot again with this ember; snapshots are not carried across format versions |
 
 What the snapshot covers by itself: RAM/ROM/ROMD contents (and each ROMD region's mode),
 every processor's state (registers, CP0/CSRs/SPRs/MSRs, TLBs), virtual time, every device's `save` stream, extra state
@@ -39,7 +39,7 @@ and anything a board or device keeps outside those. So:
   emulation alone, unless the hub keeps exact time and every emulation is stopped at the
   same moment (`--link-stop-at TIME --save-snapshot FILE` on each).
 - **A board of several machines** (`several-machines.md`): one snapshot holds every machine
-  and where the world's runner stood (format 5); what is in flight between machines (a
+  and where the world's runner stood (format 6); what is in flight between machines (a
   message, a cross-wire change) is saved by ember in the receiving machine. Each machine's
   devices owe what they owe on a board of one. Take it between runs (`--save-snapshot` at
   the end of a run, `--max-time` to choose the point; `--snapshot-at` is refused on such a
