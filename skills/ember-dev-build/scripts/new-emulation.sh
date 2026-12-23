@@ -759,8 +759,10 @@ exec "\$RUN" -b $BOARD \\
 #   --record build/session.log   then  --replay build/session.log < /dev/null
 #                                                 (live console input typed once, replayed exactly:
 #                                                  the skill's references/record-replay.md)
-#   --input build/keys.txt  /  --audio digest     (scripted keys and pointer, the board's sound,
-#                                                  for a board whose devices take them)
+#   --input build/keys.txt  /  --audio digest  /  --video digest
+#                                                 (scripted keys and pointer, the board's sound,
+#                                                  its display, for a board whose devices or
+#                                                  VGA presenter take them)
 EOF
 chmod +x "$PROJ/run.sh"
 

@@ -49,7 +49,8 @@
 #      trace and --history; --backtrace refused; a --break exit 133; cut into a snapshot and
 #      replayed on; refused with fuzzing), a recorded crash replayed, cut and fuzzed from the
 #      cut; --input through the rv32-test 8042 and the PC template's (refused without a
-#      taker); --audio digest the same in two runs; every SKILL.md description at most 1024
+#      taker); --audio digest the same in two runs; --video digest the same in two runs, the
+#      state digest the one without it; every SKILL.md description at most 1024
 #      characters, every reference a SKILL.md names present
 #
 # Usage: skills/tests/run-tests.sh [EMBER_GIT_SOURCE]   (default: $EMBER_UPSTREAM or ~/ember)
@@ -684,6 +685,18 @@ if [[ -x "$RR" && -x "$WR" && -f "$WF/echotest.elf" && -f "$WF/kbdtest.elf" && -
     grep -q '^uam-run: audio: [1-9][0-9]* chunks, [1-9][0-9]* sample frames, digest 0x' "$T/tone1.txt" \
         && cmp -s "$T/tone1.txt" "$T/tone2.txt" \
         && ok "--audio digest: the same line in two runs" || { bad "--audio digest: the same line in two runs"; cat "$T/tone1.txt"; }
+    # the VGA presenter: a loop writing colour 0 of the palette from a count (record-replay.md)
+    printf '\267\002\004\020\023\003\000\000\023\003\023\000\043\214\002\000\243\214\142\000\223\123\143\000\243\214\162\000\223\123\303\000\243\214\162\000\157\360\137\376' > "$T/dac.bin"
+    for v in "--video digest" "--video digest" ""; do
+        timeout 60 "$WR" -b rv32-test -o vga=1 -o vga-hz=10000 --console null --max-time 20ms --state-digest $v "$T/dac.bin" \
+            < /dev/null 2>&1 | grep '^uam-run: \(video:\|state digest\)' >> "$T/vga.txt" || true
+    done
+    [[ "$(grep -c '^uam-run: video: 199 frames, digest 0x' "$T/vga.txt")" -eq 2 ]] \
+        && [[ "$(grep '^uam-run: video:' "$T/vga.txt" | sort -u | wc -l)" -eq 1 ]] \
+        && [[ "$(grep -c '^uam-run: state digest' "$T/vga.txt")" -eq 3 ]] \
+        && [[ "$(grep '^uam-run: state digest' "$T/vga.txt" | sort -u | wc -l)" -eq 1 ]] \
+        && ok "--video digest: the same line in two runs, the state the one without" \
+        || { bad "--video digest: the same line in two runs, the state the one without"; cat "$T/vga.txt"; }
 else
     echo "skip  recording and media ($RR, $WR or their firmware missing: meson compile -C ${EMBER_BUILD:-$UP/build})"
 fi

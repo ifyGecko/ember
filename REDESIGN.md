@@ -230,7 +230,7 @@ Generic work a board author repeats today:
 - peripheral buses: PCI, ATA and links only;
 - no video, audio or controller backend (the VGA renders into a buffer nothing shows); since
   step 10a: video, audio and input stream classes with their sinks, and a scripted input file
-  (section 23; the VGA's presenter held, 23.18);
+  (section 23; the VGA's presenter, on a passive timer, since the turn cuts, 23.19);
 - four separate FPU implementations (MIPS, PowerPC, Xtensa, x87); since step 4: one
   software core, `uam/fp.h` (section 17);
 - no raw NAND, no eMMC.
@@ -1824,8 +1824,9 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
     and the recorder (5.9). Specified in section 23. 10a (the backends) **done**
     (2026-12-22): the recorder and the replayer (`--record`, `--replay`), the video, audio
     and input stream classes with their sinks and the scripted input file (`--audio`,
-    `--input`), `docs/record.md`; the VGA presenter and `--video` held for a decision; what
-    is open is in 23.18. 10b (bus timing) not started.
+    `--input`), `docs/record.md`; the VGA presenter and `--video` landed after the turn cuts
+    (2026-12-23, passive timers, ABI 80); what is open is in 23.18. 10b (bus timing) not
+    started.
 11. **Peripheral buses, storage, device bases** (6.2 to 6.6), as boards ask; **slots and
     hot-plug** (5.1) with region add and remove, after in-machine ports.
 12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
@@ -9463,8 +9464,10 @@ the replayer; B3 in part (ABI 77: the video stream class and its sinks; the VGA 
 `uam-run --video` held for a decision, 23.18); B4 (ABI 78: the audio stream class, its sinks,
 a sample-generating test device, `uam-run --audio`); B5 (ABI 79: the input stream class, the
 scripted input file, the 8042's glue on a test board, `uam-run --input`); B6 (no ABI change:
-`docs/record.md`, the skills, section 7's fit rule, this section made true). 23.19 has each
-as landed; 23.18 is the open list. 10b not started. Two steps of unequal size and unrelated
+`docs/record.md`, the skills, section 7's fit rule, this section made true). After it, the
+turn cuts (2026-12-23): a time limit pauses inside a turn (P1, no ABI change), passive timers
+(P2a, ABI 80, snapshot format 6) and on them the VGA presenter and `uam-run --video` (P2b,
+which completes B3). 23.19 has each as landed; 23.18 is the open list. 10b not started. Two steps of unequal size and unrelated
 code: bus timing (the IR, both executors, the lifters, the scheduler's bridge) and the
 backends (the stream contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b
 with the backends first.
@@ -9788,11 +9791,12 @@ rounds over eight configurations (two of them input streams, B5), `record-run.sh
 calls `uam_video_frame(b, time, w, h, format, pixels, stride)` at a virtual time. Output only:
 nothing returns. Sinks: **digest** (a 64-bit digest and the time of each frame, for tests and
 for a replay to compare), **file** (a binary PPM a frame, as landed), **pipe** (raw frames
-with a header per frame to a descriptor, for any program on the host to show). A presenter
-for the VGA device was to be a timer brick at a rate the board names that calls
-`uam_vga_render` and presents; a timer of the scheduler is not invisible to the guest's run,
-so it is held for a decision with `uam-run --video` (23.19 B3, 23.18). A live window is not
-in the library (23.16 decision 10).
+with a header per frame to a descriptor, for any program on the host to show). The VGA
+presenter (`uam_vga_presenter_create`, `dev/vga.h`) is an observing instrument that calls
+`uam_vga_render` at a rate the board names and presents; a timer of the scheduler is not
+invisible to the guest's run (23.19 B3), so it runs on a **passive timer** (`clock.h`), which
+the guest's run never sees (23.19, "Passive timers"); `uam-run --video SINK` opens the stream
+(23.19, "The VGA presenter"). A live window is not in the library (23.16 decision 10).
 
 **Audio.** A stream class for samples (`UAM_BACKEND_AUDIO`): `uam_audio_samples(b, time, rate,
 channels, format, data, n)` at the device's rate; output only. Sinks: **digest**, **WAV
@@ -9823,11 +9827,11 @@ counting one machine's ticks (21.6), with fuzzing or without.
 ember: the offset contract, the bus-timed bridges, the sample point, stalls and steals, the
 schedules and bus-cycle tables of the ISAs in step, the stepped interpreter, the
 cycle-stamping test device; the recorder, the replayer and the log; the video, audio and
-input stream classes, the digest, file and pipe sinks, the scripted input source, the VGA
-presenter brick (held, 23.18). The board: which harts are bus-timed, which device presents
+input stream classes, the digest, file and pipe sinks, the scripted input source, passive
+timers and the VGA presenter. The board: which harts are bus-timed, which device presents
 frames or samples and at what rate, key maps, a device's declared stall. `uam-run` places
-what its switches name (`--record LOG`, `--replay LOG`, `--audio SINK`, `--input FILE`; not
-`--video SINK` yet, 23.18) on the boards that offer the streams, as `--console` does.
+what its switches name (`--record LOG`, `--replay LOG`, `--audio SINK`, `--input FILE`,
+`--video SINK`) on the boards that offer the streams, as `--console` does.
 
 ### 23.11 What must not move, and the bars
 
@@ -9859,9 +9863,10 @@ what its switches name (`--record LOG`, `--replay LOG`, `--audio SINK`, `--input
 - `test_record`: record and replay of a test live source, chardev and netdev, every clock
   and hart count, a world, threads; snapshots mid-replay; refusals (format, brick list, a tool
   write). As landed, with `record-run.sh` and `record-tools.py` through `uam-run`.
-- `test_video`, `test_audio`, `test_input`: sinks' output and digests; the VGA presenter on a
-  test board (held with the presenter); the scripted input file into an i8042 on a test board.
-  As landed, with `audio-run.sh` and `input-run.sh` through `uam-run` on `rv32-test`.
+- `test_video`, `test_audio`, `test_input`: sinks' output and digests; the VGA presenter (on
+  a VGA in an RV32 machine); the scripted input file into an i8042 on a test board. As
+  landed, with `video-run.sh`, `audio-run.sh` and `input-run.sh` through `uam-run` on
+  `rv32-test`.
 - The identity gate at every stage; `meson test` short mode; the bench rows of 23.11.
 
 ### 23.13 Stages
@@ -9872,7 +9877,7 @@ Step 10a, the backends (first: it gives every board with a live port repeatable 
 |---|---|---|
 | B1 | the recorder and replayer for chardev and netdev; the input order class; the log format 1; `--record`, `--replay` | `test_record` on one hart; identity; recbench bar. **Landed** 2026-12-22, ABI 75 (23.19) |
 | B2 | replay places in snapshots; restores while recording; several harts, worlds, replay on threads; the tester-style loop | `test_record` whole; `threads-long` unchanged. **Landed** 2026-12-22, ABI 76 (23.19) |
-| B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity. **In part** 2026-12-22, ABI 77: the class and the sinks; the presenter and `--video` held (23.19) |
+| B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity. **Landed**: the class and the sinks 2026-12-22, ABI 77; the presenter and `--video` 2026-12-23 on passive timers (P2a, ABI 80; P2b, no ABI change; 23.19) |
 | B4 | the audio stream class, digest, WAV and pipe sinks; a sample-generating test device | `test_audio`; identity. **Landed** 2026-12-22, ABI 78 (23.19) |
 | B5 | the input stream class, the scripted input file, i8042 glue on a test board; recorded and replayed | `test_input`; identity. **Landed** 2026-12-22, ABI 79 (23.19) |
 | B6 | docs (a recorder and media guide), skills, the fit rule of section 7, this section made true | review. **Landed** 2026-12-22, no ABI change (23.19) |
@@ -10007,24 +10012,27 @@ chosen from and what it costs, for the record.
 
 ### 23.18 Open
 
-As 10a left it (B6 gathered what B1 to B5 left open; each item names where it is argued).
+As 10a left it (B6 gathered what B1 to B5 left open; each item names where it is argued),
+and the turn cuts after it (the VGA presenter's decision taken: passive timers, 23.19).
 
 **For the owner to decide.**
 
-- **The VGA presenter, and `uam-run --video`** (23.19 B3): a presenter on a timer of the
-  scheduler changes a waiting or multi-hart machine's run. Options: (a) a passive timer
-  class, invisible by construction, at the cost of changes to the run loops, the scheduler
-  and the idle; (b) a presenter on a guest timer, documented as changing the run; (c) a
-  presenter driven by the host, invisible but not deterministic; (d) a presenter driven by
-  the guest's own accesses. Nothing built; no board offers a video stream until one lands.
 - **Whether a digest sink's chain should survive a restore** (23.19 B3, B4): today a sink is
   the host's record of what was presented, in the host's order, untouched by a restore; a
   cut run presents the frames and chunks after the restore again. Making the chain machine
   state (`backend/NAME`, only when begun) would let a cut run end with the uncut run's
-  digest line, and would make a sink part of the guest's state digest.
+  digest line, and would make a sink part of the guest's state digest. Unchanged by the
+  presenter (the turn-cuts study's D8, left undecided): it re-arms from virtual time after
+  a restore, so a cut run presents the frames after the cut again, and its sink holds them
+  after those it had.
 - **Whether a replay should compare media digests itself** (23.19 B4): the log has no place
   for them; today a replay is compared by its state digests, and the media lines by running
-  `--audio digest` in both runs. The video digest would follow the same rule if one is added.
+  `--audio digest` or `--video digest` in both runs.
+- **Frames on several harts in rounds are up to a quantum late** (23.19, "Passive
+  timers"): a frame is the state at the first point between turns past its tick. A board
+  that wants them nearer lowers its quantum or presents from a guest event; whether ember
+  should offer a finer point (a passive deadline that ends turns without being a barrier) is
+  open, and would cost the rounds' turn loop a test.
 - **A replay cut before the log's first entry** (B2's rule, met in B6): a snapshot whose
   streams have entered nothing holds no place, so a replay from it is taken for the log's
   start and refused (`the log's run began from power-on, this one from a restored
@@ -10362,7 +10370,8 @@ Decisions, local, with the reason:
   streams: its presence names a stream in a recorder's log, and a replay compares it at begin.
   A video digest is the run's output, known at its end, so a video sink has no `digest` op;
   a replay compares frames by placing a digest sink in each run and comparing
-  `uam_video_digest_get` (what a presenter's test would do; `uam-run` would print it).
+  `uam_video_digest_get` (what the presenter's tests do; `uam-run --video digest` prints
+  it).
 
 **Held: the VGA presenter, and with it `uam-run --video`.** A presenter as 23.9 and 23.13 have
 it, a timer brick at the board's rate, is not invisible to the guest's run, whether or not its
@@ -10405,7 +10414,9 @@ accesses (vertical retrace read, a register write), as `test_video`'s test devic
 invisible and deterministic, but it presents only what a guest touches, and the VGA's
 retrace bit is read by polling loops at the guest's pace, not at a rate the board names.
 Nothing of (a) to (d) is built. `--video SINK` waits for it: no board offers a video stream
-until a presenter or a device presents.
+until a presenter or a device presents. (Decided since: (a), the turn-cuts study's D5; passive timers
+and the presenter on them landed 2026-12-23, "Passive timers" and "The VGA presenter" at the
+end of this section.)
 
 **B4** (2026-12-22, ABI 78; commits `b004e1a` the sinks' pipe writer shared, `1860a16` the
 audio stream class and its sinks, `77a1dec` the test device, `b564e9a` `uam-run --audio`,
@@ -10788,3 +10799,104 @@ landed.
   messages row (3.87 to 3.95 against its 4.0), which `8d5f5b1` misses alike in the same
   rounds (3.81, 3.86): the loaded-host reading of 22.17's item, not this change (worlds of
   one-hart machines run as before).
+
+**Passive timers** (P2a, 2026-12-23, `740f89f`; the turn-cuts study's 3.2 to 3.4, 6.5,
+6.6 and 7, decisions D5(a), D6(a), D7(a); D8 left as it is). A presenter must fire at a
+fixed rate of virtual time without changing the guest's run; no timer on the scheduler's
+list can (the barrier of rounds, the idle's skip and deadlock test, the stall count and
+parking all read it).
+
+- **The API** (`clock.h`): `uam_clock_arm_passive(clock, t, period)` fires `t` at every
+  multiple of `period` root ticks, from the first at or past the machine's settled tick;
+  the clock arms it a period on after each fire; `uam_clock_cancel_passive`. Departure
+  from the study's prototype (`arm(t, when)`): the period is the core's, so the phase
+  comes from virtual time and is never stored, and a restore needs nothing of the owner.
+  Its own list in `uam_sched` (`passive`, sorted, ties in the order armed), which
+  `uam_sched_next`, `uam_clock_next` and everything reading them never see: no barrier, no
+  idle target, no wake, no stall round, no park, no JIT chain check; in no snapshot. Its
+  callback must not change the guest; a build without `NDEBUG` aborts where one arms or
+  cancels a guest's timer, or where a passive timer is armed or cancelled as a guest's (a
+  write to guest memory is not caught: the scheduler cannot see it). The check walks the
+  guest's timer list before and after each passive callback (its head, first tick and
+  count), in builds without `NDEBUG` only.
+- **Fire points** (rule 3): one hart and harts on the instruction clock fire at the top of
+  the run loop, before the guest's timers and the stop checks, where a block ended at its
+  tick + 1 (folded into the block's deadline), and once more as a run returns; the idle's
+  skip fires those of the ticks it skips at their ticks; several harts in rounds on cycle
+  clocks fire between turns, those before the floor F, before the guest's timers due at F,
+  never at a pause. The rounds' turns meet no new test (in the run loop's cycle form the
+  checks sit in the `!smp` branches; the instruction form has no rounds).
+- **The content rule:** a fire at tick p shows tick p complete, so a run to T has frames up
+  to T minus a period (at 60 Hz, 20 ms of virtual time gives 199 frames at ticks k x
+  period, k = 1 to 199, not 200). **On several harts in rounds a frame is up to a quantum
+  late** (the state at the first point between turns past its tick); a run of several
+  harts that stops in its first round shows none (23.18).
+- **The settled tick** (`uam_machine_settled`): the machine's time, or on several harts in
+  rounds the run state's `fire_floor` (set between turns and after an idle's skip). It is
+  in the rounds record (D7(a)): **snapshot format 6**, and **ABI 80** (`uam_sched` grows
+  two pointers, `uam_run` a u64). After a restore the core re-arms every passive timer at
+  its first tick at or past the restored settled tick.
+- **What changes:** the digests of snapshots of several harts on cycle clocks, once (the
+  record's new u64, the same with or without a passive timer): seven cut pins
+  (`cut-rv32-smptest-unit`, `cut-mips-smptest-be-unit`, `cut-arm-smptest-thumb-be-unit`,
+  `cut-x86-smp-unit`, `cut-ppc-smptest-unit`, `cut-rv32-mips-unit`, `cut-rv32-mips-div2`;
+  with `fire_floor` not written the old pins come back). `tools/identity.sh code` against
+  `3cb9d5c` identical (176 files); `base` differs in exactly 10 of 276 files, the state
+  digest line of `rv32-smptest-unit`, `mips-smptest-be-unit`, `arm-smptest-thumb-be-unit`,
+  `x86-smp-unit` and `ppc-smptest-unit`, interpreter and JIT. Nothing else of any run.
+- **Speed** (quiet host, pinned, medians of alternated runs; ratio is time). No passive
+  timer, against `7c53bb6` (12 rounds, the P2b tree): OS workloads 0.991 to 1.005, the
+  rv32/ppc/x86 bench rows of one and four harts (unit cost among them) 0.995 to 1.002, four
+  harts in rounds on the interpreter 0.987; against `3cb9d5c`: the fuzz rate (executions, not
+  time) 1.001, 0.995, 1.001, 0.996, 1.004, OS timings 0.987 to 1.005. One passive timer at 60 Hz (a 6502 cut
+  program at 1 MHz, 20 s of virtual time, 1199 fires, the callback empty) against none: 0.993
+  to 1.002 on one to four harts, the instruction clock, unit cost and the cost table,
+  interpreter and JIT; the row of one hart on unit cost on the JIT read 1.008 once and
+  1.005, 0.997, 1.003 in three rounds after (its spread), the interpreter's 1.019 once,
+  1.002 and 0.999 in two rounds of 16. With the stand-in presenter's own work (768 byte
+  reads a frame) the JIT rows of 0.1 s read 1.04 to 1.05: the callback's cost, not the
+  timer's.
+- **Tests and what each catches:** `test_turn_cut passive` (`turn-cut-passive`, 352
+  checks), a stand-in presenter that digests 768 bytes of guest RAM a frame: the guest's
+  state the same with and without one at periods 167, 111 and 64, on the instruction clock,
+  unit cost, the cost table and 2/3, one to three harts, busy and waiting, interpreter and
+  JIT; one hart waiting with nothing armed deadlocks at the same tick with and without;
+  frames and state equal across single cuts, pieces and snapshot restores, interpreter =
+  JIT; a world of three machines (one parks) with a presenter each, turn runner against
+  threads on two and three workers. With `fire_floor` not kept in the rounds record, 24
+  checks fail (frames after a restore on two and three harts in rounds, 394 of 425
+  restores); re-arming at the harts' floor instead, 24 still fail (8 to 34 of 425); with
+  the presenter on the ordinary list as a host timer, 102 of 352 fail (state, deadlock,
+  restores).
+
+**The VGA presenter and `uam-run --video`** (P2b, 2026-12-23; 23.9, 23.10, B3's held part).
+
+- **The brick** (`uam/dev/vga.h`, `devices/vga_present.c`): `uam_vga_presenter_create(m,
+  name, vga, video, period)`, an observing instrument (type `vga-presenter`, in no brick
+  list) that renders `uam_vga_render` into a 2048 x 2048 buffer on a passive timer of
+  `period` root ticks and presents XRGB8888 to the stream, stamped with the timer's tick.
+  It takes the stream (`uam_backend_take`): a second presenter on one stream is refused (on
+  threads two would interleave in the host's order). A mode the renderer does not render
+  is skipped (`uam_vga_presenter_skipped`). Refused: no machine, a device that is not a VGA
+  of m, no stream or one taken, a period of 0. No ABI bump (functions only).
+- **`uam-run --video SINK`** (`digest`, `file:PATH` one PPM a frame, `pipe:PATH` the
+  stream's framing): opens `/video` before the board is built, so a board that places a
+  presenter takes it; a board that places none is refused (`board '...' offers no video
+  stream (no presenter of it takes /video)`); refused with fuzzing as `--audio` is; at the
+  exit `uam-run: video: N frames, digest 0x...` only when asked. The test boards place one
+  when asked: `x86_64-test` (its VGA, `-o vga-hz=N`, default 60), `rv32-test -o vga=1` (a
+  VGA at I/O 0x10040000 and memory 0x10100000) and `pair-test -o M/vga=1`; the period is
+  the root's rate over the frames a second, rounded.
+- **Tests and what each catches:** `test_video`'s presenter part (356 checks in all): a
+  hand-assembled RV32 pixel writer on a 160 x 100 chain-4 mode, one and two harts, the
+  instruction clock and unit cost, interpreter and JIT, cut and restored at nine times
+  (1 to 150013 ticks), and a world of two on the turn runner against threads in seven
+  pieces: 199 frames, each frame's stamp and pixels, and the guest's state the same as a
+  run without a presenter. With the presenter on an ordinary timer 18 checks fail (stamps,
+  restores, state on two harts unit); without `fire_floor` saved, 2 (restores on two harts
+  in rounds). `video-run` (`tests/runner/video-run.sh`, 14 checks): the digest line on
+  both backends and on two harts in rounds, the state the same with `--video digest`,
+  `file:` and none, 199 PPM files, the pipe's header and frame sizes, runs cut by a
+  snapshot (99 + 100 frames), `pair-test` on the turn runner against `--threads=2`, the
+  refusals. The identity rows carry no VGA, so guest-state equality is shown on these
+  rows instead. The skills tests gain a `--video digest` check (190 in all).

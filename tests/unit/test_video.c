@@ -21,6 +21,15 @@
  * on to the same state, and the sink, which a restore leaves as it is, gets the same frames
  * again after it; interpreter and JIT; UAM_NEED_DETERMINISTIC takes the world; a world of
  * two such machines on the threaded runner presents what the turn runner does.
+ *
+ * The VGA presenter (dev/vga.h, on a passive timer, clock.h): RV32 machines of one hart, or
+ * two in rounds of 97 on unit-cost cycle clocks, writing pixels into a VGA set to 160 x 100
+ * in 256 colours, presented every 1000 ticks; on the instruction clock and on cycle clocks,
+ * interpreter and JIT: the guest's state with the presenter is the one without; a frame at
+ * every multiple of the period, stamped with it, the picture moving; cut once anywhere the
+ * same frames and state; restored from a snapshot at the cut in a new world, the frames
+ * after the cut exactly (none lost, none repeated); a world of two on the turn runner and on
+ * the threaded runner, in seven runs: the same frames and states.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -33,6 +42,7 @@
 #include <unistd.h>
 
 #include "test_machine.h"
+#include "uam/dev/vga.h"
 #include "uam/isa/riscv.h"
 #include "uam/record.h"
 #include "uam/snapshot.h"
@@ -658,6 +668,244 @@ static void test_world(void)
               frames[0][k], ULL(running[0][k]), frames[1][k], ULL(running[1][k]));
 }
 
+/* ---- the VGA presenter (dev/vga.h, REDESIGN 23.19 P2b) ----------------------------------- */
+
+#define VGA_IO  0x20000u   /* ports 0x3B0-0x3DF */
+#define VGA_MEM 0x40000u   /* the first 64 KiB of the legacy window (0xA0000 in a PC) */
+#define VGA_T   200000u    /* ticks a run */
+#define VGA_P   1000u      /* the presenter's period */
+
+/* t0 = VGA_MEM; t1 = 0; loop: t1 += STEP; t2 = t1 & 0x3FFF; *(uint8_t *)(t0 + t2) = t1; */
+static const uint32_t vga_code[] = {
+    0x000402B7u, 0x00000313u, 0x00130313u, 0x01231393u, 0x0123D393u, 0x00728E33u,
+    0x006E0023u, 0xFEDFF06Fu,
+};
+
+static void vga_out(uam_machine *m, unsigned port, unsigned val)
+{
+    uam_space_write(uam_machine_space(m), VGA_IO + port - 0x3B0u, 1, 0, val);
+}
+
+/* What a BIOS would do: 160 x 100 in 256 colours, chain-4 (a pixel a byte of the window),
+ * and a palette in which every index is its own colour. */
+static void vga_mode(uam_machine *m)
+{
+    static const uint8_t seq[][2] = { { 2, 0x0F }, { 4, 0x0E } };
+    static const uint8_t gc[][2] = { { 5, 0x40 }, { 6, 0x05 } };
+    static const uint8_t crtc[][2] = { { 1, 39 }, { 7, 0 }, { 9, 0 }, { 0x12, 99 },
+                                       { 0x13, 20 }, { 0x14, 0x40 }, { 0x17, 0xA3 } };
+    for (unsigned i = 0; i < 2; i++) {
+        vga_out(m, 0x3C4, seq[i][0]);
+        vga_out(m, 0x3C5, seq[i][1]);
+        vga_out(m, 0x3CE, gc[i][0]);
+        vga_out(m, 0x3CF, gc[i][1]);
+    }
+    for (unsigned i = 0; i < sizeof(crtc) / sizeof(crtc[0]); i++) {
+        vga_out(m, 0x3B4, crtc[i][0]);
+        vga_out(m, 0x3B5, crtc[i][1]);
+    }
+    uint64_t v;
+    uam_space_read(uam_machine_space(m), VGA_IO + 0x3BAu - 0x3B0u, 1, 0, &v);   /* flip-flop */
+    vga_out(m, 0x3C0, 0x30);   /* mode control, palette on */
+    vga_out(m, 0x3C0, 0x41);
+    vga_out(m, 0x3C6, 0xFF);
+    vga_out(m, 0x3C8, 0);
+    for (unsigned i = 0; i < 256; i++) {
+        vga_out(m, 0x3C9, i & 0x3F);
+        vga_out(m, 0x3C9, (i >> 2) & 0x3F);
+        vga_out(m, 0x3C9, (255 - i) & 0x3F);
+    }
+}
+
+/* Machine `name` of w: `harts` RV32 harts (on unit-cost cycle clocks: in rounds of 97 with
+ * more than one) writing pixels into a VGA, and its presenter to v every VGA_P ticks (v
+ * NULL: none). */
+static uam_machine *vga_machine(uam_world *w, const char *name, unsigned harts, bool cycles,
+                                bool jit, uam_video *v)
+{
+    uam_machine *m = uam_machine_new(w, name);
+    if (!m)
+        return NULL;
+    for (unsigned h = 0; h < harts; h++) {
+        char hn[16], cn[24];
+        snprintf(hn, sizeof(hn), "hart%u", h);
+        snprintf(cn, sizeof(cn), "hart%u.clock", h);
+        uam_hart *hart = uam_machine_add_hart(m, hn, &uam_isa_rv32);
+        if (!hart)
+            return NULL;
+        if (cycles) {
+            uam_clock *c = uam_cycle_clock(m, cn, uam_machine_clock(m), 1, 1);
+            if (!c || uam_hart_set_clock(hart, c) != UAM_OK
+                || uam_hart_set_unit_cost(hart, true) != UAM_OK)
+                return NULL;
+        }
+    }
+    if (harts > 1)
+        uam_machine_set_quantum(m, 97);
+    uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 16);
+    uint8_t *ram = uam_bus_region(uam_machine_bus(m), "ram")->host;
+    memcpy(ram, vga_code, sizeof(vga_code));
+    uint32_t other[sizeof(vga_code) / 4];
+    memcpy(other, vga_code, sizeof(other));
+    other[2] = 0x00730313u;   /* hart 1 and on: t1 += 7 */
+    memcpy(ram + 0x100, other, sizeof(other));
+    uam_device *vga = uam_vga_create(m, "vga", 0xFFFEu, 4, 0);
+    if (!vga
+        || uam_space_map_device(uam_machine_space(m), uam_vga_io(vga), VGA_IO, UAM_VGA_IO_SIZE,
+                                NULL) != UAM_OK
+        || uam_space_map_device(uam_machine_space(m), uam_vga_mem(vga), VGA_MEM, 0x10000,
+                                &(uam_map_attrs){ .name = "vga-mem" }) != UAM_OK)
+        return NULL;
+    if (v && !uam_vga_presenter_create(m, NULL, vga, v, VGA_P))
+        return NULL;
+    uam_machine_set_reset_pc(m, 0);
+    if (jit)
+        uam_machine_set_jit(m, true);
+    return m;
+}
+
+/* After sealing: the mode set and the other harts at their own loop. */
+static void vga_start(uam_machine *m)
+{
+    vga_mode(m);
+    for (unsigned h = 1; h < uam_machine_nharts(m); h++)
+        uam_hart_set_pc(uam_machine_hart(m, h), 0x100);
+}
+
+static uam_stop_reason run_to(uam_machine *m, uint64_t t)
+{
+    uam_machine_set_max_time(m, t);
+    return uam_machine_run(m, 0);
+}
+
+typedef struct vga_run {
+    uint64_t        digest;   /* the machine's state at VGA_T */
+    size_t          n, at;    /* frames; of them, presented by the cut */
+    uam_video_mark *marks;
+} vga_run;
+
+/* A run to VGA_T, cut at `cut` (0: none); `restore`: from a snapshot at the cut, restored
+ * in a new world whose sink starts empty. */
+static vga_run vga_go(unsigned harts, bool cycles, bool jit, bool present, uint64_t cut,
+                      bool restore)
+{
+    vga_run r = { 0 };
+    uam_world *w = uam_world_new();
+    uam_video *v = present ? uam_video_digest_create(w, "video") : NULL;
+    uam_machine *m = w ? vga_machine(w, "main", harts, cycles, jit, v) : NULL;
+    if (!m || uam_world_seal(w) != UAM_OK) {
+        CHECK(false, "a VGA machine (%u harts) built", harts);
+        uam_world_free(w);
+        return r;
+    }
+    vga_start(m);
+    if (cut) {
+        run_to(m, cut);
+        r.at = v ? uam_video_digest_marks(v, NULL, 0) : 0;
+        if (restore) {
+            uam_snapshot *s = NULL;
+            CHECK(uam_snapshot_take(m, &s) == UAM_OK, "a snapshot at %llu", ULL(cut));
+            uam_world *w2 = uam_world_new();
+            uam_video *v2 = present ? uam_video_digest_create(w2, "video") : NULL;
+            uam_machine *m2 = vga_machine(w2, "main", harts, cycles, jit, v2);
+            CHECK(m2 && uam_world_seal(w2) == UAM_OK && s && uam_snapshot_restore(m2, s) == UAM_OK,
+                  "restored in a new world");
+            uam_snapshot_free(s);
+            uam_world_free(w);
+            w = w2;
+            m = m2;
+            v = v2;
+        }
+    }
+    run_to(m, VGA_T);
+    r.digest = digest_of_machine(m);
+    if (v) {
+        r.n = uam_video_digest_marks(v, NULL, 0);
+        r.marks = calloc(r.n + 1, sizeof(*r.marks));
+        uam_video_digest_marks(v, r.marks, r.n);
+    }
+    uam_world_free(w);
+    return r;
+}
+
+static void test_vga_presenter(void)
+{
+    static const uint64_t cuts[] = { 1, 97, 499, 999, 1000, 1001, 4321, 77777, 150013 };
+    for (unsigned harts = 1; harts <= 2; harts++)
+        for (int cycles = 0; cycles <= 1; cycles++)
+            for (int jit = 0; jit <= 1; jit++) {
+                char wh[96];
+                snprintf(wh, sizeof(wh), "the VGA presenter, %u hart%s, %s, %s", harts,
+                         harts > 1 ? "s" : "", cycles ? "unit-cost cycle clocks" : "instruction clock",
+                         jit ? "JIT" : "interpreter");
+                where = wh;
+                const vga_run plain = vga_go(harts, cycles, jit, false, 0, false);
+                vga_run whole = vga_go(harts, cycles, jit, true, 0, false);
+                CHECK(whole.digest == plain.digest, "the guest's state with the presenter is the "
+                      "one without");
+                /* (the frame of tick VGA_T fires once that tick is complete: not in a run to it) */
+                CHECK(whole.n == VGA_T / VGA_P - 1, "a frame every %u ticks (%zu)", VGA_P, whole.n);
+                bool rises = true, varies = false;
+                for (size_t i = 0; i < whole.n; i++) {
+                    rises &= whole.marks[i].time == (i + 1) * VGA_P;
+                    varies |= i && whole.marks[i].digest != whole.marks[i - 1].digest;
+                }
+                CHECK(rises && varies, "stamped with their ticks, and the picture moves");
+                unsigned bad_cut = 0, bad_rest = 0;
+                for (unsigned k = 0; k < sizeof(cuts) / sizeof(cuts[0]); k++) {
+                    vga_run c = vga_go(harts, cycles, jit, true, cuts[k], false);
+                    bad_cut += c.digest != whole.digest || c.n != whole.n
+                               || memcmp(c.marks, whole.marks, c.n * sizeof(*c.marks));
+                    free(c.marks);
+                    vga_run rr = vga_go(harts, cycles, jit, true, cuts[k], true);
+                    bad_rest += rr.digest != whole.digest || rr.at > whole.n
+                                || rr.n != whole.n - rr.at
+                                || memcmp(rr.marks, whole.marks + rr.at, rr.n * sizeof(*rr.marks));
+                    free(rr.marks);
+                }
+                CHECK(bad_cut == 0, "cut once: %u of %zu runs differ in frames or state", bad_cut,
+                      sizeof(cuts) / sizeof(cuts[0]));
+                CHECK(bad_rest == 0, "restored from a snapshot at the cut: %u of %zu runs differ "
+                      "in the frames after it or in state", bad_rest, sizeof(cuts) / sizeof(cuts[0]));
+                free(whole.marks);
+            }
+
+    /* A world of two (one hart; two in rounds), each presenting to its sink, on the turn
+     * runner and on the threaded runner: the same frames. */
+    where = "the VGA presenter, a world of two, turn and threaded runners";
+    uint64_t running[2][2] = { { 0 } }, state[2][2] = { { 0 } };
+    uint64_t frames[2][2] = { { 0 } };
+    for (unsigned thr = 0; thr < 2; thr++) {
+        uam_world *w = uam_world_new();
+        uam_video *v[2] = { uam_video_digest_create(w, "video0"),
+                            uam_video_digest_create(w, "video1") };
+        uam_machine *m[2] = { vga_machine(w, "a", 1, false, false, v[0]),
+                              vga_machine(w, "b", 2, true, true, v[1]) };
+        if (thr) {
+            const uam_threaded_runner_config cfg = { .threads = 2 };
+            CHECK(uam_world_add_threaded_runner(w, "threads", &cfg) != NULL, "threaded runner");
+        }
+        CHECK(m[0] && m[1] && uam_world_seal(w) == UAM_OK, "sealed (%s runner)",
+              thr ? "threaded" : "turn");
+        if (!m[0] || !m[1])
+            return;
+        vga_start(m[0]);
+        vga_start(m[1]);
+        for (unsigned piece = 1; piece <= 7; piece++)
+            uam_world_run(w, uam_machine_world_span(m[0], VGA_T * piece / 7));
+        for (unsigned k = 0; k < 2; k++) {
+            uam_video_digest_get(v[k], &frames[thr][k], &running[thr][k]);
+            state[thr][k] = digest_of_machine(m[k]);
+        }
+        uam_world_free(w);
+    }
+    for (unsigned k = 0; k < 2; k++)
+        CHECK(frames[0][k] >= VGA_T / VGA_P - 1 && frames[0][k] == frames[1][k]
+              && running[0][k] == running[1][k] && state[0][k] == state[1][k],
+              "machine %u: %llu frames, %016llx on the turn runner; %llu, %016llx on threads", k,
+              ULL(frames[0][k]), ULL(running[0][k]), ULL(frames[1][k]), ULL(running[1][k]));
+}
+
 /* What a digest sink costs a frame (23.11: reported, not a bar): `test_video --bench`. */
 static void bench(void)
 {
@@ -704,6 +952,7 @@ int main(int argc, char **argv)
     test_presenting(false);
     test_presenting(true);
     test_world();
+    test_vga_presenter();
     rmdir(tmpdir);
     printf("test_video: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

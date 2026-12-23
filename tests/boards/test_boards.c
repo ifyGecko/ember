@@ -22,7 +22,10 @@
  *   -o vga=1         VGA at 0x3B0-0x3DF and 0xA0000-0xBFFFF (PCI 00:05.0);
  *                    --image vgabios=PATH is its BIOS, at 0xC0000 and behind
  *                    the function's expansion ROM BAR; -o vgadump=1 prints the
- *                    text screen when the machine is torn down
+ *                    text screen when the machine is torn down; with the world's
+ *                    video stream "/video" (uam-run --video SINK) the VGA
+ *                    presenter renders it there at -o vga-hz=N frames a second
+ *                    of virtual time (default 60)
  *   -o lpt=1         parallel port at 0x378 (IRQ 7) printing to the console
  *
  * "rv32-test": rv32-ref plus virtio-mmio network slots: port "netN" (N < 8,
@@ -36,6 +39,10 @@
  * -o tone=1 places the sample-generating test device "tone" (tone.h) at 0x10020000: the
  * board's audio, presented to the world's audio stream "/audio" if there is one (uam-run
  * --audio SINK opens it), taken by the device whether or not the guest makes it sound.
+ * -o vga=1 places a VGA "vga" (uam/dev/vga.h): its ports 0x3B0-0x3DF at 0x10040000 (port
+ * 0x3B0 + offset), its legacy window (0xA0000 in a PC) at 0x10100000; with the world's video
+ * stream "/video" (uam-run --video SINK) the VGA presenter at -o vga-hz=N frames a second of
+ * virtual time (default 60).
  * -o kbd=1 places an 8042 keyboard controller "i8042" (uam/dev/i8042.h): its data port at
  * 0x10030000, its status/command port at 0x10030004 (a byte each), its interrupts not
  * wired (a guest polls the status); it takes the world's input stream "/input" if there is
@@ -234,6 +241,27 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
     return UAM_OK;
 }
 
+/* The world's video stream "/video" (uam-run --video SINK), if it has one: the VGA presenter
+ * of vga, at -o KEY=N frames a second of the root clock's time (default 60). */
+static uam_status vga_presenter_add(uam_machine *m, const uam_board_config *cfg,
+                                    const char *key, const char *board, uam_device *vga)
+{
+    const char *hz = uam_board_config_option(cfg, key);
+    char *end = NULL;
+    const unsigned long long fps = hz ? strtoull(hz, &end, 10) : 60;
+    const uint64_t root = uam_clock_hz(uam_machine_clock(m));
+    if (!fps || (hz && (!*hz || *end)) || fps > root) {
+        uam_log(UAM_LOG_ERROR, board, "bad -o %s=%s: frames a second, 1 to the root clock's "
+                "rate", key, hz ? hz : "");
+        return UAM_ERR_INVALID;
+    }
+    uam_video *video = uam_brick_video(uam_world_find(uam_machine_world(m), "/video"));
+    if (video && !uam_vga_presenter_create(m, "vga-presenter", vga, video,
+                                           (root + fps / 2) / fps))
+        return UAM_ERR_INVALID;
+    return UAM_OK;
+}
+
 static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_bus *pci)
 {
     uam_machine *m = t->m;
@@ -267,6 +295,8 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
             return st;
         t->vga = vga;
         t->vgadump = opt_on(cfg, "vgadump");
+        if ((st = vga_presenter_add(m, cfg, "vga-hz", "x86_64-test", vga)) != UAM_OK)
+            return st;
     }
     if (opt_on(cfg, "lpt")) {
         uam_device *lpt = uam_lpt_create(m, "lpt1", cfg->console);
@@ -572,6 +602,37 @@ static uam_status kbd_add(uam_world *w, uam_machine *m, const uam_board_config *
     return UAM_OK;
 }
 
+/* -o PREFIXvga=1 (PREFIX "" or "M/"): a VGA, its ports at 0x10040000 and its legacy window
+ * at 0x10100000, and with the world's "/video" its presenter at -o PREFIXvga-hz=N. */
+#define RV32TEST_VGA_IO  UINT64_C(0x10040000)
+#define RV32TEST_VGA_MEM UINT64_C(0x10100000)
+
+static uam_status vga_mmio_add(uam_machine *m, const uam_board_config *cfg, const char *prefix,
+                               const char *board)
+{
+    char key[UAM_NAME_MAX + 16];
+    snprintf(key, sizeof(key), "%svga", prefix);
+    const char *v = uam_board_config_option(cfg, key);
+    if (!v || !strcmp(v, "0"))
+        return UAM_OK;
+    if (strcmp(v, "1")) {
+        uam_log(UAM_LOG_ERROR, board, "bad -o %s=%s: 1 or 0", key, v);
+        return UAM_ERR_INVALID;
+    }
+    uam_space *space = uam_machine_space(m);
+    uam_device *vga = uam_vga_create(m, "vga", TEST_PCI_VENDOR, 0x0004, 0);
+    uam_status st;
+    snprintf(key, sizeof(key), "%svga-hz", prefix);
+    if ((st = made(vga)) != UAM_OK
+        || (st = uam_space_map_device(space, uam_vga_io(vga), RV32TEST_VGA_IO, UAM_VGA_IO_SIZE,
+                                      NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, uam_vga_mem(vga), RV32TEST_VGA_MEM,
+                                      UAM_VGA_MEM_SIZE,
+                                      &(uam_map_attrs){ .name = "vga-mem" })) != UAM_OK)
+        return st;
+    return vga_presenter_add(m, cfg, key, board, vga);
+}
+
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
@@ -627,7 +688,7 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
             return st;
     }
     if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK
-        || (st = kbd_add(w, m, cfg)) != UAM_OK)
+        || (st = kbd_add(w, m, cfg)) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
 }
@@ -892,6 +953,9 @@ const uam_board test_board_rv32_domain = {
  * as --nic netN=link:PORT between processes. With join=none and net0 of both on one bus,
  * a and b are two thread groups that talk (uam-run --threads, tests/world/world-threads.sh);
  * -o arbitrated=BUS declares the world's bus BUS arbitrated, which --threads refuses.
+ * -o M/vga=1 places a VGA in machine M (its ports at 0x10040000, its window at 0x10100000;
+ * nothing of the firmware touches it) and, with the world's video stream "/video" (uam-run
+ * --video SINK), the VGA presenter at -o M/vga-hz=N frames a second (default 60).
  *
  * "rv32-mips-pair-test": machine rv as a's above, and machine mips, a big-endian MIPS32
  * at 80 MHz (rv at 100 MHz): 1 MiB of RAM at physical 0, the finisher at 0x00100000, the
@@ -1127,6 +1191,10 @@ static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const cha
     char in[16];
     snprintf(in, sizeof(in), "plic:in%u", PAIR_BELL_IRQ);
     if ((st = pair_ports(m, bl, NULL, words)) != UAM_OK || (st = uam_wire_named(m, "bell:irq", in)) != UAM_OK)
+        return st;
+    char prefix[UAM_NAME_MAX + 2];
+    snprintf(prefix, sizeof(prefix), "%s/", name);
+    if ((st = vga_mmio_add(m, cfg, prefix, board)) != UAM_OK)
         return st;
     return pair_image(board, m, h, cfg);
 }

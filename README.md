@@ -12,7 +12,7 @@ with one module per concern.
 - [docs/link.md](docs/link.md): links between emulations (`--link`, `uam-link-hub`, free, loose and exact time)
 - [docs/world.md](docs/world.md): boards of several machines (one process, exact time, link buses, cross wires, remote windows; `uam-run`, snapshots, the monitor, gdb and fuzzing on them; on one host thread or several)
 - [docs/clock.md](docs/clock.md): clocks: the instruction clock, cycle clocks with cost tables (`-o clock=cycle|unit`), clock nodes and rate changes
-- [docs/record.md](docs/record.md): recording a run's live input and replaying it (`--record`, `--replay`), and the media streams: video, audio (`--audio`) and scripted input (`--input`)
+- [docs/record.md](docs/record.md): recording a run's live input and replaying it (`--record`, `--replay`), and the media streams: video (`--video`, the VGA presenter), audio (`--audio`) and scripted input (`--input`)
 - [docs/fuzzing.md](docs/fuzzing.md): coverage and the fuzz harness, its oracles, the brain
 - [docs/fuzz-formats.md](docs/fuzz-formats.md): the site list, boundary file, coverage region and fuzz protocol
 - [docs/fuzz-ideas.md](docs/fuzz-ideas.md): design notes on the fuzz brain's campaign side, and a backlog
@@ -572,6 +572,8 @@ build/uam-run --console 'string:ls\n,after=# ' fw.elf  # type "ls" once the shel
 build/uam-run --uart-input 'ls\n' fw.elf      # shorthand for --console 'string:ls\n'
 build/uam-run --input keys.txt fw.elf         # keys and pointer events from a script, to the
                                               # board's input controller (an 8042, ...)
+build/uam-run --video file:frame- fw.elf      # the board's display (a VGA presenter) to a PPM a
+                                              # frame; --audio wav:out.wav its sound (docs/record.md)
 build/uam-run --record s.log fw.elf           # record the console typed (live input) to s.log, then
 build/uam-run --replay s.log fw.elf           # run it again from the log (docs/record.md)
 build/uam-run --realtime fw.elf               # pace virtual time to the host clock

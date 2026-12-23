@@ -33,10 +33,10 @@ several, a machine per firmware (`uam_machine_new`), link buses, cross wires and
 windows between them, the machine part in every option, world snapshots, the monitor and
 gdb per machine, running the machines on several host threads (`--threads`), and what is
 refused. **When a run needs input typed live** (a login, a menu, a shell session) and has to
-be seen again exactly, or the board has a keyboard, a pointer or sound, read
+be seen again exactly, or the board has a keyboard, a pointer, sound or a display, read
 `references/record-replay.md`: `--record` / `--replay` of a session, what a replay needs and
-which tools it takes, cutting a replay into a snapshot, scripted keys (`--input`) and audio
-sinks (`--audio`). Once the emulation is functional, fuzzing it
+which tools it takes, cutting a replay into a snapshot, scripted keys (`--input`), audio
+sinks (`--audio`) and a VGA's frames (`--video`, the VGA presenter). Once the emulation is functional, fuzzing it
 is a separate step: the **ember-fuzz** skill.
 
 Script paths are relative to this skill's directory, `skills/ember-dev-build/` in the ember

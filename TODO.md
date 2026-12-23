@@ -223,8 +223,9 @@ The recorder and the media streams (`REDESIGN.md` 23.18 has the detail and the o
 `docs/record.md` is the guide). Nothing here changes a run that places no recorder,
 replayer or media stream.
 
-- **The VGA presenter and `uam-run --video`** wait for a decision: a presenter on a timer of
-  the scheduler changes a waiting or multi-hart machine's run (23.19 B3, options a to d).
+- **A presenter's frames on several harts in rounds are up to a quantum late** (the state at
+  the first point between turns past their tick; passive timers, 23.19); a run of several
+  harts that stops inside its first round shows none. Documented; a finer point is open.
   *(seen)*
 - **A replay cannot start from a snapshot cut before the log's first entry** (no place is
   written until a stream has entered something). *(seen)*
@@ -232,8 +233,9 @@ replayer or media stream.
   a replay's digest. Documented; whether to change is open. *(seen)*
 - **`uam-run`'s one-machine fuzz runs take a live console** although decision 11 says live
   input is what fuzzing refuses. *(seen)*
-- **Open for the owner:** a digest sink's chain across a restore; a replay comparing media
-  digests itself; per-machine `--audio` and `--input`. *(read)*
+- **Open for the owner:** a digest sink's chain across a restore (the presenter re-arms from
+  virtual time, so a cut run presents again what followed the cut); a replay comparing media
+  digests itself; per-machine `--audio`, `--video` and `--input`. *(read)*
 - **Not tested:** a big-endian host; a WAV past 4 GiB; the tone device on two-hart cycle
   clocks; `--input` with `--threads` end to end; `--record` of a host network port through
   `uam-run`. *(read)*
@@ -251,7 +253,8 @@ replayer or media stream.
 `REDESIGN.md` section 12 is the order of work. Steps 1 to 9 are done (2026-12-06,
 2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17, 2026-12-19, 2026-12-20,
 2026-12-21; step 7 for the F profile, V deferred), and step 10a, the recorder and the media
-streams (2026-12-22; the VGA presenter held); 10b, bus timing, is not started. What step 4 left open is in `REDESIGN.md` 17.27, what step
+streams (2026-12-22; the VGA presenter and `--video` on passive timers since 2026-12-23,
+after the turn cuts); 10b, bus timing, is not started. What step 4 left open is in `REDESIGN.md` 17.27, what step
 5 left open (kept caches, several translations per pc, the refill path) in 18.12, what
 step 6 left open (the cycle clock) in 19.22, what step 7 left open (the F profile) in
 20.17, what step 8 left open (boards of several machines) in 21.17, what step 9 left open

@@ -229,6 +229,14 @@ test('input', executable('test_input', 'unit/test_input.c', 'boards/test_boards.
 # the pipe's chunks, a run cut by a snapshot, a recording and its replay, the refusals.
 test('audio-run', sh, args: [files('runner/audio-run.sh'), uam_test_run], suite: 'runner',
   kwargs: std)
+# uam-run --video end to end (runner/video-run.sh, REDESIGN 23.19 P2b): rv32-test -o vga=1 and a
+# few raw instructions writing the palette; the digest line on both backends, one hart and two
+# in rounds, the state the same with any sink or none, the PPM files, the pipe's frames, runs
+# cut by a snapshot, pair-test on the turn runner and on threads, the refusals.
+if have_rv
+  test('video-run', sh, args: [files('runner/video-run.sh'), uam_test_run, fw_rv['pairtest-a'],
+    fw_rv['pairtest-b']], suite: 'runner', kwargs: std)
+endif
 # A stop asked from a device's timer while every hart waits (REDESIGN 21.17's run-loop quirk,
 # fixed by step 9's T1, 22.13): seen at the tick asked, in a world and on a board of one,
 # whole and cut, one hart and several, instruction and cycle clocks; and the idle's stall

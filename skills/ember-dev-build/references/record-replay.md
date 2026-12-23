@@ -102,7 +102,7 @@ A restore while recording (the monitor's `snap load`) closes the log and begins 
 `--threads`, replay with it. `--record` and `--replay` are refused with fuzzing (ember-fuzz's
 `references/harness.md`, "Reaching the handler", has the session-to-snapshot route).
 
-## Keys, pointer and sound: `--input` and `--audio`
+## Keys, pointer, sound and display: `--input`, `--audio` and `--video`
 
 ember has three media streams; a board opts in by giving a device the world's stream.
 
@@ -151,8 +151,28 @@ UAM_SAMPLE_S16 or U8, buf, frames)`) and says it takes the stream (`uam_backend_
 Sinks: `digest` (a line at exit: chunks, frames, a 64-bit digest; the same line in two runs
 means the same samples at the same times), `wav:PATH`, `pipe:PATH`, `fd:N` (a 40-byte
 header per chunk). Nothing returns to the guest, so a sink changes no run. Refused with
-fuzzing. Video frames (`uam/video.h`) work the same way from a program; `uam-run` has no
-`--video` yet.
+fuzzing.
 
-Both are documented byte by byte in `docs/record.md` (input grammar, pipe headers, the
-digest).
+**Display (`--video SINK`).** The world's video stream `/video`. A board with a VGA places
+the VGA presenter where the stream is there; it renders the VGA at the board's frame rate
+(a period in root ticks: the root's rate over the frames a second) and presents each
+picture, stamped with its tick:
+
+```c
+uam_video *video = uam_brick_video(uam_world_find(w, "/video"));   /* NULL without --video */
+if (video && !uam_vga_presenter_create(m, "vga-presenter", vga, video, hz / 60))
+    return UAM_ERR_INVALID;
+```
+
+It runs on a passive timer, which the guest's run never sees: the state digest is the one
+without `--video`, on every clock, cut anywhere, restored and on threads. On several harts
+on cycle clocks a frame is the state at the first point between turns past its tick (up to
+a `--quantum` late). Sinks: `digest` (a line at exit: `video: N frames, digest 0x...`; the
+same line in two runs means the same pictures at the same times), `file:PREFIX` (a PPM a
+frame), `pipe:PATH`, `fd:N` (a 32-byte header per frame). Without a presenter `--video` is
+refused (`board '...' offers no video stream (no presenter of it takes /video)`); refused
+with fuzzing. One presenter a stream. A device of the project's own may also present from
+its own events (`uam_video_frame` at a register write).
+
+All three are documented byte by byte in `docs/record.md` (input grammar, pipe headers,
+the digests).

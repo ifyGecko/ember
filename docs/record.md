@@ -41,12 +41,17 @@ build/tests/uam-test-run -b rv32-test -o kbd=1 --input keys.txt kbd.elf
 # a board's sound: a digest line at exit, or a WAV file
 build/tests/uam-test-run -b rv32-test -o tone=1 --max-time 100ms --audio digest tone.bin
 build/tests/uam-test-run -b rv32-test -o tone=1 --max-time 100ms --audio wav:out.wav tone.bin
+
+# a board's display: a digest line at exit, or a PPM a frame
+build/tests/uam-test-run -b rv32-test -o vga=1 --max-time 100ms --video digest fw.bin
+build/tests/uam-test-run -b rv32-test -o vga=1 --max-time 100ms --video file:frame- fw.bin
 ```
 
-`--record` and `--replay` work on every board. `--input` and `--audio` need a board with a
-device that takes the stream; no reference board has one, and ember's test board
-`rv32-test` (in `build/tests/uam-test-run`, the test boards' runner) has an 8042 keyboard
-controller (`-o kbd=1`) and a tone generator (`-o tone=1`). The examples below use ember's
+`--record` and `--replay` work on every board. `--input`, `--audio` and `--video` need a
+board with a device (or a presenter) that takes the stream; no reference board has one, and
+ember's test board `rv32-test` (in `build/tests/uam-test-run`, the test boards' runner) has an
+8042 keyboard controller (`-o kbd=1`), a tone generator (`-o tone=1`) and a VGA (`-o vga=1`,
+presented with `--video`; so does `x86_64-test -o vga=1`). The examples below use ember's
 own test firmware (`build/tests/firmware/`); every output shown is a real run's.
 
 ## What a recording is
@@ -409,7 +414,8 @@ recording's instead.
 - **Pacing is no concern of the fuzz harness**: `--realtime` only sleeps, and a run
   without live input paced in real time is the run paced virtually (`REDESIGN.md` 23.9,
   decision 11).
-- `--audio` is refused with fuzzing (every input's run would present to the one sink).
+- `--audio` and `--video` are refused with fuzzing (every input's run would present to the
+  one sink).
 
 ## In a program
 
@@ -525,9 +531,41 @@ A reader that is slow or gone never blocks the run: a frame the descriptor has n
 dropped whole (none is written in part), SIGPIPE is kept from the process, and a FIFO is
 opened again for the next reader, who starts at a header. `uam_video_dropped` counts them.
 
-There is **no `uam-run --video`** yet: no board in the tree presents frames, and the VGA
-device's presenter waits on a decision (below, [not there](#what-is-not-there)). A board of
-a program's own presents from a device (at a register write, a retrace) or from its code.
+### The VGA presenter and `uam-run --video`
+
+A board presents a display at a rate of its own with the **VGA presenter**
+(`uam_vga_presenter_create(m, name, vga, video, period)`, `uam/dev/vga.h`): an observing
+instrument that renders the VGA (`uam_vga_render`) every `period` ticks of the machine's
+root clock and presents the picture, stamped with its tick, to the stream it takes. It runs
+on a **passive timer** (`uam_clock_arm_passive`, [`clock.md`](clock.md#passive-timers)): a
+timer the guest's run never sees, so the guest computes exactly what it computes without a
+presenter, on every clock, cut anywhere, restored and on threads, and the frames are a
+function of the run. Frame k shows tick k × period complete (every instruction that starts
+before the next tick run, every guest timer due by then fired); on several harts on cycle
+clocks, the state at the first point between turns past that tick: **up to a round
+(`--quantum`) late**, never at a pause inside a turn, so a run of several harts that stops
+inside its first round shows none. A mode it does not render presents nothing. It is in no
+snapshot; after a restore it goes on from the restored settled tick, so a run restored
+anywhere presents the frames after the cut exactly. One presenter a stream: a second is
+refused (frames of two machines on threads would interleave in the host's order).
+
+`uam-run --video SINK` opens the world's stream `/video` (`digest`, `file:PREFIX`,
+`pipe:PATH`, `fd:N`) before the board is built; a board whose presenter takes it presents,
+one without is refused. With `digest` it prints a line at exit:
+
+```
+$ build/tests/uam-test-run -b rv32-test --console null -o vga=1 -o vga-hz=100000 --max-time 2ms --state-digest --video digest dac.bin
+uam-run: virtual time limit reached (status 0) at pc=0x80000020 after 200000 instructions
+uam-run: state digest a06350f6587c0230
+uam-run: video: 199 frames, digest 0x92bd70bb6e98d73d
+```
+
+(`dac.bin`: a loop that writes colour 0 of the palette from a count, `tests/runner/video-run.sh`;
+the frame of tick 2 ms shows that tick complete, so a run to it has 199.) The state digest
+is the one without `--video`. On the test boards the presenter's rate is `-o vga-hz=N`
+frames a second of virtual time (default 60; `x86_64-test`, `rv32-test`, and `pair-test`'s
+`-o M/vga=1`, `-o M/vga-hz=N`). A board of a program's own may also present from a device
+(at a register write, a retrace) or from its code.
 
 ## Audio
 
@@ -705,7 +743,8 @@ mouse reports while the mouse reports; the wheel and axes left).
   0x...`) is the same when the same samples were presented at the same times. A replay does
   not compare it: run the recording and the replay with `--audio digest` and compare the
   lines. `wav:` files compare byte for byte.
-- **Frames:** a digest sink in a program (`uam_video_digest_get` for the running digest,
+- **Frames:** `--video digest` in both (the line `video: N frames, digest 0x...`); in a
+  program a digest sink (`uam_video_digest_get` for the running digest,
   `uam_video_digest_marks` for each frame's time and digest); `file:` PPMs compare byte for
   byte.
 - **Input:** a scripted file's digest is in the log, and a replay refuses another.
@@ -720,11 +759,12 @@ cut run is not the uncut run's.
 - **A live window, host audio, a host's keyboard or controller** in the library: none, by
   decision (`REDESIGN.md` 23.16, decision 10). The pipe sinks are for a program outside
   libuam; a live input source is a program's own input stream type.
-- **`uam-run --video` and the VGA device's presenter:** held for the owner's decision on
-  how a presenter's timer may run without changing the guest's run (`REDESIGN.md` 23.19,
-  B3).
-- **Per-machine `--audio` and `--input`** (`--audio MACHINE/SINK`): one stream each, the
-  world's; no board of several machines in the tree has sound or a keyboard.
+- **Frames at their exact tick on several harts on cycle clocks:** a presenter's frame is
+  the state at the first point between turns past its tick, up to a round late (lower
+  `--quantum`, at a speed cost, or present from a guest event).
+- **Per-machine `--audio`, `--video` and `--input`** (`--audio MACHINE/SINK`): one stream
+  each, the world's (one presenter on `/video`); no board of several machines in the tree
+  has sound or a keyboard.
 - **A replay that compares media digests itself:** the log has no place for them.
 - **Recording on threads, tool writes in a log, logs as fuzz seeds:** deferred
   (`REDESIGN.md` 23.17).
@@ -738,6 +778,8 @@ cut run is not the uncut run's.
 |---|---|
 | `uam/record.h` | `uam_world_add_recorder`, `uam_recorder_watch`, `_watch_all`, `_script_spec`, `_begin`, `_end`, `_entries`, `_log`, `_stop_input`; `uam_world_add_replayer`, `uam_replayer_begin`, `_until`, `_result`, `uam_replay_result`; `uam_record_tool_write`; the log's format |
 | `uam/video.h` | `uam_video_frame`, `uam_video_frames`, `_dropped`, `uam_video_frame_digest`, `uam_video_open` and the sinks' constructors, `uam_video_digest_get`, `_marks`, `uam_video_new` for a sink of one's own |
+| `uam/dev/vga.h` | `uam_vga_presenter_create`, `uam_vga_presenter_skipped`: the VGA presenter |
+| `uam/clock.h` | `uam_clock_arm_passive`, `uam_clock_cancel_passive`, `uam_machine_settled`: a presenter's timer |
 | `uam/audio.h` | `uam_audio_samples`, `uam_audio_chunks`, `_dropped`, `_frames`, `uam_audio_chunk_digest`, `uam_audio_open` and the sinks, `uam_audio_digest_get`, `_marks`, `uam_audio_wav_files`, `uam_audio_new` |
 | `uam/input.h` | the event and its kinds, `uam_key` and `uam_key_name`, `_from_name`, `uam_input_encode`, `_decode`, `uam_input_set_frontend`, `_accept_input`, `_push`, `_room`, `_hold`, `uam_input_new`; the scripted input file: `uam_input_script_open`, `_create`, `_watch`, `_left` |
 | `uam/dev/i8042.h` | `uam_i8042_take_input` |

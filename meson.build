@@ -125,7 +125,7 @@ modules = {
     'devices/mc146818.c', 'devices/lapic.c', 'devices/ioapic.c', 'devices/pci.c',
     'devices/ata_core.c', 'devices/ahci.c', 'devices/ide.c', 'devices/nvme.c',
     'devices/cfi_flash.c', 'devices/pc_misc.c', 'devices/acpi_pm.c', 'devices/ipi.c',
-    'devices/i8237.c', 'devices/vga.c', 'devices/fdc.c', 'devices/lpt.c', 'devices/i8042.c',
+    'devices/i8237.c', 'devices/vga.c', 'devices/vga_present.c', 'devices/fdc.c', 'devices/lpt.c', 'devices/i8042.c',
     'devices/hpet.c', 'devices/gptimer.c', 'devices/avr32_intc.c', 'devices/mcs51_timer.c',
     'devices/mcs51_serial.c', 'devices/mcs51_port.c', 'devices/pic32_intc.c', 'devices/z80_ctc.c'),
   'boards': files('boards/rv32_ref.c', 'boards/mips_ref.c', 'boards/arm_ref.c',
