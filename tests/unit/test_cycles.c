@@ -1184,8 +1184,12 @@ static void test_rounds(void)
         }
     }
 
-    /* A hart that waits catches up to the barrier (counted idle), and is woken there; the
-     * time limit stops both harts where it falls in each one's time. */
+    /* A hart that waits catches up to the barrier (counted idle), and is woken there. The
+     * time limit is no barrier (REDESIGN 19.9): it pauses the running hart inside its turn,
+     * hart 0 at 2000, and hart 1 (half the rate, after it in the round) stands where its
+     * last turn ended: the end of the round before the one 2000 falls in (1995 at quantum
+     * 7, 1940 at 97: its first cycles there, 998 and 970), or at quantum 4096 the timer at
+     * 1000 that woke it (500). The machine's time is the timeline, 2000. */
     const uint32_t wait[] = { INSN(NOP, 0, 0), INSN(J, 0, -1), INSN(WAIT, 0, 0),
                               INSN(NOP, 0, 0), INSN(J, 0, -1) };
     const uint32_t half[2] = { 1, 1 }, halfd[2] = { 1, 2 };
@@ -1201,8 +1205,11 @@ static void test_rounds(void)
         CHECK(uam_hart_idle_cycles(g.h[1]) == 499 && uam_hart_idle_cycles(g.h[0]) == 0,
               "quantum %u: idle %llu %llu", quanta[q], ULL(uam_hart_idle_cycles(g.h[0])),
               ULL(uam_hart_idle_cycles(g.h[1])));
-        CHECK(cyc2(&g, 0) == 2000 && cyc2(&g, 1) == 1000 && now(&(rig){ .m = g.m }) == 2000,
-              "quantum %u: stopped at %llu, %llu", quanta[q], ULL(cyc2(&g, 0)), ULL(cyc2(&g, 1)));
+        const uint64_t from = 2000 / quanta[q] * quanta[q];   /* the paused round's start */
+        const uint64_t c1 = from > 1000 ? m_first(from, 1, 2) : 500;
+        CHECK(cyc2(&g, 0) == 2000 && cyc2(&g, 1) == c1 && now(&(rig){ .m = g.m }) == 2000,
+              "quantum %u: stopped at %llu, %llu (want 2000, %llu)", quanta[q], ULL(cyc2(&g, 0)),
+              ULL(cyc2(&g, 1)), ULL(c1));
         rig2_free(&g);
     }
 
@@ -1271,14 +1278,16 @@ static void test_rounds(void)
     }
 
     /* The time devices read never goes back, though the harts' times interleave: hart 1, at
-     * half the rate, reads behind where hart 0 has shown it. */
+     * half the rate, reads behind where hart 0 has shown it. At quantum 4096 the limit
+     * pauses hart 0 at 600 inside the first round's first turn (the limit is no barrier,
+     * REDESIGN 19.9), so hart 1 has not run: hart 0's 300 reads alone. */
     const uint32_t loads[] = { INSN(LD, 1, 0), INSN(J, 0, -1) };
     for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
         rig2 g = rig2_new(half, halfd, loads, 2, 0, quanta[q]);
         uam_machine_set_max_time(g.m, 600);
         CHECK(uam_machine_run(g.m, 0) == UAM_STOP_TIME_LIMIT, "quantum %u: the time limit",
               quanta[q]);
-        bool mono = n_read_log > 300;
+        bool mono = quanta[q] < 600 ? n_read_log > 300 : n_read_log == 300;
         for (unsigned k = 1; k < n_read_log; k++)
             mono = mono && read_log[k] >= read_log[k - 1];
         CHECK(mono, "quantum %u: %u reads, the time never back", quanta[q], n_read_log);

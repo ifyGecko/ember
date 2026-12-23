@@ -52,14 +52,18 @@
         if (cpu->icount >= limit)
             return smp ? STOP_SLICE : UAM_STOP_INSN_LIMIT;
 #if UAM_RUN_CYCLES
-        /* Several harts (run.c, rounds of time): `tlimit` is the end of the hart's turn, and
-         * the turn is over once the hart's own time reaches it or the next timer, which
-         * fires only when every hart has reached it (the timeline may be ahead of this
-         * hart: another hart has run past). */
+        /* Several harts (run.c, rounds of time): `tlimit` is the round's end, and the turn
+         * is over once the hart's own time reaches it or the next timer, which fires only
+         * when every hart has reached it (the timeline may be ahead of this hart: another
+         * hart has run past). The run's time limit is no barrier: it pauses the hart inside
+         * its turn, which the next run goes on with (REDESIGN 19.9), once the hart would
+         * start an instruction at or past it; the barrier is tested first, so a limit that
+         * falls on one ends the turn there. */
         if (smp) {
-            const uint64_t next = uam_sched_next(x->sched);
-            if (cpu->cycles >= uam_cycle_first(cc, next < tlimit ? next : tlimit))
-                return STOP_SLICE;
+            const uint64_t next = uam_sched_next(x->sched), T = time_limit(c);
+            const uint64_t b = next < tlimit ? next : tlimit;
+            if (cpu->cycles >= uam_cycle_first(cc, T < b ? T : b))
+                return cpu->cycles >= uam_cycle_first(cc, b) ? STOP_SLICE : UAM_STOP_TIME_LIMIT;
         } else
 #endif
         if (uam_sched_now(x->sched) >= tlimit)
@@ -210,8 +214,9 @@
                 anchored = true;
             }
             const uint64_t room = left - (d - slack);
-            if (smp) {   /* the turn's barrier, in the hart's own time */
-                deadline = uam_cycle_first(cc, next < tlimit ? next : tlimit);
+            if (smp) {   /* the turn's barrier or the run's pause, in the hart's own time */
+                const uint64_t T = time_limit(c), b = next < tlimit ? next : tlimit;
+                deadline = uam_cycle_first(cc, T < b ? T : b);
                 if (deadline <= at)   /* reached since the check above (a hook's timer) */
                     continue;
             } else {
@@ -222,13 +227,14 @@
                     deadline = end;
             }
             /* A hart on a cost table: no instruction ends past the run's time limit (with
-             * several harts the run's, not the round's end, run.c), limit_rule. */
+             * several harts the run's, not the round's end, run.c), limit_rule; held short
+             * of it, the run stops there (several harts: a pause inside the turn). */
             if (x->b.costs) {
                 const uint64_t T = smp ? time_limit(c) : tlimit;
                 if (T < UAM_SCHED_TIME_MAX) {
                     const uint64_t lim = limit_rule(x, cc, blk, T, &tail);
                     if (lim == LIMIT_HELD)
-                        return smp ? STOP_SLICE : UAM_STOP_TIME_LIMIT;
+                        return UAM_STOP_TIME_LIMIT;
                     if (lim < deadline)
                         deadline = lim;
                 }

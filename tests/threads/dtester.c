@@ -79,7 +79,8 @@
  *             MIPS32 at 80 MHz, tests/firmware-mips/pairtest.c)
  *   cycles    machines on cycle clocks: two 6502s on their cost tables (1 MHz, and
  *             1.789773 MHz with the device on the hart's clock), an RV32 of two harts each
- *             on a cycle clock in rounds, an RV32 on a cycle clock at 2/3 of its root (the
+ *             on a cycle clock in rounds, whose guest mixes both harts' stores into one
+ *             word, an RV32 on a cycle clock at 2/3 of its root (the
  *             device on it), an RV32 on the instruction clock; a bus and cross wires among
  *             them
  *   cycle-costs  two 6502s on their cost tables taking events in (a bus, a cross wire) beside
@@ -213,7 +214,7 @@ static uint32_t rv_j(int off)
 #define FOLD   0x8100u     /* what arrived, folded by the device */
 #define WINDOW 0x20000000u
 
-typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_FOLD6502 } guest;
+typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_FOLD6502, G_MIX } guest;
 
 static void put_guest(uam_machine *m, guest g)
 {
@@ -251,6 +252,22 @@ static void put_guest(uam_machine *m, guest g)
         p[n++] = rv_add(S2, S2, T0);
         p[n++] = rv_s(S2, S3, 0);
         p[n++] = rv_j(-28);
+        break;
+    case G_MIX:      /* lui s1,WORD; loop: lw t1,WORD; slli t2,t1,1; add t1,t1,t2; lw t2,FOLD;
+                      * add t1,t1,t2; addi t0,t0,1; add t1,t1,t0; sw t1,WORD; j loop: the
+                      * word shared by every hart, times three plus what arrived plus the
+                      * hart's own count, so that it tells one interleaving of the harts'
+                      * stores from another (G_FOLD's harts each store a sum of their own) */
+        p[n++] = rv_lui(S1, WORD);
+        p[n++] = rv_i(0x03, 2, T1, S1, 0);
+        p[n++] = rv_i(0x13, 1, 7, T1, 1);
+        p[n++] = rv_add(T1, T1, 7);
+        p[n++] = rv_i(0x03, 2, 7, S1, FOLD - WORD);
+        p[n++] = rv_add(T1, T1, 7);
+        p[n++] = rv_i(0x13, 0, T0, T0, 1);
+        p[n++] = rv_add(T1, T1, T0);
+        p[n++] = rv_s(T1, S1, 0);
+        p[n++] = rv_j(-32);
         break;
     case G_FOLD6502: {   /* loop: clc; lda FOLD; adc WORD; sta WORD; inc WORD+1; jmp loop */
         static const uint8_t c[] = { 0x18, 0xAD, FOLD & 0xFF, FOLD >> 8, 0x6D, WORD & 0xFF,
@@ -735,7 +752,10 @@ static void cycles_build(dt_world *dw)
     d1->port = dt_port(d1, "c1", "c1", 25000000);
     dt_lines(d1);
     d1->wire = true;
-    /* m2: an RV32 of two harts each on a cycle clock, in rounds of 50 ticks, at 50 MHz */
+    /* m2: an RV32 of two harts each on a cycle clock, in rounds of 50 ticks, at 50 MHz; its
+     * guest (G_MIX) mixes both harts' stores into one word, so that a run that interleaves
+     * them otherwise (a time limit that ended every hart's turn, before the limit paused
+     * the running hart inside its turn: REDESIGN 19.9) differs */
     uam_machine *k2 = dt_machine_isa(dw, &uam_isa_rv32, 2, 50000000u);
     dt_cycles(k2, 0, 1, 1, true);
     dt_cycles(k2, 1, 1, 1, true);
@@ -771,8 +791,9 @@ static void cycles_build(dt_world *dw)
 }
 static void cycles_ready(dt_world *dw)
 {
-    for (unsigned i = 0; i < dw->n; i++)   /* m0, m1, m5: the 6502s */
-        put_guest(uam_world_machine(dw->w, i), i < 2 || i == 5 ? G_FOLD6502 : G_FOLD);
+    for (unsigned i = 0; i < dw->n; i++)   /* m0, m1, m5: the 6502s; m2's harts mix */
+        put_guest(uam_world_machine(dw->w, i), i < 2 || i == 5 ? G_FOLD6502
+                                               : i == 2 ? G_MIX : G_FOLD);
 }
 
 /*

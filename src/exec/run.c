@@ -1409,23 +1409,27 @@ bool uam_exec_instrumented(const uam_exec *x)
  * Several harts, each on a cycle clock (REDESIGN 19.9): rounds of time. Round n covers the
  * timeline up to its end, the first multiple of --quantum root ticks past where the
  * timeline stood when it began (slice_left holds it: 0, a round not begun). Each hart, in
- * hart order, runs from its own time to its turn's end, the barrier: the round's end, the
- * next timer, or the time limit, whichever comes first, read again as timers are armed and
- * cancelled. No hart passes a timer; once every hart has reached it (the floor, the least
- * of their times, is at or past it) it fires, between turns, and the round goes on from the
- * first hart. A hart that waits with no wake has its time set to its barrier (catch-up,
- * counted idle) and gives up its turn. A round in which no hart retired an instruction and
- * none woke skips time as the instruction clock's does (idle). The timeline the devices
- * read is monotone, the latest time a hart has shown it (sched.h, uam_cycle_node). Every
- * stop is a function of the harts' times and the timers, so the interleaving is the same
- * on either backend and however a run is cut by an instruction limit, a snapshot or a
- * hook; a hart's turn ends only at its barrier or when it waits, never at an instruction
- * limit, which only stops the run. The time limit is a barrier: a run cut at one and run
- * on interleaves otherwise than one run whole past it (REDESIGN 23.19, "After B2").
+ * hart order, runs from its own time to its turn's end, the barrier: the round's end or the
+ * next timer, whichever comes first, read again as timers are armed and cancelled. No hart
+ * passes a timer; once every hart has reached it (the floor, the least of their times, is
+ * at or past it) it fires, between turns, and the round goes on from the first hart. A
+ * hart that waits with no wake has its time set to its barrier (catch-up, counted idle)
+ * and gives up its turn. A round in which no hart retired an instruction and none woke
+ * skips time as the instruction clock's does (idle). The timeline the devices read is
+ * monotone, the latest time a hart has shown it (sched.h, uam_cycle_node).
+ * The time limit is no barrier: it pauses the run inside the running hart's turn, as the
+ * instruction limit does. The hart pauses where it would start an instruction at or past
+ * the limit, or (a cost table) before one that would end past it (limit_rule), or where
+ * its catch-up as it waits would pass the limit; the barrier is tested first, so a limit
+ * that falls on one ends the turn there. The next run goes on in that turn: the same hart
+ * from where it stands, then the later harts, as the run that was not cut has them. Every
+ * turn's end is a function of the harts' times and the timers, so the interleaving is the
+ * same on either backend and however a run is cut by an instruction limit, a time limit, a
+ * snapshot or a hook.
  */
 
-/* The barrier of a turn that ends at `end` at the latest (the round's end or the time
- * limit): the next timer if it comes first. */
+/* The barrier of a turn that ends at `end` at the latest (the round's end): the next
+ * timer if it comes first. */
 static uint64_t barrier(const uam_run *x, uint64_t end)
 {
     const uint64_t next = uam_sched_next(x->sched);
@@ -1449,24 +1453,6 @@ static uint64_t floor_of(const uam_run *x)
     return f;
 }
 
-/* What the harts have run and waited, summed: it moves whenever a hart does. */
-static uint64_t harts_moved(const uam_run *x)
-{
-    uint64_t v = 0;
-    for (uint32_t i = 0; i < x->n_harts; i++)
-        v += x->harts[i]->cpu->cycles + x->harts[i]->cpu->icount;
-    return v;
-}
-
-/* A hart stands short of the time limit before an instruction that would end past it. */
-static bool run_held(const uam_run *x)
-{
-    for (uint32_t i = 0; i < x->n_harts; i++)
-        if (x->harts[i]->hold)
-            return true;
-    return false;
-}
-
 static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
 {
     const uint64_t tlimit = time_limit(x);
@@ -1478,14 +1464,14 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
     run_on(x, NULL);
 
     while (why == UAM_STOP_NONE) {
-        const uint64_t moved = harts_moved(x);
-        /* The rest of the round, from where the last run left it. */
+        /* The rest of the round, from where the last run left it (a turn paused at a limit
+         * goes on). */
         while (x->slice_cpu < x->n_harts && why == UAM_STOP_NONE) {
             if (!x->slice_left) {   /* a round begins (now: no hart runs) */
                 const uint64_t now = uam_sched_now(s);
                 x->slice_left = now < UAM_SCHED_TIME_MAX ? (now / q + 1) * q : UAM_SCHED_TIME_MAX;
             }
-            const uint64_t end = x->slice_left < tlimit ? x->slice_left : tlimit;
+            const uint64_t end = x->slice_left;
             const uint32_t i = x->slice_cpu;
             uam_exec *e = x->harts[i];
             uam_cpu *cpu = e->cpu;
@@ -1521,15 +1507,23 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
             x->retired += ran;
             x->round_ran |= ran != 0;
             if (r == STOP_IDLE) {
-                /* It waits with no wake: to its barrier at once, its turn given up. */
-                const uint64_t to = uam_cycle_first(cc, barrier(x, end));
+                /* It waits with no wake: to its barrier at once, its turn given up; or, the
+                 * time limit before the barrier, to its first cycle at the limit, where the
+                 * run pauses inside the turn, the hart still waiting (the next run goes on
+                 * with the catch-up). */
+                const uint64_t b = barrier(x, end);
+                const uint64_t to = uam_cycle_first(cc, tlimit < b ? tlimit : b);
                 if (to > cpu->cycles) {
                     cc->idle += to - cpu->cycles;
                     cpu->cycles = to;
                     uam_cycle_moved(cc);
                 }
+                if (tlimit < b && to < uam_cycle_first(cc, b)) {
+                    why = UAM_STOP_TIME_LIMIT;
+                    break;
+                }
             }
-            if (r == STOP_IDLE || e->hold || cpu->cycles >= uam_cycle_first(cc, barrier(x, end))) {
+            if (r == STOP_IDLE || cpu->cycles >= uam_cycle_first(cc, barrier(x, end))) {
                 /* Its turn is over and other harts run next: they may write what it holds
                  * a reservation on, so it is lost (as on the instruction clock, only here,
                  * so that split runs interleave identically). */
@@ -1556,14 +1550,6 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
             if (stalled(x))
                 why = UAM_STOP_LIVELOCK;
             continue;
-        }
-        if (!fired && moved == harts_moved(x) && run_held(x)) {
-            /* A hart on a cost table stands short of the time limit before an instruction
-             * that would end past it (limit_rule), and nothing moved since the turns began:
-             * no hart can, the others at their barriers (a timer that waits for it, the
-             * limit). The run stops at the limit, where the next goes on. */
-            why = UAM_STOP_TIME_LIMIT;
-            break;
         }
         if (floor < x->slice_left)
             continue;   /* the round goes on past the timer */

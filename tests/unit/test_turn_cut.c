@@ -1,0 +1,444 @@
+/*
+ * test_turn_cut.c - A time limit pauses the running hart inside its turn (REDESIGN 19.9):
+ * a run cut at a time and run on ends in the state of the run that was not cut, whatever
+ * the clocks, the harts and the backend; and a world with such a machine gives the turn
+ * runner's state on the threaded runner.
+ *
+ * The machine: N 6502 harts (1 to 4) sharing RAM, and a device whose timer ticks every 37
+ * root ticks (1 MHz root); each hart loops reading the device's counter and the low byte of
+ * the time (uam_device_now), mixing both into a byte of shared RAM, storing it at an index
+ * it bumps (a shared index, so which hart runs when lands in RAM). Clock kinds: the
+ * instruction clock (harts in slices), each hart on a cycle clock of its own on unit cost,
+ * on its cost table, or on unit cost at 2/3 of the root. Harts in rounds (several on cycle
+ * clocks) take turns to a barrier, the round's end or the next timer; the time limit is
+ * none: the running hart pauses at it and the next run goes on in that turn. Before that
+ * rule a time limit ended every hart's turn, so a cut at T inside a turn reordered the
+ * harts' accesses after T (1607 to 1998 of 1999 cuts differed on two to four harts).
+ *
+ * Checked, each against the run to T = 2000 whole (its world snapshot's digest):
+ *   cut       run to T1, then on to T, for T1 swept over 1..T-1
+ *   pieces    run in pieces of K ticks to T, K swept
+ *   snapshot  run to T1, a world snapshot taken there, restored in a new world, run on to T
+ *   wait      the 65C02: hart 0 waits (WAI) between the device's interrupts beside busy
+ *             harts: a waiting hart's catch-up pauses at the limit (cut and snapshot)
+ *   quantum   rounds of 64 (and of 8, with the timer every 13): cuts on and off a round's end
+ * and the world: machine a of N harts on the clock kind, b of one hart, c of one hart that
+ * waits with nothing armed and is woken by b's line; cross wires of 3 us; run to 200000
+ * ticks (60000 in the short mode) on the turn runner, in one run and in seven, against the
+ * threaded runner on two and three workers with perturbation seeds, in one run and in
+ * seven: every digest the same.
+ *
+ * test_turn_cut [cuts | world]   the short mode (every clock kind, 1 to 4 harts, both
+ *                                backends, cuts at a stride and on and beside every
+ *                                barrier's tick; the world to 60000 ticks, 4 seeds); the
+ *                                cuts or the world alone (the unit suite's turn-cut and
+ *                                turn-cut-world tests)
+ * test_turn_cut ... --long       every cut, every piece length to 150, the world to 200000
+ *                                ticks, 40 seeds, a machine of three harts too
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "test_machine.h"
+#include "uam/isa/m6502.h"
+#include "uam/snapshot.h"
+#include "uam/world.h"
+
+static int n_checks, n_failed;
+#define CHECK(c, ...) do { n_checks++; if (!(c)) { n_failed++; \
+    fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); \
+    fputc('\n', stderr); } } while (0)
+
+static void die(const char *what)
+{
+    fprintf(stderr, "test_turn_cut: %s\n", what);
+    exit(1);
+}
+
+/* ---- the device: a counter ticking every `period` root ticks ----------------------------- */
+
+typedef struct tick {
+    uam_device dev;
+    uam_timer  t;
+    uint64_t   period;
+    uint32_t   count;
+    uam_signal irq, irq2;
+    bool       use_irq;   /* its line: raised at each tick, lowered by a read of the counter */
+} tick;
+
+static void tick_fire(void *ctx)
+{
+    tick *d = ctx;
+    d->count++;
+    if (d->use_irq) {
+        uam_signal_set(&d->irq, 1);
+        uam_signal_set(&d->irq2, d->count & 1);
+    }
+    uam_clock_arm(uam_machine_clock(d->dev.brick.machine), &d->t, d->t.when + d->period);
+}
+
+static uam_status tick_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)size;
+    tick *d = UAM_CONTAINER_OF(dev, tick, dev);
+    *val = off == 0 ? d->count & 0xff : off == 4 ? uam_device_now(dev) & 0xff : 0;
+    if (off == 0 && d->use_irq)
+        uam_signal_set(&d->irq, 0);
+    return UAM_OK;
+}
+
+static uam_status tick_write(uam_device *dev, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)dev; (void)off; (void)size; (void)val;
+    return UAM_OK;
+}
+
+static void tick_save(uam_brick *b, uam_state_writer *w)
+{
+    tick *d = UAM_CONTAINER_OF(uam_device_of(b), tick, dev);
+    uam_state_put_u32(w, d->count);
+    uam_state_put_timer(w, &d->t);
+    uam_state_put_signal(w, &d->irq);
+    uam_state_put_signal(w, &d->irq2);
+}
+
+static void tick_restore(uam_brick *b, uam_state_reader *r)
+{
+    tick *d = UAM_CONTAINER_OF(uam_device_of(b), tick, dev);
+    d->count = uam_state_get_u32(r);
+    uam_state_get_timer(r, &d->t);
+    uam_state_get_signal(r, &d->irq);
+    uam_state_get_signal(r, &d->irq2);
+}
+
+static void tick_in(void *ctx, unsigned input, int level)
+{
+    (void)input; (void)level;
+    ((tick *)ctx)->count += 7;   /* a line from another machine changed: into the counter */
+}
+
+static const uam_device_ops tick_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,tick", .save = tick_save,
+               .restore = tick_restore },
+    .read = tick_read, .write = tick_write,
+};
+
+/* LDA $D000; EOR $D004; CLC; ADC $10; STA $10; LDX $11; STA $0200,X; INC $11; JMP $0400 */
+static const uint8_t program[] = {
+    0xAD, 0x00, 0xD0, 0x4D, 0x04, 0xD0, 0x18, 0x65, 0x10, 0x85, 0x10,
+    0xA6, 0x11, 0x9D, 0x00, 0x02, 0xE6, 0x11, 0x4C, 0x00, 0x04,
+};
+/* (the 65C02) CLI; WAI; LDA $D004; CLC; ADC $10; STA $10; LDX $11; STA $0200,X; INC $11;
+ * JMP $0401 */
+static const uint8_t wprogram[] = {
+    0x58, 0xCB, 0xAD, 0x04, 0xD0, 0x18, 0x65, 0x10, 0x85, 0x10,
+    0xA6, 0x11, 0x9D, 0x00, 0x02, 0xE6, 0x11, 0x4C, 0x01, 0x04,
+};
+static const uint8_t vectors[] = { 0x00, 0x04, 0x00, 0x05 };
+static const uint8_t irqh[] = { 0xAD, 0x00, 0xD0, 0xE6, 0x20, 0x40 };   /* LDA; INC $20; RTI */
+
+/* ---- one configuration ------------------------------------------------------------------- */
+
+enum { K_INSN, K_UNIT, K_COST, K_FIXED };
+static const char *const kind_name[] = { "instruction", "unit", "cost", "2/3" };
+
+typedef struct cfg {
+    int      harts, kind;
+    bool     jit, wait;      /* wait: hart 0 waits between interrupts (the 65C02) */
+    bool     irq;            /* the device's line to hart 0 */
+    uint64_t period, quantum;
+} cfg;
+
+static void cfg_name(const cfg *c, char *buf, size_t n)
+{
+    snprintf(buf, n, "%d hart%s, %s, %s%s%s, timer %llu, quantum %llu", c->harts,
+             c->harts > 1 ? "s" : "", kind_name[c->kind], c->jit ? "JIT" : "interpreter",
+             c->wait ? ", waiting" : "", c->irq ? ", interrupt" : "",
+             (unsigned long long)c->period, (unsigned long long)c->quantum);
+}
+
+static tick *add_machine(uam_world *w, const char *nm, int harts, int kind, bool wait,
+                         bool lines, const cfg *c)
+{
+    uam_machine *m = uam_machine_new(w, nm);
+    uam_space *sp = uam_machine_space(m);
+    if (!m || uam_space_map_ram(sp, "ram", 0, 0xD000) != UAM_OK
+        || uam_space_map_ram(sp, "high", 0xE000, 0x2000) != UAM_OK
+        || uam_clock_set_hz(uam_machine_clock(m), 1000000) != UAM_OK)
+        die("cannot make a machine");
+    if (c->quantum)
+        uam_machine_set_quantum(m, c->quantum);
+    for (int h = 0; h < harts; h++) {
+        char name[16], cname[24];
+        snprintf(name, sizeof(name), "hart%d", h);
+        snprintf(cname, sizeof(cname), "hart%d.clock", h);
+        uam_hart *hart = uam_machine_add_hart(m, name, &uam_isa_m6502);
+        if (!hart || uam_m6502_configure(hart, wait ? &uam_m6502_w65c02 : &uam_m6502_nmos)
+                     != UAM_OK)
+            die("cannot make a hart");
+        if (kind != K_INSN) {
+            uam_clock *hc = uam_cycle_clock(m, cname, uam_machine_clock(m),
+                                            kind == K_FIXED ? 2 : 1, kind == K_FIXED ? 3 : 1);
+            if (!hc || uam_hart_set_clock(hart, hc) != UAM_OK
+                || uam_hart_set_unit_cost(hart, kind != K_COST) != UAM_OK)
+                die("cannot put a hart on a cycle clock");
+        }
+    }
+    tick *d = uam_device_new(m, "tick", sizeof(tick), &tick_ops);
+    if (!d)
+        die("cannot make the device");
+    uam_timer_init(&d->t, tick_fire, d);
+    uam_signal_init(&d->irq);
+    uam_signal_init(&d->irq2);
+    uam_line_out(&d->dev.brick, "irq", &d->irq);
+    uam_line_out(&d->dev.brick, "irq2", &d->irq2);
+    uam_line_in(&d->dev.brick, "in", tick_in, d, 0);
+    d->period = c->period;
+    d->use_irq = c->irq || lines;
+    if (uam_space_map_device(sp, &d->dev, 0xD000, 0x10, NULL) != UAM_OK)
+        die("cannot map the device");
+    if (c->irq && !lines && uam_wire_named(m, "tick:irq", "hart0:irq0") != UAM_OK)
+        die("cannot wire the interrupt");
+    uam_machine_set_reset_pc(m, 0x0400);
+    return d;
+}
+
+/* The guests, after sealing; `armed`: the device's timer runs. */
+static void load(tick *d, bool wait, bool jit, bool armed)
+{
+    uam_machine *m = d->dev.brick.machine;
+    uam_bus *bus = uam_machine_bus(m);
+    if (wait)
+        uam_bus_load_bytes(bus, 0x0400, wprogram, sizeof(wprogram));
+    else
+        uam_bus_load_bytes(bus, 0x0400, program, sizeof(program));
+    uam_bus_load_bytes(bus, 0x0500, irqh, sizeof(irqh));
+    uam_bus_load_bytes(bus, 0xFFFC, vectors, sizeof(vectors));
+    uam_machine_reset(m, 0x0400);
+    if (wait && uam_machine_nharts(m) > 1) {   /* the other harts busy, at $0600 */
+        uint8_t p2[sizeof(program)];
+        memcpy(p2, program, sizeof(p2));
+        p2[sizeof(p2) - 2] = 0x06;   /* JMP $0600 */
+        uam_bus_load_bytes(bus, 0x0600, p2, sizeof(p2));
+        for (unsigned h = 1; h < uam_machine_nharts(m); h++)
+            uam_hart_set_pc(uam_machine_hart(m, h), 0x0600);
+    }
+    if (jit)
+        uam_machine_set_jit(m, true);
+    if (armed)
+        uam_clock_arm(uam_machine_clock(m), &d->t, d->period);
+}
+
+static uam_world *make(const cfg *c, uam_machine **mo)
+{
+    uam_world *w = uam_world_new();
+    if (!w)
+        die("cannot make a world");
+    tick *d = add_machine(w, "main", c->harts, c->kind, c->wait, false, c);
+    if (uam_world_seal(w) != UAM_OK)
+        die("cannot seal");
+    load(d, c->wait, c->jit, true);
+    *mo = d->dev.brick.machine;
+    return w;
+}
+
+static uint64_t digest(uam_world *w)
+{
+    uam_world_snapshot *ws = NULL;
+    if (uam_world_snapshot_take(w, &ws) != UAM_OK)
+        die("cannot take a snapshot");
+    const uint64_t v = uam_world_snapshot_digest(ws);
+    uam_world_snapshot_forget(w, ws);
+    uam_world_snapshot_free(ws);
+    return v;
+}
+
+enum { CUT_ONE, CUT_PIECES, CUT_SNAPSHOT };
+
+/* The digest at T of a run cut as `how` says at t1 (0: whole). */
+static uint64_t run(const cfg *c, int how, uint64_t t1, uint64_t T)
+{
+    uam_machine *m;
+    uam_world *w = make(c, &m);
+    if (t1 && how == CUT_PIECES) {
+        for (uint64_t at = t1; at < T; at += t1) {
+            uam_machine_set_max_time(m, at);
+            uam_machine_run(m, 0);
+        }
+    } else if (t1) {
+        uam_machine_set_max_time(m, t1);
+        uam_machine_run(m, 0);
+        if (how == CUT_SNAPSHOT) {   /* restored in a new world, which runs on */
+            uam_world_snapshot *ws = NULL;
+            if (uam_world_snapshot_take(w, &ws) != UAM_OK)
+                die("cannot take a snapshot");
+            uam_machine *m2;
+            uam_world *w2 = make(c, &m2);
+            if (uam_world_snapshot_restore(w2, ws) != UAM_OK)
+                die("cannot restore a snapshot");
+            uam_world_snapshot_forget(w, ws);
+            uam_world_snapshot_free(ws);
+            uam_world_free(w);
+            w = w2;
+            m = m2;
+        }
+    }
+    uam_machine_set_max_time(m, T);
+    if (uam_machine_run(m, 0) != UAM_STOP_TIME_LIMIT)
+        die("a run did not stop at its time limit");
+    const uint64_t v = digest(w);
+    uam_world_free(w);
+    return v;
+}
+
+static bool long_mode;
+
+/* Cuts at a stride, and on every timer's tick and a tick either side (a barrier, where the
+ * rule tests the barrier first), and on every round's end and a tick either side. */
+static bool cut_here(const cfg *c, uint64_t t1)
+{
+    if (long_mode || t1 % 7 == 3)
+        return true;
+    const uint64_t p = c->period, q = c->quantum ? c->quantum : 4096;
+    const uint64_t rp = t1 % p, rq = t1 % q;
+    return rp <= 1 || rp == p - 1 || rq <= 1 || rq == q - 1;
+}
+
+static void sweep(const cfg *c, int how, uint64_t T)
+{
+    char name[128];
+    cfg_name(c, name, sizeof(name));
+    const uint64_t whole = run(c, 0, 0, T);
+    CHECK(whole == run(c, 0, 0, T), "%s: the whole run repeated differs", name);
+    unsigned tried = 0, bad = 0;
+    uint64_t first = 0;
+    const uint64_t top = how == CUT_PIECES ? (long_mode ? 150 : 60) : T - 1;
+    for (uint64_t t1 = 1; t1 <= top; t1++) {
+        if (how != CUT_PIECES && !cut_here(c, t1))
+            continue;
+        if (how == CUT_PIECES && !long_mode && t1 > 12 && t1 % 5 != 1)
+            continue;
+        tried++;
+        if (run(c, how, t1, T) != whole && !bad++)
+            first = t1;
+    }
+    static const char *const how_name[] = { "cut at", "pieces of", "snapshot at" };
+    CHECK(bad == 0, "%s: %u of %u runs (%s T1, then on to %llu) differ from the whole run, "
+          "the first at %llu", name, bad, tried, how_name[how], (unsigned long long)T,
+          (unsigned long long)first);
+}
+
+/* ---- the world ----------------------------------------------------------------------------- */
+
+static uint64_t world_run(const cfg *c, unsigned workers, uint64_t seed, int pieces,
+                          uint64_t T)
+{
+    uam_world *w = uam_world_new();
+    if (!w)
+        die("cannot make a world");
+    tick *a = add_machine(w, "a", c->harts, c->kind, false, true, c);
+    tick *b = add_machine(w, "b", 1, K_INSN, false, true, c);
+    tick *cc = add_machine(w, "c", 1, K_INSN, true, false, c);   /* waits, nothing armed */
+    if (uam_wire_cross_named(w, "a/tick:irq", "b/tick:in", 3000000) != UAM_OK
+        || uam_wire_cross_named(w, "b/tick:irq", "a/tick:in", 3000000) != UAM_OK
+        || uam_wire_cross_named(w, "b/tick:irq2", "c/tick:in", 3000000) != UAM_OK)
+        die("cannot draw the cross wires");
+    if (workers) {
+        uam_threaded_runner_config tc = { .threads = workers, .perturb_seed = seed };
+        if (!uam_world_add_threaded_runner(w, "runner", &tc))
+            die("cannot place the threaded runner");
+    }
+    if (uam_world_seal(w) != UAM_OK)
+        die("cannot seal the world");
+    load(a, false, c->jit, true);
+    load(b, false, c->jit, true);
+    load(cc, true, c->jit, false);
+    uam_machine *ma = a->dev.brick.machine;
+    for (int k = 1; k < pieces; k++)
+        uam_world_run(w, uam_machine_world_span(ma, T * (uint64_t)k / (uint64_t)pieces));
+    uam_world_run(w, uam_machine_world_span(ma, T));
+    const uint64_t v = digest(w);
+    uam_world_free(w);
+    return v;
+}
+
+static void world_check(const cfg *c)
+{
+    char name[128];
+    cfg_name(c, name, sizeof(name));
+    const uint64_t T = long_mode ? 200000 : 60000;
+    const uint64_t ref = world_run(c, 0, 0, 1, T);
+    CHECK(world_run(c, 0, 0, 7, T) == ref, "world, a of %s: the turn runner in seven runs "
+          "differs from one", name);
+    const unsigned seeds = long_mode ? 40 : 4;
+    for (unsigned workers = 2; workers <= 3; workers++) {
+        unsigned bad = 0, tried = 0;
+        for (unsigned s = 0; s < seeds; s++)
+            for (int pieces = 1; pieces <= 7; pieces += 6) {
+                tried++;
+                bad += world_run(c, workers, s, pieces, T) != ref;
+            }
+        CHECK(bad == 0, "world, a of %s: %u of %u threaded runs on %u workers (seeds 0 to %u, "
+              "in one run and in seven) differ from the turn runner", name, bad, tried, workers,
+              seeds - 1);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    bool cuts = true, world = true;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--long"))
+            long_mode = true;
+        else if (!strcmp(argv[i], "cuts"))
+            world = false;
+        else if (!strcmp(argv[i], "world"))
+            cuts = false;
+        else {
+            fprintf(stderr, "usage: test_turn_cut [cuts | world] [--long]\n");
+            return 2;
+        }
+    }
+    const uint64_t T = 2000;
+    for (int jit = 0; jit <= 1 && cuts; jit++) {
+        for (int kind = K_INSN; kind <= K_FIXED; kind++)
+            for (int harts = 1; harts <= 4; harts++) {
+                if (!long_mode && kind == K_INSN && harts > 2)
+                    continue;
+                const cfg c = { .harts = harts, .kind = kind, .jit = jit, .period = 37 };
+                sweep(&c, CUT_ONE, T);
+                if (harts > 1 && (long_mode || harts <= 3)) {
+                    sweep(&c, CUT_PIECES, T);
+                    sweep(&c, CUT_SNAPSHOT, T);
+                }
+            }
+        for (int kind = K_UNIT; kind <= K_FIXED; kind++) {
+            /* hart 0 waits between the device's interrupts beside a busy hart */
+            const cfg wc = { .harts = 2, .kind = kind, .jit = jit, .wait = true, .irq = true,
+                             .period = 37 };
+            sweep(&wc, CUT_ONE, T);
+            sweep(&wc, CUT_SNAPSHOT, T);
+            /* the interrupt to hart 0 of busy harts; rounds of 64 on three harts; rounds of 8
+             * with the timer every 13 */
+            const cfg ic = { .harts = 2, .kind = kind, .jit = jit, .irq = true, .period = 37 };
+            const cfg q64 = { .harts = 3, .kind = kind, .jit = jit, .period = 37, .quantum = 64 };
+            const cfg q8 = { .harts = 2, .kind = kind, .jit = jit, .period = 13, .quantum = 8 };
+            sweep(&ic, CUT_ONE, T);
+            sweep(&q64, CUT_ONE, T);
+            sweep(&q8, CUT_ONE, T);
+        }
+    }
+    for (int jit = 0; jit <= 1 && world; jit++)
+        for (int kind = K_INSN; kind <= K_FIXED; kind++) {
+            const cfg c = { .harts = 2, .kind = kind, .jit = jit, .period = 37 };
+            world_check(&c);
+            if (long_mode && kind != K_INSN) {
+                const cfg c3 = { .harts = 3, .kind = kind, .jit = jit, .period = 37 };
+                world_check(&c3);
+            }
+        }
+    printf("test_turn_cut%s%s: %d checks, %d failed\n", cuts && !world ? " cuts" :
+           world && !cuts ? " world" : "", long_mode ? " --long" : "", n_checks, n_failed);
+    return n_failed ? 1 : 0;
+}

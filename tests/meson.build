@@ -452,6 +452,16 @@ test('world-smoke', wbench, args: ['smoke'], suite: 'unit', kwargs: std)
 # turn runner's instructions, events and digest.
 test('world-threads-shapes', wbench, args: ['tsmoke'], suite: 'unit', kwargs: std)
 
+# A time limit pauses the running hart inside its turn (unit/test_turn_cut.c, REDESIGN 19.9):
+# 6502 machines of one to four harts on every clock kind, interpreter and JIT, cut at a time
+# (once, in pieces, by a snapshot restored in a new world, a hart that waits), each ending as
+# the run not cut; a world with such a machine the same on the turn runner and the threaded
+# runner (two and three workers, perturbation seeds, in one run and in seven).
+# `build/tests/test_turn_cut --long`: every cut and 40 seeds.
+test_turn_cut = executable('test_turn_cut', 'unit/test_turn_cut.c', dependencies: core_dep)
+test('turn-cut', test_turn_cut, args: ['cuts'], suite: 'unit', kwargs: std)
+test('turn-cut-world', test_turn_cut, args: ['world'], suite: 'unit', kwargs: std)
+
 # The determinism tester of REDESIGN 22.10, its reference half (tests/threads/dtester.c):
 # worlds run on the turn runner to pause points bounded in world time, the records (world
 # and machine snapshot digests, each machine's event order) equal over repeated runs, runs
