@@ -1442,6 +1442,82 @@ static void test_hook_restore(bool jit)
     tm_free(m);
 }
 
+/* A run stopped by a pc hook and continued, or resumed from a snapshot taken at the stop,
+ * ends with the uncut run's snapshot digest: the hooks' note that they ran at the stop's
+ * (pc, icount) is state only while the hart stands there. The note still steps the resumed
+ * hart past the hook instead of firing it again. */
+typedef struct count_hook {
+    unsigned hits, stop_at;   /* stop on hit stop_at (0: never) */
+} count_hook;
+
+static uam_hook_action count_stop_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    (void)cpu; (void)pc;
+    count_hook *h = ctx;
+    return ++h->hits == h->stop_at ? UAM_HOOK_STOP : UAM_HOOK_CONTINUE;
+}
+
+static uint64_t snap_digest(uam_machine *m)
+{
+    uam_snapshot *s = NULL;
+    if (uam_snapshot_take(m, &s) != UAM_OK || !s)
+        return 0;
+    const uint64_t d = uam_snapshot_digest(s);
+    uam_snapshot_free(s);
+    return d;
+}
+
+static void test_hook_stop_digest(bool jit, bool smp)
+{
+    char mode[64];
+    snprintf(mode, sizeof(mode), "hook stop digest %s %s", smp ? "smp" : "one", jit ? "jit" : "interp");
+    const uint64_t total = 40000, pc = smp ? UINT64_C(0x80000034) : LOOP_PC;
+    const unsigned c = smp ? 1 : 0, at = 120;
+    #define BUILD() (smp ? build_smp(jit) : build(RAM_SIZE, jit))
+
+    /* the uncut run, without the hook; and with one that never stops, to count arrivals */
+    uam_machine *ref = BUILD();
+    CHECK(uam_machine_run(ref, total) == UAM_STOP_INSN_LIMIT, "%s: uncut run", mode);
+    const uint64_t want = snap_digest(ref), want_hash = smp_hash(ref);
+    tm_free(ref);
+    ref = BUILD();
+    count_hook rh = { 0 };
+    uam_exec_add_pc_hook(uam_machine_exec(ref, c), pc, count_stop_hook, &rh);
+    uam_machine_run(ref, total);
+    CHECK(rh.hits > at, "%s: the hook fires (%u)", mode, rh.hits);
+    EQ64(snap_digest(ref), want, "a hook that never stops: the uncut run's digest");
+    tm_free(ref);
+
+    /* stopped at hit `at`, a snapshot taken there, continued */
+    uam_machine *m = BUILD();
+    count_hook h = { .stop_at = at };
+    uam_exec_add_pc_hook(uam_machine_exec(m, c), pc, count_stop_hook, &h);
+    CHECK(uam_machine_run(m, total) == UAM_STOP_HOOK, "%s: stops at the hook", mode);
+    CHECK(uam_machine_cpu(m, c)->pc == pc, "%s: at the hooked pc", mode);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "%s: take at the stop", mode);
+    uam_machine_run(m, total - smp_insns(m));
+    EQ64(h.hits, rh.hits, "hits: the stopping arrival does not fire again");
+    EQ64(smp_hash(m), want_hash, "continued: the uncut run's state");
+    EQ64(snap_digest(m), want, "continued: the uncut run's digest");
+    tm_free(m);
+
+    /* resumed from that snapshot on another machine with the hook */
+    if (s) {
+        uam_machine *r = BUILD();
+        count_hook h2 = { 0 };
+        uam_exec_add_pc_hook(uam_machine_exec(r, c), pc, count_stop_hook, &h2);
+        CHECK(uam_snapshot_restore(r, s) == UAM_OK, "%s: restore", mode);
+        uam_machine_run(r, total - smp_insns(r));
+        EQ64(h2.hits + at, rh.hits, "resumed: the stopping arrival does not fire again");
+        EQ64(smp_hash(r), want_hash, "resumed: the uncut run's state");
+        EQ64(snap_digest(r), want, "resumed: the uncut run's digest");
+        tm_free(r);
+        uam_snapshot_free(s);
+    }
+    #undef BUILD
+}
+
 /* ---- instruments ------------------------------------------------------------------ */
 
 /* An instrument with a value of its own, kept as the record "probe:NAME" when asked. */
@@ -1597,6 +1673,10 @@ int main(void)
     test_extra_state();
     test_hook_restore(false);
     test_hook_restore(true);
+    for (int smp = 0; smp < 2; smp++) {
+        test_hook_stop_digest(false, smp);
+        test_hook_stop_digest(true, smp);
+    }
     test_instruments();
     printf("test_snapshot: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

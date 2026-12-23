@@ -597,8 +597,9 @@ timeout 60 $R --load-snapshot near.snap -n 200 -t exc $T < /dev/null
 ```
 
   A snapshot cut before an entry has entered does not have that input: a plain run from it
-  does not crash, and a replay from it is refused when no entry had entered. Not at a
-  breakpoint either (`--break`/`--snapshot-at` leave a step-past note in the state).
+  does not crash, and a replay from it is refused when no entry had entered. A cut at a
+  breakpoint (`--break` with `--save-snapshot`) works too: that cut replay says it
+  disagrees (exit 133, short of the end), and its snapshot replays on.
 - Then steps 5 to 10 as for a fuzz input; in step 8 the "input" is the log's entries
   (`docs/record.md` in the ember checkout has the format).
 

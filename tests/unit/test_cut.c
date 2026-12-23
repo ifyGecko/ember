@@ -19,10 +19,9 @@
  * Each must end as the whole run does: the stop reason and status, the first hart's pc and
  * instruction count (with several harts, every hart's pc, instruction count, cycles and
  * state), the clock's now, the console's output, the hart's state as -d prints
- * it, and the digest of the whole guest state (what uam-run --state-digest prints). A run
- * with hooks differs from one without in a snapshot's record of the last hook that fired
- * (the translator's, not the guest's): the hooks run is held to the whole run but for the
- * digest, and the mixed run to the hooks run in full. The points are a function of the
+ * it, and the digest of the whole guest state (what uam-run --state-digest prints): a
+ * hook's note that it ran is state only while the hart stands at its arrival, so the hooks
+ * and mixed runs are held to the whole run in full too. The points are a function of the
  * row's name and the whole run's length, so two runs of the test do the same cuts and
  * print the same lines.
  *
@@ -236,10 +235,10 @@ static ending ending_of(run *r, uam_stop_reason why)
     return e;
 }
 
-static bool same_ending(const ending *a, const ending *b, bool digest)
+static bool same_ending(const ending *a, const ending *b)
 {
     return a->why == b->why && a->status == b->status && a->pc == b->pc
-        && a->icount == b->icount && a->now == b->now && (!digest || a->digest == b->digest)
+        && a->icount == b->icount && a->now == b->now && a->digest == b->digest
         && a->out_len == b->out_len && a->out_hash == b->out_hash
         && a->dump_hash == b->dump_hash && a->harts_hash == b->harts_hash;
 }
@@ -400,11 +399,10 @@ static ending whole_run(const row *rw, bool jit)
     return e;
 }
 
-static void check(const row *rw, const char *what, const ending *want, const ending *got,
-                  bool digest)
+static void check(const row *rw, const char *what, const ending *want, const ending *got)
 {
     checks++;
-    if (same_ending(want, got, digest))
+    if (same_ending(want, got))
         return;
     failures++;
     fprintf(stderr, "FAIL %s: %s ends elsewhere than the whole run\n", rw->name, what);
@@ -452,7 +450,7 @@ int main(int argc, char **argv)
         total = machine_icount(r.m);
         destroy(&r);
     }
-    check(&rw, "the JIT's whole run", &whole, &whole_jit, true);
+    check(&rw, "the JIT's whole run", &whole, &whole_jit);
     if (whole.why != UAM_STOP_REQUEST && whole.why != UAM_STOP_HALT) {
         fprintf(stderr, "FAIL %s: the whole run did not end (%s)\n", rw.name,
                 uam_stop_reason_str(whole.why));
@@ -475,7 +473,6 @@ int main(int argc, char **argv)
         { "limits", CUT_LIMITS }, { "snapshots", CUT_SNAPS }, { "hooks", CUT_HOOKS },
         { "mixed", CUT_LIMITS | CUT_SNAPS | CUT_HOOKS | CUT_SWITCH },
     };
-    ending hooked = whole;
     for (unsigned c = 0; c < sizeof(cuts) / sizeof(cuts[0]); c++) {
         if (cuts[c].how == CUT_HOOKS) {   /* the hooks: pcs the limits run stopped at */
             rng = seed ^ 0x5bd1e995u;
@@ -487,10 +484,7 @@ int main(int argc, char **argv)
             ending e = cut_run(&rw, jit, cuts[c].how, total, seed + 7 * c, &n_cuts, &hits);
             char what[64];
             snprintf(what, sizeof(what), "%s on the %s", cuts[c].name, jit ? "JIT" : "interpreter");
-            if (cuts[c].how == CUT_HOOKS && !jit)
-                hooked = e;
-            check(&rw, what, cuts[c].how & CUT_HOOKS && cuts[c].how != CUT_HOOKS ? &hooked : &whole,
-                  &e, !(cuts[c].how == CUT_HOOKS));
+            check(&rw, what, &whole, &e);
             printf("test_cut: %s: %-9s %-6s %3" PRIu64 " cuts, %6" PRIu64 " hook arrivals\n",
                    rw.name, cuts[c].name, jit ? "jit" : "interp", n_cuts, hits);
             /* the same cuts on the two backends: the hooks are reached as often */

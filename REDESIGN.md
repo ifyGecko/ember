@@ -9968,18 +9968,6 @@ As 10a left it (B6 gathered what B1 to B5 left open; each item names where it is
 - **Whether a replay should compare media digests itself** (23.19 B4): the log has no place
   for them; today a replay is compared by its state digests, and the media lines by running
   `--audio digest` in both runs. The video digest would follow the same rule if one is added.
-- **Logs and snapshots made at a pc hook** (found in B6, not step 10's): a hart stopped at a
-  pc hook (`--break`, `--snapshot-at`, the monitor's `break`) keeps `hook_fired` with its pc
-  and icount in its `exec` record so as to step past the hook, and nothing clears it once the
-  hart has; it is saved in snapshots (`snapshot.c`) and so in the state digest. So a run
-  stopped at a hook and continued, or resumed from a snapshot taken there, runs the same but
-  ends with another state digest than the uncut run (rv32-ref selftest to the end:
-  `2fe62bc5575f6a81` uncut, `ebfb8f44a4c7d3fd` split by `--snapshot-at`/`--break` and
-  `--load-snapshot`; an `-n` split gives the uncut digest). The README's "bit-identical"
-  for a split run holds for its guest state, not this digest. A replay so cut says it
-  disagrees. Options: clear the note once the hart has retired an instruction past it, or
-  leave it out of the digest; either changes no run's instructions, the first changes the
-  snapshots of runs stopped at hooks.
 - **`--record` after `--load-snapshot` of a snapshot that holds places** (found in B6): a
   snapshot taken during another recording or replay restores its places before `uam-run`
   places the new recorder's watch, and the recorder captures a place only for streams it
@@ -10593,8 +10581,30 @@ template's 8042 taking `/input`, `run.sh`'s comments; ember-fuzz's "Reaching the
 section: 23.1's status, 23.8 to 23.13 as landed, 23.17 and 23.18 gathered.
 
 Found while checking the guide against the code, and left as they are (23.18): a pc hook's
-step-past note kept in the state digest; `--record` after a snapshot that holds places; a
-replay cut before the first entry refused; a `--break` in a replay reported as 133; hit
-counts of `--on` and `--log-pc` in the digest; `--backtrace` and `--guard-returns` refused
-by a replay the recording did not have them in (they add state: documented, not a defect);
-a live console taken by `uam-run`'s fuzz runs.
+step-past note kept in the state digest (fixed after B6, below); `--record` after a
+snapshot that holds places; a replay cut before the first entry refused; a `--break` in a
+replay reported as 133; hit counts of `--on` and `--log-pc` in the digest; `--backtrace` and
+`--guard-returns` refused by a replay the recording did not have them in (they add state:
+documented, not a defect); a live console taken by `uam-run`'s fuzz runs.
+
+**After B6: a pc hook's note** (2026-12-22, no ABI or format change). A hart that a pc hook
+stopped (`--break`, `--snapshot-at`, the monitor's `break`) keeps `hook_fired` with that pc
+and icount in its `exec` record; the run loop's step 4 skips the hooks at that (pc, icount),
+so the hart, continued or resumed from a snapshot taken there, steps past them instead of
+firing them again. Nothing cleared the note once the hart had moved on, so it stayed in the
+snapshot and its digest: a run cut at a hook ended with another digest than the uncut run
+(rv32-ref selftest: `2fe62bc5575f6a81` uncut, `ebfb8f44a4c7d3fd` cut), and a replay so cut
+disagreed. Now `save_exec` writes the note only while it is live, the hart at that pc and
+icount (the very test step 4 makes), and writes none (false, 0, 0) otherwise: what a restore
+of either does is the same, so no run's instructions change, and nothing is cleared in the
+run loop (no cost there). A snapshot taken at the stop still holds the note and resumes past
+the hook. What changes: a snapshot taken after some pc hook ran, the hart gone on since,
+holds none in its place of the stale pc and icount, and its digest is the run's without the
+hook (also for hooks that only return, so `test_cut`'s hooks and mixed runs are now held to
+the whole run's digest as well); the identity gates' rows place no hooks and are unchanged.
+Tests: `test_snapshot` (a hook stop continued, and resumed from its snapshot on another
+machine with the hook, one hart and two, interpreter and JIT: the uncut digest, the stopping
+arrival not fired again), `test_cut` (digests of the hook cuts), `hook-split-rv32-selftest`
+and `hook-split-rv32-smptest` (`snapshot/hook-split-check.sh`: `--snapshot-at`, `--break`
+and `--load-snapshot`, four harts on hart1), the monitor's break and cont, and
+`record-run`'s replay cut at a `--break` and replayed on from its snapshot.

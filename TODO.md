@@ -220,10 +220,6 @@ replayer or media stream.
 - **Several harts in rounds are not cut-insensitive at a time limit**, and on threads such a
   machine's run is not deterministic; a replay cut where the recording was not says it
   disagrees. The owner's to decide (23.19 "After B2", options a to d). *(seen)*
-- **A pc hook's step-past note stays in the state digest:** a run stopped at `--break`,
-  `--snapshot-at` or a monitor `break` and continued, or resumed from a snapshot taken there,
-  ends with another state digest than the uncut run (`hook_fired` in the `exec` record).
-  *(seen)*
 - **`--record` after `--load-snapshot` of a snapshot that holds replay places** writes a log
   whose replay from that snapshot is refused (the places are restored before the recorder
   watches). *(seen)*

@@ -80,10 +80,10 @@ recording's.
 ```
 
 Cut with a time bound (`--max-time`, `--max-ticks`, `-n`), which keeps exit 124 and the
-replay's place in the snapshot. Not at a breakpoint: a hart stopped at a pc hook keeps a
-note to step past it, the snapshot holds it, and the continued run ends in another digest
-(the replay says it disagrees). Not before the log's first entry has entered either: that
-snapshot is refused as a start of the log; cut after it, or replay from the start.
+replay's place in the snapshot. A cut at a breakpoint (`--break` with `--save-snapshot`)
+replays on as well, although the cut replay itself says it disagrees (exit 133: it stopped
+short of the log's end). Not before the log's first entry has entered: that snapshot is
+refused as a start of the log; cut after it, or replay from the start.
 
 A restore while recording (the monitor's `snap load`) closes the log and begins the next,
 `FILE.1`, which replays from the restored snapshot.

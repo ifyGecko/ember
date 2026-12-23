@@ -11,9 +11,9 @@
 # says the digests agree. A scripted console is named, not recorded: a replay with another
 # script is refused. Two harts (-o cpus=2); a board of two machines on the turn runner,
 # replayed on it and on threads (--threads); a replay cut short by a time bound saved to a
-# snapshot and replayed on from it (--load-snapshot); a recording stopped by SIGINT, on one
-# machine and on two (closed where the run went on to, exit 130), replaying to the same
-# digests. Refused: a truncated log, another image (another start), --record --threads,
+# snapshot and replayed on from it (--load-snapshot), and one cut at a --break likewise; a
+# recording stopped by SIGINT, on one machine and on two (closed where the run went on to,
+# exit 130), replaying to the same digests. Refused: a truncated log, another image (another start), --record --threads,
 # --record with --replay, --replay with fuzzing.
 set -u
 run=$1
@@ -127,6 +127,17 @@ rep cut -b rv32-test --load-snapshot "$tmp/cut.snap"
 cat "$tmp/cut1.out" "$tmp/cut.p.out" >"$tmp/cut.both"
 if cmp -s "$tmp/cut.both" "$tmp/cut.r.out"; then ok "cut: the two parts print the recording's"
 else fail "cut: the two parts' console differs"; fi
+
+# a replay cut at a --break (stopped short of the log's end: it says it disagrees), saved at
+# the stop; replayed on from that snapshot it agrees, with the recording's digest
+"$run" -b rv32-test --replay "$tmp/cut.log" --break putdec --save-snapshot "$tmp/brk.snap" \
+    "$elf" </dev/null >"$tmp/brk1.out" 2>"$tmp/err"
+rc=$?
+want 133 "short of the log's end" "break: a replay cut at a --break"
+rep cut -b rv32-test --load-snapshot "$tmp/brk.snap"
+cat "$tmp/brk1.out" "$tmp/cut.p.out" >"$tmp/brk.both"
+if cmp -s "$tmp/brk.both" "$tmp/cut.r.out"; then ok "break: the two parts print the recording's"
+else fail "break: the two parts' console differs"; fi
 
 # SIGINT while recording (the pipe stays open): the input stops, the run goes on to a bound and
 # the log closes there; exit 130; the replay agrees

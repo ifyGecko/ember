@@ -206,12 +206,13 @@ nothing for the start of a run, and refuses it (`the log's run began from power-
 one from a restored snapshot`; `REDESIGN.md` 23.18). Cut after the first entry, or replay
 from the start.
 
-**Cut at a time bound, not at a breakpoint.** A hart stopped at a pc hook (`--break`,
-`--snapshot-at`, the monitor's `break`) keeps in its state a note that it is to step past
-that hook, and nothing clears the note later: a snapshot taken there holds it, and a run
-resumed from it, or one that stopped there and went on, ends with another state digest
-than the uncut run although it ran the same. A replay so cut says it disagrees (exit 133).
-Cut with `--max-time`, `--max-ticks` or `-n` and `--save-snapshot` (`REDESIGN.md` 23.18).
+**A cut at a breakpoint replays on too.** A hart stopped at a pc hook (`--break`,
+`--snapshot-at`, the monitor's `break`) keeps a note that the hooks there have run, so that
+it steps past them when it goes on, also from a snapshot taken at the stop. The note is
+state only while the hart stands there: once the hart has moved on it is saved as none, and
+a run that stopped at a hook and went on, or was resumed from a snapshot taken there, ends
+with the uncut run's state digest. A replay stopped by `--break` says it disagrees (it
+stands short of the log's end, below), but the snapshot it saves there replays on and agrees.
 
 **A restore while recording** (the monitor's `snap load`) ends the log, its closing record
 the state before the restore, and begins the next, `FILE.1` (then `FILE.2`, ...), whose start
@@ -308,7 +309,7 @@ redesign owes logs no compatibility). Format 1 logs are still read.
 | `--record --threads` | before the run (exit 2) | `recording on threads is refused, as live input is (decision 9)` | record without `--threads`, replay with it |
 | `--record` or `--replay` with fuzzing | before the run (exit 2) | `a fuzz input changes the run, which then leaves the log's` | see [fuzzing](#fuzzing-and-recording) |
 | a tool's write during a replay | at the write; **exit 133** | `replay of session.log diverged: write: a memory write by the monitor` | none: the run is not the recording's from there on |
-| a digest that differs, or a stop short of the log's end | at the end; **exit 133** | `replay of x.log disagrees: machine main's state digest 0x... differs from the log's 0x...`; `... stands at time 234, short of the log's end at 902` | the replay ran with something the recording did not have: an `--on` rule or a `--log-pc` (their counts are state), a `--break` that stopped it, a breakpoint stop it went on from, a snapshot taken at a breakpoint |
+| a digest that differs, or a stop short of the log's end | at the end; **exit 133** | `replay of x.log disagrees: machine main's state digest 0x... differs from the log's 0x...`; `... stands at time 234, short of the log's end at 902` | the replay ran with something the recording did not have: an `--on` rule or a `--log-pc` (their counts are state), a `--break` that stopped it |
 | a bound of the replay's own | at the bound; **exit 124** kept | `stopped short of the log's end (...): no digests compared` | none: `--save-snapshot` there replays on |
 | SIGINT or SIGTERM while recording | **exit 130** | `recorded N entries to FILE, closed at time T` | none: the log is whole and replays |
 

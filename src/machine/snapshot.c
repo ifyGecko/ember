@@ -562,9 +562,15 @@ static void save_exec(const uam_machine *m, uint32_t i, uam_state_writer *w)
     const uam_run *run = &m->run;
     uam_state_put_bool(w, i == 0 && run->reset_request);
     uam_state_put_u32(w, i == 0 ? (uint32_t)run->reset_kind : 0);
-    uam_state_put_bool(w, x->hook_fired);
-    uam_state_put_u64(w, x->hook_fired_pc);
-    uam_state_put_u64(w, x->hook_fired_icount);
+    /* The note that the hooks at (pc, icount) already ran matters only while the hart stands
+     * there (run_loop.inc step 4); once it has moved on, the note is saved as none, so a run
+     * stopped at a pc hook and continued holds what the uncut run holds. */
+    const uam_cpu *cpu = m->harts[i]->cpu;
+    const bool here = x->hook_fired && x->hook_fired_pc == cpu->pc
+                   && x->hook_fired_icount == cpu->icount;
+    uam_state_put_bool(w, here);
+    uam_state_put_u64(w, here ? x->hook_fired_pc : 0);
+    uam_state_put_u64(w, here ? x->hook_fired_icount : 0);
     uam_state_put_bool(w, x->last_fetch_fault_valid);
     uam_state_put_u64(w, x->last_fetch_fault_pc);
     uam_state_put_u64(w, x->last_fetch_fault_icount);

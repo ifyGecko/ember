@@ -14,6 +14,7 @@ monitor's, then written out).
 import atexit
 import json
 import os
+import re
 import pty
 import random
 import select
@@ -415,6 +416,33 @@ rc, _, err = finish(subprocess.Popen(BASE + ["--monitor-script", script, "-n", "
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE))
 check(rc == 2 and b"not in a script" in err, "script: step is refused there")
+
+# A breakpoint stop continued from ends with the uncut run's state digest: the note that lets
+# the hart step past the breakpoint is state only while it stands there.
+def digest_of(err):
+    m_ = re.search(rb"state digest ([0-9a-f]+)", err or b"")
+    return m_.group(1).decode() if m_ else None
+
+
+for jit in ([], ["--jit"]):
+    name = "jit" if jit else "interp"
+    rc, _, err = finish(subprocess.Popen(BASE + jit + ["-n", "100000", "--state-digest", spin],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE))
+    want = digest_of(err)
+    p, path = start(*jit, "--monitor-wait", "-n", "100000", "--state-digest")
+    m = Mon(path)
+    m.cmd("break add 0x6")
+    m.cmd("cont")
+    ok, out, _ = m.cmd("wait")
+    hit = fields(out).get("reason") == "break 1"
+    m.cmd("break del 1")
+    m.cmd("cont")
+    m.close()
+    rc2, _, err = finish(p)
+    got = digest_of(err)
+    check(hit and rc == rc2 == 124 and want and got == want,
+          "%s: break, cont: the uncut run's state digest (%s, %s)" % (name, got, want))
 
 # ---- phase 2: break, guard, watch, rule, history on/off, trace, mmio-rule, wait ------------
 # mov [0x5000],ax; jmp 0: a store on every turn

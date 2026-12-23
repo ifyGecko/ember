@@ -634,6 +634,16 @@ if have_rv
     ['rv32-smptest-unit', uam_run, 'rv32-ref', rv['smptest'],
      ['3000', '70001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
   ]
+  # Runs cut at a pc hook (--snapshot-at, --break then --load-snapshot) end with the uncut
+  # run's state digest, one hart and four, interpreter and JIT (snapshot/hook-split-check.sh).
+  test('hook-split-rv32-selftest', sh,
+    args: [files('snapshot/hook-split-check.sh'), uam_run, 'rv32-ref', rv['selftest'],
+           '0x800000f8'],
+    suite: 'snapshot', kwargs: std)
+  test('hook-split-rv32-smptest', sh,
+    args: [files('snapshot/hook-split-check.sh'), uam_run, 'rv32-ref', rv['smptest'],
+           '0x80000154,hart=hart1', '--', '-o', 'cpus=4', '--quantum', '97'],
+    suite: 'snapshot', kwargs: std)
   covs += [['rv32-selftest', 'rv32-ref', rv['selftest'], []]]
   fuzzes += [['rv32', 'rv32-ref', [rv['fuzztarget']], {}, []]]
   # --fuzz-uninit on the planted read of RAM nothing writes (uninit-check.sh): the last
@@ -852,8 +862,9 @@ if have_rv
     suite: 'world', kwargs: std)
   # uam-run --record and --replay end to end (runner/record-run.sh, REDESIGN 23.8, 23.13): a
   # piped console recorded, replayed with the same output and digest; a script named, not
-  # recorded; two harts, a board of two machines (replayed on threads too), a replay cut and
-  # replayed on from its snapshot, SIGINT while recording; the refusals.
+  # recorded; two harts, a board of two machines (replayed on threads too), a replay cut (at
+  # a time bound, at a --break) and replayed on from its snapshot, SIGINT while recording;
+  # the refusals.
   test('record-run', sh,
     args: [files('runner/record-run.sh'), uam_test_run, fw_rv['echotest'],
            fw_rv['consoletest']],

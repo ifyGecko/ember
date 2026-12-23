@@ -108,8 +108,9 @@ $R --load-snapshot fz.snap --fuzz-begin fuzz_iteration --fuzz-crash-pc fuzz_pani
 #   replay: in1: crash-fault pc=0x800003a6 (store-fault cause 0x0 tval 0x40000000) insns=98 buckets=16
 ```
 
-Cut the replay with a time bound (`--max-time`, `-n`), not at a breakpoint (the snapshot
-would keep the hook's step-past note), and after the log's first entry has entered. The
+Cut the replay with a time bound (`--max-time`, `-n`) or at a breakpoint (`--break`, whose
+cut replay says it disagrees, exit 133, but whose snapshot replays on), and after the log's
+first entry has entered. The
 fuzz run is given the snapshot (`--load-snapshot`) and the image only for its symbols; it
 passes over the snapshot's replay place. `--realtime` in `fuzz.sh` is harmless: pacing only
 sleeps; live input (a console on `stdio`, a socket) is what makes a campaign
