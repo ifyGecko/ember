@@ -874,10 +874,11 @@ if have_rv
   # piped console recorded, replayed with the same output and digest; a script named, not
   # recorded; two harts, a board of two machines (replayed on threads too), a replay cut (at
   # a time bound, at a --break) and replayed on from its snapshot, SIGINT while recording;
-  # the refusals.
+  # harts in rounds on cycle clocks (smptest): SIGINT while recording, replays cut at time
+  # bounds; the refusals.
   test('record-run', sh,
     args: [files('runner/record-run.sh'), uam_test_run, fw_rv['echotest'],
-           fw_rv['consoletest']],
+           fw_rv['consoletest'], fw_rv['smptest']],
     suite: 'runner', kwargs: std)
   # uam-run --input end to end (runner/input-run.sh, REDESIGN 23.9, stage B5): rv32-test -o
   # kbd=1 and a guest printing what its 8042 gives (firmware/kbdtest.c), interpreter and JIT;

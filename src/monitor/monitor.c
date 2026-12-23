@@ -942,6 +942,17 @@ static bool split_args(uam_monitor_call *c, const char *line, char *scratch, cha
     }
 }
 
+/* " cycles=N" for a hart of a machine of several harts on a clock of its own (as -d prints
+ * it): harts in rounds stand apart, up to a round, where a time limit paused the run inside
+ * a turn (REDESIGN 19.9); "" otherwise. */
+static const char *hart_cycles(uam_machine *m, uam_hart *h, char *buf, size_t n)
+{
+    buf[0] = 0;
+    if (uam_machine_nharts(m) > 1 && uam_hart_clock(h) != uam_machine_clock(m))
+        snprintf(buf, n, " cycles=%llu", (unsigned long long)uam_hart_cycles(h));
+    return buf;
+}
+
 /* " hart0 hart1": the names of m's harts, in buf. */
 static const char *harts_list(uam_machine *m, char *buf, size_t n)
 {
@@ -1528,9 +1539,10 @@ static void cmd_status(uam_monitor_call *c, void *ctx)
     uam_monitor_field(c, "harts", "%s", harts_list(m, names, sizeof(names)) + 1);
     for (unsigned i = 0; i < uam_machine_nharts(m); i++) {
         uam_hart *h = uam_machine_hart(m, i);
-        uam_monitor_print(c, "%s pc=0x%llx icount=%llu%s", hart_name(h),
+        char cyc[32];
+        uam_monitor_print(c, "%s pc=0x%llx icount=%llu%s%s", hart_name(h),
                           (unsigned long long)uam_hart_pc(h), (unsigned long long)uam_hart_icount(h),
-                          uam_hart_waiting(h) ? " waiting" : "");
+                          hart_cycles(m, h, cyc, sizeof(cyc)), uam_hart_waiting(h) ? " waiting" : "");
     }
 }
 
@@ -2371,9 +2383,11 @@ static void wcmd_status(uam_monitor_call *c, void *ctx)
                           r != UAM_STOP_NONE ? uam_stop_reason_str(r) : "");
         for (unsigned i = 0; i < uam_machine_nharts(m); i++) {
             uam_hart *h = uam_machine_hart(m, i);
-            uam_monitor_print(c, "  %s/%s pc=0x%llx icount=%llu%s", uam_machine_name(m),
+            char cyc[32];
+            uam_monitor_print(c, "  %s/%s pc=0x%llx icount=%llu%s%s", uam_machine_name(m),
                               hart_name(h), (unsigned long long)uam_hart_pc(h),
                               (unsigned long long)uam_hart_icount(h),
+                              hart_cycles(m, h, cyc, sizeof(cyc)),
                               uam_hart_waiting(h) ? " waiting" : "");
         }
     }

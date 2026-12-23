@@ -204,7 +204,10 @@ keeps exit 124, so that its `--save-snapshot` can be replayed on. Not a cut befo
 log's first entry has entered: the replayer takes a snapshot whose streams have entered
 nothing for the start of a run, and refuses it (`the log's run began from power-on, this
 one from a restored snapshot`; `REDESIGN.md` 23.18). Cut after the first entry, or replay
-from the start.
+from the start. On several harts in rounds on cycle clocks the cut may fall inside a hart's
+turn: the time limit pauses the running hart there and the next run goes on in that turn
+(`docs/clock.md`, "Several harts"), so a replay cut anywhere and replayed on agrees as on
+one hart.
 
 **A cut at a breakpoint replays on too.** A hart stopped at a pc hook (`--break`,
 `--snapshot-at`, the monitor's `break`) keeps a note that the hooks there have run, so that
@@ -266,10 +269,6 @@ uam-run: replay of int.log: 1 entries entered, the log's end time reached, every
 uam-run: deadlock (waiting with no interrupt source) (status 0) at pc=0x8000049a after 409 instructions
 uam-run: state digest 11beb36f58f563ec
 ```
-
-On two harts in rounds on cycle clocks the stop's point depends on host timing in a way
-the replay cannot follow, and such a replay says it disagrees (exit 133) rather than
-passing; `REDESIGN.md` 23.19, "After B2".
 
 ## What a log holds
 

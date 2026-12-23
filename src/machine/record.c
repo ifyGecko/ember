@@ -651,9 +651,11 @@ static void rec_release(uam_recorder *r)
 static uam_status rec_close(uam_recorder *r)
 {
     /* Every stream's pending time: an entry armed and not entered when the log closes
-     * (UINT64_MAX: none), ascending on each machine, each time once. A timer bounds how far
-     * harts in rounds run (a hart on a cost table held short of the limit keeps the others
-     * at it): the replay arms one at each, entering nothing. */
+     * (UINT64_MAX: none), ascending on each machine, each time once. A timer is a barrier
+     * of harts in rounds (run.c): one due at the log's end (or before it, harts in rounds
+     * entering between turns) decides whether a hart's turn ended there or the run paused
+     * inside it, and so where the later harts stand: the replay arms one at each, entering
+     * nothing. */
     uint64_t *pend = malloc((r->n ? 2 * r->n : 1) * sizeof(*pend));   /* and a sorting row */
     if (!pend)
         return UAM_ERR_NOMEM;

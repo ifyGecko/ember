@@ -20,11 +20,14 @@
  * every entry entered, the live sources never polled in a replay. Snapshots: one taken
  * mid-replay, restored and run on; one taken while recording, replayed from (the middle of
  * the log); a restore while recording ends the log and begins the next, which replays.
- * A recording ended where the host stopped it (uam_recorder_stop_input, run on to a bound).
+ * A recording ended where the host stopped it (uam_recorder_stop_input, run on to a bound),
+ * replayed whole to the log's end, harts in rounds too.
  * The tester-style loop: record and replay again and again over the configurations
  * (`test_record N` runs N rounds; the default 100), two of them with a third test live
  * source, an input stream (uam/input.h) whose events the first machine's port takes two at
- * a time, as the program reads its status. Refusals: a log not read, the
+ * a time, as the program reads its status, and two of two harts in rounds on their cost
+ * tables whose recording and replays are each cut once more before every pause point,
+ * where host timing has them. Refusals: a log not read, the
  * world's brick list, start or script, a tool's write while recording, a write during a
  * replay ends it as diverged, recording on threads.
  */
@@ -459,6 +462,7 @@ static const char *const shape_name[] = { "one hart", "two harts in rounds",
 typedef struct rig {
     uam_world   *w;
     unsigned     nm;
+    bool         cut;       /* opts.cut */
     uam_machine *m[2];
     live_cd     *cd[2];
     live_nd     *nd;
@@ -478,6 +482,8 @@ typedef struct opts {
     const char *script;      /* the scripted stream's text (NULL: "abc") */
     bool        extra;       /* a further device: another brick list */
     bool        input;       /* a live input stream too, taken by the first machine's port */
+    bool        cut;         /* each run cut once more before each pause point, where host
+                              * timing has it (run_to) */
     place_kind  place;
     const char *log;
 } opts;
@@ -552,6 +558,7 @@ static bool rig_make(rig *g, const opts *o)
 {
     memset(g, 0, sizeof(*g));
     g->pipe[0] = g->pipe[1] = -1;
+    g->cut = o->cut;
     g_rec = NULL;
     g_rep = NULL;
     g->w = uam_world_new();
@@ -640,10 +647,32 @@ static uint64_t digest_now(uam_world *w)
 #define NPAUSE 4
 static const uint64_t pause_at[NPAUSE] = { 30000, 90000, 160000, 240000 };
 
+/* Run to time `t`: a world of one machine by its time limit, a world of two by the world's
+ * run to that time. */
+static void run_until(rig *g, uint64_t t)
+{
+    if (g->nm == 1) {
+        uam_machine_set_max_time(g->m[0], t);
+        uam_stop_reason why = uam_machine_run(g->m[0], 0);
+        CHECK(why == UAM_STOP_TIME_LIMIT, "a cut at %llu: stopped by %s", ULL(t),
+              uam_stop_reason_str(why));
+    } else {
+        CHECK(!uam_world_run(g->w, uam_machine_world_span(g->m[0], t)),
+              "a cut at %llu: the world's run ended before its bound", ULL(t));
+    }
+}
+
 /* Run to pause point i: a world of one machine by its time limit, a world of two by the
- * world's run to that time; the world's digest there. */
+ * world's run to that time; the world's digest there. A rig of opts.cut is cut first where
+ * host timing has it, between the last pause point and this one (a recording and its
+ * replays each at another time: two harts in rounds, whose time limit pauses the running
+ * hart inside its turn, end alike however they are cut, REDESIGN 19.9). */
 static uint64_t run_to(rig *g, unsigned i)
 {
+    if (g->cut) {
+        const uint64_t from = i ? pause_at[i - 1] : 0, span = pause_at[i] - from;
+        run_until(g, from + 1 + (host_ns() >> 4) % (span - 1));
+    }
     if (g->nm == 1) {
         uam_machine_set_max_time(g->m[0], pause_at[i]);
         uam_stop_reason why = uam_machine_run(g->m[0], 0);
@@ -748,9 +777,10 @@ static void write_all(const char *path, const uint8_t *data, size_t len)
 
 static void set_where(char *buf, size_t n, const opts *o, const char *what)
 {
-    snprintf(buf, n, "%s: %s, %s, %s%s%s", what, kind_name[o->k], o->jit ? "jit" : "interpreter",
-             shape_name[o->shape], o->input ? ", an input stream" : "",
-             o->threads ? ", replayed on threads" : "");
+    snprintf(buf, n, "%s: %s, %s, %s%s%s%s", what, kind_name[o->k],
+             o->jit ? "jit" : "interpreter", shape_name[o->shape],
+             o->input ? ", an input stream" : "", o->threads ? ", replayed on threads" : "",
+             o->cut ? ", cut anywhere" : "");
     where = buf;
 }
 
@@ -1059,13 +1089,9 @@ static void test_stopped(const opts *base)
         return;
     char why[300];
     CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK, "begin");
-    /* Harts in rounds on cycle clocks are cut where the recording was (a time limit ends
-     * their turns, so they are not cut-insensitive at one: REDESIGN 23.19, "After B2");
-     * the others run whole to the log's end (one machine: the replayer's time limit). */
-    if (o.shape == SHAPE_HARTS) {
-        run_to(&g, 0);
-        uam_machine_set_max_time(g.m[0], bound);
-    }
+    /* Run whole to the log's end (one machine: the replayer's time limit), not cut where the
+     * recording was: harts in rounds too (a time limit pauses the running hart inside its
+     * turn, REDESIGN 19.9). */
     if (g.nm == 1) {
         uam_machine_run(g.m[0], 0);
     } else {
@@ -1091,6 +1117,10 @@ static void test_loop(unsigned rounds)
         { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_SLEEPER },
         { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_ONE, .input = true },
         { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_PAIR, .input = true },
+        /* two harts in rounds on their cost tables, the recording and each replay cut
+         * where host timing has them */
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_HARTS, .cut = true },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_HARTS, .cut = true },
     };
     const uint64_t t0 = host_ns();
     const int failed0 = n_failed;

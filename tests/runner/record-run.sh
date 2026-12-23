@@ -4,7 +4,7 @@
 # each byte with its count and ends (status 0) on 'q', and on pair-test with consoletest.elf
 # (always running) beside it.
 #
-#   record-run.sh UAM_TEST_RUN ECHOTEST.ELF CONSOLETEST.ELF
+#   record-run.sh UAM_TEST_RUN ECHOTEST.ELF CONSOLETEST.ELF [SMPTEST.ELF]
 #
 # A run fed from a pipe is recorded; replayed with nothing on stdin, then with other bytes on
 # it (not read), it prints the same, exits the same and ends with the same state digest, and
@@ -14,12 +14,17 @@
 # snapshot and replayed on from it (--load-snapshot), a recording begun from that snapshot
 # (which holds places) replayed from it, and a replay cut at a --break replayed on; a
 # recording stopped by SIGINT, on one machine and on two (closed where the run went on to,
-# exit 130), replaying to the same digests. Refused: a truncated log, another image (another
-# start), --record --threads, --record with --replay, --replay with fuzzing.
+# exit 130), replaying to the same digests. With SMPTEST.ELF, harts in rounds on cycle clocks
+# (-o cpus=N -o clock=unit, busy harts): a recording stopped by SIGINT replays to its digests,
+# and replays cut at time bounds (snapshots) and replayed on from each end with the
+# recording's digest (a time limit pauses the running hart inside its turn, REDESIGN 19.9).
+# Refused: a truncated log, another image (another start), --record --threads, --record with
+# --replay, --replay with fuzzing.
 set -u
 run=$1
 elf=$2
 cons=$3
+smp=${4:-}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bad=0
@@ -173,6 +178,37 @@ rep sig -b rv32-test "$elf"
 sigint sigpair $pair
 rep sigpair $pair
 rep sigpair $pair --threads
+
+if [ -n "$smp" ]; then
+    # two busy harts in rounds on unit-cost cycle clocks, paced so that the signal comes
+    # mid-run (pacing changes nothing the guest sees): the log closes where the run went on
+    # to after the signal, and the replay, one run to that end, agrees
+    harts="-b rv32-test -o cpus=2 -o clock=unit --realtime=20000000 $smp"
+    sigint sigharts $harts
+    rep sigharts $harts
+    # four harts in rounds of 97 ticks, the recording fed from a pipe; replays cut at time
+    # bounds where no turn ends, each saved and replayed on from its snapshot: the
+    # recording's digest every time (before the time limit paused the running hart inside
+    # its turn, a cut ended every hart's turn there, and each replay so cut disagreed)
+    four="-b rv32-test -o cpus=4 --quantum 97 -o clock=unit"
+    printf 'ab' | "$run" $four --record "$tmp/four.log" --state-digest "$smp" \
+        >/dev/null 2>"$tmp/four.r.err"
+    rd=$(sed -n 's/^uam-run: state digest \([0-9a-f]*\)$/\1/p' "$tmp/four.r.err")
+    for t1 in 5011 20011 40009 60013; do
+        "$run" $four --replay "$tmp/four.log" --max-ticks $t1 --save-snapshot "$tmp/four.snap" \
+            "$smp" </dev/null >/dev/null 2>"$tmp/err"
+        "$run" $four --load-snapshot "$tmp/four.snap" --replay "$tmp/four.log" --state-digest \
+            "$smp" </dev/null >/dev/null 2>"$tmp/err"
+        rc=$?
+        pd=$(sed -n 's/^uam-run: state digest \([0-9a-f]*\)$/\1/p' "$tmp/err")
+        if [ -n "$rd" ] && [ "$pd" = "$rd" ] && grep -q "state digest agrees" "$tmp/err"; then
+            ok "four harts: a replay cut at $t1 and replayed on agrees ($pd)"
+        else
+            fail "four harts: a replay cut at $t1 and replayed on: exit $rc, digest $pd (recorded $rd)"
+            sed 's/^/    /' "$tmp/err" | head -4
+        fi
+    done
+fi
 
 "$run" -b rv32-test --threads --record "$tmp/x.log" "$elf" </dev/null >/dev/null 2>"$tmp/err"
 rc=$?
