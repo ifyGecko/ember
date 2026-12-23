@@ -568,6 +568,8 @@ build/uam-run --console pty fw.elf            # console on a pseudo-terminal (al
                                               # emulation's UART, "Links between emulations")
 build/uam-run --console 'string:ls\n,after=# ' fw.elf  # type "ls" once the shell's prompt is printed
 build/uam-run --uart-input 'ls\n' fw.elf      # shorthand for --console 'string:ls\n'
+build/uam-run --input keys.txt fw.elf         # keys and pointer events from a script, to the
+                                              # board's input controller (an 8042, ...)
 build/uam-run --realtime fw.elf               # pace virtual time to the host clock
 build/uam-run --map -n 1 -b mips-ref fw.elf   # print the bus map on stderr, then run: -n 1 stops at
                                               # once (--map alone goes on; with no image the board
@@ -691,6 +693,33 @@ reached counts); `send TEXT` queues TEXT. The text is everything after the keywo
 with the escapes above. Input still waiting at the end of the run is reported as a warning.
 Patterns match output of this run: after `--load-snapshot` at a prompt that is not printed again,
 use plain input (`--load-snapshot shell.snap --console 'string:help\n'`).
+
+Keys, pointer buttons and pointer motion come from a scripted input file, `--input FILE`, written
+the same way, one step a line:
+
+```
+# at the boot menu, down twice and enter; later type a name at the prompt
+expect Boot menu
+wait 10ms
+press down down enter
+expect login:\x20
+type root\n
+button 0 down
+move 40 -12
+button 0 up
+```
+
+`expect TEXT` waits for the console as above; `wait TIME` waits that long from the step, `at TIME`
+until the machine's time from power-on (TIME in ticks, or N with `ns`, `us`, `ms` or `s`);
+`down KEY...`, `up KEY...` and `press KEY...` press and release keys by ember's names (`a`, `0`,
+`enter`, `left-shift`, `f1`, `kp-7`, ... in `uam/input.h`); `type TEXT` types text as a US
+keyboard does, shift included; `button N down|up`, `click N...`, `move DX DY`, `wheel D` and
+`axis N VALUE` are the pointer's; `device N` sends what follows to the board's input device N.
+Event lines in a row enter together. The events go to the world's input stream `/input`, which a
+board's input controller takes (an 8042 makes scan codes and mouse reports of them); a board
+with none is refused. The script begins when the run starts, is deterministic (a snapshot keeps
+its place; `--record` names it in the log by its digest instead of recording it) and works with
+`--threads` and fuzzing as a console script does.
 
 The console and each `--nic` port are backends: bricks of the world rather than of the machine,
 named `/console` and `/PORT` (a board's disks `/KEY`), freed after the machine and in no

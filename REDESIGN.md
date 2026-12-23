@@ -9389,7 +9389,9 @@ holds the bus); a **log** is the recorder's file; an **entry** is input entering
 **Status.** In progress: 10a's stages B1 (ABI 75) and B2 (ABI 76) landed on 2026-12-22
 (23.19); B3 in part (ABI 77: the video stream class and its sinks; the VGA presenter held
 for a decision, 23.19); B4 (ABI 78: the audio stream class, its sinks, a sample-generating
-test device, `uam-run --audio`, 23.19); B5, B6 and 10b not started. Two steps of unequal size and unrelated code: bus timing
+test device, `uam-run --audio`, 23.19); B5 (ABI 79: the input stream class, the scripted
+input file, the 8042's glue on a test board, `uam-run --input`, 23.19); B6 and 10b not
+started. Two steps of unequal size and unrelated code: bus timing
 (the IR, both executors, the lifters, the scheduler's bridge) and the backends (the stream
 contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b with the backends first.
 
@@ -9776,7 +9778,7 @@ Step 10a, the backends (first: it gives every board with a live port repeatable 
 | B2 | replay places in snapshots; restores while recording; several harts, worlds, replay on threads; the tester-style loop | `test_record` whole; `threads-long` unchanged. **Landed** 2026-12-22, ABI 76 (23.19) |
 | B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity. **In part** 2026-12-22, ABI 77: the class and the sinks; the presenter and `--video` held (23.19) |
 | B4 | the audio stream class, digest, WAV and pipe sinks; a sample-generating test device | `test_audio`; identity. **Landed** 2026-12-22, ABI 78 (23.19) |
-| B5 | the input stream class, the scripted input file, i8042 glue on a test board; recorded and replayed | `test_input`; identity |
+| B5 | the input stream class, the scripted input file, i8042 glue on a test board; recorded and replayed | `test_input`; identity. **Landed** 2026-12-22, ABI 79 (23.19) |
 | B6 | docs (a recorder and media guide), skills, the fit rule of section 7, this section made true | review |
 
 Step 10b, bus timing:
@@ -10344,3 +10346,117 @@ Open, for later stages or the owner: a per-machine `--audio MACHINE/SINK` on boa
 several machines (none has sound yet); whether a replay should compare the audio digest
 itself (the log has no place for it; `uam-run` prints the line in both runs, B6 may decide);
 `--video` and the presenter stay held (B3, in part).
+
+**B5** (2026-12-22, ABI 79; commits `a57ba78` the script's text shared, `5aa7169` the input
+stream class, `41f71fc` the scripted input file, `5c66eb3` the 8042's glue, `26932a1` the
+test board's 8042 and kbdtest, `3f35565` `uam-run --input`, `91fa123`, `e2cbca5`, `dc2f897`
+and `ca1ba11` the tests, and this section's commit).
+
+What landed: `uam/input.h`, a sixth backend class `UAM_BACKEND_INPUT` (`uam_input`,
+`uam_input_ops` with `fd`, `poll` and `restored` ops, `uam_input_new`, `uam_brick_input`).
+An event is `{device, kind, code, value}` (`uam_input_event`), of four kinds: a key
+(`UAM_INPUT_KEY`, the code a `uam_key`, value 1 pressed or 0 released), a pointer button,
+relative motion along X, Y (down positive) or the wheel, and an absolute axis. Keys are in
+ember's own numbering (letters, digits, the main block, modifiers, locks, F1 to F12, the
+navigation block, the keypad: 105 keys, `UAM_KEY_COUNT` 106) with names
+(`uam_key_name`, `uam_key_from_name`: `a`, `enter`, `left-shift`, `f1`, `kp-7`, ...); what a
+key becomes is the frontend's. The fixed encoding: 8 bytes an event (device, kind, code
+little-endian 16, value little-endian 32 two's complement; `uam_input_encode`, `_decode`,
+`UAM_INPUT_EVENT_SIZE`), host-independent; an entry is whole events entered with
+`uam_stream_input`, a partial or unknown event refused before any gate, so the recorder and
+the replayer take an input stream as a chardev's bytes, unchanged (decision 7: under a
+recorder live events enter by its `UAM_TIMER_ORDER_INPUT` timer one tick after the poll). The
+frontend (`uam_input_set_frontend` in a device's seal op: how many events it takes now and
+the taking) gets whole events; what it has no room for waits in the stream's queue
+(`UAM_INPUT_QUEUE`, 256 events) until `uam_input_accept_input`. The queue and a source's
+place are the taking machine's state (`backend/NAME`, as a chardev's ring: only when there is
+any). `uam_input_hold` as a chardev's; a live source is a program's (`uam_input_new` with its
+ops, `uam_input_push` from its poll, `uam_input_room`, `uam_host_add_input`: the host loop
+polls input streams as it polls netdevs); the library has none (decision 10).
+
+The scripted input file (`src/host/input_script.c`; `uam_input_script_open`, `_create` from
+text, `_watch` the console its `expect` steps read, `_left`): a console script's grammar,
+escapes and pattern matcher (`src/host/script_text.c`, moved out of the chardev backends and
+shared); steps `expect TEXT`, `wait TIME`, `at TIME` (ticks, or N with ns, us, ms or s by the
+clock's rate, rounded up, saturating), `down`/`up`/`press KEY...`, `type TEXT` (a US layout,
+left-shift around shifted characters), `button N down|up`, `click N...`, `move DX DY`,
+`wheel D`, `axis N VALUE`, `device N`; event lines in a row are one entry; a refusal names
+the file, the line and what is wrong. Its digest (of its steps) names it in a recorder's log
+(decision 8), and a replay with another script is refused.
+
+The 8042's glue (`uam_i8042_take_input`, `devices/i8042.c`): device 0's keys become set-2
+scan codes as the keyboard sends them (the extended keys with E0, print screen and pause
+their sequences), translated to set 1 by the controller's existing path under configuration
+bit 6; buttons and X/Y motion become the mouse's 3-byte movement reports while it reports
+(sign and overflow bits, Y up positive, a report's motion clamped to -256..255); the wheel,
+axes and other devices are left. The test board's 8042 (`rv32-test -o kbd=1`, data at
+0x10030000, status/command at 0x10030004, its interrupts not wired) takes `/input`;
+`tests/firmware/kbdtest.c` prints every byte it reads. `uam-run --input FILE` opens
+`/input`, holds it until the run starts, refuses a board on which no device took it, and
+names the script to a recorder; `--help` names it beside `--uart-input`. Tests:
+`tests/unit/test_input.c` (`input`), `tests/runner/input-run.sh` (`input-run`), and two
+configurations of test_record's loop with a live input stream.
+
+Figures: `test_input` 830 checks in 0.02 s (the 8042 runs on both
+backends included); test_record's loop of 100 rounds with the two input configurations 1.3
+s, 800 rounds clean three times. recbench (best of seven, one core, three runs): recording
+21.1 to 21.3 ns an entry over plain, replaying 6.4 to 6.6 ns, under the 30 ns bar (the gate's
+path is a chardev's; an input entry adds the whole-event check). The fuzz rate against
+`3cb9d5c` 1.009, 1.006 and 1.000 (no fall). The identity gate (`base` and `code` against
+`3cb9d5c`) identical: 276 and 176 files; nothing opens an input stream by default and the
+8042 without one saves and runs as before. `meson test` 665 and the one expected failure;
+the record, audio, video and input tests 20 times over four rounds (140 each), the threaded
+and determinism tester tests 20 times over two rounds (140 each), the world suite ten times
+(80): no failure (one round's `input-run` failure was the test script edited while the round
+ran, and the round was run again). `test_input`, `input-run` and `record` clean under the
+address and undefined-behaviour sanitizers and the thread sanitizer; the AArch64 cross build
+ran `input`, `input-run`, `record`, `record-run`, `audio`, `audio-run`, `video` and
+`backends`. The skills tests: 176.
+
+Decisions, local, with the reason:
+
+- **No timer order class for the script.** The script's wait is an ordinary timer of the
+  taking machine (order 0), armed at a time the guest's run decides, and a snapshot keeps
+  its rank, so it fires at the same place in its tick in a recorded run, a replay and a run
+  cut by snapshots; a class of its own would change `clock.h` for no repeatability gained.
+  An `expect` enters inside the guest's console write, as a console script's does.
+- **The 8042 takes an event only with room for its longest sequence** (8 bytes, pause): no
+  byte of a key is ever lost to a full queue; the rest waits in the stream, so a guest that
+  reads slowly gets every key in order. Keys arriving while the keyboard does not scan or its
+  interface is off are dropped, as `uam_i8042_key` drops them (the device's own rule, not the
+  stream's).
+- **The 8042 saves its button state only when it took a stream**: a controller without one
+  saves what it saved before, so the default bricks are byte-identical (the identity gate).
+- **A script begins when its stream is taken and not held, or when released**; `uam-run`
+  holds it until after the power-on reset and any `--load-snapshot`, as the console. A
+  restore without a recorder puts it at the snapshot's place and arms its wait again (at the
+  due time, or now if that has passed).
+- **Device 0 is the 8042's**; mouse buttons 0 to 2 (left, right, middle). A board with
+  several input devices numbers them its own way.
+- **`--input` is one stream, `/input`, the world's**, as `--audio`: on a board of several
+  machines the board's code decides which device takes it, and the script's `expect` steps
+  watch the console of the machine that took it (or the runner's console).
+
+Departures, and why:
+
+- **A begun script's place is saved from its first step to its last** (`midway`), where a
+  console script's is saved only once it has entered something: the input script's wait is a
+  timer of the machine from the start, and a snapshot refuses an armed timer its owner does
+  not save; saving the place whenever the script has steps left makes every cut exact (the
+  test cuts at 1000 to 20100 ticks, before and after each step). A snapshot taken mid-script
+  restores only into the same script, as a console script's.
+- **The live test source is in the tests only** (`test_input`'s and `test_record`'s), the
+  library offering the API to push events (decision 10); 23.9's "a host window's" live
+  source is a program outside the library, not written in step 10.
+- **The input file's `type` knows one keyboard layout** (US), as a scripted line of bytes
+  knows none: another layout is written with `press` and key names.
+
+Not tested: `uam-run --input` with `--threads` end to end (no board of several machines has an
+input controller; the library's world of two with a script each is tested on both runners in
+`test_input`, and a live stream's replay on threads in `test_input` and `test_record`); a host
+of big-endian byte order (the encoding is defined byte by byte and fixed in the test); the
+8042's mouse wheel (no wheel extension modelled: the stream's wheel motion is left).
+
+Open, for later stages or the owner: a per-machine `--input MACHINE/FILE`; a board with an
+input controller wired to interrupts (the test board polls); input devices beyond the 8042
+(a USB HID or a matrix keypad is a board's, by the same frontend).
