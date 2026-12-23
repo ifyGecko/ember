@@ -22,7 +22,9 @@
  * the log); a restore while recording ends the log and begins the next, which replays.
  * A recording ended where the host stopped it (uam_recorder_stop_input, run on to a bound).
  * The tester-style loop: record and replay again and again over the configurations
- * (`test_record N` runs N rounds; the default 100). Refusals: a log not read, the
+ * (`test_record N` runs N rounds; the default 100), two of them with a third test live
+ * source, an input stream (uam/input.h) whose events the first machine's port takes two at
+ * a time, as the program reads its status. Refusals: a log not read, the
  * world's brick list, start or script, a tool's write while recording, a write during a
  * replay ends it as diverged, recording on threads.
  */
@@ -35,6 +37,7 @@
 #include "test_machine.h"
 #include "uam/chardev.h"
 #include "uam/host.h"
+#include "uam/input.h"
 #include "uam/isa/m6502.h"
 #include "uam/isa/riscv.h"
 #include "uam/monitor.h"
@@ -165,6 +168,36 @@ static const uam_netdev_ops live_nd_ops = {
     .send = live_nd_send, .fd = no_nfd, .poll = live_nd_poll,
 };
 
+/* An input stream's: a few events, or, the second time it gives, a burst larger than the
+ * queue. */
+typedef struct live_in {
+    uam_input in;
+    gen       g;
+} live_in;
+
+static int live_in_fd(uam_input *in) { (void)in; return -1; }
+
+static void live_in_poll(uam_input *in)
+{
+    live_in *l = UAM_CONTAINER_OF(in, live_in, in);
+    if (!gen_gives(&l->g))
+        return;
+    static _Thread_local uam_input_event ev[UAM_INPUT_QUEUE + 30];
+    const size_t n = ++l->g.given == 2 ? UAM_INPUT_QUEUE + 30 : 1 + rng_next(&l->g.rng) % 5;
+    for (size_t i = 0; i < n; i++) {
+        const uint64_t r = rng_next(&l->g.rng);
+        ev[i] = (uam_input_event){ (uint8_t)(r & 1), (uint8_t)(1 + (r >> 1) % 4),
+                                   (uint16_t)(r >> 8), (int32_t)(r >> 32) };
+    }
+    uam_input_push(in, ev, n);
+}
+
+static const uam_input_ops live_in_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "input-test-live",
+                            .flags = UAM_BRICK_NONDETERMINISTIC } },
+    .fd = live_in_fd, .poll = live_in_poll,
+};
+
 /* ---- the port --------------------------------------------------------------------------- */
 
 /* 0: status (bit 0 a byte, bit 1 a frame's byte, bit 2 a change on "in"); 1: the next byte;
@@ -182,6 +215,9 @@ typedef struct port {
     uam_signal   irq, out;
     uint32_t     edges;
     bool         epend;
+    uam_input   *in;       /* an input stream's events, taken two a status read (NULL: none) */
+    uint64_t     ihash;
+    uint32_t     ibudget;
 } port;
 
 static void port_irq(port *p) { uam_signal_set(&p->irq, p->n || p->epend); }
@@ -206,6 +242,20 @@ static void port_nrx(void *ctx, const uint8_t *f, size_t len)
     p->fpos = 0;
 }
 
+static size_t port_ican(void *ctx) { return ((port *)ctx)->ibudget; }
+
+static void port_irx(void *ctx, const uam_input_event *ev, size_t n)
+{
+    port *p = ctx;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t e[UAM_INPUT_EVENT_SIZE];
+        uam_input_encode(&ev[i], 1, e);
+        for (unsigned k = 0; k < sizeof(e); k++)
+            p->ihash = (p->ihash ^ e[k]) * 0x100000001b3u;
+    }
+    p->ibudget -= (uint32_t)n;
+}
+
 static void port_in(void *ctx, unsigned input, int level)
 {
     (void)input; (void)level;
@@ -222,6 +272,10 @@ static uam_status port_read(uam_device *d, uint64_t off, unsigned size, uint64_t
     *val = 0;
     if (off == 0) {
         *val = (p->n ? 1u : 0u) | (p->fpos < p->flen ? 2u : 0u) | (p->epend ? 4u : 0u);
+        if (p->in) {
+            p->ibudget = 2;
+            uam_input_accept_input(p->in);
+        }
     } else if (off == 1 && p->n) {
         *val = p->fifo[0];
         memmove(p->fifo, p->fifo + 1, --p->n);
@@ -258,6 +312,8 @@ static void port_seal(uam_brick *b)
         uam_chardev_set_frontend(p->cd, port_can, port_rx, p);
     if (p->nd)
         uam_netdev_set_frontend(p->nd, port_ncan, port_nrx, NULL, p);
+    if (p->in)
+        uam_input_set_frontend(p->in, port_ican, port_irx, p);
 }
 
 static void port_destroy(uam_brick *b)
@@ -267,6 +323,8 @@ static void port_destroy(uam_brick *b)
         uam_chardev_set_frontend(p->cd, NULL, NULL, NULL);
     if (p->nd)
         uam_netdev_set_frontend(p->nd, NULL, NULL, NULL, NULL);
+    if (p->in)
+        uam_input_set_frontend(p->in, NULL, NULL, NULL);
 }
 
 static void port_save(uam_brick *b, uam_state_writer *w)
@@ -281,6 +339,10 @@ static void port_save(uam_brick *b, uam_state_writer *w)
     uam_state_put_bool(w, p->epend);
     uam_state_put_signal(w, &p->irq);
     uam_state_put_signal(w, &p->out);
+    if (p->in) {
+        uam_state_put_u64(w, p->ihash);
+        uam_state_put_u32(w, p->ibudget);
+    }
 }
 
 static void port_restore(uam_brick *b, uam_state_reader *r)
@@ -295,6 +357,10 @@ static void port_restore(uam_brick *b, uam_state_reader *r)
     p->epend = uam_state_get_bool(r);
     uam_state_get_signal(r, &p->irq);
     uam_state_get_signal(r, &p->out);
+    if (p->in) {
+        p->ihash = uam_state_get_u64(r);
+        p->ibudget = uam_state_get_u32(r);
+    }
 }
 
 static const uam_device_ops port_ops = {
@@ -396,6 +462,7 @@ typedef struct rig {
     uam_machine *m[2];
     live_cd     *cd[2];
     live_nd     *nd;
+    live_in     *in;        /* opts.input: machine 0's input stream (NULL: none) */
     uam_chardev *script;
     uam_host    *host;
     int          pipe[2];
@@ -410,6 +477,7 @@ typedef struct opts {
     bool        threads;     /* the threaded runner (a world of two; replays only) */
     const char *script;      /* the scripted stream's text (NULL: "abc") */
     bool        extra;       /* a further device: another brick list */
+    bool        input;       /* a live input stream too, taken by the first machine's port */
     place_kind  place;
     const char *log;
 } opts;
@@ -461,6 +529,12 @@ static void machine_make(rig *g, unsigned i, const opts *o)
         gen_seed(&g->nd->g, 2);
         p->nd = &g->nd->nd;
         q->cd = g->script;
+        if (o->input) {
+            g->in = uam_input_new(g->w, "keys", sizeof(live_in), &live_in_ops);
+            CHECK(g->in, "the input stream");
+            gen_seed(&g->in->g, 3);
+            p->in = &g->in->in;
+        }
     }
     CHECK(uam_space_map_device(sp, &p->dev, 0xD000, 0x10, NULL) == UAM_OK, "map the port");
     CHECK(uam_space_map_device(sp, &q->dev, 0xD010, 0x10, NULL) == UAM_OK, "map the sport");
@@ -522,6 +596,8 @@ static bool rig_make(rig *g, const opts *o)
     if (!o->threads) {
         g->host = uam_host_create();
         CHECK(g->host && uam_host_add_netdev(g->host, &g->nd->nd) == UAM_OK, "the host loop");
+        if (g->in)
+            CHECK(uam_host_add_input(g->host, &g->in->in) == UAM_OK, "an input stream");
         for (unsigned i = 0; i < g->nm; i++)
             CHECK(uam_host_add_chardev(g->host, &g->cd[i]->cd) == UAM_OK, "a chardev");
         CHECK(uam_host_attach(g->host, g->w) == UAM_OK, "the host loop attached");
@@ -543,7 +619,7 @@ static void rig_free(rig *g)
 
 static unsigned rig_polls(const rig *g)
 {
-    unsigned n = g->nd->g.polls;
+    unsigned n = g->nd->g.polls + (g->in ? g->in->g.polls : 0);
     for (unsigned i = 0; i < g->nm; i++)
         n += g->cd[i]->g.polls;
     return n;
@@ -587,7 +663,8 @@ static void run_pauses(rig *g, uint64_t *d, unsigned from)
 
 static void begin_rec(rig *g, uam_record_start start)
 {
-    CHECK(uam_recorder_watch_all(g_rec) == g->nm + 1, "the live streams watched");
+    CHECK(uam_recorder_watch_all(g_rec) == g->nm + 1 + (g->in != NULL),
+          "the live streams watched");
     CHECK(uam_recorder_script_spec(g_rec, &g->script->backend, "string:abc") == UAM_OK, "spec");
     CHECK(uam_recorder_begin(g_rec, start) == UAM_OK, "begin");
 }
@@ -611,6 +688,8 @@ static uint64_t record_run(const opts *base, const char *log, uint64_t *d, unsig
     *polls = rig_polls(&g);
     CHECK(g.cd[0]->g.given >= 2 && g.nd->g.given >= 2, "the sources gave (%u, %u times), the "
           "burst among them", g.cd[0]->g.given, g.nd->g.given);
+    CHECK(!g.in || g.in->g.given >= 2, "the input stream gave (%u times), the burst among "
+          "them", g.in ? g.in->g.given : 0);
     rig_free(&g);
     return entries;
 }
@@ -669,8 +748,9 @@ static void write_all(const char *path, const uint8_t *data, size_t len)
 
 static void set_where(char *buf, size_t n, const opts *o, const char *what)
 {
-    snprintf(buf, n, "%s: %s, %s, %s%s", what, kind_name[o->k], o->jit ? "jit" : "interpreter",
-             shape_name[o->shape], o->threads ? ", replayed on threads" : "");
+    snprintf(buf, n, "%s: %s, %s, %s%s%s", what, kind_name[o->k], o->jit ? "jit" : "interpreter",
+             shape_name[o->shape], o->input ? ", an input stream" : "",
+             o->threads ? ", replayed on threads" : "");
     where = buf;
 }
 
@@ -954,6 +1034,8 @@ static void test_loop(unsigned rounds)
         { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_HARTS },
         { .k = CLOCK_UNIT, .jit = false, .shape = SHAPE_PAIR },
         { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_SLEEPER },
+        { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_ONE, .input = true },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_PAIR, .input = true },
     };
     const uint64_t t0 = host_ns();
     const int failed0 = n_failed;
