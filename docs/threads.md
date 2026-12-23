@@ -472,9 +472,13 @@ their cost tables, the machine made to move at most of those fixpoints); `REDESI
 expected failure until it was fixed: `takeback` with its relay two harts in rounds on
 unit-cost cycle clocks, both asleep, whose snapshot's stall count depended on where its runs
 were cut (a message due at the tick a run was cut at, or one waking it after it parked, was
-met by rounds rather than reached by the idle that counts). It is an ordinary test now, its
-world in every mode and among the long mode's; `REDESIGN.md` 22.17, "Several harts on cycle
-clocks and the stall count".
+met by rounds rather than reached by the idle that counts). It is an ordinary test now, on
+the turn runner; `REDESIGN.md` 22.17, "Several harts on cycle clocks and the stall count".
+Its threaded runs show another defect (about one in 150 differs at a pause point: a message
+due at the tick where a hart's turn paused, taken in after that run, leaves the other hart
+behind at the pause; `REDESIGN.md` 22.17, "A message due at the tick a turn paused at"), so
+the threaded modes leave it out unless it is named (`--world takeback-harts`), and it is not
+among the long mode's worlds.
 
 **What it cannot see** (`REDESIGN.md` 22.10, 22.17). It samples schedules and cannot prove
 that none is wrong. Two orders of the runner are beyond it: END_FIRST's bound read again

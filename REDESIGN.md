@@ -9254,10 +9254,38 @@ is under "Decided after step 9".
   timer due where it stopped is reached by the idle (a skip of 0) and counted there. The
   count's place (the idle) is unchanged, so no run that is not cut changes: `test_stop_wait`
   (212992 among its 196 checks) as before, `tools/identity.sh base` and `code` against
-  `3cb9d5c` identical (276 and 176 files). `takeback-harts` is an ordinary world now, in
-  every mode of the tester (`tester-takeback-harts` kept by name, `tester-long-takeback-harts`
-  in `threads-long`). Counting at the fire on such machines (7ac9ae3's rule as it stands)
-  was not needed and would have moved the livelock tick.
+  `3cb9d5c` identical (276 and 176 files). `takeback-harts` is an ordinary world on the
+  turn runner now (`tester-takeback-harts` kept by name, among `tester-reference`'s
+  worlds); its threaded runs show the next item, so the threaded modes leave it out unless
+  named (`DT_TURN_ONLY`), and it is not among `threads-long`'s. Counting at the fire on such
+  machines (7ac9ae3's rule as it stands) was not needed and would have moved the livelock
+  tick.
+
+- **A message due at the tick a turn paused at** (found 2026-12-23, open; the owner's
+  choice). With `takeback-harts` in the threaded modes, about one threaded run in 150
+  differed from the reference at a pause point (`dtester replay takeback-harts 0 --route
+  whole --threads 4`: 10 of 1500 at `d3bb2a0`, 3 of 900 after P2a; at `7c53bb6`, the stall
+  count left out of the digest, 65 of 1500; seen in `tester-threaded` and `tester-draws`, in
+  three of four rounds of `--repeat 20`): m2's second hart
+  behind. The run to the bound (274400, both harts in wfi, the round's end 274500) differs
+  by whether the message due at 274400 is armed before it: armed, the first hart's wait
+  reaches its barrier (the timer) at the limit, the limit falls on the barrier and ends the
+  turn (run_loop: "the barrier is tested first"), the second hart catches up to it, and the
+  run pauses with both at 274400 (the reference's state); not armed yet (on threads a
+  message due at the bound may be taken in after the run), the first hart pauses inside its
+  turn at the limit (19.9, decision 1B) and the second stays at 274280. The run after is the
+  same either way (the first hart at its barrier ends its turn, the second catches up, the
+  timer fires), so only the state at the pause differs: its digest at that time point
+  depends on the order the message was taken in. Not a stall-count matter (with the stall
+  count, the rounds record or `fire_floor` left out of the snapshot it still differs; the
+  harts' cycles do). Two ways to make the pause state one: (a) a limit that falls on a
+  barrier pauses inside the turn as any limit does (the barrier tested after the limit), so
+  the second hart is behind in both orders; this changes the state at such pauses on the
+  turn runner (cut pins where a cut falls on a timer's tick may move); or (b) the runner
+  takes in, before a run of such a machine to a bound, every message due at the bound (a
+  runner-side rule; on threads that waits on senders). Neither taken: both change a decided
+  rule. Machines of one hart are not affected (a timer at the limit fires after the pause in
+  both orders).
 
 - **One mismatch of the tester not explained** (2026-12-21). In twelve rounds of the
   threaded tests (`--repeat 20 --num-processes 8`) at `27897eb`, one run of
