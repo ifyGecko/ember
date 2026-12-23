@@ -95,17 +95,25 @@ static uam_block_result fault(uam_exc_kind kind, const insn_pos *p, uint64_t tva
 #define UAM_INTERP_CYCLES 0
 #endif
 #if UAM_INTERP_CYCLES
+#include "uam/hot.h"
 #include "uam/sched.h"
 #define INTERP_BLOCK uam_interp_block_cycles
+/* The cycle form is the hot path of a hart on a cycle clock on the interpreter (hot.h): in
+ * the group, last, its place there its own, not where the objects before it in the link
+ * leave it (the cycle unit's run loop growing by a few bytes moved it, and four harts in
+ * rounds on the interpreter by 2 %). */
+#define INTERP_HOT UAM_HOT("90_interp_cycles")
 /* The hart's cycles moved: a timeline that does not count them itself (a cycle clock whose
  * ratio is not 1, sched.h) moves with them, so that what the instruction asks of a device
  * sees its time. */
 #define CYCLES_MOVED() do { if (cc) uam_cycle_moved(cc); } while (0)
 #else
 #define INTERP_BLOCK uam_interp_block
+#define INTERP_HOT
 #define CYCLES_MOVED() ((void)0)
 #endif
 
+INTERP_HOT
 uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
                               const uam_helper_table *helpers, uint64_t *t)
 {

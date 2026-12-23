@@ -4,7 +4,8 @@
  * UAM_HOT(key) before a function's definition: a function a busy guest goes through for
  * most blocks, exits, memory slow paths, sysreg accesses or exceptions (the run loop, the
  * JIT's entry, bridges and linking, the translation cache, the bus's slow paths, the
- * scheduler's next deadline, an ISA's translation and exception code). Every such
+ * scheduler's next deadline, an ISA's translation and exception code, the interpreter's
+ * cycle form). Every such
  * function goes to a section of its own key, and the linker places those sections
  * together, ordered by key, ahead of the rest of the code (the default ELF link script
  * sorts .text.sorted.*), so that:
