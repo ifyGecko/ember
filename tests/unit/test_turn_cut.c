@@ -42,13 +42,20 @@
  *              same with and without on the turn runner, and the frames and digest of the
  *              threaded runner on two and three workers the turn runner's
  *
- * test_turn_cut [cuts | world | passive]   the short mode (every clock kind, 1 to 4 harts,
- *                                both backends, cuts at a stride and on and beside every
- *                                barrier's tick; the world to 60000 ticks, 4 seeds); one
- *                                part alone (the unit suite's turn-cut, turn-cut-world and
- *                                turn-cut-passive tests)
+ * And the limit tested before the barrier (armed): a timer due at T (of the delivery order
+ * class, as a world's message) armed before the run to T or after it, as a world takes in a
+ * message due at the bound it ran to: the same stop and the same digest at T, and both run
+ * on 300 ticks as the run not cut. For every T in 1..100 (1..1500 with --long), every clock
+ * kind, 1 to 3 harts, busy, hart 0 waiting between interrupts or every hart waiting (only
+ * hart 0 woken: rounds that idle), rounds of 4096, 64 and 8, interpreter and JIT.
+ *
+ * test_turn_cut [cuts | world | passive | armed]   the short mode (every clock kind, 1 to 4
+ *                                harts, both backends, cuts at a stride and on and beside
+ *                                every barrier's tick; the world to 60000 ticks, 4 seeds);
+ *                                one part alone (the unit suite's turn-cut, turn-cut-world,
+ *                                turn-cut-passive and turn-cut-armed tests)
  * test_turn_cut ... --long       every cut, every piece length to 150, the world to 200000
- *                                ticks, 40 seeds, a machine of three harts too
+ *                                ticks, 40 seeds, a machine of three harts too, T to 1500
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,7 +86,10 @@ typedef struct tick {
     uint32_t   count;
     uam_signal irq, irq2;
     bool       use_irq;   /* its line: raised at each tick, lowered by a read of the counter */
+    uam_timer  msg;       /* a message from outside (armed): armed before or after a run */
 } tick;
+
+static void msg_fire(void *ctx) { ((tick *)ctx)->count += 100; }
 
 static void tick_fire(void *ctx)
 {
@@ -115,6 +125,7 @@ static void tick_save(uam_brick *b, uam_state_writer *w)
     uam_state_put_timer(w, &d->t);
     uam_state_put_signal(w, &d->irq);
     uam_state_put_signal(w, &d->irq2);
+    uam_state_put_timer(w, &d->msg);
 }
 
 static void tick_restore(uam_brick *b, uam_state_reader *r)
@@ -124,6 +135,7 @@ static void tick_restore(uam_brick *b, uam_state_reader *r)
     uam_state_get_timer(r, &d->t);
     uam_state_get_signal(r, &d->irq);
     uam_state_get_signal(r, &d->irq2);
+    uam_state_get_timer(r, &d->msg);
 }
 
 static void tick_in(void *ctx, unsigned input, int level)
@@ -160,6 +172,7 @@ static const char *const kind_name[] = { "instruction", "unit", "cost", "2/3" };
 typedef struct cfg {
     int      harts, kind;
     bool     jit, wait;      /* wait: hart 0 waits between interrupts (the 65C02) */
+    bool     all;            /* (with wait) every hart waits, only hart 0 is woken */
     bool     irq;            /* the device's line to hart 0 */
     uint64_t period, quantum;
 } cfg;
@@ -168,7 +181,7 @@ static void cfg_name(const cfg *c, char *buf, size_t n)
 {
     snprintf(buf, n, "%d hart%s, %s, %s%s%s, timer %llu, quantum %llu", c->harts,
              c->harts > 1 ? "s" : "", kind_name[c->kind], c->jit ? "JIT" : "interpreter",
-             c->wait ? ", waiting" : "", c->irq ? ", interrupt" : "",
+             c->all ? ", all waiting" : c->wait ? ", waiting" : "", c->irq ? ", interrupt" : "",
              (unsigned long long)c->period, (unsigned long long)c->quantum);
 }
 
@@ -203,6 +216,9 @@ static tick *add_machine(uam_world *w, const char *nm, int harts, int kind, bool
     if (!d)
         die("cannot make the device");
     uam_timer_init(&d->t, tick_fire, d);
+    uam_timer_init(&d->msg, msg_fire, d);
+    d->msg.order = UAM_TIMER_ORDER_DELIVERY;   /* as a link node delivers a message: its place
+                                                * at a tick does not depend on when it was armed */
     uam_signal_init(&d->irq);
     uam_signal_init(&d->irq2);
     uam_line_out(&d->dev.brick, "irq", &d->irq);
@@ -421,6 +437,7 @@ static uint64_t run(const cfg *c, int how, uint64_t t1, uint64_t T)
 }
 
 static bool long_mode;
+static unsigned armed_total, armed_pause;   /* the armed part's pauses, and those that differ */
 
 /* Cuts at a stride, and on every timer's tick and a tick either side (a barrier, where the
  * rule tests the barrier first), and on every round's end and a tick either side. */
@@ -664,20 +681,112 @@ static void passive_part(uint64_t T)
         }
 }
 
+/* ---- the pause state whoever armed a timer at the limit when ------------------------------ */
+
+/* The machine of `c` in a world of its own, its device's message timer not armed. */
+static tick *armed_make(const cfg *c, uam_world **wo)
+{
+    uam_world *w = uam_world_new();
+    if (!w)
+        die("cannot make a world");
+    tick *d = add_machine(w, "main", c->harts, c->kind, c->wait, false, c);
+    if (uam_world_seal(w) != UAM_OK)
+        die("cannot seal");
+    load(d, c->wait, c->jit, true);
+    if (c->all)   /* every hart runs the waiting program (only hart 0 is woken): rounds idle */
+        for (unsigned h = 1; h < uam_machine_nharts(d->dev.brick.machine); h++)
+            uam_hart_set_pc(uam_machine_hart(d->dev.brick.machine, h), 0x0400);
+    *wo = w;
+    return d;
+}
+
+static uam_stop_reason armed_run(tick *d, uint64_t t)
+{
+    uam_machine *m = d->dev.brick.machine;
+    uam_machine_set_max_time(m, t);
+    return uam_machine_run(m, 0);
+}
+
+static void armed_arm(tick *d, uint64_t t)
+{
+    uam_clock_arm(uam_machine_clock(d->dev.brick.machine), &d->msg, t);
+}
+
+/* For every T in 1..N: A, the message at T armed, run to T; B, run to T, the message at T
+ * armed (as a world takes in a message due at the bound it ran to): the same stop and digest.
+ * Then both run on to T + 300, each the run to there whole. */
+static void armed_check(const cfg *c, uint64_t N)
+{
+    char name[160];
+    cfg_name(c, name, sizeof(name));
+    unsigned pd = 0, cd = 0;
+    uint64_t first = 0;
+    for (uint64_t T = 1; T <= N; T++) {
+        const uint64_t E = T + 300;
+        uam_world *wa, *wb, *ww;
+        tick *a = armed_make(c, &wa), *b = armed_make(c, &wb), *x = armed_make(c, &ww);
+        armed_arm(a, T);
+        const uam_stop_reason ra = armed_run(a, T);
+        const uam_stop_reason rb = armed_run(b, T);
+        armed_arm(b, T);
+        if (ra != rb || digest(wa) != digest(wb)) {
+            if (!pd)
+                first = T;
+            pd++;
+        }
+        armed_arm(x, T);
+        armed_run(x, E);
+        armed_run(a, E);
+        armed_run(b, E);
+        const uint64_t dw = digest(ww);
+        if (digest(wa) != dw || digest(wb) != dw)
+            cd++;
+        uam_world_free(wa);
+        uam_world_free(wb);
+        uam_world_free(ww);
+        armed_total++;
+    }
+    armed_pause += pd;
+    CHECK(pd == 0, "armed, %s: the pause at T differs at %u of %llu T (the first %llu) by "
+          "whether the timer at T was armed before or after the run", name, pd,
+          (unsigned long long)N, (unsigned long long)first);
+    CHECK(cd == 0, "armed, %s: the run on differs from the whole run at %u of %llu T", name, cd,
+          (unsigned long long)N);
+}
+
+static void armed_part(void)
+{
+    const uint64_t N = long_mode ? 1500 : 100;
+    for (int jit = 0; jit <= 1; jit++)
+        for (int kind = K_INSN; kind <= K_FIXED; kind++)
+            for (int harts = 1; harts <= 3; harts++)
+                for (int wait = 0; wait <= 2; wait++)
+                    for (int qi = 0; qi < 3; qi++) {
+                        const cfg c = { .harts = harts, .kind = kind, .jit = jit,
+                                        .wait = wait != 0, .all = wait == 2, .irq = wait != 0,
+                                        .period = 37, .quantum = qi == 2 ? 8 : qi ? 64 : 0 };
+                        armed_check(&c, N);
+                    }
+    printf("test_turn_cut armed: %u pauses, %u differ by when the timer at T was armed\n",
+           armed_total, armed_pause);
+}
+
 int main(int argc, char **argv)
 {
-    bool cuts = true, world = true, passive = true;
+    bool cuts = true, world = true, passive = true, armed = true;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--long"))
             long_mode = true;
         else if (!strcmp(argv[i], "cuts"))
-            world = passive = false;
+            world = passive = armed = false;
         else if (!strcmp(argv[i], "world"))
-            cuts = passive = false;
+            cuts = passive = armed = false;
         else if (!strcmp(argv[i], "passive"))
-            cuts = world = false;
+            cuts = world = armed = false;
+        else if (!strcmp(argv[i], "armed"))
+            cuts = world = passive = false;
         else {
-            fprintf(stderr, "usage: test_turn_cut [cuts | world | passive] [--long]\n");
+            fprintf(stderr, "usage: test_turn_cut [cuts | world | passive | armed] [--long]\n");
             return 2;
         }
     }
@@ -721,8 +830,11 @@ int main(int argc, char **argv)
         }
     if (passive)
         passive_part(T);
-    printf("test_turn_cut%s%s: %d checks, %d failed\n", cuts && !world && !passive ? " cuts" :
-           world && !cuts && !passive ? " world" : passive && !cuts && !world ? " passive" : "",
-           long_mode ? " --long" : "", n_checks, n_failed);
+    if (armed)
+        armed_part();
+    const int parts = cuts + world + passive + armed;
+    printf("test_turn_cut%s%s: %d checks, %d failed\n", parts > 1 ? "" : cuts ? " cuts" :
+           world ? " world" : passive ? " passive" : " armed", long_mode ? " --long" : "",
+           n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

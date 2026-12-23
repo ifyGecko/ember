@@ -57,13 +57,14 @@
          * when every hart has reached it (the timeline may be ahead of this hart: another
          * hart has run past). The run's time limit is no barrier: it pauses the hart inside
          * its turn, which the next run goes on with (REDESIGN 19.9), once the hart would
-         * start an instruction at or past it; the barrier is tested first, so a limit that
-         * falls on one ends the turn there. */
+         * start an instruction at or past it. The limit is tested first: one that falls on
+         * a barrier pauses the hart there too, so the state at the pause is the same
+         * whether or not a timer due at the limit was armed before the run. */
         if (smp) {
             const uint64_t next = uam_sched_next(x->sched), T = time_limit(c);
             const uint64_t b = next < tlimit ? next : tlimit;
             if (cpu->cycles >= uam_cycle_first(cc, T < b ? T : b))
-                return cpu->cycles >= uam_cycle_first(cc, b) ? STOP_SLICE : UAM_STOP_TIME_LIMIT;
+                return T <= b ? UAM_STOP_TIME_LIMIT : STOP_SLICE;
         } else
 #endif
         if (uam_sched_now(x->sched) >= tlimit)
