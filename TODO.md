@@ -220,9 +220,6 @@ replayer or media stream.
 - **Several harts in rounds are not cut-insensitive at a time limit**, and on threads such a
   machine's run is not deterministic; a replay cut where the recording was not says it
   disagrees. The owner's to decide (23.19 "After B2", options a to d). *(seen)*
-- **`--record` after `--load-snapshot` of a snapshot that holds replay places** writes a log
-  whose replay from that snapshot is refused (the places are restored before the recorder
-  watches). *(seen)*
 - **A replay cannot start from a snapshot cut before the log's first entry** (no place is
   written until a stream has entered something). *(seen)*
 - **A `--break` during a replay exits 133**, not 127; `--on` and `--log-pc` hit counts change

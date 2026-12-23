@@ -197,6 +197,14 @@ typedef struct rec_spec {
     char        *spec;
 } rec_spec;
 
+/* A place restored for a stream not watched yet (a snapshot restored between placing the
+ * recorder and watching): the stream takes it as its place when watched. */
+typedef struct rec_held {
+    uam_machine *m;
+    char        *name;
+    place        at, got;   /* as a rec_stream's */
+} rec_held;
+
 struct uam_recorder {
     struct uam_record_brick head;
     char         *path;   /* the first log's */
@@ -210,6 +218,8 @@ struct uam_recorder {
     uint32_t      n;
     rec_spec     *specs;
     uint32_t      n_specs;
+    rec_held     *held;
+    uint32_t      n_held;
     uint64_t      entries;
     uint8_t      *ob;     /* the log's bytes not yet written: one write a OUT_BUF */
     size_t        on;
@@ -437,6 +447,15 @@ uam_status uam_recorder_watch(uam_recorder *r, uam_backend *b)
     uam_timer_init(&s->t, rec_fire, s);
     s->t.host = true;   /* the host's input: no snapshot holds it, no rank counts it */
     s->t.order = UAM_TIMER_ORDER_INPUT;
+    for (uint32_t i = 0; i < r->n_held; i++) {
+        rec_held *h = &r->held[i];
+        if (h->m == s->m && !strcmp(h->name, b->brick.name)) {
+            s->at = h->at;   /* restored before it was watched */
+            free(h->name);
+            r->held[i] = r->held[--r->n_held];
+            break;
+        }
+    }
     r->s[r->n++] = s;
     return UAM_OK;
 }
@@ -755,6 +774,9 @@ static void recorder_free(uam_recorder *r)
     for (uint32_t i = 0; i < r->n_specs; i++)
         free(r->specs[i].spec);
     free(r->specs);
+    for (uint32_t i = 0; i < r->n_held; i++)
+        free(r->held[i].name);
+    free(r->held);
     free(r->s);
     free(r->path);
     free(r->cur);
@@ -1722,6 +1744,9 @@ void uam_record_restore_begin_(uam_machine *m)
         for (uint32_t i = 0; i < r->n; i++)
             if (r->s[i]->m == m)
                 r->s[i]->got = (place){ 0, 0 };
+        for (uint32_t i = 0; i < r->n_held; i++)
+            if (r->held[i].m == m)
+                r->held[i].got = (place){ 0, 0 };
         return;
     }
     uam_replayer *p = (uam_replayer *)(void *)rb;
@@ -1742,8 +1767,26 @@ void uam_record_place_(uam_machine *m, const char *name, uam_state_reader *r)
     if (!rb->replay) {
         uam_recorder *rc = (uam_recorder *)(void *)rb;
         for (uint32_t i = 0; i < rc->n; i++)
-            if (rc->s[i]->m == m && !strcmp(rc->s[i]->b->brick.name, name))
+            if (rc->s[i]->m == m && !strcmp(rc->s[i]->b->brick.name, name)) {
                 rc->s[i]->got = got;
+                return;
+            }
+        /* not watched (yet): held for uam_recorder_watch */
+        for (uint32_t i = 0; i < rc->n_held; i++)
+            if (rc->held[i].m == m && !strcmp(rc->held[i].name, name)) {
+                rc->held[i].got = got;
+                return;
+            }
+        rec_held *v = realloc(rc->held, sizeof(*v) * (rc->n_held + 1));
+        char *nm = v ? strdup(name) : NULL;
+        if (v)
+            rc->held = v;
+        if (!nm) {
+            uam_log(UAM_LOG_ERROR, "record", "recorder /%s: out of memory: the place of /%s "
+                    "is not kept", rb->brick.name, name);
+            return;
+        }
+        rc->held[rc->n_held++] = (rec_held){ m, nm, { 0, 0 }, got };
         return;
     }
     uam_replayer *p = (uam_replayer *)(void *)rb;
@@ -1769,6 +1812,9 @@ void uam_record_restored_(uam_machine *m)
             s->len = 0;
             s->gate.kept = 0;
         }
+        for (uint32_t i = 0; i < r->n_held; i++)
+            if (r->held[i].m == m)
+                r->held[i].at = r->held[i].got;
         return;
     }
     uam_replayer *p = (uam_replayer *)(void *)rb;

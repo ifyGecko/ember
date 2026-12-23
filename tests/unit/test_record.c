@@ -961,6 +961,61 @@ static void test_snapshots(const opts *base)
         check_replay(&res, entries, rig_polls(&g), rd, pd, 2, "from the mid-replay snapshot");
         rig_free(&g);
     }
+    /* A recording begun from the mid-replay snapshot (it holds the replay's places) starts
+     * at them, whichever order the restore, the watching and the begin come in: restored
+     * before watching (uam-run's order), watched first, or restored after begin (the next
+     * log); the log replays from the snapshot and agrees. */
+    for (unsigned order = 0; order < 3; order++) {
+        char plog[128], pnext[128];
+        path_of(plog, sizeof(plog), "p.log");
+        path_of(pnext, sizeof(pnext), "p.log.1");
+        opts r = o;
+        r.place = PLACE_RECORDER;
+        r.threads = false;
+        r.log = plog;
+        if (!rig_make(&g, &r))
+            continue;
+        uint64_t xd[NPAUSE] = { 0 }, yd[NPAUSE] = { 0 };
+        if (order == 0) {
+            CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "order %u: restored", order);
+            begin_rec(&g, UAM_RECORD_RESTORED);
+        } else if (order == 1) {
+            CHECK(uam_recorder_watch_all(g_rec) == g.nm + 1 + (g.in != NULL), "watched");
+            CHECK(uam_recorder_script_spec(g_rec, &g.script->backend, "string:abc") == UAM_OK,
+                  "spec");
+            CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "order %u: restored", order);
+            CHECK(uam_recorder_begin(g_rec, UAM_RECORD_RESTORED) == UAM_OK, "begin");
+        } else {
+            begin_rec(&g, UAM_RECORD_POWER_ON);
+            CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "order %u: restored", order);
+        }
+        CHECK(digest_now(g.w) == rd[1], "order %u: the snapshot's state", order);
+        run_pauses(&g, xd, 2);
+        const uint64_t n = uam_recorder_entries(g_rec);
+        CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+        rig_free(&g);
+        r.place = PLACE_REPLAYER;
+        r.threads = base->threads;
+        r.log = order == 2 ? pnext : plog;
+        if (rig_make(&g, &r) && g_rep) {
+            CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "order %u: the snapshot", order);
+            CHECK(uam_replayer_begin(g_rep, UAM_RECORD_RESTORED, why, sizeof(why)) == UAM_OK,
+                  "order %u: the recording from the snapshot replays from it: %s", order, why);
+            run_pauses(&g, yd, 2);
+            uam_replay_result res;
+            uam_replayer_result(g_rep, &res);
+            CHECK(res.agree && res.entered == n, "order %u: agrees: %s (%llu of %llu)", order,
+                  res.why, ULL(res.entered), ULL(n));
+            for (unsigned i = 2; i < NPAUSE; i++)
+                CHECK(yd[i] == xd[i], "order %u: pause %u", order, i);
+            rig_free(&g);
+        } else if (g.w) {
+            CHECK(false, "order %u: the replay's world", order);
+            rig_free(&g);
+        }
+        unlink(plog);
+        unlink(pnext);
+    }
     /* A snapshot of another recording: not in this log. */
     o.log = log1;
     if (rig_make(&g, &o) && g_rep) {

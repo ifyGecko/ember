@@ -9968,13 +9968,6 @@ As 10a left it (B6 gathered what B1 to B5 left open; each item names where it is
 - **Whether a replay should compare media digests itself** (23.19 B4): the log has no place
   for them; today a replay is compared by its state digests, and the media lines by running
   `--audio digest` in both runs. The video digest would follow the same rule if one is added.
-- **`--record` after `--load-snapshot` of a snapshot that holds places** (found in B6): a
-  snapshot taken during another recording or replay restores its places before `uam-run`
-  places the new recorder's watch, and the recorder captures a place only for streams it
-  already watches; the new log is written with start places 0 and its replay from that
-  snapshot is refused (`the world stands at a place not in this log`). Fix in the runner
-  (watch before the restore) or in the recorder (take the places at begin); not done in B6
-  (no library change beyond the fit rule).
 - **A replay cut before the log's first entry** (B2's rule, met in B6): a snapshot whose
   streams have entered nothing holds no place, so a replay from it is taken for the log's
   start and refused (`the log's run began from power-on, this one from a restored
@@ -10581,8 +10574,8 @@ template's 8042 taking `/input`, `run.sh`'s comments; ember-fuzz's "Reaching the
 section: 23.1's status, 23.8 to 23.13 as landed, 23.17 and 23.18 gathered.
 
 Found while checking the guide against the code, and left as they are (23.18): a pc hook's
-step-past note kept in the state digest (fixed after B6, below); `--record` after a
-snapshot that holds places; a replay cut before the first entry refused; a `--break` in a
+step-past note kept in the state digest and `--record` after a snapshot that holds places
+(both fixed after B6, below); a replay cut before the first entry refused; a `--break` in a
 replay reported as 133; hit counts of `--on` and `--log-pc` in the digest; `--backtrace` and
 `--guard-returns` refused by a replay the recording did not have them in (they add state:
 documented, not a defect); a live console taken by `uam-run`'s fuzz runs.
@@ -10608,3 +10601,19 @@ arrival not fired again), `test_cut` (digests of the hook cuts), `hook-split-rv3
 and `hook-split-rv32-smptest` (`snapshot/hook-split-check.sh`: `--snapshot-at`, `--break`
 and `--load-snapshot`, four harts on hart1), the monitor's break and cont, and
 `record-run`'s replay cut at a `--break` and replayed on from its snapshot.
+\n
+
+**After B6: `--record` from a snapshot that holds places** (2026-12-22, no ABI or format
+change). A snapshot taken during a recording or a replay holds each stream's place (records
+`replay/NAME`); restored into a world whose recorder had not watched the stream yet, the
+recorder passed the place over (it kept places only for streams it watched), and uam-run
+places the recorder, restores `--load-snapshot`, then watches: the new log began at places
+0 and its replay from that snapshot was refused (`the world stands at a place not in this
+log`). The recorder now holds a place restored for a stream it does not watch
+(`rec_held`: machine, stream name, place) and `uam_recorder_watch` takes it as the stream's
+place, so the log begun starts at the restored places whichever order the restore, the
+watching and the begin come in (a restore after begin was already the next log's start).
+Only a world with a recorder placed and a snapshot holding places is touched. Tests:
+`test_record` (the three orders from a mid-replay snapshot, each recorded and replayed from
+the snapshot: agrees), `record-run` (a replay cut at a time bound saved, a recording begun
+from that snapshot replayed from it).

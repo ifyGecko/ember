@@ -232,10 +232,8 @@ uam-run: (a restore while recording ended ml.log and began the log after it; the
 (`--load-snapshot s0.snap --replay ml.log.1`, the snapshot saved to a file with
 `snap save NAME FILE`). A restore during a replay puts the replay at the snapshot's place.
 `--record` with `--load-snapshot` records a run that begins at the snapshot; its replay
-begins there too. Not yet for a snapshot that holds places (one taken during another
-recording or replay): the new log is written as if its streams had entered nothing, and its
-replay from that snapshot is refused (`the world stands at a place not in this log`);
-`REDESIGN.md` 23.18.
+begins there too, also for a snapshot that holds places (one taken during another recording
+or replay): the new log starts at the places the snapshot restored, and replays from it.
 
 ## Stopping a recording: SIGINT
 

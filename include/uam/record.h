@@ -99,8 +99,10 @@
  * diverged. A snapshot restored while RECORDING ends the log (its closing record of the
  * state before the restore) and begins the next, of start UAM_RECORD_RESTORED, whose
  * start digest is the restored state's: the first log is PATH, the next PATH.1, PATH.2...
- * (uam_recorder_log). A run of such a snapshot without a recorder or replayer passes its
- * places over.
+ * (uam_recorder_log). A snapshot restored into a world whose recorder is placed and not
+ * begun yet puts each stream at its restored place, watched before the restore or after
+ * (uam_recorder_watch takes it): the log begun then starts at those places. A run of such
+ * a snapshot without a recorder or replayer passes its places over.
  *
  * Worlds. A world of several machines records (on the turn runner) and replays (on the
  * turn runner or the threaded runner): each taking machine's entries are timers of its
@@ -179,7 +181,8 @@ typedef enum uam_record_start {
 uam_recorder *uam_world_add_recorder(uam_world *w, const char *name, const char *path);
 uam_brick    *uam_recorder_brick(uam_recorder *r);
 /* Watch stream b (a chardev, a netdev or an input stream of r's world a device took): from
- * begin on, its live input enters by the recorder's timers and is logged. Before begin.
+ * begin on, its live input enters by the recorder's timers and is logged; a place a
+ * snapshot restored for it before is its place (above). Before begin.
  * UAM_ERR_INVALID (a line): not a stream, scripted (it has a digest: it is named, not
  * recorded), taken by no device, watched already. */
 uam_status    uam_recorder_watch(uam_recorder *r, uam_backend *b);
