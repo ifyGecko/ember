@@ -513,15 +513,16 @@ test('tester-cycle-costs', dtester, args: ['check', '--world', 'cycle-costs'], s
   kwargs: std)
 # A machine of two harts in rounds on cycle clocks, asleep and woken by messages due where
 # its runs were cut: its stall count the same on every route (REDESIGN 22.17); kept by name.
-# On the turn runner only: on threads a known defect (22.17, "A message due at the tick a
-# turn paused at") leaves it out of the threaded modes and threads-long unless named.
+# Also among the threaded modes' and threads-long's worlds (a message due at a run's bound
+# taken in after the run: the pause there one state, the limit tested before the barrier).
 test('tester-takeback-harts', dtester, args: ['check', '--world', 'takeback-harts'],
   suite: 'unit', kwargs: std)
 # The long mode (REDESIGN 22.10): 200 perturbed seeds a world on every route, restored runs
 # among them; a test a world, one at a time. Not in the default run:
 # meson test -C build --suite threads-long
 foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles',
-             'cycle-costs', 'held', 'held-harts', 'takeback', 'stops', 'parks', 'mates']
+             'cycle-costs', 'held', 'held-harts', 'takeback', 'takeback-harts', 'stops',
+             'parks', 'mates']
   test('tester-long-' + w, dtester,
     args: ['threaded', '200', '--long', '--draws', '--world', w] + dtester_images,
     suite: 'threads-long', timeout: 600, is_parallel: false, workdir: src_root)
