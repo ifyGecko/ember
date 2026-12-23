@@ -9232,17 +9232,32 @@ is under "Decided after step 9".
   where its timers fire, except on a machine of several harts on cycle clocks, which keeps
   the count at the idle (its rounds fire timers met inside a round uncounted, and counting
   at the fire would change its livelock tick, `test_stop_wait`'s 212992). On threads such a
-  machine, asleep and woken by a message due at the tick its turn ended on, can count a
-  stall round fewer than on the turn runner (only its snapshot's stall count differs). No
-  tester world has one; untested. The owner's to decide. *Re-tested after the turn cuts
-  (23.19, "Turn cuts"):* the tester's `takeback-harts` world (takeback with its relay two
-  harts in rounds on unit-cost cycle clocks, both asleep) shows it, and wider than written:
-  the stall count in such a machine's snapshot depends on where its runs are cut **on the
-  turn runner already** (the random and events routes differ from the reference; with the
-  stall count left out of the snapshot, a scratch build, every route agrees), on `8d5f5b1`
-  as after the turn cuts, which do not touch the idle's count. Pinned as an expected
-  failure (`tester-takeback-harts`; the world is left out of the tester's other modes);
-  still the owner's to decide.
+  machine, asleep and woken by a message due at the tick its turn ended on, could count a
+  stall round fewer than on the turn runner. *Re-tested after the turn cuts (23.19, "Turn
+  cuts"):* the tester's `takeback-harts` world (takeback with its relay two harts in rounds
+  on unit-cost cycle clocks, both asleep) showed it, and wider than written: the stall count
+  in such a machine's snapshot depended on where its runs were cut **on the turn runner
+  already** (the random and events routes differed from the reference), on `8d5f5b1` as
+  after the turn cuts. *Fixed* (2026-12-23, P2-pre of the turn-cuts study, no ABI or
+  format change): two ways a run that ended in the rounds' idle went on otherwise than the
+  run not cut. (1) An idle that stopped at the time limit short of its timer left the round
+  over for the next run, which then fired what was due at the floor between turns before
+  its idle: a timer armed in between and due at that tick (a message due where the turn
+  ended) fired uncounted, where the idle of the run not cut reached it and counted it
+  (the random route). (2) An idle that stopped with nothing armed (`UAM_STOP_DEADLOCK`: a
+  machine that parks) left the round at its start, and the next run, woken by a message,
+  began a round whose harts met the message's timer by catching up to it, uncounted (the
+  events route, and threads). Now an idle that stops the run (the time limit, nothing
+  armed, a stop asked) leaves the round over with nothing run in it (`slice_left` 0,
+  `slice_cpu` past the last hart: state the rounds record holds already), and the next
+  run goes on with the idle itself, before anything else, as the run not cut does: a
+  timer due where it stopped is reached by the idle (a skip of 0) and counted there. The
+  count's place (the idle) is unchanged, so no run that is not cut changes: `test_stop_wait`
+  (212992 among its 196 checks) as before, `tools/identity.sh base` and `code` against
+  `3cb9d5c` identical (276 and 176 files). `takeback-harts` is an ordinary world now, in
+  every mode of the tester (`tester-takeback-harts` kept by name, `tester-long-takeback-harts`
+  in `threads-long`). Counting at the fire on such machines (7ac9ae3's rule as it stands)
+  was not needed and would have moved the livelock tick.
 
 - **One mismatch of the tester not explained** (2026-12-21). In twelve rounds of the
   threaded tests (`--repeat 20 --num-processes 8`) at `27897eb`, one run of
@@ -10728,7 +10743,7 @@ landed.
   harts in rounds on their cost tables, is the machine made to move at 6515 of the
   reference's 9769 forced turns, on both runners, and passes (on `8d5f5b1` too). The
   stall count of 22.17: the new `takeback-harts` world shows it on the turn runner
-  already, before and after the turn cuts (pinned, 22.17). `--suite threads-long`: all
+  already, before and after the turn cuts (pinned at first; fixed since, 22.17). `--suite threads-long`: all
   fourteen worlds, `held-harts` among them, pass.
 - **Hosts and sanitizers:** the AArch64 cross build ran `test_turn_cut` (both parts),
   `test_cycles`, `test_record`, `dtester check` and `dtester threaded 8` under user-mode

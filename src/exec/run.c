@@ -1422,7 +1422,9 @@ bool uam_exec_instrumented(const uam_exec *x)
  * the limit, or (a cost table) before one that would end past it (limit_rule), or where
  * its catch-up as it waits would pass the limit; the barrier is tested first, so a limit
  * that falls on one ends the turn there. The next run goes on in that turn: the same hart
- * from where it stands, then the later harts, as the run that was not cut has them. Every
+ * from where it stands, then the later harts, as the run that was not cut has them. An idle
+ * that stops the run (the time limit short of its timer, nothing armed, a stop asked) leaves
+ * the round over with nothing run in it, and the next run goes on with that idle. Every
  * turn's end is a function of the harts' times and the timers, so the interleaving is the
  * same on either backend and however a run is cut by an instruction limit, a time limit, a
  * snapshot or a hook.
@@ -1535,28 +1537,43 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
         }
         if (why != UAM_STOP_NONE)
             break;
-        /* Every hart has had its turn: what is due where all of them stand fires. */
         run_on(x, NULL);
-        x->slice_cpu = 0;
-        const uint64_t floor = floor_of(x);
-        if (floor >= tlimit) {   /* every hart has reached the time limit (as in run_loop,
-                                  * before what is due there fires) */
-            why = UAM_STOP_TIME_LIMIT;
-            break;
+        bool ran = false;
+        if (!x->slice_left) {
+            /* The last run ended in the idle (below: the round over and nothing run in it,
+             * slice_left 0, slice_cpu past the last hart): this one goes on with it, as the
+             * run that was not cut does. A timer armed in between and due where it stopped
+             * (a world's message due at the tick the run was cut at, or one that wakes a
+             * machine that waited with nothing armed) is reached by the idle, which counts
+             * its stall round, rather than met by rounds, which count none (REDESIGN 22.17). */
+            if (uam_sched_now(s) >= tlimit) {
+                why = UAM_STOP_TIME_LIMIT;
+                break;
+            }
+            x->slice_cpu = 0;
+        } else {
+            /* Every hart has had its turn: what is due where all of them stand fires. */
+            x->slice_cpu = 0;
+            const uint64_t floor = floor_of(x);
+            if (floor >= tlimit) {   /* every hart has reached the time limit (as in run_loop,
+                                      * before what is due there fires) */
+                why = UAM_STOP_TIME_LIMIT;
+                break;
+            }
+            const unsigned fired = uam_sched_run_due_to(s, floor);
+            if (fired == UAM_SCHED_MAX_FIRE && uam_sched_next(s) <= floor) {
+                x->stall = stall_rounds(x) + 1;   /* a timer storm, as in run_loop */
+                if (stalled(x))
+                    why = UAM_STOP_LIVELOCK;
+                continue;
+            }
+            if (floor < x->slice_left)
+                continue;   /* the round goes on past the timer */
+            /* The round is over. */
+            ran = x->round_ran;
+            x->slice_left = 0;
+            x->round_ran = false;
         }
-        const unsigned fired = uam_sched_run_due_to(s, floor);
-        if (fired == UAM_SCHED_MAX_FIRE && uam_sched_next(s) <= floor) {
-            x->stall = stall_rounds(x) + 1;   /* a timer storm, as in run_loop */
-            if (stalled(x))
-                why = UAM_STOP_LIVELOCK;
-            continue;
-        }
-        if (floor < x->slice_left)
-            continue;   /* the round goes on past the timer */
-        /* The round is over. */
-        const bool ran = x->round_ran;
-        x->slice_left = 0;
-        x->round_ran = false;
         if (!ran) {
             /* every hart waited the round through: skip time (or wait for the host) */
             bool woke = false;
@@ -1567,12 +1584,8 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                 why = idle(x, tlimit, true);
                 if (why == UAM_STOP_NONE && uam_sched_now(s) >= tlimit
                     && uam_sched_next(s) > uam_sched_now(s)) {
-                    /* The idle stopped at the time limit short of the timer: the run ends
-                     * with the round over and nothing run in it, so that the next run goes
-                     * on with the idle (and counts its stall round when it reaches the
-                     * timer), as one run that was not cut does, rather than reaching the
-                     * timer by rounds that count none. Each hart waits on to the limit, as
-                     * a turn's wait does. */
+                    /* The idle stopped at the time limit short of the timer. Each hart waits
+                     * on to the limit, as a turn's wait does. */
                     for (uint32_t i = 0; i < x->n_harts; i++) {
                         uam_cpu *cpu = x->harts[i]->cpu;
                         uam_cycle_node *cc = uam_cycle_of(cpu->clock);
@@ -1583,9 +1596,13 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                             uam_cycle_moved(cc);
                         }
                     }
-                    x->slice_cpu = x->n_harts;
                     why = UAM_STOP_TIME_LIMIT;
                 }
+                /* The idle stopped the run (the time limit above, nothing armed, a stop
+                 * asked): it ends with the round over and nothing run in it, and the next
+                 * run goes on with the idle (above). */
+                if (why != UAM_STOP_NONE)
+                    x->slice_cpu = x->n_harts;
             }
         }
     }

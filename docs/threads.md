@@ -468,13 +468,13 @@ made to move) and `held-harts` (the same with its first machine two harts in rou
 their cost tables, the machine made to move at most of those fixpoints); `REDESIGN.md`
 22.17, "Decided after step 9".
 
-`tester-takeback-harts` (`dtester check --world takeback-harts`) pins a known defect as an
-expected failure: `takeback` with its relay two harts in rounds on unit-cost cycle clocks,
-both asleep. Such a machine counts its stall rounds at the idle, and one woken by a message
-due at the tick its run was cut at counts a round fewer, so its snapshot's stall count
-depends on where runs are cut, on the turn runner already (nothing else differs). The
-world is left out of the other modes unless named; `REDESIGN.md` 22.17, "Several harts on
-cycle clocks and the stall count".
+`tester-takeback-harts` (`dtester check --world takeback-harts`) pinned a defect as an
+expected failure until it was fixed: `takeback` with its relay two harts in rounds on
+unit-cost cycle clocks, both asleep, whose snapshot's stall count depended on where its runs
+were cut (a message due at the tick a run was cut at, or one waking it after it parked, was
+met by rounds rather than reached by the idle that counts). It is an ordinary test now, its
+world in every mode and among the long mode's; `REDESIGN.md` 22.17, "Several harts on cycle
+clocks and the stall count".
 
 **What it cannot see** (`REDESIGN.md` 22.10, 22.17). It samples schedules and cannot prove
 that none is wrong. Two orders of the runner are beyond it: END_FIRST's bound read again

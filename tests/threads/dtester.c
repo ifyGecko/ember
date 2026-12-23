@@ -93,8 +93,8 @@
  *   takeback  a relay asleep in wfi hearing two senders on one bus, passing on to a folding
  *             machine: messages queued to it as it parks, due at its turn's end (T4b)
  *   takeback-harts  the same with the relay of two harts in rounds on unit-cost cycle clocks:
- *             a known defect, named only (--world takeback-harts): its stall count depends
- *             on where runs are cut (22.17)
+ *             its stall rounds counted where the idle reaches the timers, a timer due at
+ *             the tick a run was cut at included (22.17)
  *   held-harts  held with its first machine of two 6502 harts in rounds on their cost
  *             tables: a machine of several harts held short of its grant, and made to move
  *   stops     six machines at unlike rates, three of them stopping (205, 210, 430 us),
@@ -458,9 +458,8 @@ typedef struct dt_world {
     dt_tap     tap[DT_MACHINES];          /* m NULL: no tap */
 } dt_world;
 
-enum { DT_IMG_A = 1, DT_IMG_B = 2, DT_IMG_MIPS = 4, DT_IMG_KNOWN = 8,   /* KNOWN: a known
-                                                                     * defect, named only */
-       DT_LATE_SAME = 16 };   /* late events allowed, as many in every run as the reference's
+enum { DT_IMG_A = 1, DT_IMG_B = 2, DT_IMG_MIPS = 4,
+       DT_LATE_SAME = 8 };   /* late events allowed, as many in every run as the reference's
                                * but a restored one (held: machines made to move, REDESIGN
                                * 22.17) */
 
@@ -942,14 +941,14 @@ static void takeback_ready(dt_world *dw)
 }
 
 /* takeback-harts: takeback with its relay (m2) a machine of two harts in rounds, each on a
- * cycle clock of unit cost, both asleep in wfi: messages due at the tick its run was cut at.
- * A KNOWN DEFECT, named only (REDESIGN 22.17, "Several harts on cycle clocks and the stall
- * count"; the tester-takeback-harts test expects it to fail): such a machine counts its
- * stall rounds at the idle (7ac9ae3), and one woken by a message due at the tick where its
- * run was cut fires it between turns and counts no round, so the stall count in its
- * snapshot, and nothing else, depends on where runs are cut: the random and events routes
- * differ from the reference on the turn runner already (the time limit's pause inside a
- * turn, REDESIGN 19.9, does not change it). */
+ * cycle clock of unit cost, both asleep in wfi: messages due at the tick its run was cut at,
+ * or armed while it parked (nothing armed). Such a machine counts its stall rounds where its
+ * idle reaches a timer; an idle that stopped the run (at its time limit short of the timer,
+ * with nothing armed) leaves the round over for the next run to go on with, and a timer
+ * armed in between that is due where it stopped is counted where it fires (REDESIGN 22.17,
+ * "Several harts on cycle clocks and the stall count"). Before that the stall count in its
+ * snapshot depended on where runs were cut: the random and events routes differed from the
+ * reference on the turn runner already. */
 static void takeback_harts_build(dt_world *dw)
 {
     static const uint64_t hz[4] = { 1000000000u, 500000000u, 700000000u, 800000000u };
@@ -1089,7 +1088,7 @@ static const dt_spec worlds[] = {
     { "takeback", takeback_build, takeback_ready, 600000000, 0x6A09E667F3BCC908u, NULL, 0, 0,
       NULL, 0, false },
     { "takeback-harts", takeback_harts_build, takeback_ready, 600000000, 0xBB67AE8584CAA73Bu,
-      NULL, DT_IMG_KNOWN, 0, NULL, 0, false },
+      NULL, 0, 0, NULL, 0, false },
     { "held-harts", held_harts_build, held_ready, 6000000000u, 0x3C6EF372FE94F82Cu, NULL,
       DT_LATE_SAME, 0, NULL, 0, false },
     { "stops", stops_build, stops_ready, 600000000, 0x3C6EF372FE94F82Bu, NULL, 0, 700000, NULL,
@@ -1709,7 +1708,7 @@ static bool        show_draws;   /* --draws */
  * with a line. */
 static bool dt_wanted(const dt_spec *spec)
 {
-    if (only_world ? strcmp(only_world, spec->name) != 0 : (spec->images & DT_IMG_KNOWN) != 0)
+    if (only_world && strcmp(only_world, spec->name) != 0)
         return false;
     if (!dt_has_images(spec)) {
         printf("dtester: %s: left out (no %s)\n", spec->name, images_text(spec->images));

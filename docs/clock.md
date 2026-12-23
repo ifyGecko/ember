@@ -290,10 +290,10 @@ and take turns in **rounds of time**:
   of its turn at once, its cycles counted idle;
 - a round in which no hart ran and none woke skips to the next timer (a
   stall round for `--max-stall`); a run whose time limit falls inside that
-  skip stops there with the round over, and the next run goes on with the skip,
-  so a run cut anywhere counts the stall rounds of one whole run (but not a
-  machine of a world woken by a message due at the tick a run was cut at: it
-  counts a round fewer, a known defect, `REDESIGN.md` 22.17);
+  skip stops there with the round over, and the next run goes on with the skip
+  (as it does after a skip that found nothing armed or a stop asked), so a run
+  cut anywhere counts the stall rounds of one whole run, a timer armed in
+  between and due where it stopped (a world's message) included;
 - the run's **time limit** (`--max-time`, `--max-ticks`,
   `uam_machine_set_max_time`, the monitor's `run-for`, a world's grant to the
   machine, a fuzz input's time budget) is no barrier: it **pauses the run

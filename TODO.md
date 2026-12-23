@@ -188,14 +188,9 @@ behind the stop is decided
 budget, not at a machine's stop; `REDESIGN.md` 22.17, `docs/threads.md`). Machines on cost
 tables no longer overrun their grant (fixed 2026-12-21, `21acc19`: a hart on a cost table stops
 before an instruction that would end past its time limit; `REDESIGN.md` 22.17,
-`docs/clock.md`).
+`docs/clock.md`). Their stall count no longer depends on where runs are cut (fixed
+2026-12-23: an idle that stops a run is gone on with by the next; `REDESIGN.md` 22.17).
 
-- **Several harts on cycle clocks keep the old stall count** (`7ac9ae3`): such a machine,
-  asleep and woken by a message due at the tick its run was cut at, counts a stall round
-  fewer than the run not so cut, so its snapshot's stall count (nothing else) depends on
-  where runs are cut, on the turn runner as on threads. Pinned as an expected failure, the
-  tester's `takeback-harts` world (`tester-takeback-harts`); the turn cuts do not change it.
-  The owner's to decide. *(seen)*
 - **The determinism tester cannot see two orders:** END_FIRST's bound read again after the
   slots, and the heavy fence after a park's store (a store buffer's window, unreachable on
   x86-64). Planted by hand, both were missed; they rest on the reasoning in
