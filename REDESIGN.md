@@ -228,7 +228,9 @@ Generic work a board author repeats today:
 - no declarative register tables (planned in `docs/architecture.md`); since step 4: `uam/regs.h`
   (section 17);
 - peripheral buses: PCI, ATA and links only;
-- no video, audio or controller backend (the VGA renders into a buffer nothing shows);
+- no video, audio or controller backend (the VGA renders into a buffer nothing shows); since
+  step 10a: video, audio and input stream classes with their sinks, and a scripted input file
+  (section 23; the VGA's presenter held, 23.18);
 - four separate FPU implementations (MIPS, PowerPC, Xtensa, x87); since step 4: one
   software core, `uam/fp.h` (section 17);
 - no raw NAND, no eMMC.
@@ -1487,9 +1489,9 @@ Step 3 wrote both contracts for the backends the tree has (16.10).
 | **persistent store** | writes reach the host file | no across runs |
 | **live backends** | a terminal, a socket, a host network | no, unless recorded |
 | **recorder** | placed between live backends and the machine: every input is written to an input log with its virtual time; a run with the log replays exactly | the replay is |
-| **video** | a frame of pixels at a virtual time; the backend shows or records it | output only |
-| **audio** | samples at the device's rate; the backend resamples to the host's | output only |
-| **input** | controllers, keyboard, pointer | through the recorder |
+| **video** | a frame of pixels at a virtual time; a sink keeps its digest, writes it to a file or a pipe (23.9) | output only |
+| **audio** | samples at the device's rate; a sink keeps their digest, writes a WAV file or a pipe; resampling is a host player's, outside the library (23.9) | output only |
+| **input** | controllers, keyboard, pointer: typed events from a scripted input file, or a program's live source | the script is; a live source through the recorder |
 
 The recorder turns an interactive session into a repeatable run, and a crash in it into a
 reproducer.
@@ -1819,8 +1821,11 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    `uam-run --threads`; harts of one machine stay on one thread (step 13); what is open is
    in 22.17.
 10. **Bus timing** (5.4) with the stepped interpreter as its reference; video, audio, input
-    and the recorder (5.9). Specified in section 23; 10a (the backends) in progress
-    (2026-12-22), 10b (bus timing) not started.
+    and the recorder (5.9). Specified in section 23. 10a (the backends) **done**
+    (2026-12-22): the recorder and the replayer (`--record`, `--replay`), the video, audio
+    and input stream classes with their sinks and the scripted input file (`--audio`,
+    `--input`), `docs/record.md`; the VGA presenter and `--video` held for a decision; what
+    is open is in 23.18. 10b (bus timing) not started.
 11. **Peripheral buses, storage, device bases** (6.2 to 6.6), as boards ask; **slots and
     hot-plug** (5.1) with region add and remove, after in-machine ports.
 12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
@@ -9388,14 +9393,16 @@ holds the bus); a **log** is the recorder's file; an **entry** is input entering
 
 ### 23.1 What step 10 covers, and what the study found
 
-**Status.** In progress: 10a's stages B1 (ABI 75) and B2 (ABI 76) landed on 2026-12-22
-(23.19); B3 in part (ABI 77: the video stream class and its sinks; the VGA presenter held
-for a decision, 23.19); B4 (ABI 78: the audio stream class, its sinks, a sample-generating
-test device, `uam-run --audio`, 23.19); B5 (ABI 79: the input stream class, the scripted
-input file, the 8042's glue on a test board, `uam-run --input`, 23.19); B6 and 10b not
-started. Two steps of unequal size and unrelated code: bus timing
-(the IR, both executors, the lifters, the scheduler's bridge) and the backends (the stream
-contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b with the backends first.
+**Status.** 10a complete (2026-12-22, ABI 79): B1 (ABI 75) and B2 (ABI 76) the recorder and
+the replayer; B3 in part (ABI 77: the video stream class and its sinks; the VGA presenter and
+`uam-run --video` held for a decision, 23.18); B4 (ABI 78: the audio stream class, its sinks,
+a sample-generating test device, `uam-run --audio`); B5 (ABI 79: the input stream class, the
+scripted input file, the 8042's glue on a test board, `uam-run --input`); B6 (no ABI change:
+`docs/record.md`, the skills, section 7's fit rule, this section made true). 23.19 has each
+as landed; 23.18 is the open list. 10b not started. Two steps of unequal size and unrelated
+code: bus timing (the IR, both executors, the lifters, the scheduler's bridge) and the
+backends (the stream contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b
+with the backends first.
 
 **Before step 10.** On a cycle clock, the time of a device access is the accessing hart's
 time after the instruction's IMARK ran: the instruction's start plus its static cost plus
@@ -9666,23 +9673,31 @@ any hart showed), so the next tick is a barrier every hart reaches, on one hart,
 rounds, on a world. The cost is that live input enters a tick later than today, which no
 deterministic run sees. Without a recorder a live stream enters as today.
 
-**Replay.** A replayer placed with a log arms, on each taking machine, one timer per entry in
-the same order class, and enters the logged bytes at the logged time. Live and replayed input
-take the same path, so a replay is exact by construction: the machine's run is the same
-function of the same entries. The replayer is deterministic (not `NONDETERMINISTIC`), so the
-fuzz harness, `UAM_NEED_DETERMINISTIC`, snapshots and the threaded runner take it.
+**Replay.** A replayer placed with a log arms, on each taking machine, a timer in the same
+order class (one, armed again for each next entry as landed, 23.19 B1), and enters the logged
+bytes at the logged time. Live and replayed input take the same path, so a replay is exact by
+construction: the machine's run is the same function of the same entries. The replayer is
+deterministic (not `NONDETERMINISTIC`), so `UAM_NEED_DETERMINISTIC`, snapshots and the
+threaded runner take it; `uam-run` refuses it with fuzzing (a fuzz input leaves the log's
+run; logs as seeds are 23.17's).
 
-**The log.** A header: a magic, the format version (1), ember's version, the world's brick
-list (as format 5 snapshots write it) and how the run began: power-on, or the digest of the
-snapshot restored. Then records: time, stream index, length, bytes; a closing record with the
-end time and every machine's state digest. A replay refuses a log whose format it does not
-read, or whose brick list or start differs, naming the difference; it stops at the closing
-record (as a `--max-time` stop does) and reports whether the digests agree.
+**The log.** A header: a magic, the format version (2 as landed; 1 still read), ember's
+version (shown, not compared), the world's brick list (as format 5 snapshots write it), how
+the run began (power-on or a restored snapshot) with the world's state digest then, the
+streams with their places at the start, the scripted streams by spec and digest. Then
+records: time, stream index, length, bytes; a closing record with the end time, every
+machine's time and state digest, the world's digest, time and last bound, and what was armed
+and not entered. A replay refuses a log whose format it does not read, or whose brick list,
+scripts or start differs, naming the difference; it stops at the closing record (as a
+`--max-time` stop does) and reports whether the digests agree (23.19, B1 and B2).
 
-**Snapshots.** The replayer's place (the next entry of each stream) is state of the taking
-machine, saved as `replay/NAME`. A snapshot taken during a replay restores into the replay at
-that place; one taken during recording, with the log, replays from it. A restore while
-recording ends the log and begins a new one whose start is that snapshot's digest.
+**Snapshots.** The replayer's place (the entries each stream has taken and a hash chained
+over them) is state of the taking machine, saved as `replay/NAME` by the recorder and the
+replayer alike once the stream has entered something. A snapshot taken during a replay
+restores into the replay at that place; one taken during recording, with the log, replays
+from it; one taken before the first entry replays from the log's start only. A restore while
+recording ends the log and begins a new one (`PATH.1`, ...) whose start is that snapshot's
+digest.
 
 **Worlds and threads.** Each taking machine's entries are timers on its clock, so the
 replayer is per machine and runs on its machine's thread; a world of several machines records
@@ -9690,28 +9705,33 @@ and replays (times are each machine's). Recording on threads stays refused with 
 step 10 (23.16 decision 9); replay on threads is accepted.
 
 **The tools.** The monitor and gdb read a recorded or replayed run freely. A write they make
-(memory, a register, a monitor `send`) while recording is refused, naming the recorder, and
-ends a replay ("diverged"), in step 10 (23.16 decision 8; tool actions in the log are 23.17's).
+(memory, a register, a monitor `send`; the whole list is 23.19 B1's) while recording is
+refused, naming the recorder, and ends a replay ("diverged"), in step 10 (23.16 decision 8;
+tool actions in the log are 23.17's).
 
 **How exactness is tested.** A test live source (a stream flagged live whose entries are
 placed by a host-seeded generator at host-timed polls) recorded, then replayed: equal closing
 digests and equal pause-point digests, on the interpreter and the JIT, on one hart, two in
 rounds, a world of two machines on the turn runner and on threads; the replay twice, equal;
-a snapshot mid-replay restored and run on, equal.
+a snapshot mid-replay restored and run on, equal. As landed: `test_record`'s loop of 100
+rounds over eight configurations (two of them input streams, B5), `record-run.sh` and
+`record-tools.py` through `uam-run` (23.19).
 
 ### 23.9 Video, audio and input
 
 **Video.** A stream class for frames (`UAM_BACKEND_VIDEO`): a device or a board's presenter
 calls `uam_video_frame(b, time, w, h, format, pixels, stride)` at a virtual time. Output only:
 nothing returns. Sinks: **digest** (a 64-bit digest and the time of each frame, for tests and
-for a replay to compare), **file** (frames to a file, one image format with no compression),
-**pipe** (raw frames with a header per frame to a descriptor, for any program on the host to
-show). A presenter for the VGA device is a timer brick at a rate the board names that calls
-`uam_vga_render` and presents. A live window is not in the library (23.16 decision 10).
+for a replay to compare), **file** (a binary PPM a frame, as landed), **pipe** (raw frames
+with a header per frame to a descriptor, for any program on the host to show). A presenter
+for the VGA device was to be a timer brick at a rate the board names that calls
+`uam_vga_render` and presents; a timer of the scheduler is not invisible to the guest's run,
+so it is held for a decision with `uam-run --video` (23.19 B3, 23.18). A live window is not
+in the library (23.16 decision 10).
 
 **Audio.** A stream class for samples (`UAM_BACKEND_AUDIO`): `uam_audio_samples(b, time, rate,
 channels, format, data, n)` at the device's rate; output only. Sinks: **digest**, **WAV
-file**, **pipe**. Resampling to a host's rate and pacing to a host's audio clock belong to a
+file**, **pipe**; `uam-run --audio SINK` (23.19 B4). Resampling to a host's rate and pacing to a host's audio clock belong to a
 live player, which is not in step 10.
 
 **Input.** A stream class for events (`UAM_BACKEND_INPUT`): an entry is a list of typed
@@ -9719,8 +9739,9 @@ events (`{device, kind, code, value}`: key down and up, button, axis, pointer mo
 entered with `uam_stream_input` like bytes, so the recorder and replayer take them unchanged.
 A device frontend takes events (an i8042's glue turns key events into its key codes; a board's
 key map is the board's). Sources: a **scripted input file** (events at virtual times, or after
-a pattern on a console, as `script:` does for bytes), deterministic; a live source is a host
-window's, outside the library. Console scripted input stays bytes; the input file's grammar
+a pattern on a console, as `script:` does for bytes), deterministic, `uam-run --input FILE`;
+a live source is a host window's, outside the library (a program's, through
+`uam_input_push`, 23.19 B5). Console scripted input stays bytes; the input file's grammar
 follows `script:`'s, so one person writes both the same way.
 
 **Pacing.** Real-time pacing only sleeps; a run without live input paced in real time is the
@@ -9738,10 +9759,10 @@ ember: the offset contract, the bus-timed bridges, the sample point, stalls and 
 schedules and bus-cycle tables of the ISAs in step, the stepped interpreter, the
 cycle-stamping test device; the recorder, the replayer and the log; the video, audio and
 input stream classes, the digest, file and pipe sinks, the scripted input source, the VGA
-presenter brick. The board: which harts are bus-timed, which device presents frames or
-samples and at what rate, key maps, a device's declared stall. `uam-run` places what its
-switches name (`--record LOG`, `--replay LOG`, `--video SINK`, `--audio SINK`, `--input
-FILE`) on the boards that offer the streams, as `--console` does.
+presenter brick (held, 23.18). The board: which harts are bus-timed, which device presents
+frames or samples and at what rate, key maps, a device's declared stall. `uam-run` places
+what its switches name (`--record LOG`, `--replay LOG`, `--audio SINK`, `--input FILE`; not
+`--video SINK` yet, 23.18) on the boards that offer the streams, as `--console` does.
 
 ### 23.11 What must not move, and the bars
 
@@ -9756,9 +9777,11 @@ FILE`) on the boards that offer the streams, as `--console` does.
   23.1 seeing its expiry.
 - **The recorder.** Unplaced: nothing (identity). Placed: within 30 ns an entry on
   `recbench` (prototype observer 17.6 ns). Replay: 23.8's tests equal in every run of a
-  tester-style loop of 100 (short mode in `meson test`).
+  tester-style loop of 100 (short mode in `meson test`). Met at each of B1 to B5 (21 to 23
+  ns over plain recording, 23.19).
 - **Video and audio.** Unplaced: nothing. A digest sink's cost per frame reported (estimate
-  50 to 100 us at 320x240), not a bar.
+  50 to 100 us at 320x240), not a bar. Reported: 21.4 us a frame at 320x240, about 0.1 ns an
+  audio sample (23.19 B3, B4).
 
 ### 23.12 Tests
 
@@ -9770,9 +9793,10 @@ FILE`) on the boards that offer the streams, as `--console` does.
   accesses; the limit never passed with declared stalls.
 - `test_record`: record and replay of a test live source, chardev and netdev, every clock
   and hart count, a world, threads; snapshots mid-replay; refusals (format, brick list, a tool
-  write).
+  write). As landed, with `record-run.sh` and `record-tools.py` through `uam-run`.
 - `test_video`, `test_audio`, `test_input`: sinks' output and digests; the VGA presenter on a
-  test board; the scripted input file into an i8042 on a test board.
+  test board (held with the presenter); the scripted input file into an i8042 on a test board.
+  As landed, with `audio-run.sh` and `input-run.sh` through `uam-run` on `rv32-test`.
 - The identity gate at every stage; `meson test` short mode; the bench rows of 23.11.
 
 ### 23.13 Stages
@@ -9786,7 +9810,7 @@ Step 10a, the backends (first: it gives every board with a live port repeatable 
 | B3 | the video stream class, digest, file and pipe sinks, the VGA presenter | `test_video`; identity. **In part** 2026-12-22, ABI 77: the class and the sinks; the presenter and `--video` held (23.19) |
 | B4 | the audio stream class, digest, WAV and pipe sinks; a sample-generating test device | `test_audio`; identity. **Landed** 2026-12-22, ABI 78 (23.19) |
 | B5 | the input stream class, the scripted input file, i8042 glue on a test board; recorded and replayed | `test_input`; identity. **Landed** 2026-12-22, ABI 79 (23.19) |
-| B6 | docs (a recorder and media guide), skills, the fit rule of section 7, this section made true | review |
+| B6 | docs (a recorder and media guide), skills, the fit rule of section 7, this section made true | review. **Landed** 2026-12-22, no ABI change (23.19) |
 
 Step 10b, bus timing:
 
@@ -9909,14 +9933,97 @@ chosen from and what it costs, for the record.
   session.
 - **Stepping by cycle in the monitor and gdb:** when the stepped interpreter is placeable
   outside tests.
+- **Per-machine `--audio MACHINE/SINK` and `--input MACHINE/FILE`:** when a board of several
+  machines has more than one device that makes sound or takes keys (today `/audio` and
+  `/input` are the world's one stream each, and the board's code picks the taker).
+- **Input devices beyond the 8042, and an input controller wired to interrupts:** a board's,
+  by the same frontend (`uam_input_set_frontend`), when a board has one.
+- **The 8042's mouse wheel:** when a board's guest enables a wheel extension.
 
 ### 23.18 Open
+
+As 10a left it (B6 gathered what B1 to B5 left open; each item names where it is argued).
+
+**For the owner to decide.**
+
+- **The VGA presenter, and `uam-run --video`** (23.19 B3): a presenter on a timer of the
+  scheduler changes a waiting or multi-hart machine's run. Options: (a) a passive timer
+  class, invisible by construction, at the cost of changes to the run loops, the scheduler
+  and the idle; (b) a presenter on a guest timer, documented as changing the run; (c) a
+  presenter driven by the host, invisible but not deterministic; (d) a presenter driven by
+  the guest's own accesses. Nothing built; no board offers a video stream until one lands.
+- **Several harts in rounds are not cut-insensitive at a time limit** (23.19 "After B2"):
+  a run cut at a time and run on can end in another state than the uncut run (two harts in
+  rounds on cycle clocks, with or without a timer), and on the threaded runner such a
+  machine's run is not deterministic (its grants are time limits that fall where the other
+  workers are). A replay cut where the recording was not, or a SIGINT while recording such a
+  board, says it disagrees (exit 133) rather than passing. Options (a) to (d) are "After
+  B2"'s: keep it and make the limits part of a run's definition; stop a time limit inside the
+  running hart's turn; honour limits only at round ends; a quantum of one tick.
+- **Whether a digest sink's chain should survive a restore** (23.19 B3, B4): today a sink is
+  the host's record of what was presented, in the host's order, untouched by a restore; a
+  cut run presents the frames and chunks after the restore again. Making the chain machine
+  state (`backend/NAME`, only when begun) would let a cut run end with the uncut run's
+  digest line, and would make a sink part of the guest's state digest.
+- **Whether a replay should compare media digests itself** (23.19 B4): the log has no place
+  for them; today a replay is compared by its state digests, and the media lines by running
+  `--audio digest` in both runs. The video digest would follow the same rule if one is added.
+- **Logs and snapshots made at a pc hook** (found in B6, not step 10's): a hart stopped at a
+  pc hook (`--break`, `--snapshot-at`, the monitor's `break`) keeps `hook_fired` with its pc
+  and icount in its `exec` record so as to step past the hook, and nothing clears it once the
+  hart has; it is saved in snapshots (`snapshot.c`) and so in the state digest. So a run
+  stopped at a hook and continued, or resumed from a snapshot taken there, runs the same but
+  ends with another state digest than the uncut run (rv32-ref selftest to the end:
+  `2fe62bc5575f6a81` uncut, `ebfb8f44a4c7d3fd` split by `--snapshot-at`/`--break` and
+  `--load-snapshot`; an `-n` split gives the uncut digest). The README's "bit-identical"
+  for a split run holds for its guest state, not this digest. A replay so cut says it
+  disagrees. Options: clear the note once the hart has retired an instruction past it, or
+  leave it out of the digest; either changes no run's instructions, the first changes the
+  snapshots of runs stopped at hooks.
+- **`--record` after `--load-snapshot` of a snapshot that holds places** (found in B6): a
+  snapshot taken during another recording or replay restores its places before `uam-run`
+  places the new recorder's watch, and the recorder captures a place only for streams it
+  already watches; the new log is written with start places 0 and its replay from that
+  snapshot is refused (`the world stands at a place not in this log`). Fix in the runner
+  (watch before the restore) or in the recorder (take the places at begin); not done in B6
+  (no library change beyond the fit rule).
+- **A replay cut before the log's first entry** (B2's rule, met in B6): a snapshot whose
+  streams have entered nothing holds no place, so a replay from it is taken for the log's
+  start and refused (`the log's run began from power-on, this one from a restored
+  snapshot`). A place written from the recorder's begin (as the input script's is, B5)
+  would allow it, at the cost of a record in every snapshot of a recorded run.
+- **A `--break` during a replay is reported as a disagreement** (exit 133), not as the
+  breakpoint's 127, since the run stopped short of the log's end; a time bound keeps 124.
+  Whether a hook stop should keep 127 with "no digests compared", as a time bound does, is
+  `uam-run`'s to decide; `docs/record.md` documents today's.
+- **Hit counts as state**: an `--on` rule's and a `--log-pc`'s counts are machine state, so
+  a replay with one ends with another digest (exit 133) although it ran the same. Whether
+  observing instruments should keep their counts out of the digest is open.
+- **Live input with fuzzing in `uam-run`** (found in B6): 23.16 decision 11 says only live
+  input is refused by fuzzing; `uam-run`'s one-machine fuzz runs take a live console
+  (`stdio`, `tcp:`), and the fuzz harness asks `UAM_NEED_RESTORABLE`, `SNAPSHOT` and
+  `ONE_THREAD`, not `UAM_NEED_DETERMINISTIC`. A live console between inputs is host state
+  the snapshot does not restore. Refusing it would change what `uam-run` takes today.
+
+**Not tested** (as each stage said):
+
+- A host of big-endian byte order: the audio digest, the input encoding (both defined byte
+  by byte and fixed in the tests; the AArch64 cross build is little-endian).
+- A WAV file past 4 GiB (the rule is the rate change's, which is tested).
+- Two-hart cycle-clock machines with the tone device (kept off, "After B2").
+- `uam-run --input` with `--threads` end to end: no board of several machines in the tree has
+  an input controller (the library's world of two with a script each is tested on both
+  runners).
+- `--record` with a host network port (tap, tun, udp) through `uam-run`: the netdev path is
+  `test_record`'s, by a test source.
+
+**Step 10b's, from the study.**
 
 - The AArch64 JIT's offset flush: argued, not built or measured.
 - Whether `uam_device_now` in a timer callback is the timer's time on every clock join (the
   sample point's stamp depends on it): to check in T2.
 - How many boards need the multi-master executor: not settled by documentation (23.6).
-- The stepped interpreter's speed and a frame digest's cost: estimates.
+- The stepped interpreter's speed: an estimate.
 - The compare-first form of the due-timer check: not measured.
 
 ### 23.19 As landed
@@ -10351,7 +10458,8 @@ tested); two-hart cycle-clock machines with the device (kept off, "After B2").
 
 Open, for later stages or the owner: a per-machine `--audio MACHINE/SINK` on boards of
 several machines (none has sound yet); whether a replay should compare the audio digest
-itself (the log has no place for it; `uam-run` prints the line in both runs, B6 may decide);
+itself (the log has no place for it; `uam-run` prints the line in both runs; B6 left it to
+the owner, 23.18);
 `--video` and the presenter stay held (B3, in part).
 
 **B5** (2026-12-22, ABI 79; commits `a57ba78` the script's text shared, `5aa7169` the input
@@ -10467,3 +10575,26 @@ of big-endian byte order (the encoding is defined byte by byte and fixed in the 
 Open, for later stages or the owner: a per-machine `--input MACHINE/FILE`; a board with an
 input controller wired to interrupts (the test board polls); input devices beyond the 8042
 (a USB HID or a matrix keypad is a board's, by the same frontend).
+
+**B6** (2026-12-22, no ABI change; commits `37f4c24` section 7's fit rule, `d228c56`
+`docs/record.md`, `906178c` the skills, and this section's commit).
+
+What landed: `docs/record.md`, the guide to recording, replaying and the media streams (every
+command in it run, its output a real run's), linked from the README, `docs/architecture.md`,
+`docs/world.md` and `docs/threads.md`; the README's `--input` line no longer says it runs on
+`--threads`. Section 7's table: the pacer refuses nothing, the live backend's "unless a
+recorder is placed" gone, rows for the recorder and the replayer; 5.8's pacer row likewise
+(decision 11). No code refused pacing (23.9), so no code changed. The skills:
+ember-dev-build's `references/record-replay.md` (a session recorded and replayed, what a
+replay takes, a replay cut into a snapshot, `--input` and `--audio` on a board), its PC
+template's 8042 taking `/input`, `run.sh`'s comments; ember-fuzz's "Reaching the handler"
+(keys by `--input`, a session replayed to a snapshot and fuzzed from it); ember-fuzz-triage's
+"A crash from a recorded session". The skills tests: 13 more, 189 in all. This
+section: 23.1's status, 23.8 to 23.13 as landed, 23.17 and 23.18 gathered.
+
+Found while checking the guide against the code, and left as they are (23.18): a pc hook's
+step-past note kept in the state digest; `--record` after a snapshot that holds places; a
+replay cut before the first entry refused; a `--break` in a replay reported as 133; hit
+counts of `--on` and `--log-pc` in the digest; `--backtrace` and `--guard-returns` refused
+by a replay the recording did not have them in (they add state: documented, not a defect);
+a live console taken by `uam-run`'s fuzz runs.

@@ -1,10 +1,10 @@
 # TODO
 
-What is left after step 9 of the redesign (2026-12-21, tree at `518f6f4`, ABI 74). The
+What is left after step 10a of the redesign (2026-12-22, ABI 79; before it, step 9 at `518f6f4`, ABI 74). The
 fix round of 2026-12-06 (`git log 9c79d26..f952ea2`; measurements in `docs/jit-perf.md`,
 "Changes of translation"), step 3 (`REDESIGN.md` 16.12), step 5 (`REDESIGN.md` 18.7),
 step 6 (`REDESIGN.md` 19.17), step 7 (`REDESIGN.md` 20.13), step 8 (`REDESIGN.md` 21.12)
-and step 9 (`REDESIGN.md` 22.13) are the record of what was closed. The design work is in `REDESIGN.md`.
+step 9 (`REDESIGN.md` 22.13) and step 10a (`REDESIGN.md` 23.19) are the record of what was closed. The design work is in `REDESIGN.md`.
 
 Every item says how it is known:
 
@@ -208,6 +208,37 @@ before an instruction that would end past its time limit; `REDESIGN.md` 22.17,
 - **No process-wide budget of workers:** a program running several threaded worlds at once
   can oversubscribe the host. *(read)*
 
+## Left open by step 10a
+
+The recorder and the media streams (`REDESIGN.md` 23.18 has the detail and the options;
+`docs/record.md` is the guide). Nothing here changes a run that places no recorder,
+replayer or media stream.
+
+- **The VGA presenter and `uam-run --video`** wait for a decision: a presenter on a timer of
+  the scheduler changes a waiting or multi-hart machine's run (23.19 B3, options a to d).
+  *(seen)*
+- **Several harts in rounds are not cut-insensitive at a time limit**, and on threads such a
+  machine's run is not deterministic; a replay cut where the recording was not says it
+  disagrees. The owner's to decide (23.19 "After B2", options a to d). *(seen)*
+- **A pc hook's step-past note stays in the state digest:** a run stopped at `--break`,
+  `--snapshot-at` or a monitor `break` and continued, or resumed from a snapshot taken there,
+  ends with another state digest than the uncut run (`hook_fired` in the `exec` record).
+  *(seen)*
+- **`--record` after `--load-snapshot` of a snapshot that holds replay places** writes a log
+  whose replay from that snapshot is refused (the places are restored before the recorder
+  watches). *(seen)*
+- **A replay cannot start from a snapshot cut before the log's first entry** (no place is
+  written until a stream has entered something). *(seen)*
+- **A `--break` during a replay exits 133**, not 127; `--on` and `--log-pc` hit counts change
+  a replay's digest. Documented; whether to change is open. *(seen)*
+- **`uam-run`'s one-machine fuzz runs take a live console** although decision 11 says live
+  input is what fuzzing refuses. *(seen)*
+- **Open for the owner:** a digest sink's chain across a restore; a replay comparing media
+  digests itself; per-machine `--audio` and `--input`. *(read)*
+- **Not tested:** a big-endian host; a WAV past 4 GiB; the tone device on two-hart cycle
+  clocks; `--input` with `--threads` end to end; `--record` of a host network port through
+  `uam-run`. *(read)*
+
 ## Build and tools
 
 - **Sanitizer builds do not link the ext-run and pkgconfig tests.** *(seen)*
@@ -220,8 +251,10 @@ before an instruction that would end past its time limit; `REDESIGN.md` 22.17,
 
 `REDESIGN.md` section 12 is the order of work. Steps 1 to 9 are done (2026-12-06,
 2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17, 2026-12-19, 2026-12-20,
-2026-12-21; step 7 for the F profile, V deferred). What step 4 left open is in `REDESIGN.md` 17.27, what step
+2026-12-21; step 7 for the F profile, V deferred), and step 10a, the recorder and the media
+streams (2026-12-22; the VGA presenter held); 10b, bus timing, is not started. What step 4 left open is in `REDESIGN.md` 17.27, what step
 5 left open (kept caches, several translations per pc, the refill path) in 18.12, what
 step 6 left open (the cycle clock) in 19.22, what step 7 left open (the F profile) in
 20.17, what step 8 left open (boards of several machines) in 21.17, what step 9 left open
-(the threaded runner) in 22.17.
+(the threaded runner) in 22.17, what step 10a left open (the recorder and the media streams)
+in 23.18.
