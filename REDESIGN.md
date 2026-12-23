@@ -1344,7 +1344,7 @@ And what a runner owns, since `uam_exec` is cut in two (5.2):
 | **speculative hart runner** | placed on one machine: its harts run an epoch in parallel; conflicts are run again in order; the result is the turn runner's | yes | bookkeeping per page touched; wasted work on conflict |
 | **free runner** | threads, no synchronisation | **no** | none; refused by fuzzing and snapshots |
 | **schedule seed** | on any deterministic runner: slice lengths drawn from a seeded generator | yes, given the seed | none |
-| **pacer** | virtual time held back to the host clock; today's `--realtime` | only with an input log (5.9) | waiting |
+| **pacer** | virtual time held back to the host clock; today's `--realtime` | yes without live input: it only sleeps (23.9) | waiting |
 
 *Why a schedule seed:* the interleaving is one fixed order by default, and a firmware race
 never shows under one order. The run stays a function of (inputs, seed).
@@ -1647,8 +1647,10 @@ refuses with the two bricks and the reason. The rules known now:
 | shared translations | harts of one ISA and one model | |
 | a hart whose ISA emits a profile | passes that know the profile (both JITs and the interpreter know F, 20.2) | |
 | free runner | | fuzzing; snapshots |
-| pacer | | fuzzing, unless a recorder is placed |
-| live backend | | fuzzing, unless a recorder is placed |
+| pacer | | nothing: it only sleeps, and a run without live input paced in real time is the run paced virtually (23.9, 23.16 decision 11) |
+| live backend | | fuzzing (a recorder does not lift it: logs as fuzz seeds are 23.17's); the threaded runner, unless a replayer replays it (23.8) |
+| recorder | at most one recorder or replayer in its world | the threaded runner (23.16 decision 9); in `uam-run`, fuzzing |
+| replayer | at most one recorder or replayer in its world; a world that matches its log (23.8) | in `uam-run`, fuzzing (a fuzz input leaves the log's run) |
 | cross-machine wire, port, shared region | a latency of at least one tick | |
 | a brick plugged after sealing | a slot of its kind, declared before sealing | being reached by pointer |
 | parked hart | to be placed before sealing | |
@@ -9723,7 +9725,12 @@ follows `script:`'s, so one person writes both the same way.
 
 **Pacing.** Real-time pacing only sleeps; a run without live input paced in real time is the
 run paced virtually. Section 7's fit rule (a pacer refused by fuzzing unless a recorder) is
-replaced: pacing is never refused; only live input is (23.16 decision 11).
+replaced: pacing is never refused; only live input is (23.16 decision 11). Section 7's table
+says so since B6. No code refused pacing: `uam-run --realtime` with a one-machine fuzz run is
+taken (checked in B6: a `--fuzz-replay` gives the same verdict with and without it; step 10
+changed none of its handling), and the fuzz harness asks nothing of the host loop's pacing; on a
+board of several machines `--realtime` is refused for another reason, the host loop's pacing
+counting one machine's ticks (21.6), with fuzzing or without.
 
 ### 23.10 What is ember's and what is the board's
 
@@ -9822,7 +9829,7 @@ rule), the identity gate identical at each.
   as a test executor, and is not the multi-master exact executor (deferred).
 - 5.9's recorder "placed between live backends and the machine": it is, and it also changes
   how live input enters (a timer one tick on) so replay is exact on several harts.
-- Section 7's pacer refusal is dropped (23.9).
+- Section 7's pacer refusal is dropped (23.9; the table changed in B6).
 
 ### 23.16 Decisions, as taken
 
