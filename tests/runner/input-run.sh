@@ -5,7 +5,7 @@
 # time and by the console's prompts, the same on the interpreter and the JIT; a recording
 # names the script and has no entries, its replay agrees, a replay with another script is
 # refused; a run cut by a snapshot mid-script and run on from it ends in the uncut run's
-# state; the refusals (a board offering no input stream, a script line no step reads, a
+# state; fuzz replays from a boot snapshot taken mid-script; the refusals (a board offering no input stream, a script line no step reads, a
 # missing file); --help names the option.
 #
 #   input-run.sh UAM_TEST_RUN KBDTEST_ELF
@@ -121,6 +121,27 @@ for n in 2000 60000 100300; do
         fail "cut at $n: $(state "cut$n"), want $s: $(cat "$tmp/cut$n.err")"
     fi
 done
+
+# Fuzzing: the boot snapshot (at the first console write, the script waiting for its first
+# prompt) keeps the script's place, so every input's run gets the script's events from there,
+# the same each time; without the script the guest waits for keys until the budget ends.
+mkdir "$tmp/inputs"
+printf 'abcd' >"$tmp/inputs/a"
+printf 'xyz' >"$tmp/inputs/b"
+printf 'q' >"$tmp/inputs/c"
+fz="-b rv32-test -o kbd=1 --console null --fuzz-begin 0x$(nm "$elf" | sed -n 's/ t puts_$//p')
+    --fuzz-input mem:0x80100000,max=16 --fuzz-iter-insns 2000000 --fuzz-replay $tmp/inputs"
+# shellcheck disable=SC2086
+"$run" $fz --input "$tmp/keys.txt" "$elf" </dev/null >"$tmp/fz.err" 2>&1
+# shellcheck disable=SC2086
+"$run" $fz "$elf" </dev/null >"$tmp/fz0.err" 2>&1
+if grep -q "3 inputs: 3 ok" "$tmp/fz.err" \
+    && [ "$(sed -n 's/^replay: .*: ok \(insns=[0-9]*\) .*/\1/p' "$tmp/fz.err" | sort -u | wc -l)" = 1 ] \
+    && grep -q "3 inputs: 0 ok.* 3 timeout" "$tmp/fz0.err"; then
+    ok "fuzzing: each input's run takes the script from the snapshot's place, the same"
+else
+    fail "fuzzing: $(cat "$tmp/fz.err") / without the script: $(cat "$tmp/fz0.err")"
+fi
 
 # Refusals.
 "$run" -b rv32-test --console null -n 1000 --input "$tmp/keys.txt" "$elf" </dev/null \
