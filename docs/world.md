@@ -302,7 +302,7 @@ deterministic. One machine's console at most is on stdio (the process has one st
 where it enters its machine, as a timer of that machine's clock, and closes with every
 machine's state digest, the world's, and the bound of the last run; `--replay FILE` runs the
 world again from the log, on the turn runner or with `--threads`, reading no live input,
-and says whether the digests agree (`uam/record.h`, `docs/architecture.md`). Two rules keep
+and says whether the digests agree (`uam/record.h`; the guide is [`record.md`](record.md)). Two rules keep
 a recording and its replay alike where host input meets the turns: a machine woken by
 host input after waiting with nothing armed skips no further than the earliest time a
 message could still reach it, and at the end of a bounded run a machine taking a recorded

@@ -12,6 +12,7 @@ with one module per concern.
 - [docs/link.md](docs/link.md): links between emulations (`--link`, `uam-link-hub`, free, loose and exact time)
 - [docs/world.md](docs/world.md): boards of several machines (one process, exact time, link buses, cross wires, remote windows; `uam-run`, snapshots, the monitor, gdb and fuzzing on them; on one host thread or several)
 - [docs/clock.md](docs/clock.md): clocks: the instruction clock, cycle clocks with cost tables (`-o clock=cycle|unit`), clock nodes and rate changes
+- [docs/record.md](docs/record.md): recording a run's live input and replaying it (`--record`, `--replay`), and the media streams: video, audio (`--audio`) and scripted input (`--input`)
 - [docs/fuzzing.md](docs/fuzzing.md): coverage and the fuzz harness, its oracles, the brain
 - [docs/fuzz-formats.md](docs/fuzz-formats.md): the site list, boundary file, coverage region and fuzz protocol
 - [docs/fuzz-ideas.md](docs/fuzz-ideas.md): design notes on the fuzz brain's campaign side, and a backlog
@@ -457,7 +458,8 @@ The other exit statuses: the firmware's own status when it ends the run (0-123 o
 (including a library/header ABI mismatch), 125 deadlock (waiting with nothing that could wake it),
 126 internal error or fetch-fault loop, 127 breakpoint or debug trap, 129 a `--guard`, the return
 guard or a guarded heap stopped the run, 130 SIGINT/SIGTERM, 131 `--unknown-mmio stop` stopped it at an unmapped access,
-132 the link hub went away (`--link`). `--fuzz-replay` has its own (20-25, above).
+132 the link hub went away (`--link`), 133 a `--replay` that diverged or whose digests disagree
+([`docs/record.md`](docs/record.md)). `--fuzz-replay` has its own (20-25, above).
 
 ```bash
 build/uam-run -n 50000000 --max-ticks 1000000000 fw.elf   # bound both instructions and idle time
@@ -570,6 +572,8 @@ build/uam-run --console 'string:ls\n,after=# ' fw.elf  # type "ls" once the shel
 build/uam-run --uart-input 'ls\n' fw.elf      # shorthand for --console 'string:ls\n'
 build/uam-run --input keys.txt fw.elf         # keys and pointer events from a script, to the
                                               # board's input controller (an 8042, ...)
+build/uam-run --record s.log fw.elf           # record the console typed (live input) to s.log, then
+build/uam-run --replay s.log fw.elf           # run it again from the log (docs/record.md)
 build/uam-run --realtime fw.elf               # pace virtual time to the host clock
 build/uam-run --map -n 1 -b mips-ref fw.elf   # print the bus map on stderr, then run: -n 1 stops at
                                               # once (--map alone goes on; with no image the board
@@ -718,8 +722,9 @@ keyboard does, shift included; `button N down|up`, `click N...`, `move DX DY`, `
 Event lines in a row enter together. The events go to the world's input stream `/input`, which a
 board's input controller takes (an 8042 makes scan codes and mouse reports of them); a board
 with none is refused. The script begins when the run starts, is deterministic (a snapshot keeps
-its place; `--record` names it in the log by its digest instead of recording it) and works with
-`--threads` and fuzzing as a console script does.
+its place; `--record` names it in the log by its digest instead of recording it) and is taken
+with fuzzing as a console script is (no board of several machines in the tree has a device to
+take it, so `--threads` has none to run it on). The guide is [`docs/record.md`](docs/record.md).
 
 The console and each `--nic` port are backends: bricks of the world rather than of the machine,
 named `/console` and `/PORT` (a board's disks `/KEY`), freed after the machine and in no

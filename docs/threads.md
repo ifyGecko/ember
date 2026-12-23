@@ -253,6 +253,7 @@ compared (`... entries entered; no digests compared: the run ended at a machine'
 with machines ahead of it ...`) and the run keeps its exit status (not 133); where no
 machine stands ahead, the digests are compared as on the turn runner. Recording on
 threads is refused (`--record --threads`: record without it, replay with it).
+[`record.md`](record.md) is the guide to recording and replaying.
 
 **Refused** before the run, a line each naming `--threads` and the other option: `--gdb`,
 `--monitor`, a fuzz run, a console or `--nic` that reads the host (`stdio`, `pty`, a
