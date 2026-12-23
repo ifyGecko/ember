@@ -108,8 +108,11 @@ own: the harness is part of ember's library, which the project already links.
    --trace-mmio-range` on a normal run shows which registers the handler reads its input
    from, with their pcs). If the firmware
    reaches the handler only after console interaction (a login, a menu choice), script it
-   for the boot (`--console file:OUT,script=FILE`, or `string:TEXT,after=PATTERN`), all of
-   it consumed before the begin pc (`references/harness.md`, "Reaching the handler").
+   for the boot (`--console file:OUT,script=FILE`, or `string:TEXT,after=PATTERN`; keys
+   for a keyboard-driven board: `--input FILE`), all of it consumed before the begin pc
+   (`references/harness.md`, "Reaching the handler"). A session only a person can walk
+   through is recorded once (`--record`), replayed to a snapshot, and fuzzed from that
+   snapshot (same section); `--record`/`--replay` themselves are refused with fuzzing.
 3. **Publish the input** if the route is a device: a feed function in the device's file and
    a wrapper plus `uam_machine_add_input` in the board (`references/harness.md`,
    "Publishing an input"). Rebuild.

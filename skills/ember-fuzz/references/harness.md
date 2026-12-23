@@ -85,6 +85,36 @@ the script's last `send` must be consumed before the begin pc, typically the com
 enters the handler's read loop. Input still waiting in the console when the snapshot is
 taken is host state, not snapshot state: never leave a step pending into the iterations.
 
+**Keys instead of a console.** A board whose firmware is driven by a keyboard or a pointer
+(an 8042, a key matrix: a device that takes the world's `/input`, ember-dev-build's
+`references/record-replay.md`) reaches the handler with a scripted input file in the same
+way: `--input fuzz/boot.keys` in `fuzz.sh`, with `expect`, `wait`, `press`, `type` and
+`click` steps. The harness takes it as it takes a console script: its place is in the begin
+snapshot, so its last event must be consumed before the begin pc too.
+
+**A session typed by hand.** When the way to the handler is only known by doing it (a
+long menu walk), record it once on a plain run, replay it to a point before the begin pc,
+save a snapshot there and fuzz from it. `--record` and `--replay` themselves are refused
+with fuzzing (`a fuzz input changes the run, which then leaves the log's`), and logs are not
+seeds. With ember's test target:
+
+```bash
+R="build/uam-run -b rv32-ref"; T=build/tests/firmware/fuzztarget.elf
+printf 'hi' | $R --record fz.log --max-time 1ms $T                       # live input, logged
+$R --replay fz.log --max-time 1ms --save-snapshot fz.snap $T < /dev/null
+#   uam-run: replay of fz.log: 1 entries entered, the log's end time reached, every machine's state digest agrees
+$R --load-snapshot fz.snap --fuzz-begin fuzz_iteration --fuzz-crash-pc fuzz_panic \
+    --fuzz-input uart0 --fuzz-replay in1 $T < /dev/null                 # in1 holds FUZ!
+#   replay: in1: crash-fault pc=0x800003a6 (store-fault cause 0x0 tval 0x40000000) insns=98 buckets=16
+```
+
+Cut the replay with a time bound (`--max-time`, `-n`), not at a breakpoint (the snapshot
+would keep the hook's step-past note), and after the log's first entry has entered. The
+fuzz run is given the snapshot (`--load-snapshot`) and the image only for its symbols; it
+passes over the snapshot's replay place. `--realtime` in `fuzz.sh` is harmless: pacing only
+sleeps; live input (a console on `stdio`, a socket) is what makes a campaign
+unrepeatable, so a fuzz run's console is `null`, `file:`, `string:` or `script:`.
+
 ## Boundaries
 
 | mode | options | an iteration ends |

@@ -756,6 +756,11 @@ exec "\$RUN" -b $BOARD \\
 #   --dump-mem 0x80100000+256                     (hex-dump guest memory when the run stops)
 #   --snapshot-at 0x... --save-snapshot build/booted.snap   then  --load-snapshot build/booted.snap
 #                                                 (boot once; same board, options and rules)
+#   --record build/session.log   then  --replay build/session.log < /dev/null
+#                                                 (live console input typed once, replayed exactly:
+#                                                  the skill's references/record-replay.md)
+#   --input build/keys.txt  /  --audio digest     (scripted keys and pointer, the board's sound,
+#                                                  for a board whose devices take them)
 EOF
 chmod +x "$PROJ/run.sh"
 

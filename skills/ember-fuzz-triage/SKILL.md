@@ -559,6 +559,49 @@ anything: the reproducer bytes, the exact command, the verdict line, the call ch
 faulting instruction and registers, the chain from input byte to bad value, and the
 classification with its evidence.
 
+## A crash from a recorded session, not a fuzz input
+
+Sometimes the crash was not found by the fuzzer but in a session someone typed (a shell, a
+menu) and recorded with `--record` (ember-dev-build's `references/record-replay.md`). The
+log takes the place of the input file: `RUN --replay session.log` is the crashing run,
+instruction for instruction, every time. Same rules: the recording's board, options and
+image, and stdin is not read. With ember's test target, a session that typed `FUZ!`:
+
+```bash
+R="build/uam-run -b rv32-ref --unknown-mmio fault"; T=build/tests/firmware/fuzztarget.elf
+timeout 60 $R --replay crash.log -t exc --history 6 $T < /dev/null
+#   exc: kind=3 (store-fault) pc=0x800003a6 cause=0x0 tval=0x40000000 icount=14694866
+#   uam-run: replay of crash.log: 1 entries entered, the log's end time reached, every machine's state digest agrees
+```
+
+- **What a replay takes**: traces (`-t`), `--history`, `--watch`, `--stats`, `--jit`
+  (`references/flags.md`, "Ruling ember out", holds here too). `--log-pc` and `--on` rules
+  print what they should, but keep hit counts in the machine's state, so the replay ends
+  with `disagrees` (exit 133) although it ran the same. `--backtrace` and `--guard-returns`
+  add state and are refused unless the recording had them (`the world's state differs from
+  the log's start`): ask for a recording made with `--backtrace` if you need the call chain.
+- **Stopping near the crash**: a `--break` there stops the replay short of its end, which
+  it reports as `disagrees` with exit 133 instead of 127; that is expected, and what you
+  print there (`-d`, `--dump-mem`) is the recorded run's. gdb and the monitor read freely;
+  any write (a register, memory, a jump) ends the replay as `diverged` (exit 133), and from
+  there on you are looking at another run.
+- **A snapshot before the crash**: cut the replay with a bound, after the session's input
+  has entered (the replay line says `N of M entries entered`), and work from the snapshot
+  with no log; then writes are free:
+
+```bash
+timeout 60 $R --replay crash.log -n 14694800 --save-snapshot near.snap $T < /dev/null
+#   uam-run: replay of crash.log: 1 of 1 entries entered, stopped short of the log's end (...): no digests compared
+timeout 60 $R --load-snapshot near.snap -n 200 -t exc $T < /dev/null
+#   exc:   store-fault cause=0x0 pc=0x800003a6: 1 time, last tval=0x40000000, first icount=14694866
+```
+
+  A snapshot cut before an entry has entered does not have that input: a plain run from it
+  does not crash, and a replay from it is refused when no entry had entered. Not at a
+  breakpoint either (`--break`/`--snapshot-at` leave a step-past note in the state).
+- Then steps 5 to 10 as for a fuzz input; in step 8 the "input" is the log's entries
+  (`docs/record.md` in the ember checkout has the format).
+
 ## When you are stuck
 
 - **The replay says `ok`**: options differ from the campaign's; a crash oracle is missing.

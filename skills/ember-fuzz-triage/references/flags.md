@@ -384,6 +384,10 @@ ADDR may be a symbol. Saving at the begin pc gives the state every fuzz input st
 (SKILL.md step 6). You can also save one a little before the crash (`--snapshot-at` a
 function on the way) and start each debugging run there.
 
+A snapshot taken while a `--replay` runs holds the replay's place: `--load-snapshot FILE
+--replay LOG` goes on from there, and `--load-snapshot FILE` alone runs on with no further
+entries (SKILL.md, "A crash from a recorded session").
+
 ## Bounding a run
 
 ```
@@ -430,6 +434,7 @@ A verdict that changes is an ember bug: report it with the input and both comman
 | 130 | interrupted (Ctrl-C, SIGTERM) |
 | 131 | `--unknown-mmio stop` |
 | 132 | the link hub went away |
+| 133 | a `--replay` diverged (a tool wrote to the machine) or disagrees (a digest, or a stop short of the log's end) |
 
 `timeout` also returns 124 when it kills a run; the last line on stderr (`uam-run: ...
 (status N) at pc=... after N instructions`) says how the run really ended.

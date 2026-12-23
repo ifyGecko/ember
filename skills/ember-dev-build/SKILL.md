@@ -32,7 +32,11 @@ processor reading main memory) read `references/several-machines.md`: one proces
 several, a machine per firmware (`uam_machine_new`), link buses, cross wires and remote
 windows between them, the machine part in every option, world snapshots, the monitor and
 gdb per machine, running the machines on several host threads (`--threads`), and what is
-refused. Once the emulation is functional, fuzzing it
+refused. **When a run needs input typed live** (a login, a menu, a shell session) and has to
+be seen again exactly, or the board has a keyboard, a pointer or sound, read
+`references/record-replay.md`: `--record` / `--replay` of a session, what a replay needs and
+which tools it takes, cutting a replay into a snapshot, scripted keys (`--input`) and audio
+sinks (`--audio`). Once the emulation is functional, fuzzing it
 is a separate step: the **ember-fuzz** skill.
 
 Script paths are relative to this skill's directory, `skills/ember-dev-build/` in the ember
@@ -167,6 +171,7 @@ built, not the project's `subprojects/ember`).
    never reaches the CPU), 126 fetch-fault loop, internal error, or a reset nothing handles,
    127 breakpoint or debug trap, 129 a `--guard` hit, 130 interrupted, 131 an unmapped access
    under `--unknown-mmio stop`, 132 the link hub went away (`--link`, `references/links.md`),
+   133 a `--replay` that diverged or disagrees (`references/record-replay.md`),
    2 setup error (a bad option, an unknown trace or register
    name; `abi:` = rebuild with `build-ember.sh`); any other status is the firmware's own,
    through a finisher (1 to 123 as given; one outside that range is reported as 1).
@@ -219,7 +224,10 @@ built, not the project's `subprojects/ember`).
    `--trace-mmio-range`, `--trace-after N` and `--trace-range`. Test a register hypothesis
    with `--mmio-rule ADDR=fixed:V` before writing C (an x86 I/O port is
    `0x10000000000 + port`), or on the live run with the monitor's `mmio-rule` (`snap save`
-   before, `snap load` between tries), and record such a session with `--monitor-log`. Once the boot is long, start runs from a snapshot
+   before, `snap load` between tries), and record such a session with `--monitor-log`. A session that needs input typed by
+   hand is recorded once (`--record build/session.log`) and replayed with the traces it
+   lacked (`--replay build/session.log -t ...`, `references/record-replay.md`; exit 133 =
+   the replay is no longer the recording). Once the boot is long, start runs from a snapshot
    (`--snapshot-at PC --save-snapshot`, then `--load-snapshot`) and aim `--trace-after` at
    the stretch you are working on.
 4. **Resolve exactly that blocker** in the **one** device that owns it (its own file, device

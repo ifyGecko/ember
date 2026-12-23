@@ -594,6 +594,11 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if ((st = made(kbc)) != UAM_OK || (st = made(uart)) != UAM_OK || (st = made(post)) != UAM_OK ||
         (st = made(sysctl)) != UAM_OK || (st = made(a20)) != UAM_OK)
         return st;
+    /* --input FILE (the world's stream "/input"): its key events reach the guest as the
+     * keyboard's scan codes, its buttons and motion as mouse reports (uam/input.h) */
+    uam_input *keys = uam_brick_input(uam_world_find(w, "/input"));
+    if (keys && (st = uam_i8042_take_input(kbc, keys)) != UAM_OK)
+        return st;
     if ((st = map_io(m, "kbc-data", 0x60, 1, uam_i8042_data(kbc))) != UAM_OK ||
         (st = map_io(m, "kbc-cmd", 0x64, 1, uam_i8042_cmd(kbc))) != UAM_OK ||
         (st = map_io(m, "com1", 0x3F8, 8, uart)) != UAM_OK ||

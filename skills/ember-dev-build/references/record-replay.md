@@ -1,0 +1,158 @@
+# Recording a session, replaying it, and the media streams
+
+A bring-up run is deterministic as long as its input is: a scripted console (`string:`,
+`script:FILE`), an image, a snapshot. Live input is not: a login typed by hand, a menu walked
+through at a terminal, a socket's bytes. `--record FILE` writes that input to a **log** at
+the virtual time each piece entered; `--replay FILE` enters it again at the same times. The
+replay is the recorded run, instruction for instruction, and ends by comparing every
+machine's state digest with the log's. The full guide, with every refusal and its line, is
+the ember checkout's `docs/record.md` (`build/subprojects/ember/docs/record.md` from a
+project, or the pinned commit's tree).
+
+Use it when:
+
+- a blocker shows only after a session typed by hand (a command sequence at a shell, a
+  menu): record it once, then replay it as often as needed, with traces the live run did
+  not have;
+- someone else has to see the same run: hand over the log, the board's commit and the
+  `run.sh` line;
+- the session is the way to a state worth keeping: replay it, cut it with a time bound and
+  `--save-snapshot`, and start later runs (or a fuzz campaign) from there.
+
+When the input is known in advance, a script is simpler and needs no log: `--console
+string:'help\r'`, `--console "string:cli\n,after=> "`, or `script:FILE` with expect/send
+steps (`run.sh`'s comments). A recording is for input you only know once you have typed it.
+
+## Record and replay
+
+```bash
+# the console on stdio: type at the terminal (or pipe it in); the run ends as usual
+./run.sh --record build/session.log 2> build/rec.log
+# again, from the log; stdin is not read
+./run.sh --replay build/session.log < /dev/null > build/replay.txt 2> build/replay.log
+tail -3 build/replay.log
+#   uam-run: replay of build/session.log: 3 entries entered, the log's end time reached, every machine's state digest agrees
+```
+
+A run without `--realtime` goes as fast as the host allows, so a guest that waits for input
+with a timeout times out before a human types: add `--realtime` to the recording (the
+replay does not need it; pacing only sleeps).
+
+What the replay needs: the same board build, the same `run.sh` line (images, `-o`,
+`--mmio-rule`, `UNKNOWN_MMIO`), the same scripted consoles and `--input` file. It does not
+need the same console for output (`stdio`, `stdout`, `null`, `pty` all replay a recorded
+console) or the same executor (`--jit` replays a log recorded on the interpreter). Anything
+else is refused before the run (exit 2), naming the first difference: `the world's state
+differs from the log's start` (another image, entry or option), `machine main's brick N is
+... in the log, ... in the world` (another board shape). **A rebuilt board with a device
+added or changed refuses old logs**: record again after each iteration that changes the
+board; a log belongs to one commit of the project.
+
+## Looking at a recorded run
+
+These replay to the log's digests, so add them freely: `-t` traces, `--history N`,
+`--watch`, a `--guard` that does not fire, `--stats`, `--jit`, `--console null`. Two change
+the machine's state and are refused unless the recording had them: `--backtrace` and
+`--guard-returns` (record with them if you will want them). An `--on` rule or a `--log-pc`
+keeps hit counts in the machine, so a replay with one runs the same but ends in another
+digest (exit 133).
+
+A `--break` stops the replay before the log's end: the replay says it disagrees (exit 133,
+not 127). Take what you want there (`-d`, `--dump-mem`); the run itself was the
+recording's. A monitor `break` continued from runs on to the log's end, which then
+disagrees in its digest only (the pc-hook note below): compare the output instead.
+
+The monitor (`references/monitor.md`) and gdb **read** freely under a recorder or a
+replayer. **Writes** (memory, registers, `send`, `input`, `irq`, `reset`, `rule`,
+`mmio-rule`) are refused while recording, and during a replay they end it as diverged (exit
+133, `replay of ... diverged: write: ...`): from there on the run is no longer the
+recording's.
+
+## Cutting a replay into a snapshot
+
+```bash
+# replay to 50 ms of machine time and save the state there
+./run.sh --replay build/session.log --max-time 50ms --save-snapshot build/s50.snap < /dev/null
+#   uam-run: replay of build/session.log: N of M entries entered, stopped short of the log's end (...): no digests compared
+# go on from it: the rest of the log, or a plain run with no log at all
+./run.sh --load-snapshot build/s50.snap --replay build/session.log < /dev/null
+./run.sh --load-snapshot build/s50.snap -t mmio-summary < /dev/null
+```
+
+Cut with a time bound (`--max-time`, `--max-ticks`, `-n`), which keeps exit 124 and the
+replay's place in the snapshot. Not at a breakpoint: a hart stopped at a pc hook keeps a
+note to step past it, the snapshot holds it, and the continued run ends in another digest
+(the replay says it disagrees). Not before the log's first entry has entered either: that
+snapshot is refused as a start of the log; cut after it, or replay from the start.
+
+A restore while recording (the monitor's `snap load`) closes the log and begins the next,
+`FILE.1`, which replays from the restored snapshot.
+
+## Exit codes
+
+| exit | meaning | what to do |
+|---|---|---|
+| the run's own | the replay agrees with the log | nothing |
+| 124 | a bound of the replay's own stopped it short of the log's end: no digests compared | `--save-snapshot` there replays on |
+| 130 | SIGINT/SIGTERM while recording: the input stopped, the log closed a tick later | the log is whole and replays (the replay ends with the run's own status) |
+| 133 | the replay diverged (a tool's write) or disagrees (a digest, or a stop short of the end) | the line names it; a replay run with something the recording did not have |
+| 2 | refused before the run | the recording's board, options, image and scripts |
+
+`--record --threads` is refused (live input on threads would not replay): record without
+`--threads`, replay with it. `--record` and `--replay` are refused with fuzzing (ember-fuzz's
+`references/harness.md`, "Reaching the handler", has the session-to-snapshot route).
+
+## Keys, pointer and sound: `--input` and `--audio`
+
+ember has three media streams; a board opts in by giving a device the world's stream.
+
+**Scripted keys and pointer (`--input FILE`).** The world's input stream `/input`: typed
+events (keys in ember's numbering, pointer buttons, motion) from a script, one step a line:
+
+```
+# boot.keys: at the guest's prompt, type a command; then escape
+expect login:\x20
+type admin\n
+expect >\x20
+press f2
+type run 3\n
+wait 5ms
+press escape
+```
+
+Steps: `expect TEXT` (the console of the machine that took the stream), `wait TIME`, `at
+TIME` (`ns`/`us`/`ms`/`s` or ticks), `press`/`down`/`up KEY...` (`a`..`z`, `0`..`9`,
+`enter`, `escape`, `left-shift`, `f1`..`f12`, `up`, `kp-enter`, ...; `include/uam/input.h`
+lists all 105), `type TEXT` (a US layout, shift added), `click N`, `button N down|up`,
+`move DX DY`, `wheel D`, `axis N V`, `device N`. Event lines in a row enter together. A bad
+line is refused before the run with its file and line. The script is part of the run: it
+needs no recording, it is taken with fuzzing, and a recording names it by digest (its
+replay needs the same file).
+
+The board decides which device takes it. The PC template's 8042 already does (key events as
+scan codes, buttons and X/Y motion as mouse reports):
+
+```c
+uam_input *in = uam_brick_input(uam_world_find(w, "/input"));   /* NULL without --input */
+if (in && (st = uam_i8042_take_input(kbc, in)) != UAM_OK)
+    return st;
+```
+
+A device of the project's own (a key matrix, a keypad, a touch controller) takes it in its
+`seal` op with `uam_input_set_frontend(in, can_receive, receive, dev)`: `receive` gets
+`uam_input_event`s (`device`, `kind`, `code`, `value`), passes over other `device` numbers,
+and the device
+calls `uam_input_accept_input(in)` when the guest frees room. Without a taker `--input` is
+refused (`board '...' offers no input stream (no device of it takes /input)`).
+
+**Sound (`--audio SINK`).** The world's audio stream `/audio`. A device that makes samples
+presents them with their virtual time (`uam_audio_samples(a, time, rate, channels,
+UAM_SAMPLE_S16 or U8, buf, frames)`) and says it takes the stream (`uam_backend_take`).
+Sinks: `digest` (a line at exit: chunks, frames, a 64-bit digest; the same line in two runs
+means the same samples at the same times), `wav:PATH`, `pipe:PATH`, `fd:N` (a 40-byte
+header per chunk). Nothing returns to the guest, so a sink changes no run. Refused with
+fuzzing. Video frames (`uam/video.h`) work the same way from a program; `uam-run` has no
+`--video` yet.
+
+Both are documented byte by byte in `docs/record.md` (input grammar, pipe headers, the
+digest).

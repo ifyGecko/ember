@@ -44,8 +44,13 @@
 #      commands, --threads (several-machines.md's worked command: the digests of the run
 #      without it, late events 0; --gdb with it refused); fuzzing one machine: crash-peer (exit 27), replay_summary.py grouping it,
 #      triage.py naming the machine under test, minimize.py on a crash-peer input, the
-#      peer's stop as a plain run from the begin snapshot; every SKILL.md description at
-#      most 1024 characters, every reference a SKILL.md names present
+#      peer's stop as a plain run from the begin snapshot
+#   7. recording and the media streams: a console session recorded and replayed (with a
+#      trace and --history; --backtrace refused; a --break exit 133; cut into a snapshot and
+#      replayed on; refused with fuzzing), a recorded crash replayed, cut and fuzzed from the
+#      cut; --input through the rv32-test 8042 and the PC template's (refused without a
+#      taker); --audio digest the same in two runs; every SKILL.md description at most 1024
+#      characters, every reference a SKILL.md names present
 #
 # Usage: skills/tests/run-tests.sh [EMBER_GIT_SOURCE]   (default: $EMBER_UPSTREAM or ~/ember)
 # The projects pin EMBER_GIT_SOURCE's HEAD commit: commit ember changes before testing them.
@@ -189,6 +194,18 @@ if [[ -f "$X86ST" ]]; then
         grep -q "io+0x700: .*(last 0x5555)" "$T/pc/build/amd.log" && ok "pc: template runs the AMD64 SMM self-test" \
             || { bad "pc: template runs the AMD64 SMM self-test"; cat "$T/pc/build/amd.txt"; tail -3 "$T/pc/build/amd.log"; }
     fi
+    # --input reaches the PC template's 8042 (references/record-replay.md); a template
+    # without a device that takes it refuses it
+    printf 'wait 1ms\ntype ok\\n\nclick 0\n' > "$T/pc/build/keys.txt"
+    (cd "$T/pc" && IMAGE="$X86ST" timeout -k 5 60 ./run.sh -o apm-smi=1 --input build/keys.txt -n 20000000 \
+        > build/keys.out 2> build/keys.log < /dev/null) || true
+    grep -q "x86 selftest: real prot long PASS" "$T/pc/build/keys.out" && ! grep -q 'refused\|no input stream' "$T/pc/build/keys.log" \
+        && ok "pc: the template's 8042 takes --input" \
+        || { bad "pc: the template's 8042 takes --input"; tail -3 "$T/pc/build/keys.log"; }
+    rc=0; (cd "$T/rv" && IMAGE="$FW/firmware/selftest.elf" TRACE= timeout -k 5 60 ./run.sh --input "$T/pc/build/keys.txt" \
+        -n 1000 > /dev/null 2> build/keys.log < /dev/null) || rc=$?
+    [[ $rc -eq 2 ]] && grep -q "offers no input stream (no device of it takes /input)" "$T/rv/build/keys.log" \
+        && ok "--input refused by a board without a taker" || bad "--input refused by a board without a taker"
     # without the APM port the SMI goes nowhere: log_summary must say so
     (cd "$T/pc" && IMAGE="$X86ST" timeout -k 5 60 ./run.sh -n 20000000 > build/nosmi.txt 2> build/nosmi.log < /dev/null) || true
     python3 "$T/pc/scripts/log_summary.py" "$T/pc/build/nosmi.log" | grep -q "software SMI lost" \
@@ -602,6 +619,74 @@ if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" && -f "$WF/
 else
     echo "skip  boards of several machines ($WR or its firmware missing: meson compile -C ${EMBER_BUILD:-$UP/build})"
 fi
+# 7. recording, replaying and the media streams (ember-dev-build's references/record-replay.md,
+# ember-fuzz's harness.md "Reaching the handler", ember-fuzz-triage's "A crash from a recorded
+# session"), on ember's reference and test boards
+RR="${EMBER_BUILD:-$UP/build}/uam-run"
+if [[ -x "$RR" && -x "$WR" && -f "$WF/echotest.elf" && -f "$WF/kbdtest.elf" && -f "$WF/fuzztarget.elf" ]]; then
+    E=("$RR" -b rv32-ref); EC="$WF/echotest.elf"; FT="$WF/fuzztarget.elf"
+    rc=0; printf 'abq' | timeout 60 "${E[@]}" --record "$T/s.log" "$EC" > /dev/null 2> "$T/rec.log" || rc=$?
+    [[ $rc -eq 0 ]] && grep -q "^uam-run: recorded [1-9][0-9]* entries to $T/s.log, closed at time" "$T/rec.log" \
+        && ok "record: live console input logged" || { bad "record: live console input logged"; tail -3 "$T/rec.log"; }
+    rc=0; timeout 60 "${E[@]}" --replay "$T/s.log" -t exc --history 4 --console null "$EC" < /dev/null \
+        > /dev/null 2> "$T/rep.log" || rc=$?
+    [[ $rc -eq 0 ]] && grep -q "replay of $T/s.log: .* every machine's state digest agrees" "$T/rep.log" \
+        && grep -q '^history: hart0: the last 4 events' "$T/rep.log" \
+        && ok "replay: agrees, with a trace and --history the recording lacked" \
+        || { bad "replay: agrees, with a trace and --history the recording lacked"; tail -3 "$T/rep.log"; }
+    rc=0; timeout 60 "${E[@]}" --replay "$T/s.log" --backtrace "$EC" < /dev/null > /dev/null 2> "$T/rep.log" || rc=$?
+    [[ $rc -eq 2 ]] && grep -q "the world's state differs from the log's start" "$T/rep.log" \
+        && ok "replay: --backtrace the recording lacked is refused" || bad "replay: --backtrace the recording lacked is refused"
+    rc=0; timeout 60 "${E[@]}" --replay "$T/s.log" --break putdec "$EC" < /dev/null > /dev/null 2> "$T/rep.log" || rc=$?
+    [[ $rc -eq 133 ]] && grep -q "replay of $T/s.log disagrees: .*short of the log's end" "$T/rep.log" \
+        && ok "replay: a --break stops it short, exit 133" || bad "replay: a --break stops it short, exit 133"
+    rc=0; timeout 60 "${E[@]}" --replay "$T/s.log" --max-ticks 250 --save-snapshot "$T/cut.snap" "$EC" < /dev/null \
+        > /dev/null 2> "$T/cut.log" || rc=$?
+    rc2=0; timeout 60 "${E[@]}" --load-snapshot "$T/cut.snap" --replay "$T/s.log" < /dev/null > /dev/null 2> "$T/rep.log" || rc2=$?
+    [[ $rc -eq 124 && $rc2 -eq 0 ]] && grep -q "stopped short of the log's end" "$T/cut.log" \
+        && grep -q "every machine's state digest agrees" "$T/rep.log" \
+        && ok "replay: cut at a time bound into a snapshot, replayed on from it" \
+        || { bad "replay: cut at a time bound into a snapshot, replayed on from it"; tail -n 2 "$T/cut.log" "$T/rep.log"; }
+    rc=0; timeout 60 "${E[@]}" --replay "$T/s.log" --fuzz-begin fuzz_iteration --fuzz-input uart0 \
+        --fuzz-replay "$T/s.log" "$FT" < /dev/null > /dev/null 2> "$T/rep.log" || rc=$?
+    [[ $rc -eq 2 ]] && grep -q "a fuzz input changes the run, which then leaves the log's" "$T/rep.log" \
+        && ok "replay: refused with fuzzing" || { bad "replay: refused with fuzzing"; tail -2 "$T/rep.log"; }
+    # a crash in a recorded session, replayed; a session replayed to a snapshot and fuzzed from it
+    F=("$RR" -b rv32-ref --unknown-mmio fault)
+    printf 'FUZ!' | timeout 60 "${F[@]}" --record "$T/crash.log" --max-time 20ms "$FT" > /dev/null 2>&1 || true
+    rc=0; timeout 60 "${F[@]}" --replay "$T/crash.log" -t exc "$FT" < /dev/null > /dev/null 2> "$T/rep.log" || rc=$?
+    [[ $rc -eq 124 ]] && grep -q '^exc: kind=3 (store-fault) pc=0x800003a6 .*tval=0x40000000' "$T/rep.log" \
+        && grep -q "every machine's state digest agrees" "$T/rep.log" \
+        && ok "triage: the recorded crash replays" || { bad "triage: the recorded crash replays"; tail -3 "$T/rep.log"; }
+    printf 'hi' | timeout 60 "${F[@]}" --record "$T/hi.log" --max-time 1ms "$FT" > /dev/null 2>&1 || true
+    timeout 60 "${F[@]}" --replay "$T/hi.log" --max-time 1ms --save-snapshot "$T/fz.snap" "$FT" < /dev/null \
+        > /dev/null 2> "$T/cut.log" || true
+    printf 'FUZ!' > "$T/in1"
+    rc=0; timeout 60 "${F[@]}" --load-snapshot "$T/fz.snap" --fuzz-begin fuzz_iteration --fuzz-crash-pc fuzz_panic \
+        --fuzz-input uart0 --fuzz-replay "$T/in1" "$FT" < /dev/null > "$T/fz.log" 2>&1 || rc=$?
+    [[ $rc -eq 20 ]] && grep -q "replay: .*in1: crash-fault pc=0x800003a6" "$T/fz.log" \
+        && ok "fuzz: from a snapshot cut out of a replayed session" \
+        || { bad "fuzz: from a snapshot cut out of a replayed session"; tail -n 3 "$T/cut.log" "$T/fz.log"; }
+    # scripted keys to the test board's 8042, and the tone device's sound
+    printf 'expect kbd: ready\nwait 1ms\npress a\ntype Hi\npress enter\nexpect prompt>\\x20\nclick 0\nmove 10 -3\npress escape\n' \
+        > "$T/keys.txt"
+    rc=0; timeout 60 "$WR" -b rv32-test -o kbd=1 --console stdout --input "$T/keys.txt" "$WF/kbdtest.elf" < /dev/null \
+        > "$T/kbd.out" 2> "$T/kbd.log" || rc=$?
+    [[ "$(grep -o '\b[ak]:[0-9a-f][0-9a-f]' "$T/kbd.out" | wc -l)" -eq 24 ]] && grep -q '^kbd: 24 bytes' "$T/kbd.out" \
+        && [[ "$(grep -o '\bk:[0-9a-f][0-9a-f]' "$T/kbd.out" | cut -c3- | tr '\n' ' ')" == "1e 9e 2a 23 a3 aa 17 97 1c 9c 01 " ]] \
+        && ok "--input: keys and the mouse through the 8042 (record-replay.md's script)" \
+        || { bad "--input: keys and the mouse through the 8042"; cat "$T/kbd.out"; tail -2 "$T/kbd.log"; }
+    printf '\267\002\002\020\023\003\020\000\043\240\142\000\163\000\120\020\157\360\337\377' > "$T/tone.bin"
+    for i in 1 2; do
+        timeout 60 "$WR" -b rv32-test -o tone=1 --console null --max-time 20ms --audio digest "$T/tone.bin" \
+            < /dev/null 2>&1 | grep '^uam-run: audio:' > "$T/tone$i.txt" || true
+    done
+    grep -q '^uam-run: audio: [1-9][0-9]* chunks, [1-9][0-9]* sample frames, digest 0x' "$T/tone1.txt" \
+        && cmp -s "$T/tone1.txt" "$T/tone2.txt" \
+        && ok "--audio digest: the same line in two runs" || { bad "--audio digest: the same line in two runs"; cat "$T/tone1.txt"; }
+else
+    echo "skip  recording and media ($RR, $WR or their firmware missing: meson compile -C ${EMBER_BUILD:-$UP/build})"
+fi
 for f in "$HERE"/../*/SKILL.md; do
     n="$(python3 -c 'import re,sys; print(len(re.search(r"^description: \"(.*)\"$", open(sys.argv[1]).read(), re.M).group(1)))' "$f")"
     [[ "$n" -le 1024 ]] && ok "description of $(basename "$(dirname "$f")"): $n characters" \
@@ -617,6 +702,8 @@ done
 [[ -z "$missing" ]] && ok "every reference a SKILL.md names exists" || bad "every reference a SKILL.md names exists:$missing"
 grep -q 'references/several-machines.md' "$SK/SKILL.md" && ok "SKILL.md links several-machines.md" \
     || bad "SKILL.md links several-machines.md"
+grep -q 'references/record-replay.md' "$SK/SKILL.md" && ok "SKILL.md links record-replay.md" \
+    || bad "SKILL.md links record-replay.md"
 
 echo "== $pass passed, $fail failed =="
 [[ "$fail" -eq 0 ]]
