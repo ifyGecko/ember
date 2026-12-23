@@ -11,8 +11,8 @@
  * time; it prints a prompt to its console at a time of its own timer. A script of every
  * form (expect, wait with and without units, at, down, up, press, type, button, click,
  * move, wheel, axis, device) gives the events at the times the grammar says, the same in
- * two runs and on the interpreter and the JIT; each refusal names the file, the line and
- * what is wrong. A snapshot taken mid-script restores to the same state, in the machine and
+ * two runs, on the interpreter and the JIT, and in a world of two on the turn and the
+ * threaded runner; each refusal names the file, the line and what is wrong. A snapshot taken mid-script restores to the same state, in the machine and
  * in a fresh world, and the run goes on to the uncut run's state; a script that differs is
  * refused by the restore; a snapshot without the script's record leaves it where it was,
  * its wait armed again.
@@ -474,6 +474,51 @@ static void test_script_refusals(void)
     CHECK(!uam_input_script_create(w, "b", "press a\n", 8, "b", why, sizeof(why)),
           "a name taken");
     uam_world_free(w);
+}
+
+/* A world of two, each machine with its own script and console: the turn runner and the
+ * threaded runner give the same events at the same times. */
+static void test_script_world(void)
+{
+    where = "a world of two, turn and threaded runners";
+    uint64_t hash[2][2] = { { 0 } }, state[2][2] = { { 0 } };
+    unsigned n[2][2] = { { 0 } };
+    for (unsigned thr = 0; thr < 2; thr++) {
+        uam_world *w = uam_world_new();
+        uam_machine *m[2] = { NULL, NULL };
+        keyrec *k[2] = { NULL, NULL };
+        for (unsigned i = 0; i < 2; i++) {
+            char cn[8], in_name[8], why[300] = "";
+            snprintf(cn, sizeof(cn), "c%u", i);
+            snprintf(in_name, sizeof(in_name), "i%u", i);
+            uam_chardev *cd = uam_chardev_null_create(w, cn);
+            uam_input *in = uam_input_script_create(w, in_name, every_form, strlen(every_form),
+                                                    "t.txt", why, sizeof(why));
+            CHECK(cd && in && uam_input_script_watch(in, cd) == UAM_OK, "machine %u's script",
+                  i);
+            m[i] = spin_machine(w, i ? "b" : "a", in, cd, false, i == 1, 0, &k[i]);
+        }
+        if (thr) {
+            const uam_threaded_runner_config cfg = { .threads = 2 };
+            CHECK(uam_world_add_threaded_runner(w, "threads", &cfg) != NULL, "threaded runner");
+        }
+        CHECK(m[0] && m[1] && uam_world_seal(w) == UAM_OK, "sealed");
+        if (!m[0] || !m[1]) {
+            uam_world_free(w);
+            return;
+        }
+        uam_world_run(w, uam_machine_world_span(m[0], EVERY_END));
+        for (unsigned i = 0; i < 2; i++) {
+            hash[thr][i] = k[i]->hash;
+            n[thr][i] = k[i]->n_log;
+            state[thr][i] = digest_of_machine(m[i]);
+        }
+        uam_world_free(w);
+    }
+    for (unsigned i = 0; i < 2; i++)
+        CHECK(n[0][i] == EVERY_N && n[1][i] == EVERY_N && hash[0][i] == hash[1][i]
+              && state[0][i] == state[1][i], "machine %u: %u events on the turn runner, %u on "
+              "threads, the same: %d", i, n[0][i], n[1][i], hash[0][i] == hash[1][i]);
 }
 
 /* ---- snapshots ---------------------------------------------------------------------------- */
@@ -981,6 +1026,7 @@ int main(int argc, char **argv)
     test_script_forms(true);
     test_script_backends();
     test_script_refusals();
+    test_script_world();
     test_script_snapshots(false);
     test_script_snapshots(true);
     test_stream();
