@@ -180,16 +180,22 @@ guide). Nothing here changes what a guest sees on a board of one machine.
 
 The threaded runner (`REDESIGN.md` 22.17 has the detail; `docs/threads.md` is the guide).
 Nothing here changes what a guest sees on a board of one machine or on a world under the
-turn runner. END_FIRST's contract behind the stop is decided
+turn runner. Several harts in rounds on cycle clocks are cut-insensitive at a time limit
+and deterministic on threads since the turn cuts (2026-12-23: a time limit pauses the
+running hart inside its turn; `REDESIGN.md` 19.9, 23.19 "Turn cuts"). END_FIRST's contract
+behind the stop is decided
 (2026-12-21: kept, documented and warned of; on threads a snapshot is taken at a time
 budget, not at a machine's stop; `REDESIGN.md` 22.17, `docs/threads.md`). Machines on cost
 tables no longer overrun their grant (fixed 2026-12-21, `21acc19`: a hart on a cost table stops
 before an instruction that would end past its time limit; `REDESIGN.md` 22.17,
 `docs/clock.md`).
 
-- **Several harts on cycle clocks keep the old stall count** (`7ac9ae3`): on threads such a
-  machine, woken by a message due at the tick its turn ended on, can count a stall round
-  fewer than on the turn runner. No test has one. The owner's to decide. *(read)*
+- **Several harts on cycle clocks keep the old stall count** (`7ac9ae3`): such a machine,
+  asleep and woken by a message due at the tick its run was cut at, counts a stall round
+  fewer than the run not so cut, so its snapshot's stall count (nothing else) depends on
+  where runs are cut, on the turn runner as on threads. Pinned as an expected failure, the
+  tester's `takeback-harts` world (`tester-takeback-harts`); the turn cuts do not change it.
+  The owner's to decide. *(seen)*
 - **The determinism tester cannot see two orders:** END_FIRST's bound read again after the
   slots, and the heavy fence after a park's store (a store buffer's window, unreachable on
   x86-64). Planted by hand, both were missed; they rest on the reasoning in
@@ -217,9 +223,6 @@ replayer or media stream.
 - **The VGA presenter and `uam-run --video`** wait for a decision: a presenter on a timer of
   the scheduler changes a waiting or multi-hart machine's run (23.19 B3, options a to d).
   *(seen)*
-- **Several harts in rounds are not cut-insensitive at a time limit**, and on threads such a
-  machine's run is not deterministic; a replay cut where the recording was not says it
-  disagrees. The owner's to decide (23.19 "After B2", options a to d). *(seen)*
 - **A replay cannot start from a snapshot cut before the log's first entry** (no place is
   written until a stream has entered something). *(seen)*
 - **A `--break` during a replay exits 133**, not 127; `--on` and `--log-pc` hit counts change

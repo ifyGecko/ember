@@ -124,6 +124,14 @@ at 1.13 of one machine running the same instructions, four thousand apart at 1.0
 which runs one machine at a time on the calling thread; the **threaded runner** runs the
 same turns on several host threads, with the same result ([`threads.md`](threads.md)).
 
+A machine of **several harts on cycle clocks** (harts in rounds, `docs/clock.md`) is cut by
+its grant as by any time limit: the grant pauses the hart whose turn it is, and the next
+turn goes on from there, so where its turns are cut changes nothing either. A bound
+therefore leaves such a machine's harts apart, up to a round: the ones after the paused
+hart stand where their last turn ended. Its time, the one it publishes and the one a
+world snapshot and `uam-run`'s lines report, is its timeline (the latest any hart has shown
+it), never past the bound; every message it sends carries that time.
+
 A machine whose harts run on a **cost table** (`docs/clock.md`) never runs past its grant:
 its hart stops before an instruction that would end past it, and the machine is runnable
 again only on a grant that reaches that instruction's end. Where instructions are longer

@@ -92,6 +92,11 @@
  *             in every run
  *   takeback  a relay asleep in wfi hearing two senders on one bus, passing on to a folding
  *             machine: messages queued to it as it parks, due at its turn's end (T4b)
+ *   takeback-harts  the same with the relay of two harts in rounds on unit-cost cycle clocks:
+ *             a known defect, named only (--world takeback-harts): its stall count depends
+ *             on where runs are cut (22.17)
+ *   held-harts  held with its first machine of two 6502 harts in rounds on their cost
+ *             tables: a machine of several harts held short of its grant, and made to move
  *   stops     six machines at unlike rates, three of them stopping (205, 210, 430 us),
  *             messages, cross wires and a relay asleep: the END_FIRST runs above
  *   parks     a burst of four messages every 75 us to five machines asleep, nothing
@@ -936,6 +941,72 @@ static void takeback_ready(dt_world *dw)
         put_guest(uam_world_machine(dw->w, i), i == 2 ? G_WAIT : G_FOLD);
 }
 
+/* takeback-harts: takeback with its relay (m2) a machine of two harts in rounds, each on a
+ * cycle clock of unit cost, both asleep in wfi: messages due at the tick its run was cut at.
+ * A KNOWN DEFECT, named only (REDESIGN 22.17, "Several harts on cycle clocks and the stall
+ * count"; the tester-takeback-harts test expects it to fail): such a machine counts its
+ * stall rounds at the idle (7ac9ae3), and one woken by a message due at the tick where its
+ * run was cut fires it between turns and counts no round, so the stall count in its
+ * snapshot, and nothing else, depends on where runs are cut: the random and events routes
+ * differ from the reference on the turn runner already (the time limit's pause inside a
+ * turn, REDESIGN 19.9, does not change it). */
+static void takeback_harts_build(dt_world *dw)
+{
+    static const uint64_t hz[4] = { 1000000000u, 500000000u, 700000000u, 800000000u };
+    dtdev *d[4];
+    for (unsigned i = 0; i < 4; i++) {
+        uam_machine *m = i == 2 ? dt_machine_isa(dw, &uam_isa_rv32, 2, hz[i])
+                                : dt_machine(dw, hz[i]);
+        if (i == 2) {
+            dt_cycles(m, 0, 1, 1, true);
+            dt_cycles(m, 1, 1, 1, true);
+            uam_machine_set_quantum(m, 300);
+        }
+        d[i] = dt_device(dw, m, i == 0 ? 400 : i == 1 ? 461 : 0);
+    }
+    d[0]->port = dt_port(d[0], "net", "bus", 800000);
+    d[1]->port = dt_port(d[1], "net", "bus", 900000);
+    dt_port(d[2], "net", "bus", 1000000);
+    d[2]->fwd = dt_port(d[2], "y", "y", 600000);
+    dt_port(d[3], "y", "y", 600000);
+}
+
+/* held-harts: held with its first machine (m0) of two 6502 harts in rounds of 40 ticks on
+ * their cost tables: such a machine is held short of its grant by the hart whose turn it is,
+ * which pauses the run there (REDESIGN 19.9), and, the first created, is the one made to move
+ * (uam_world_turns_forced) at most of the fixpoints where every machine is held at once (6515
+ * of the reference's 9769 forced turns; m2 the rest). */
+static void held_harts_build(dt_world *dw)
+{
+    uam_machine *k0 = dt_machine_isa(dw, &uam_isa_m6502, 2, 1000000u);
+    for (unsigned h = 0; h < 2; h++) {
+        if (uam_m6502_configure(uam_machine_hart(k0, h), &uam_m6502_nmos) != UAM_OK)
+            die("cannot configure a 6502");
+        dt_cycles(k0, h, 1, 1, false);
+    }
+    uam_machine_set_quantum(k0, 40);
+    dtdev *d0 = dt_device(dw, k0, 45);
+    d0->port = dt_port(d0, "h", "h", 3000000);
+    dt_lines(d0);
+    d0->wire = true;
+    uam_machine *k1 = dt_6502(dw, 1000000u);
+    uam_clock *c1 = dt_cycles(k1, 0, 1, 1, false);
+    dtdev *d1 = dt_device(dw, k1, 50);
+    dt_on_clock(d1, c1);
+    d1->port = dt_port(d1, "h", "h", 3000000);
+    dt_lines(d1);
+    d1->wire = true;
+    uam_machine *k2 = dt_6502(dw, 1500000u);
+    dt_cycles(k2, 0, 1, 1, false);
+    dtdev *d2 = dt_device(dw, k2, 70);
+    dt_lines(d2);
+    d2->wire = true;
+    dt_cross(dw, "m0/dev:out", "m1/dev:in0", 1000000);
+    dt_cross(dw, "m1/dev:out", "m0/dev:in0", 1000000);
+    dt_cross(dw, "m1/dev:out", "m2/dev:in0", 1500000);
+    dt_cross(dw, "m2/dev:out", "m0/dev:in1", 2000000);
+}
+
 /* parks: s (busy) sends a burst of four messages 300 ns apart every 75 us on a broadcast bus
  * to five machines asleep in wfi, and nothing between: the last message of a burst reaches
  * machines that have just gone back to wait (parking, under the drawn pause of a parking
@@ -1017,6 +1088,10 @@ static const dt_spec worlds[] = {
       0, NULL, 0, false },
     { "takeback", takeback_build, takeback_ready, 600000000, 0x6A09E667F3BCC908u, NULL, 0, 0,
       NULL, 0, false },
+    { "takeback-harts", takeback_harts_build, takeback_ready, 600000000, 0xBB67AE8584CAA73Bu,
+      NULL, DT_IMG_KNOWN, 0, NULL, 0, false },
+    { "held-harts", held_harts_build, held_ready, 6000000000u, 0x3C6EF372FE94F82Cu, NULL,
+      DT_LATE_SAME, 0, NULL, 0, false },
     { "stops", stops_build, stops_ready, 600000000, 0x3C6EF372FE94F82Bu, NULL, 0, 700000, NULL,
       0, true },
     { "parks", parks_build, parks_ready, 600000000, 0xA54FF53A5F1D36F1u, parks_event, 0, 0,

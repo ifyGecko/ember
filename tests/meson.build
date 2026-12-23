@@ -495,11 +495,18 @@ test('tester-draws', dtester, args: ['draws', '4'] + dtester_images, suite: 'uni
 # tester-reference's worlds; kept by name.
 test('tester-cycle-costs', dtester, args: ['check', '--world', 'cycle-costs'], suite: 'unit',
   kwargs: std)
+# A known defect, pinned (REDESIGN 22.17, "Several harts on cycle clocks and the stall
+# count"): a machine of two harts in rounds on cycle clocks, asleep and woken by messages,
+# counts its stall rounds at the idle, so the stall count in its snapshot depends on where its
+# runs are cut (a message due at the tick a run was cut at fires between turns, uncounted), on
+# the turn runner as on threads. Expected to fail until the owner decides it.
+test('tester-takeback-harts', dtester, args: ['check', '--world', 'takeback-harts'],
+  suite: 'unit', should_fail: true, kwargs: std)
 # The long mode (REDESIGN 22.10): 200 perturbed seeds a world on every route, restored runs
 # among them; a test a world, one at a time. Not in the default run:
 # meson test -C build --suite threads-long
 foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles',
-             'cycle-costs', 'held', 'takeback', 'stops', 'parks', 'mates']
+             'cycle-costs', 'held', 'held-harts', 'takeback', 'stops', 'parks', 'mates']
   test('tester-long-' + w, dtester,
     args: ['threaded', '200', '--long', '--draws', '--world', w] + dtester_images,
     suite: 'threads-long', timeout: 600, is_parallel: false, workdir: src_root)

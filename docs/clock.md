@@ -255,9 +255,9 @@ starts past it. Its clock is therefore never past the limit at the end of a run:
   ahead) makes the run end at once with nothing run, as often as it is asked;
   the hart moves as soon as a limit reaches the instruction's end. It never
   loops in place: each such run returns;
-- several harts in rounds: each hart stops so in its own time; the run ends
-  at the time limit once every hart has reached it or stands short of it so
-  (a hart short of it holds the timers due beyond it, the others wait at them);
+- several harts in rounds: the hart whose turn it is stops so, and the run
+  pauses there, inside its turn; the harts after it in the round have not run
+  on to the limit ([several harts](#several-harts));
 - the other deadlines are unchanged: a timer, a round's end and `-n` still
   stop a hart before an instruction that starts at or past them;
 - not foreseen: a device's stall (`uam_device_stall`) and a dynamic cost a
@@ -291,7 +291,27 @@ and take turns in **rounds of time**:
 - a round in which no hart ran and none woke skips to the next timer (a
   stall round for `--max-stall`); a run whose time limit falls inside that
   skip stops there with the round over, and the next run goes on with the skip,
-  so a run cut anywhere counts the stall rounds of one whole run.
+  so a run cut anywhere counts the stall rounds of one whole run (but not a
+  machine of a world woken by a message due at the tick a run was cut at: it
+  counts a round fewer, a known defect, `REDESIGN.md` 22.17);
+- the run's **time limit** (`--max-time`, `--max-ticks`,
+  `uam_machine_set_max_time`, the monitor's `run-for`, a world's grant to the
+  machine, a fuzz input's time budget) is no barrier: it **pauses the run
+  inside the turn** of the hart that runs, where that hart would start an
+  instruction at or past the limit (on a cost table: before one that would end
+  past it; waiting: where its catch-up reaches the limit). The next run goes on
+  in that turn, the same hart first, then the later harts, exactly as the run
+  that was never paused. A limit that falls on a barrier (a round's end, a
+  timer) ends the turn there instead, as the barrier does.
+
+At such a pause the harts stand apart: those earlier in the round at their
+barriers, the paused hart at the limit, those after it where their last turn
+ended, up to a round behind. The machine's time (`uam_clock_now`, what a
+world reads and publishes) is the timeline, the latest time any hart has shown
+it: the limit, or a tick past it at a clock slower than the root (its first
+cycle at or past the limit). `-d` and the monitor's `status` print each hart's
+`cycles=`. A snapshot taken there holds where the round stands, and a run from
+it goes on as the run that was not paused (`REDESIGN.md` 19.9).
 
 A device on the root or a node reads the machine's timeline, which never goes
 back: it is the latest time any hart has shown it, ahead of a hart's own time
@@ -299,8 +319,9 @@ by at most one quantum. A device on a hart's own clock reads that hart's time.
 Put each hart's local timer (a CLINT slot, a core timer) on that hart's clock
 where it should follow that hart.
 
-`-n` counts every hart's instructions and stops the run mid-turn; it never ends
-a turn, so where a run is cut does not change the interleaving. A
+`-n` counts every hart's instructions and stops the run mid-turn, as the time
+limit does; neither ends a turn, so where a run is cut (by either, a snapshot or
+a pc hook) does not change the interleaving. A
 load-reserved reservation ends with each turn. Unlike harts at unlike rates
 are allowed: `rv32-mips-test -o clock=unit -o mips-div=2` runs its MIPS hart at
 half the root's rate.
@@ -317,7 +338,7 @@ Exact, on a cycle clock:
 - where a run stops at its **time limit** on a cost table (below): never past it;
 - timer firing times, on every clock and across every rate change;
 - the same on the interpreter and both JITs, on x86-64 and AArch64 hosts, and
-  however a run is cut (instruction limits, snapshots, pc hooks).
+  however a run is cut (instruction limits, time limits, snapshots, pc hooks).
 
 Not modelled:
 
@@ -348,7 +369,8 @@ the same cycle and the same point of the round.
 
 - `--stats`: `stats: hart N cycles=N idle cycles=N` for each hart on a clock of
   its own.
-- `-d` on a machine of several harts: each `cpu N:` line gains ` cycles=N`.
+- `-d` on a machine of several harts: each `cpu N:` line gains ` cycles=N`;
+  so does each hart's line of the monitor's `status`.
 - `--max-ticks` and the monitor's `time` and `runfor` are in root ticks; `-n`,
   `--trace-after` and the monitor's `step` are in instructions.
 - `--help` says what `--quantum` means on cycle clocks.

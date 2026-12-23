@@ -5688,13 +5688,23 @@ are untouched (their objects as before).
 **Rounds of time.** A round covers `--quantum` **root ticks** (default 4096): when a round
 begins (no hart running) its end is `(now / q + 1) q`, held in the run state's
 `slice_left`. Each hart in hart order runs from its own time to its **barrier**,
-`min(round end, time limit, next timer)`, in its own cycles (`first(barrier)`). **A timer
-is a barrier:** no hart passes it; after every hart has had its turn, what is due where all
-of them stand fires (`uam_sched_run_due_to` at the floor, the least of the harts' ticks),
-and the round goes on if the floor is short of its end. The time limit stops the run when
-the floor reaches it. The instruction limit only stops a run, mid-turn, never ends a turn,
-so cuts do not move the interleaving (a MIPS delay slot may pass it by one, the rest of
-the limit saturating at 0).
+`min(round end, next timer)`, in its own cycles (`first(barrier)`). **A timer is a
+barrier:** no hart passes it; after every hart has had its turn, what is due where all of
+them stand fires (`uam_sched_run_due_to` at the floor, the least of the harts' ticks), and
+the round goes on if the floor is short of its end. **A limit is a pause, never a
+barrier:** the instruction limit stops a run mid-turn (a MIPS delay slot may pass it by
+one, the rest of the limit saturating at 0), and so, since the turn cuts (23.19, "Turn
+cuts"), does the time limit: the barrier is tested first, so a limit on a round's end or
+a timer ends the turn there; else the running hart pauses where it would start an
+instruction at or past the limit (its first cycle at the limit, `first(limit)`, folded
+into the turn's deadline), where its cost table's hold rule applies (19.6,
+`limit_rule`), or where a waiting hart's catch-up to its barrier would pass the limit (it
+catches up to `first(limit)` and the run pauses, the hart still waiting). The run stops
+with `UAM_STOP_TIME_LIMIT`, the running hart, the rest of the round and whether any hart
+ran in it as they stand, and the next run goes on in that turn. So cuts, by either limit,
+do not move the interleaving: a run cut anywhere and run on, in one run or in many, ends
+in the uncut run's state. (Before the turn cuts the time limit was part of the barrier and
+ended every hart's turn there, so a cut moved the interleaving after it.)
 
 **As landed, beyond the plan:**
 
@@ -9224,7 +9234,15 @@ is under "Decided after step 9".
   at the fire would change its livelock tick, `test_stop_wait`'s 212992). On threads such a
   machine, asleep and woken by a message due at the tick its turn ended on, can count a
   stall round fewer than on the turn runner (only its snapshot's stall count differs). No
-  tester world has one; untested. The owner's to decide.
+  tester world has one; untested. The owner's to decide. *Re-tested after the turn cuts
+  (23.19, "Turn cuts"):* the tester's `takeback-harts` world (takeback with its relay two
+  harts in rounds on unit-cost cycle clocks, both asleep) shows it, and wider than written:
+  the stall count in such a machine's snapshot depends on where its runs are cut **on the
+  turn runner already** (the random and events routes differ from the reference; with the
+  stall count left out of the snapshot, a scratch build, every route agrees), on `8d5f5b1`
+  as after the turn cuts, which do not touch the idle's count. Pinned as an expected
+  failure (`tester-takeback-harts`; the world is left out of the tester's other modes);
+  still the owner's to decide.
 
 - **One mismatch of the tester not explained** (2026-12-21). In twelve rounds of the
   threaded tests (`--repeat 20 --num-processes 8`) at `27897eb`, one run of
@@ -9271,9 +9289,10 @@ is under "Decided after step 9".
   **Progress.** An instruction that does not fit at all ends the run at once with
   `UAM_STOP_TIME_LIMIT`, the hart before it and `uam_exec.hold` naming the tick it would
   end at; a run whose limit reaches that tick runs it. So a run never loops in place: a
-  board of one machine moves when its limit is far enough, several harts in rounds end the
-  run when every hart has reached the limit or is held so (a held hart holds the round's
-  timers beyond it). In a world a held machine is not runnable on a grant short of its
+  board of one machine moves when its limit is far enough; several harts in rounds pause
+  the run where the running hart is held (since the turn cuts, 23.19; before them the run
+  ended when every hart had reached the limit or was held so, a held hart holding the
+  round's timers beyond it). In a world a held machine is not runnable on a grant short of its
   **need** (`uam_turn.need`, the world time the held instruction's end converts to); where
   every machine left is held so at once, none at the run's bound (the instructions longer
   than the latencies between machines), the machine furthest behind (ties: the first
@@ -9289,7 +9308,10 @@ is under "Decided after step 9".
   The link subsystem's exact time, a timer, keeps the start rule. Tests: `test_cycles`'
   `test_limit_ends` (many limits on three ratios, in pieces, the progress case, two harts
   in rounds), the tester's `cycle-costs` (now ordinary) and `held` worlds, in short and
-  long mode.
+  long mode; since the turn cuts also `held-harts` (`held` with its first machine two 6502
+  harts in rounds on their cost tables: that machine is the one made to move at 6515 of
+  the reference's 9769 forced turns, the same on both runners; it passes on `8d5f5b1` as
+  well, a held hart having ended the run there).
 
 - **END_FIRST's contract behind the stop** (decided 2026-12-21 by the owner: the behaviour
   is kept). At a run ended by the first stop on the threaded runner, the stopped machine
@@ -9952,14 +9974,6 @@ As 10a left it (B6 gathered what B1 to B5 left open; each item names where it is
   and the idle; (b) a presenter on a guest timer, documented as changing the run; (c) a
   presenter driven by the host, invisible but not deterministic; (d) a presenter driven by
   the guest's own accesses. Nothing built; no board offers a video stream until one lands.
-- **Several harts in rounds are not cut-insensitive at a time limit** (23.19 "After B2"):
-  a run cut at a time and run on can end in another state than the uncut run (two harts in
-  rounds on cycle clocks, with or without a timer), and on the threaded runner such a
-  machine's run is not deterministic (its grants are time limits that fall where the other
-  workers are). A replay cut where the recording was not, or a SIGINT while recording such a
-  board, says it disagrees (exit 133) rather than passing. Options (a) to (d) are "After
-  B2"'s: keep it and make the limits part of a run's definition; stop a time limit inside the
-  running hart's turn; honour limits only at round ends; a quantum of one tick.
 - **Whether a digest sink's chain should survive a restore** (23.19 B3, B4): today a sink is
   the host's record of what was presented, in the host's order, untouched by a restore; a
   cut run presents the frames and chunks after the restore again. Making the chain machine
@@ -9991,7 +10005,10 @@ As 10a left it (B6 gathered what B1 to B5 left open; each item names where it is
 - A host of big-endian byte order: the audio digest, the input encoding (both defined byte
   by byte and fixed in the tests; the AArch64 cross build is little-endian).
 - A WAV file past 4 GiB (the rule is the rate change's, which is tested).
-- Two-hart cycle-clock machines with the tone device (kept off, "After B2").
+- Two-hart cycle-clock machines with the tone device: by hand only, after the turn cuts
+  (two and three harts on unit cost, quanta 4096, 97 and 333, cut by a snapshot at six
+  times and run on: the uncut state each time; its guest waits, so this held before them
+  too).
 - `uam-run --input` with `--threads` end to end: no board of several machines in the tree has
   an input controller (the library's world of two with a script each is tested on both
   runners).
@@ -10617,3 +10634,114 @@ Only a world with a recorder placed and a snapshot holding places is touched. Te
 `test_record` (the three orders from a mid-replay snapshot, each recorded and replayed from
 the snapshot: agrees), `record-run` (a replay cut at a time bound saved, a recording begun
 from that snapshot replayed from it).
+
+**Turn cuts: a time limit pauses the running hart inside its turn** (2026-12-23, no ABI or
+format change; the owner's decisions of the turn-cuts study: D1 pause inside the turn, D2
+bounded runs of several harts on cycle clocks change result, D3 each hart's time where it
+is shown, D4 B2's recorder workaround and the caveats dropped; commits `8c0135d` the rule
+and its tests, `c8d1f81` the recorder's side and the monitor, this section's commit the
+text, two tester worlds and the re-tests). "After B2" found several harts in rounds not
+cut-insensitive at a time limit: the limit was part of the barrier, `min(round end, time
+limit, next timer)`, so a cut ended every hart's turn, and on the threaded runner, whose
+grants are time limits, such a machine's run depended on host timing. Option (b) is
+landed.
+
+- **The rule** (19.9 as now written). The barrier is `min(round end, next timer)`; the
+  time limit is a pause, as the instruction limit already was. The barrier is tested
+  first, so a limit on a round's end or a timer ends the turn there as before. Else the
+  running hart pauses (`UAM_STOP_TIME_LIMIT`; `slice_cpu`, `slice_left` and `round_ran` as
+  they stand) where it would start an instruction at or past the limit (`first(limit)`
+  folded into the turn's deadline: the monotone timeline makes `first(min(a, b))` the
+  lesser of the two firsts), where its cost table's hold rule applies (`limit_rule`
+  unchanged; on several harts it now returns the time limit at once), or where a waiting
+  hart's catch-up to its barrier would pass the limit (it catches up to `first(limit)`,
+  its cycles idle, and the run pauses with it still waiting). The next run goes on in that
+  turn. Unchanged: the end-of-turns step, the idle at a round in which no hart ran (a
+  limit inside its skip already stopped with the round over), the instruction limit,
+  timers, the monotone timeline, the interpreter's and both JITs' code (the deadline is
+  the run loop's). Gone: the end-of-turns stop for a held hart (`run_held`; a held hart
+  now pauses the run at once, so nothing reaches it) and with it `harts_moved`.
+- **Where the harts stand at such a pause:** those before the paused hart in the round at
+  their barriers, the paused hart at the limit, those after it where their last turn ended,
+  up to a round behind. The machine's time (`uam_clock_now`, what a world reads, publishes
+  and grants against) is the timeline, the latest time a hart has shown it: the limit, or
+  its first cycle past it at a clock slower than the root. A message or a cross wire's
+  change to such a machine is a timer at or past that time, so it is a barrier to every
+  hart, the later ones included, and fires once all stand there, as in the run not cut:
+  nothing else was needed for worlds (option (b)'s "what a message to a hart behind it
+  means" settles so). Where the round stands was already in the rounds record, so
+  snapshots are unchanged in format; a snapshot at a pause holds the harts apart.
+- **D3, each hart's time:** `-d` already printed each hart's `cycles=` (seen at a pause at
+  60000 ticks: hart 1 at 57344); the monitor's `status`, on one machine and on a world,
+  now adds ` cycles=N` to each hart's line on a machine of several harts on clocks of
+  their own. The stop line is unchanged (a new line would be a diagnostic on by default).
+- **What changes** (D2): every bounded run of several harts on cycle clocks whose limit
+  falls inside a turn ends in another state (the later harts behind it), its digest and
+  pause-point snapshots with it; boards without several harts on cycle clocks are
+  untouched (`tools/identity.sh base` and `code` against `3cb9d5c`: identical, 276 and 176
+  files). `test_cycles`' two checks of where harts stand after a time limit (8 checks over
+  two backends and three quanta) follow the new rule, with comments saying it (moved to
+  the rule's commit from the recorder's, so each commit passes).
+- **Tests and what each catches** (each fails on `8d5f5b1`):
+  `test_turn_cut cuts` (`turn-cut`): 6502 machines of one to four harts mixing a device's
+  count and the time into shared RAM, on the instruction clock, unit cost, the cost table
+  and 2/3 of the root, interpreter and JIT, run whole to 2000 ticks against cut once, in
+  pieces and by a snapshot restored into a new world, with a hart that waits between
+  interrupts and with rounds of 64 and of 8 (short mode: a stride of cuts plus every
+  barrier and its neighbours; `--long` every cut); on `8d5f5b1` 72 of its 172 checks fail
+  (every row of several harts on a cycle clock: 302 to 341 of 425 cuts differ on four
+  harts, 21 of 21 piecewise runs, 6 to 12 with a waiting hart, 76 to 375 of 1173 at a
+  quantum of 8). `test_turn_cut world` (`turn-cut-world`): the machine beside two of one
+  hart (one asleep) in cross wires of 3 us, on the turn runner in one run and in seven,
+  against the threaded runner on two and three workers, perturbation seeds 0 to 3 (40 in
+  `--long`); 18 of 24 checks fail on `8d5f5b1`. The tester's `cycles` world: its RV32 of
+  two harts now runs a guest that mixes both harts' stores into one word (`G_MIX`; the old
+  guest folded only what timers wrote and could not tell interleavings apart); on
+  `8d5f5b1` its random, fine and events routes differ at the first pause point.
+  `test_record`: the host-stop case now cuts harts in rounds at the host-timed point like
+  every other shape (the workaround cut them where the recording was cut), and the loop
+  gains two harts on their cost tables, interpreter and JIT, cut once anywhere; 5 to 9
+  checks of a run of 100 fail on `8d5f5b1`. `record-run`: two busy harts on unit-cost
+  cycle clocks recorded, stopped by SIGINT and replayed (agrees on `8d5f5b1` too: a
+  signal's stop is a request, already a pause), and four harts in rounds of 97 recorded
+  from a pipe, replays cut at four times inside turns and replayed on from each snapshot
+  (all four disagree on `8d5f5b1`, exit 133). `test_turn_cut --long` passes (220 checks
+  of cuts in 93 s; 42 of worlds, 40 seeds to 200000 ticks, in 15 minutes).
+- **The recorder** keeps log format 2's pending times (a timer is a barrier, so one due at
+  the log's end decides whether a turn ended there or the run paused inside it; the
+  comment says so now) and its waits flag (a deadlock stop and a time limit close at
+  different ends). With either left out (a scratch build) `test_record` still passes three
+  loops of 100: the cases they serve, a barrier and the end at one tick, are met by chance
+  only; they are format, not workaround, and stay. `docs/record.md`'s caveat is gone; no
+  skills reference carried one.
+- **Re-tested.** The monitor at a pause inside a round (`rv32-ref -o cpus=2 -o clock=unit
+  --quantum 97`, smptest): `run-for 5011` stops with hart 0 at 5011 and hart 1 at 4947
+  (`status` shows both `cycles=`), `step 3` steps hart 0 on inside its turn, `snap save`
+  there, `run-for 20000`, `snap load`, `run-for 20000` again: both at 25014 with the same
+  harts, and the run's digest is the uncut `--max-ticks 25014` run's (`bbc957acaeb2f93c`;
+  `8d5f5b1`'s uncut run gives another, D2). gdb has no time limit of its own (`monitor
+  run-for` is refused under it, as before): its `stepi` and breakpoints are instruction
+  pauses, which were already inside turns; `info threads` and `monitor status` show the
+  harts apart, and a `stepi` on a hart whose turn has not come runs the round's earlier
+  harts to their barriers first (the turn order). The forced turn (22.17) on a machine of
+  several harts: the tester's new `held-harts` world, whose first machine is two 6502
+  harts in rounds on their cost tables, is the machine made to move at 6515 of the
+  reference's 9769 forced turns, on both runners, and passes (on `8d5f5b1` too). The
+  stall count of 22.17: the new `takeback-harts` world shows it on the turn runner
+  already, before and after the turn cuts (pinned, 22.17). `--suite threads-long`: all
+  fourteen worlds, `held-harts` among them, pass.
+- **Hosts and sanitizers:** the AArch64 cross build ran `test_turn_cut` (both parts),
+  `test_cycles`, `test_record`, `dtester check` and `dtester threaded 8` under user-mode
+  emulation: all pass. The address and undefined-behaviour sanitizers and the thread
+  sanitizer on `test_turn_cut`, `test_cycles`, `test_record 100`, `dtester check` and
+  `dtester threaded 8`: nothing reported.
+- **Speed** (quiet host, load about 1, pinned, medians of alternated fresh copies against
+  `8d5f5b1`; ratio is time): four harts in rounds on the interpreter (`rv32-ref -o cpus=4
+  -o clock=unit`) 1.007 in the 12-round table, then 1.004, 1.006 and 1.005 in three
+  rounds of 16; every other row 0.991 to 1.008 (JIT rows of four harts on unit cost 0.997,
+  1.000, 1.000, 1.001; OS workloads 0.993 to 1.008). No placement work was needed. Against
+  `3cb9d5c`: the fuzz rate 1.003, 0.998, 0.998, 1.006, 1.009; OS timings 0.993 to 1.009.
+  `xbench.sh --world`: every bar passes. `xbench.sh --threads`: every bar passes but the
+  messages row (3.87 to 3.95 against its 4.0), which `8d5f5b1` misses alike in the same
+  rounds (3.81, 3.86): the loaded-host reading of 22.17's item, not this change (worlds of
+  one-hart machines run as before).

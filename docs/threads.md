@@ -85,7 +85,10 @@ with nothing to run spins about 50 us, then sleeps until a machine it depends on
   ended by every machine stopping or waiting, ends at a **pause point** whose world state is
   byte for byte the turn runner's: every machine's state, what is in flight between them,
   and the world snapshot with its digest. A snapshot taken under one runner restores under
-  the other.
+  the other. That holds for a machine of several harts on cycle clocks too: a grant pauses
+  its running hart inside its turn rather than ending every hart's turn, so where the
+  grants fall (which depends on how far the other workers have got) changes nothing
+  (`docs/clock.md`, "Several harts"; the `turn-cut-world` test).
 - **A run ended by a machine's stop under `UAM_WORLD_END_FIRST`** (what `uam-run` uses: the
   first machine to stop in world time ends the run): the stop that ends the run is the turn
   runner's, and the stopped machine and every machine at or behind its world time are the
@@ -380,8 +383,9 @@ reaches the guests' state:
 | `windows` | a chain of remote windows beside messages |
 | `pair` | the `pair-test` board (`tests/boards`, its firmware `tests/firmware/pairtest.c`: messages both ways, bells by cross wires, a window) as one thread group, beside two of the tester's machines on its bus and its wires |
 | `mips-pair` | the same around `rv32-mips-pair-test` (an RV32 and a big-endian MIPS32) |
-| `cycles` | harts on cycle clocks: two 6502s on their cost tables, an RV32 of two harts in rounds, one at 2/3 of its root, one on the instruction clock, a 6502 at one cycle an instruction; a bus and cross wires among them |
+| `cycles` | harts on cycle clocks: two 6502s on their cost tables, an RV32 of two harts in rounds whose guest mixes both harts' stores into one word (so that another interleaving shows), one at 2/3 of its root, one on the instruction clock, a 6502 at one cycle an instruction; a bus and cross wires among them |
 | `takeback` | a machine asleep hearing two senders on one bus, passing on to a busy one: messages queued to it as it parks, and due at the tick its turn ended on |
+| `held-harts` | `held` (below) with its first machine two 6502 harts in rounds on their cost tables |
 | `stops` | six machines at unlike rates, three of which stop, beside messages, cross wires and a machine asleep: its runs also end at each stop (below) |
 | `parks` | bursts of four messages to five machines asleep and nothing between, a pause point in each silence: the last message of a burst reaches machines that are parking |
 | `mates` | a busy machine and a mate asleep in one thread group, the mate passing on to a machine of another group |
@@ -460,7 +464,17 @@ failure until it was fixed: machines that take events in while their harts run o
 tables were not exact under cuts, an instruction of several cycles carrying a machine past
 its grant. It is an ordinary test now, its world among the long mode's, with `held`
 (machines on cost tables all held short of their grants at once, the one furthest behind
-made to move); `REDESIGN.md` 22.17, "Decided after step 9".
+made to move) and `held-harts` (the same with its first machine two harts in rounds on
+their cost tables, the machine made to move at most of those fixpoints); `REDESIGN.md`
+22.17, "Decided after step 9".
+
+`tester-takeback-harts` (`dtester check --world takeback-harts`) pins a known defect as an
+expected failure: `takeback` with its relay two harts in rounds on unit-cost cycle clocks,
+both asleep. Such a machine counts its stall rounds at the idle, and one woken by a message
+due at the tick its run was cut at counts a round fewer, so its snapshot's stall count
+depends on where runs are cut, on the turn runner already (nothing else differs). The
+world is left out of the other modes unless named; `REDESIGN.md` 22.17, "Several harts on
+cycle clocks and the stall count".
 
 **What it cannot see** (`REDESIGN.md` 22.10, 22.17). It samples schedules and cannot prove
 that none is wrong. Two orders of the runner are beyond it: END_FIRST's bound read again
