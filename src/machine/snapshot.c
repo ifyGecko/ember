@@ -1464,6 +1464,14 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
     streams_empty(m);
     for (uint32_t i = 0; i < m->nharts; i++)   /* a hart holds what its "bus/HART" says */
         uam_bus_clear(m->harts[i]->exec);
+    /* ... and only that: a device's record that drives its line again stamps no change (a
+     * restore is no rise in time), so the record's state is put back after every record */
+    uam_bus_hart *bus_rec = calloc(m->nharts ? m->nharts : 1, sizeof *bus_rec);
+    if (!bus_rec) {
+        uam_state_reader_free(r);
+        snap_err("out of memory");
+        return false;
+    }
     if (m->world->rec)
         uam_record_restore_begin_(m);
     const char *name;
@@ -1510,11 +1518,22 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
             break;
         }
         case REC_REPLAY: uam_record_place_(m, name + 7, r); break;
-        case REC_BUS:   uam_bus_restore(m->harts[i]->exec, r); break;
+        case REC_BUS:
+            uam_bus_restore(m->harts[i]->exec, r);
+            bus_rec[i] = m->harts[i]->exec->bt;
+            break;
         case REC_UNKNOWN: uam_state_fail(r, "unexpected record"); break;
         }
         uam_state_leave(r, name);
     }
+    for (uint32_t i = 0; i < m->nharts; i++) {
+        uam_bus_hart *bt = &m->harts[i]->exec->bt;
+        bt->stamped = bus_rec[i].stamped;
+        bt->stamp = bus_rec[i].stamp;
+        bt->held = bus_rec[i].held;
+        bt->held_icount = bus_rec[i].held_icount;
+    }
+    free(bus_rec);
     /* Every node's ratio follows from the settings restored, before a timer is armed on it. */
     uam_clock *bad;
     uam_clock_why why;
