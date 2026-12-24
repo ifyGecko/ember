@@ -531,6 +531,26 @@ static void fit_rules(uam_world *w, uam_fit *f)
                                "(uam_hart_set_caches), and %s %s", isa->name,
                                isa->keeps_scopes ? "keeps none on this model"
                                                  : "keeps none (isa.h, keeps_scopes)");
+            /* bus timing (REDESIGN 23.3, 23.16 decision 12): schedules, a cycle clock, the
+             * model's costs, one hart */
+            if (hart->bus_timing) {
+                if (!isa->bus_timing)
+                    uam_fit_refuse(f, &hart->brick, NULL, "it is bus-timed "
+                                   "(uam_hart_set_bus_timing), and %s gives its accesses no "
+                                   "offsets (isa.h, bus_timing)", isa->name);
+                if (!uam_clock_is_cycle(hart->cpu->clock))
+                    uam_fit_refuse(f, &hart->brick, NULL, "it is bus-timed "
+                                   "(uam_hart_set_bus_timing), and counts on the instruction "
+                                   "clock: bus timing is of a cycle clock (uam_hart_set_clock)");
+                else if (hart->unit_cost)
+                    uam_fit_refuse(f, &hart->brick, NULL, "it is bus-timed "
+                                   "(uam_hart_set_bus_timing), and on unit cost "
+                                   "(uam_hart_set_unit_cost): bus timing is of its model's costs");
+                if (m->nharts > 1)
+                    uam_fit_refuse(f, &hart->brick, NULL, "it is bus-timed "
+                                   "(uam_hart_set_bus_timing), and its machine has %u harts: "
+                                   "bus timing is of a machine of one hart", (unsigned)m->nharts);
+            }
             /* every pass placed on the hart knows the profiles its ISA declares */
             for (uint32_t k = 0; isa->profiles && k < hart->exec->n_passes; k++) {
                 char who[200], other[200], why[200];

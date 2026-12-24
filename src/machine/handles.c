@@ -139,6 +139,19 @@ uam_status uam_hart_set_unit_cost(uam_hart *h, bool unit)
     return UAM_OK;
 }
 
+uam_status uam_hart_set_bus_timing(uam_hart *h, bool on)
+{
+    if (!hart_open(h, "bus timing"))
+        return UAM_ERR_SEALED;
+    h->bus_timing = on;   /* checked at sealing (fit_rules), carried out by clocks_seal */
+    return UAM_OK;
+}
+
+bool uam_hart_bus_timing(const uam_hart *h)
+{
+    return h->bus_timing;
+}
+
 uint64_t uam_hart_cycles(const uam_hart *h)
 {
     return uam_clock_is_cycle(h->cpu->clock) ? h->cpu->cycles : 0;

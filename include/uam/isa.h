@@ -296,6 +296,11 @@ typedef struct uam_isa {
      * reads its status register, and before the guest writes the register's flag bits. */
     const struct uam_fp_arch *fp_arch;
     void                     (*fp_fold)(uam_cpu *cpu);
+
+    /* The lifter gives the accesses of its instructions their offsets inside them where
+     * uam_lift_bus says the block is bus-timed (ir.h; REDESIGN 23.3): a schedule beside its
+     * cost table. Only a hart of such an ISA takes bus timing (uam_hart_set_bus_timing). */
+    bool                     bus_timing;
 } uam_isa;
 
 /* The bits of a pc that select an instruction-set state rather than an address

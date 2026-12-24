@@ -340,6 +340,7 @@ void uam_machine_clocks_seal(uam_machine *m)
             cc->cycles = &hart->cpu->cycles;
             cc->node.c0 = hart->cpu->cycles;
             hart->exec->b.costs = !hart->unit_cost;
+            hart->exec->b.bus = hart->bus_timing;   /* refused but on cost (fit_rules) */
             m->cycle = cc;
             if (m->nharts > 1) {
                 cc->shared = true;

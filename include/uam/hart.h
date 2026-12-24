@@ -271,6 +271,16 @@ uam_status     uam_hart_set_clock(uam_hart *h, uam_clock *c);
  * honest choice for a core whose documented timings are a fiction); an ISA without costs
  * charges one cycle per instruction anyway. Before sealing (UAM_ERR_SEALED after it). */
 uam_status     uam_hart_set_unit_cost(uam_hart *h, bool unit);
+/* Bus timing (REDESIGN 23.2, 23.3): the hart makes each access its lifter schedules at
+ * the cycle inside the instruction the schedule gives it (its offset), not at the
+ * instruction's end; a device reads that time (uam_device_now). Off by default, and a
+ * hart without it runs as before, its blocks and their code unchanged. Decided when its
+ * blocks are translated. Before sealing (UAM_ERR_SEALED after it). Sealing refuses it,
+ * naming the hart: on an ISA without schedules (isa.h, bus_timing), on the instruction
+ * clock (no cycle clock), on unit cost (uam_hart_set_unit_cost), and on a machine of
+ * several harts. Not in a snapshot (a parameter, as the clock and unit cost are). */
+uam_status     uam_hart_set_bus_timing(uam_hart *h, bool on);
+bool           uam_hart_bus_timing(const uam_hart *h);
 /* The hart's time: its cycle clock's count (cycles since sealing, with the ones it skipped
  * while waiting); 0 on any other clock. uam_hart_idle_cycles: of them, those skipped while
  * it waited (an idle skip to a timer, a catch-up with the timeline). */
