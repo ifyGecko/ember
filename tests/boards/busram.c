@@ -6,6 +6,7 @@
 
 #include "uam/clock.h"
 #include "uam/device.h"
+#include "uam/hart.h"
 #include "uam/signal.h"
 #include "uam/state.h"
 
@@ -21,6 +22,13 @@ typedef struct busram {
     uint64_t          total;
     uint64_t          last_sync, backwards, syncs;
     uint8_t          *mem;
+    /* stalls and steals (test_busram_set_stall, _set_dma): parameters */
+    uint64_t          stall, dma_max;
+    uam_hart         *dma_hart;
+    uint32_t          dma_at;
+    /* the steal timer: state while a DMA hart is set */
+    uam_timer         dma_timer;
+    uint64_t          dma_next, dma_period, dma_cycles, dmas;
     test_busram_entry log[TEST_BUSRAM_LOG];
 } busram;
 
@@ -41,6 +49,15 @@ static void note(busram *b, uint64_t off, uint8_t v, bool write)
     b->total++;
 }
 
+/* A steal of `cycles` (at most dma_max) on the DMA hart from `when`. */
+static void dma(busram *b, uint64_t when, uint64_t cycles)
+{
+    if (cycles > b->dma_max)
+        cycles = b->dma_max;
+    if (cycles && uam_hart_steal(b->dma_hart, when, cycles) == UAM_OK)
+        b->dmas++;
+}
+
 static uam_status br_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     busram *b = to_br(d);
@@ -51,6 +68,8 @@ static uam_status br_read(uam_device *d, uint64_t off, unsigned size, uint64_t *
         v |= (uint64_t)x << (8 * i);
     }
     *val = v;
+    if (b->stall)
+        uam_device_stall(d, b->stall);
     return UAM_OK;
 }
 
@@ -74,7 +93,11 @@ static uam_status br_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
             b->mem[off + i] = x;
         if (b->base + off + i == b->line_at)
             set_line(b, x & 1);
+        if (b->dma_hart && b->base + off + i == b->dma_at)
+            dma(b, uam_device_now(d) + 1, x);
     }
+    if (b->stall)
+        uam_device_stall(d, b->stall);
     return UAM_OK;
 }
 
@@ -94,6 +117,16 @@ static void br_fire(void *ctx)
     if (b->period) {
         b->next += b->period;
         uam_clock_arm(uam_device_clock(&b->dev), &b->timer, b->next);
+    }
+}
+
+static void br_dma_fire(void *ctx)
+{
+    busram *b = ctx;
+    dma(b, b->dma_next, b->dma_cycles);
+    if (b->dma_period) {
+        b->dma_next += b->dma_period;
+        uam_clock_arm(uam_device_clock(&b->dev), &b->dma_timer, b->dma_next);
     }
 }
 
@@ -121,6 +154,13 @@ static void br_save(uam_brick *br, uam_state_writer *w)
         uam_state_put_u8(w, (uint8_t)(b->log[i].value));
         uam_state_put_u8(w, b->log[i].write);
     }
+    if (b->dma_hart) {   /* (a parameter: a device without it saves what it did before) */
+        uam_state_put_timer(w, &b->dma_timer);
+        uam_state_put_u64(w, b->dma_next);
+        uam_state_put_u64(w, b->dma_period);
+        uam_state_put_u64(w, b->dma_cycles);
+        uam_state_put_u64(w, b->dmas);
+    }
 }
 
 static void br_restore(uam_brick *br, uam_state_reader *r)
@@ -139,6 +179,13 @@ static void br_restore(uam_brick *br, uam_state_reader *r)
         b->log[i].value = uam_state_get_u8(r);
         b->log[i].write = uam_state_get_u8(r) & 1;
     }
+    if (b->dma_hart) {
+        uam_state_get_timer(r, &b->dma_timer);
+        b->dma_next = uam_state_get_u64(r);
+        b->dma_period = uam_state_get_u64(r);
+        b->dma_cycles = uam_state_get_u64(r);
+        b->dmas = uam_state_get_u64(r);
+    }
     uam_signal_set(&b->irq, b->level);
 }
 
@@ -147,6 +194,8 @@ static void br_destroy(uam_brick *br)
     busram *b = to_br(uam_device_of(br));
     if (b->timer.armed)
         uam_clock_cancel(uam_device_clock(&b->dev), &b->timer);
+    if (b->dma_timer.armed)
+        uam_clock_cancel(uam_device_clock(&b->dev), &b->dma_timer);
     free(b->mem);
     b->mem = NULL;
 }
@@ -172,8 +221,10 @@ uam_device *test_busram_create(uam_machine *m, const char *name, uint32_t base, 
     b->base = base;
     b->size = size;
     b->line_at = UINT32_MAX;
+    b->dma_at = UINT32_MAX;
     uam_signal_init(&b->irq);
     uam_timer_init(&b->timer, br_fire, b);
+    uam_timer_init(&b->dma_timer, br_dma_fire, b);
     uam_line_out(&b->dev.brick, "irq", &b->irq);
     return &b->dev;
 }
@@ -217,3 +268,37 @@ void test_busram_set_period(uam_device *dev, uint64_t first, uint64_t period)
 bool test_busram_line(const uam_device *dev) { return to_br(dev)->level; }
 uint64_t test_busram_backwards(const uam_device *dev) { return to_br(dev)->backwards; }
 uint64_t test_busram_syncs(const uam_device *dev) { return to_br(dev)->syncs; }
+
+uam_status test_busram_set_stall(uam_device *dev, uint64_t cycles)
+{
+    uam_status st = uam_device_max_stall(dev, cycles + to_br(dev)->dma_max);
+    if (st == UAM_OK)
+        to_br(dev)->stall = cycles;
+    return st;
+}
+
+uam_status test_busram_set_dma(uam_device *dev, uam_hart *hart, uint32_t addr, uint64_t max)
+{
+    busram *b = to_br(dev);
+    uam_status st = uam_device_max_stall(dev, b->stall + max);
+    if (st != UAM_OK)
+        return st;
+    b->dma_hart = hart;
+    b->dma_at = addr;
+    b->dma_max = max;
+    return UAM_OK;
+}
+
+void test_busram_dma_every(uam_device *dev, uint64_t first, uint64_t period, uint64_t cycles)
+{
+    busram *b = to_br(dev);
+    if (b->dma_timer.armed)
+        uam_clock_cancel(uam_device_clock(dev), &b->dma_timer);
+    b->dma_next = first;
+    b->dma_period = period;
+    b->dma_cycles = cycles;
+    if (cycles)
+        uam_clock_arm(uam_device_clock(dev), &b->dma_timer, first);
+}
+
+uint64_t test_busram_dmas(const uam_device *dev) { return to_br(dev)->dmas; }

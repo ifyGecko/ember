@@ -13,8 +13,16 @@
  *                 (test_busram_set_period); the guest lowers it by writing 0 there
  *   sync          counts the calls whose time is before the last one's (a time going
  *                 backwards: test_busram_backwards), and changes nothing else
+ *   stalls        every access (each read, each write) stalls the master some cycles
+ *                 (test_busram_set_stall; none by default)
+ *   steals        a DMA-like master on the bus (test_busram_set_dma; none by default): a
+ *                 write at its address steals the value's cycles (at most `max`) from a
+ *                 hart from the cycle after the write; its timer steals `cycles` from a
+ *                 cycle on, once or every `period` (test_busram_dma_every)
  * The memory, the log (its first TEST_BUSRAM_LOG accesses and the count), the line and
- * the timer are saved in snapshots; the backwards count is not state.
+ * the timer are saved in snapshots, and the steal timer where steals are set; the
+ * backwards count is not state. Stalls and steals are declared to the limit rule
+ * (uam_device_max_stall: the stall plus the largest steal), so both are set before sealing.
  */
 #ifndef UAM_TEST_BUSRAM_H
 #define UAM_TEST_BUSRAM_H
@@ -50,5 +58,14 @@ void test_busram_set_period(uam_device *dev, uint64_t first, uint64_t period);
 bool test_busram_line(const uam_device *dev);
 uint64_t test_busram_backwards(const uam_device *dev);
 uint64_t test_busram_syncs(const uam_device *dev);
+
+/* Stalls and steals (REDESIGN 23.4), before sealing: each access stalls `cycles`; a write
+ * at `addr` steals its value's cycles (at most `max`) from `hart` from the cycle after it.
+ * The steal timer (after sealing: steals are armed on a sealed machine): `cycles` from
+ * `first` on, and every `period` after (0: once; cycles 0: none). How many steals armed. */
+uam_status test_busram_set_stall(uam_device *dev, uint64_t cycles);
+uam_status test_busram_set_dma(uam_device *dev, uam_hart *hart, uint32_t addr, uint64_t max);
+void test_busram_dma_every(uam_device *dev, uint64_t first, uint64_t period, uint64_t cycles);
+uint64_t test_busram_dmas(const uam_device *dev);
 
 #endif /* UAM_TEST_BUSRAM_H */
