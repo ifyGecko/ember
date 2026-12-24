@@ -1,7 +1,7 @@
 /*
  * test_bus_offsets.c - Access offsets: bus timing's contract on the IR (ir.h, "An access's
  * offset"; REDESIGN 23.3, stage T1); due timers, the sample point and the "bus/HART"
- * record (23.4, stage T2).
+ * record (23.4, stage T2); declared stalls and steals (23.4, stage T5).
  *
  * No ISA in the tree gives its accesses offsets yet, so a toy instruction set does (rv32's
  * hart with a lifter of its own, its descriptor's bus_timing set here only): each of its
@@ -52,7 +52,27 @@
  *     whole run's end and log;
  *   - a passive timer invisible; a message sent from a callback in a world at the fire's
  *     time; a recording whose entries enter at device accesses, its replay agreeing;
- *   - interpreter = JIT on every case, and a hart without bus timing as today.
+ *   - interpreter = JIT on every case, and a hart without bus timing as today;
+ * and T5's (the toy's steal_halts g_halts; the timer device stealing from a timer's
+ * deadline, from a write's time and later; the probe stalling; both declaring the most
+ * an access of theirs adds, uam_device_max_stall):
+ *   - a steal armed before the run from every cycle of it, each kind of cycle halting or
+ *     not (any; read and none-access; read only), with stalls and without, bus-timed and
+ *     not: every access and the end where a model of the rule puts them; by hand, a steal
+ *     at a write cycle that does not halt (the next read moves) and one that does, one at
+ *     the last write (the next instruction moves), two at one cycle following each other;
+ *     the refusals (unsealed, past UAM_HART_STEALS) and the instruction clock taking none;
+ *   - steals armed by a timer's callback (from its deadline, at the access after it) and by
+ *     the instruction's own write, for each kind of cycle halting; a hart without bus
+ *     timing taking them at the boundary;
+ *   - a steal while the hart waits: what is left of it at the wake (none once over);
+ *   - cuts with stalls and steals at every tick and every instruction (ratios 1 and 2/3,
+ *     and no bus timing): never past the limit, no fire past it, run on the whole run,
+ *     restored on a fresh machine (snapshots with a steal pending among them) its end;
+ *   - a passive timer beside them invisible; a world of two on exact time whose messages
+ *     arrive at their time (no turn passed its grant); a recording with steals, its replay
+ *     agreeing;
+ *   - interpreter = JIT on every case.
  * `test_bus_offsets --bench` reports what an access at an offset costs on a loop of device
  * accesses (interpreter and JIT), against the same loop on a hart without bus timing, with
  * and without a periodic timer, dense and one device access every third instruction.
@@ -113,7 +133,7 @@ typedef struct tmpl {
 } tmpl;
 
 /* One 32-bit word per instruction: op | r << 8 | imm << 16. op < 0x80: template op. */
-enum { O_ADDI = 0x80, O_XORI, O_DBNZ, O_HALT, O_SPIN };
+enum { O_ADDI = 0x80, O_XORI, O_DBNZ, O_HALT, O_SPIN, O_WAIT };
 #define INSN(op, r, imm) ((uint32_t)(op) | (uint32_t)(r) << 8 | (uint32_t)((imm) & 0xffff) << 16)
 
 static const tmpl *T;        /* the templates the toy runs */
@@ -208,6 +228,10 @@ static uam_status toy_lift(uam_lift_ctx *lc)
         case O_HALT:
             uam_trap(b, UAM_REF_NONE, UAM_TRAP_HALT, uam_imm(b, 0), uam_imm(b, 0));
             return UAM_OK;
+        case O_WAIT:   /* (T5) waits for an interrupt, 1 + imm cycles */
+            uam_cost(b, 1 + (imm & 7));
+            uam_wait(b, uam_imm(b, pc + 4));
+            return UAM_OK;
         case O_SPIN: {   /* in place while RAM word r is 0 (T2: a spin the run loop skips) */
             uam_cost(b, 2);
             uam_ref v = uam_ld(b, 32, UAM_ACC_LE, uam_imm(b, RAM_DATA + 4 * r), UAM_REF_NONE);
@@ -232,11 +256,18 @@ typedef struct take { uint64_t icount, cycles; } take;
 static take takes[256];
 static unsigned n_takes;
 static uint32_t g_sample;
+static uint32_t g_halts = UAM_STEAL_ANY;   /* the cycles a steal halts (T5): every one */
 
 static uint32_t toy_sample(const uam_cpu *cpu)
 {
     (void)cpu;
     return g_sample;
+}
+
+static uint32_t toy_halts(const uam_cpu *cpu)
+{
+    (void)cpu;
+    return g_halts;
 }
 
 static void toy_irq_input(uam_cpu *cpu, unsigned line, int level)
@@ -250,6 +281,7 @@ static bool toy_take(uam_cpu *cpu)
     const uint32_t v = (uint32_t)uam_cpu_reg_read(cpu, R(31), 32);
     if (!v)
         return false;
+    cpu->waiting = false;   /* (O_WAIT's wait ends) */
     uam_cpu_reg_write(cpu, R(31), 32, v & (v - 1));
     uam_cpu_reg_write(cpu, R(28), 32, uam_cpu_reg_read(cpu, R(28), 32) + 1);
     uam_cpu_reg_write(cpu, R(29), 32, (uint32_t)cpu->cycles);
@@ -268,6 +300,7 @@ static void toy_init(void)
     toy.irq_take = toy_take;
     toy.irq_input = toy_irq_input;
     toy.irq_sample = toy_sample;
+    toy.steal_halts = toy_halts;
     toy.bus_timing = true;
     toy_plain = toy;
     toy_plain.name = "toy-plain";
@@ -343,15 +376,17 @@ static const uam_device_ops probe_ops = {
 
 /* Timers 0 to 3: a write of register k (k < 4) arms timer k at the time of the write plus
  * delay[k] root ticks; register 4 reads the timers that fired (bit k), 5 how many fires;
- * a write of 6 raises the hart's line 0, of 7 lowers it, of 10 and 11 the same for line 1.
+ * a write of 6 raises the hart's line 0, of 7 lowers it, of 10 and 11 the same for line 1;
+ * a write of 12 steals g_wsteal cycles from the hart from the write's time, of 13 the same
+ * from g_wsteal_at ticks after it (T5), of 14 nothing.
  * Each timer's callback sets its bit, counts, and does what act[k] says: raise or lower line 0, arm timer k + 1 at its
  * own deadline plus delay[k + 1], arm itself again at its deadline plus delay[k], write the
- * fire count into RAM, ask the machine to stop. Every access and fire is logged with its
+ * fire count into RAM, ask the machine to stop, steal g_tsteal cycles from its deadline on. Every access and fire is logged with its
  * time (an access's uam_device_now; a fire's clock, and its deadline): the test's, not
  * state. delay and act are the test's too. */
 #define NT 4
 enum { A_RAISE = 1, A_NEXT = 2, A_STOP = 4, A_RAM = 8, A_REARM = 16, A_LOWER = 32,
-       A_CANCEL = 64, A_MSG = 128 };
+       A_CANCEL = 64, A_MSG = 128, A_STEAL = 256 };
 enum { K_READ, K_WRITE, K_FIRE, K_RX };
 #define RAM_FIRES (RAM_DATA + 0x40)
 typedef struct tev { uint64_t t, when; uint8_t kind, slot; uint32_t val; } tev;
@@ -389,6 +424,9 @@ static uam_clock *tclock(tdev *d)
     return uam_machine_clock(uam_brick_machine(&d->dev.brick));
 }
 
+static uint64_t g_tsteal, g_wsteal, g_wsteal_at;   /* the steals (T5): A_STEAL's, 12's, 13's delay */
+static unsigned n_steal_refused;
+
 static void tdev_fire(void *ctx)
 {
     const tkey *key = ctx;
@@ -415,6 +453,8 @@ static void tdev_fire(void *ctx)
         uam_space_write(uam_machine_space(m), RAM_FIRES, 4, UAM_ACC_LE, d->nfire);
     if (d->act[k] & A_STOP)
         uam_machine_stop(m, 7);
+    if ((d->act[k] & A_STEAL) && uam_hart_steal(d->hart, when, g_tsteal) != UAM_OK)
+        n_steal_refused++;
 }
 
 static uam_status tdev_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
@@ -449,6 +489,8 @@ static uam_status tdev_write(uam_device *dev, uint64_t off, unsigned size, uint6
         uam_cpu_irq_sink(d->hart, 0, k == 6);
     else if (k == 10 || k == 11)
         uam_cpu_irq_sink(d->hart, 1, k == 10);
+    else if ((k == 12 || k == 13) && uam_hart_steal(d->hart, k == 12 ? now : now + g_wsteal_at, g_wsteal) != UAM_OK)
+        n_steal_refused++;
     return UAM_OK;
 }
 
@@ -515,6 +557,8 @@ static bool with_tdev;   /* rig_new places the timer device (T2's cases) */
 static void (*before_seal)(rig *g);   /* and calls this before sealing (NULL: nothing) */
 static uint64_t g_delay[NT];
 static unsigned g_act[NT];
+static uint64_t g_declare_t;   /* T5: the timer device declares this most a steal it arms takes */
+static bool g_declare_p;       /* and the probe its stall */
 
 typedef struct cfg {
     uint32_t mul, div;   /* the cycle clock's ratio; mul 0: the instruction clock */
@@ -545,7 +589,11 @@ static rig rig_new(const uam_isa *isa, const cfg *c, const uint32_t *code, size_
             g.t->act[k] = g_act[k];
         }
         CHECK(uam_space_map_device(sp, &g.t->dev, TDEV_BASE, 0x40, NULL) == UAM_OK, "timers");
+        if (g_declare_t)
+            CHECK(uam_device_max_stall(&g.t->dev, g_declare_t) == UAM_OK, "the timers' declaration");
     }
+    if (g_declare_p && c->stall)
+        CHECK(uam_device_max_stall(&g.p->dev, c->stall) == UAM_OK, "the probe's declaration");
     if (c->mul) {
         uam_clock *cc = uam_cycle_clock(g.m, "hart0.cycles", uam_machine_clock(g.m), c->mul, c->div);
         CHECK(cc && uam_hart_set_clock(g.h, cc) == UAM_OK, "the hart on a cycle clock");
@@ -1205,6 +1253,10 @@ static void t2_reset_cfg(void)
     memset(g_delay, 0, sizeof(g_delay));
     memset(g_act, 0, sizeof(g_act));
     g_sample = 0;
+    g_halts = UAM_STEAL_ANY;
+    g_tsteal = g_wsteal = g_wsteal_at = 0;
+    g_declare_t = 0;
+    g_declare_p = false;
 }
 
 static const cfg c_bus = { .mul = 1, .div = 1, .bus = true, .verify = true };
@@ -1832,18 +1884,30 @@ static void world_before_seal(rig *g)
     uam_machine_set_reset_pc(b, 0x1000);
 }
 
-static void test_world(void)
+/* steals (T5): the cuts' run with stalls and steals (cut5_cfg), the machine never past its
+ * grant (a message sent past it would arrive late) */
+static void cut5_cfg(void);
+static tmpl tcut5[4];
+static const uint32_t cut5_code[10];
+
+static void test_world(bool steals)
 {
+    static const cfg cs_bus = { .mul = 1, .div = 1, .bus = true, .stall = 2, .verify = true };
+    static const cfg cs_plain = { .mul = 1, .div = 1, .bus = false, .stall = 2, .verify = true };
     for (int bus = 1; bus >= 0; bus--) {
         uint64_t times[2][MSG_MAX];
         unsigned nm[2] = { 0, 0 };
         for (int k = 0; k < 2; k++) {
             jit_on = k;
-            cut_cfg();
+            if (steals)
+                cut5_cfg();
+            else
+                cut_cfg();
             g_act[0] |= A_MSG;
             g_act[1] |= A_MSG;
             before_seal = world_before_seal;
-            rig g = t2_rig(bus ? &c_bus : &c_plain, cut_code, UAM_ARRAY_LEN(cut_code));
+            rig g = steals ? t2_rig(bus ? &cs_bus : &cs_plain, cut5_code, UAM_ARRAY_LEN(cut5_code))
+                           : t2_rig(bus ? &c_bus : &c_plain, cut_code, UAM_ARRAY_LEN(cut_code));
             before_seal = NULL;
             uam_world *w = uam_machine_world(g.m);
             uam_world_run(w, uam_machine_world_span(g.m, 4000));
@@ -1859,8 +1923,9 @@ static void test_world(void)
                 i++;
             }
             CHECK(t2e[k].why == UAM_STOP_HALT && g_rx->n > 20 && i == g_rx->n && !bad,
-                  "a world%s: %s, %u messages, %u not at their fire's time plus 50 ns",
-                  bus ? "" : " (no bus timing)", uam_stop_reason_str(t2e[k].why), g_rx->n, bad);
+                  "a world%s%s: %s, %u messages, %u not at their fire's time plus 50 ns",
+                  bus ? "" : " (no bus timing)", steals ? " with steals" : "",
+                  uam_stop_reason_str(t2e[k].why), g_rx->n, bad);
             nm[k] = g_rx->n;
             memcpy(times[k], g_rx->time, sizeof(uint64_t) * g_rx->n);
             tm_free(g.m);
@@ -1868,7 +1933,8 @@ static void test_world(void)
         jit_on = false;
         CHECK(t2_same(&t2e[0], &t2e[1]) && nm[0] == nm[1]
               && !memcmp(times[0], times[1], sizeof(uint64_t) * nm[0]),
-              "a world%s: the interpreter's run is the JIT's", bus ? "" : " (no bus timing)");
+              "a world%s%s: the interpreter's run is the JIT's", bus ? "" : " (no bus timing)",
+              steals ? " with steals" : "");
     }
     t2_reset_cfg();
 }
@@ -1931,25 +1997,37 @@ static void rec_before_seal(rig *g)
         CHECK((g_rec = uam_world_add_recorder(w, "rec", g_log)) != NULL, "the recorder");
 }
 
-static tmpl trec[2] = {
+static tmpl trec[3] = {
     { 5, { { S_LD, 1, F_TDEV, 9, 0, 0 }, { S_LD, 3, F_TDEV, 8, 0, 0 }, { S_ST, 4, F_RAM, 2, 0, 0 } } },
     { 3, { { S_LD, 2, F_TDEV, 4, 0, 0 } } },
+    { 4, { { S_ST, 1, F_TDEV, 12, 0, 0 }, { S_LD, 2, 0, 0, 0, 0 }, { S_ST, 3, F_TDEV, 13, 0, 0 } } },
 };
 static const uint32_t rec_code[] = {
     INSN(O_ADDI, 9, 1), INSN(0, 0, 0), INSN(1, 0, 0), INSN(O_DBNZ, 1, -2), INSN(O_HALT, 0, 0),
 };
+/* with steals (T5): a write stealing from its time and one 6 ticks later, a stalled read */
+static const uint32_t rec_steal_code[] = {
+    INSN(O_ADDI, 9, 1), INSN(0, 0, 0), INSN(2, 0, 0), INSN(1, 0, 0), INSN(O_DBNZ, 1, -3), INSN(O_HALT, 0, 0),
+};
 
-static void rec_cfg(void)
+static void rec_cfg(bool steals)
 {
     t2_reset_cfg();
     T = trec;
     g_sample = 2;
+    if (steals) {
+        g_wsteal = 3;
+        g_wsteal_at = 6;
+        g_declare_t = 3;
+        g_declare_p = true;
+    }
 }
 
 #define REC_END 1000000
 
-static void test_recorder(void)
+static void test_recorder(bool steals)
 {
+    static const cfg cs_bus = { .mul = 1, .div = 1, .bus = true, .stall = 1, .verify = true };
     const char *d = getenv("TMPDIR");
     char log[512];
     snprintf(log, sizeof(log), "%s/test_bus_offsets-rec-%d.log", d && *d ? d : "/tmp", (int)getpid());
@@ -1959,12 +2037,13 @@ static void test_recorder(void)
         static t2end rec, rep;
         uint64_t entries = 0;
         for (int replay = 0; replay < 2; replay++) {
-            rec_cfg();
+            rec_cfg(steals);
             g_replay = replay;
             g_rec = NULL;
             g_rep = NULL;
             before_seal = rec_before_seal;
-            rig g = t2_rig(&c_bus, rec_code, UAM_ARRAY_LEN(rec_code));
+            rig g = steals ? t2_rig(&cs_bus, rec_steal_code, UAM_ARRAY_LEN(rec_steal_code))
+                           : t2_rig(&c_bus, rec_code, UAM_ARRAY_LEN(rec_code));
             before_seal = NULL;
             uam_world *w = uam_machine_world(g.m);
             uam_host *host = uam_host_create();
@@ -1983,7 +2062,8 @@ static void test_recorder(void)
                 const unsigned inside = g.t->rx_inside, rx = g.t->rx;
                 CHECK(inside > 0, "recorded: %u of %u entries entered at a device access", inside, rx);
                 if (!k)
-                    printf("  recorder: %u of %u entries entered at a device access\n", inside, rx);
+                    printf("  recorder%s: %u of %u entries entered at a device access\n",
+                           steals ? " with steals" : "", inside, rx);
                 CHECK(rec.why == UAM_STOP_TIME_LIMIT && entries > 10 && rec.nt > 10,
                       "recorded: %s, %llu entries, %u interrupts (%u polls)",
                       uam_stop_reason_str(rec.why), ULL(entries), rec.nt, g_live->polls);
@@ -2007,6 +2087,544 @@ static void test_recorder(void)
     }
     jit_on = false;
     unlink(log);
+    t2_reset_cfg();
+}
+
+/* ---- stalls and steals (T5, REDESIGN 23.4) ------------------------------------------------ */
+
+/* The model of a straight run of templates (no dynamic costs, accesses in the order of their
+ * offsets, at offsets) ending in a HALT, with a steal of n cycles from cycle f armed before it:
+ * a bus-timed hart takes it at the first cycle at or after f that halts (an access of a kind
+ * g_halts names, or, where it names OTHER, a cycle before an access that is none), else at the
+ * instruction's end; a hart without bus timing at the first boundary at or after f. Each
+ * device access stalls `stall` cycles. The device accesses' cycles and kinds, and the end. */
+typedef struct smod { uint64_t end; unsigned n; uint64_t t[64]; uint8_t w[64]; } smod;
+
+static void steal_model(const uint8_t *ops, unsigned nops, bool bus, uint64_t f, uint64_t n,
+                        uint64_t stall, smod *o)
+{
+    uint64_t t = 0;
+    bool pending = n != 0;
+    o->n = 0;
+    for (unsigned i = 0; i < nops; i++) {
+        if (pending && f <= t) {
+            t += n;
+            pending = false;
+        }
+        if (ops[i] == O_HALT) {
+            t++;
+            break;
+        }
+        const tmpl *tp = &T[ops[i]];
+        uint64_t shift = 0;
+        for (const step *s = tp->s; s->kind != S_END; s++) {
+            const bool w = s->kind == S_ST;
+            uint64_t a = t + (bus ? (uint64_t)s->off : tp->cost) + shift;
+            if (bus && pending && f <= a) {
+                if ((f < a && (g_halts & UAM_STEAL_OTHER)) || (g_halts & (w ? UAM_STEAL_WRITE : UAM_STEAL_READ))) {
+                    shift += n;
+                    a += n;
+                    pending = false;
+                } else {
+                    f = a + 1;
+                }
+            }
+            if (s->flags & F_RAM)
+                continue;
+            if (o->n < 64) {
+                o->t[o->n] = a;
+                o->w[o->n++] = w;
+            }
+            shift += stall;
+        }
+        t += tp->cost + shift;
+    }
+    o->end = t;
+}
+
+static tmpl t5a[3] = {
+    { 8, { { S_LD, 1, 0, 0, 0, 0 }, { S_ST, 3, 0, 1, 0, 0 }, { S_LD, 5, 0, 2, 0, 0 }, { S_ST, 6, 0, 3, 0, 0 } } },
+    { 5, { { S_ST, 0, 0, 4, 0, 0 }, { S_ST, 1, 0, 4, 0, 0 }, { S_LD, 4, 0, 5, 0, 0 } } },
+    { 4, { { S_LD, 2, F_RAM, 1, 0, 0 }, { S_ST, 3, 0, 6, 0, 0 } } },
+};
+static const uint8_t t5a_ops[] = { 0, 1, 2, 0, O_HALT };
+static const uint32_t t5a_code[] = { INSN(0, 0, 0), INSN(1, 0, 0), INSN(2, 0, 0), INSN(0, 0, 0), INSN(O_HALT, 0, 0) };
+
+/* One run of `code` on c with a steal of n cycles from root tick f armed after sealing: its
+ * probe log and end in *e. */
+static void steal_run(const cfg *c, const uint32_t *code, size_t ncode, uint64_t f, uint64_t n, ending *e)
+{
+    rig g = rig_new(&toy, c, code, ncode);
+    if (n)
+        CHECK(uam_hart_steal(g.h, f, n) == UAM_OK && uam_hart_steal_pending(g.h) == n, "the steal armed");
+    CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT, "halts");
+    end_of(&g, e);
+    CHECK(!uam_hart_steal_pending(g.h), "the steal taken");
+    tm_free(g.m);
+}
+
+/* A steal armed before the run, from every cycle of it, on each kind of cycle a model may
+ * halt on, with stalls and without, on a bus-timed hart and one without bus timing: every
+ * access and the end where the model puts them; the interpreter's run the JIT's. */
+static void test_steal_moves(void)
+{
+    static const uint32_t halts[3] = { UAM_STEAL_ANY, UAM_STEAL_READ | UAM_STEAL_OTHER, UAM_STEAL_READ };
+    static const char *const hname[3] = { "any", "read+other", "read" };
+    T = t5a;
+    unsigned cases = 0, bad_model = 0, bad_ij = 0;
+    for (int bus = 1; bus >= 0; bus--)
+        for (unsigned h = 0; h < 3; h++)
+            for (uint64_t stall = 0; stall <= 2; stall += 2) {
+                g_halts = halts[h];
+                smod none;
+                steal_model(t5a_ops, sizeof t5a_ops, bus, 0, 0, stall, &none);
+                for (uint64_t f = 0; f <= none.end; f++) {
+                    const uint64_t n = 3 + f % 2;
+                    const cfg c = { .mul = 1, .div = 1, .bus = bus, .stall = stall, .verify = true };
+                    smod m;
+                    steal_model(t5a_ops, sizeof t5a_ops, bus, f, n, stall, &m);
+                    if (f == none.end)   /* (after the HALT began: never taken) */
+                        continue;
+                    for (int k = 0; k < 2; k++) {
+                        jit_on = k;
+                        steal_run(&c, t5a_code, UAM_ARRAY_LEN(t5a_code), f, n, &ends[k]);
+                    }
+                    jit_on = false;
+                    cases++;
+                    bool ok = ends[0].cycles == m.end && ends[0].n == m.n;
+                    for (unsigned i = 0; ok && i < m.n; i++)
+                        ok = ends[0].log[i].t == m.t[i] && ends[0].log[i].write == m.w[i];
+                    if (!ok && !bad_model++)
+                        CHECK(false, "a steal of %llu from %llu (%s, %s, stall %llu): end %llu, the "
+                              "model's %llu; access 0 at %llu, the model's %llu", ULL(n), ULL(f),
+                              bus ? "bus-timed" : "no bus timing", hname[h], ULL(stall), ULL(ends[0].cycles),
+                              ULL(m.end), ULL(ends[0].log[0].t), ULL(m.t[0]));
+                    if (!same_end(&ends[0], &ends[1]) && !bad_ij++)
+                        CHECK(false, "a steal of %llu from %llu (%s, %s): the interpreter's run is not "
+                              "the JIT's (%llu, %llu)", ULL(n), ULL(f), bus ? "bus-timed" : "no bus timing",
+                              hname[h], ULL(ends[0].cycles), ULL(ends[1].cycles));
+                }
+            }
+    CHECK(cases > 200 && !bad_model && !bad_ij, "steals from every cycle: %u runs, %u not the model's, "
+          "%u where the JIT differs", cases, bad_model, bad_ij);
+    /* cut by the time limit at every tick, nothing declared (the steal armed before the run
+     * is foreseen by its cycles): never past the limit, run on the whole run */
+    unsigned cuts = 0, bad_cut = 0;
+    for (int bus = 1; bus >= 0; bus--)
+        for (unsigned h = 0; h < 3; h += 2)
+            for (uint64_t f = 0; f < 25; f += 3) {
+                g_halts = halts[h];
+                const cfg c = { .mul = 1, .div = 1, .bus = bus, .verify = true };
+                for (int k = 0; k < 2; k++) {
+                    jit_on = k;
+                    steal_run(&c, t5a_code, UAM_ARRAY_LEN(t5a_code), f, 5, &ends[0]);
+                    for (uint64_t lim = 1; lim < ends[0].cycles; lim++) {
+                        rig g = rig_new(&toy, &c, t5a_code, UAM_ARRAY_LEN(t5a_code));
+                        uam_hart_steal(g.h, f, 5);
+                        uam_machine_set_max_time(g.m, lim);
+                        const uam_stop_reason why = uam_machine_run(g.m, 0);
+                        bad_cut += why != UAM_STOP_TIME_LIMIT || uam_hart_cycles(g.h) > lim;
+                        uam_machine_set_max_time(g.m, 0);
+                        uam_machine_run(g.m, 0);
+                        end_of(&g, &ends[1]);
+                        bad_cut += !same_end(&ends[0], &ends[1]);
+                        tm_free(g.m);
+                        cuts++;
+                    }
+                }
+                jit_on = false;
+            }
+    CHECK(!bad_cut, "a steal armed before the run, nothing declared, cut at every tick: %u of %u past the "
+          "limit or not the whole run", bad_cut, cuts);
+    /* by hand: a steal due at a write cycle (template 0's at 3) */
+    const cfg cb = { .mul = 1, .div = 1, .bus = true, .verify = true };
+    g_halts = UAM_STEAL_READ | UAM_STEAL_OTHER;   /* the write does not halt: the read at 5 moves */
+    steal_run(&cb, t5a_code, UAM_ARRAY_LEN(t5a_code), 3, 3, &ends[0]);
+    CHECK(ends[0].log[1].t == 3 && ends[0].log[2].t == 8 && ends[0].log[3].t == 9,
+          "a steal at a write cycle where writes do not halt: the write at 3 (%llu), the read at 8 "
+          "(%llu)", ULL(ends[0].log[1].t), ULL(ends[0].log[2].t));
+    g_halts = UAM_STEAL_ANY;   /* the write halts: it moves */
+    steal_run(&cb, t5a_code, UAM_ARRAY_LEN(t5a_code), 3, 3, &ends[0]);
+    CHECK(ends[0].log[1].t == 6 && ends[0].log[2].t == 8, "a steal at a write cycle where writes halt: "
+          "the write at 6 (%llu)", ULL(ends[0].log[1].t));
+    /* a write at 6 the last access, writes not halting: the next instruction moves */
+    g_halts = UAM_STEAL_READ;
+    steal_run(&cb, t5a_code, UAM_ARRAY_LEN(t5a_code), 6, 3, &ends[0]);
+    CHECK(ends[0].log[3].t == 6 && ends[0].log[4].t == 11, "a steal at the last write: taken at the "
+          "boundary (the write at %llu, the next instruction's first at %llu)", ULL(ends[0].log[3].t),
+          ULL(ends[0].log[4].t));
+    /* two steals at one cycle follow each other */
+    {
+        rig g = rig_new(&toy, &cb, t5a_code, UAM_ARRAY_LEN(t5a_code));
+        CHECK(uam_hart_steal(g.h, 1, 2) == UAM_OK && uam_hart_steal(g.h, 1, 3) == UAM_OK
+              && uam_hart_steal_pending(g.h) == 5, "two steals");
+        uam_machine_run(g.m, 0);
+        end_of(&g, &ends[0]);
+        tm_free(g.m);
+        CHECK(ends[0].log[0].t == 6 && ends[0].log[1].t == 8, "two steals at one cycle: the read at 6 (%llu)",
+              ULL(ends[0].log[0].t));
+    }
+    /* the refusals: unsealed, past UAM_HART_STEALS; the instruction clock takes none */
+    {
+        uam_machine *m = tm_new(&toy);
+        CHECK(uam_hart_steal(uam_machine_hart(m, 0), 0, 1) == UAM_ERR_SEALED, "a steal before sealing");
+        tm_free(m);
+        rig g = rig_new(&toy, &cb, t5a_code, UAM_ARRAY_LEN(t5a_code));
+        unsigned ok = 0;
+        for (unsigned i = 0; i < UAM_HART_STEALS + 1; i++)
+            ok += uam_hart_steal(g.h, 100 + i, 1) == UAM_OK;
+        CHECK(ok == UAM_HART_STEALS, "%u steals pending at most (%u taken)", UAM_HART_STEALS, ok);
+        tm_free(g.m);
+        const cfg ci = { 0 };
+        g = rig_new(&toy_plain, &ci, t5a_code, UAM_ARRAY_LEN(t5a_code));
+        CHECK(uam_hart_steal(g.h, 0, 5) == UAM_OK && !uam_hart_steal_pending(g.h), "the instruction clock "
+              "takes no steal");
+        tm_free(g.m);
+    }
+    t2_reset_cfg();
+}
+
+/* Steals a device arms: from a timer's callback (at its deadline, the callback running at the
+ * device access after it), from the instruction's own write (from the write's time), for later
+ * (the next instruction). */
+static void test_steal_armed(void)
+{
+    static tmpl ts[2] = {
+        { 8, { { S_ST, 1, F_TDEV, 0, 0, 0 }, { S_LD, 4, 0, 0, 0, 0 }, { S_LD, 6, F_TDEV, 5, 0, 0 },
+               { S_ST, 7, 0, 1, 0, 0 } } },
+        { 8, { { S_ST, 2, F_TDEV, 12, 0, 0 }, { S_LD, 5, 0, 0, 0, 0 }, { S_ST, 6, 0, 1, 0, 0 } } },
+    };
+    static const uint8_t ops0[] = { 0, O_HALT };
+    static const uint32_t code0[] = { INSN(0, 0, 0), INSN(O_HALT, 0, 0) };
+    static const uint32_t code1[] = { INSN(1, 0, 0), INSN(1, 0, 0), INSN(O_HALT, 0, 0) };
+    T = ts;
+    for (int bus = 1; bus >= 0; bus--)
+        for (uint64_t d = 1; d <= 6; d++) {
+            t2_reset_cfg();
+            T = ts;
+            g_delay[0] = d;
+            g_act[0] = A_STEAL;
+            g_tsteal = 2;
+            char w[80];
+            snprintf(w, sizeof(w), "a steal from a timer due at %llu%s", ULL(1 + d), bus ? "" : ", no bus timing");
+            if (!bus) {
+                /* fired at the boundary at its deadline (after the write at 8, one-cycle
+                 * instructions), the steal taken there: the end two cycles later */
+                static const uint32_t codep[] = {
+                    INSN(0, 0, 0), INSN(O_ADDI, 6, 1), INSN(O_ADDI, 6, 1), INSN(O_ADDI, 6, 1), INSN(O_ADDI, 6, 1),
+                    INSN(O_ADDI, 6, 1), INSN(O_ADDI, 6, 1), INSN(O_ADDI, 6, 1), INSN(O_ADDI, 6, 1), INSN(O_HALT, 0, 0),
+                };
+                t2_both(w, &c_plain, codep, UAM_ARRAY_LEN(codep));
+                CHECK(t2e[0].cycles == 8 + 8 + 1 + 2 && t2e[0].nfire == 1 && t2e[0].log[t2e[0].n - 1].t == 8 + d,
+                      "%s: fired at %llu, the end %llu (want 19)", w, ULL(t2e[0].log[t2e[0].n - 1].t),
+                      ULL(t2e[0].cycles));
+                continue;
+            }
+            t2_both(w, &c_bus, code0, UAM_ARRAY_LEN(code0));
+            /* the model, the steal from the timer's deadline (the model's accesses include the
+             * timer device's: only the probe's compared) */
+            const uint64_t due = 1 + d;
+            smod m;
+            steal_model(ops0, sizeof ops0, true, due, 2, 0, &m);
+            /* the probe's accesses: the model's 2nd and 4th */
+            const uint64_t want_r = m.t[1], want_w = m.t[3];
+            uint64_t got_r = 0, got_w = 0;
+            {
+                jit_on = false;
+                rig g = t2_rig(&c_bus, code0, UAM_ARRAY_LEN(code0));
+                uam_machine_run(g.m, 0);
+                got_r = g.p->log[0].t;
+                got_w = g.p->log[1].t;
+                CHECK(g.t->nfire == 1, "%s: fired", w);
+                tm_free(g.m);
+            }
+            CHECK(got_r == want_r && got_w == want_w && t2e[0].cycles == m.end && !n_steal_refused,
+                  "%s: the probe's read at %llu (the model's %llu), write at %llu (%llu), end %llu (%llu)",
+                  w, ULL(got_r), ULL(want_r), ULL(got_w), ULL(want_w), ULL(t2e[0].cycles), ULL(m.end));
+        }
+    /* from the instruction's own write at 2, 3 cycles; the next instruction's the same */
+    static const struct { uint32_t halts; uint64_t r, w, end; } own[3] = {
+        { UAM_STEAL_ANY, 8, 9, 11 },     /* taken at 2, after the write */
+        { UAM_STEAL_READ, 8, 9, 11 },    /* at the read at 5 */
+        { UAM_STEAL_WRITE, 5, 9, 11 },   /* at the write at 6 */
+    };
+    for (unsigned i = 0; i < 3; i++) {
+        t2_reset_cfg();
+        T = ts;
+        g_halts = own[i].halts;
+        g_wsteal = 3;
+        char w[80];
+        snprintf(w, sizeof(w), "a steal from the instruction's own write (halts %u)", own[i].halts);
+        t2_both(w, &c_bus, code1, UAM_ARRAY_LEN(code1));
+        rig g = t2_rig(&c_bus, code1, UAM_ARRAY_LEN(code1));
+        uam_machine_run(g.m, 0);
+        CHECK(g.p->n == 4 && g.p->log[0].t == own[i].r && g.p->log[1].t == own[i].w
+              && g.p->log[2].t == own[i].end + own[i].r && g.p->log[3].t == own[i].end + own[i].w
+              && uam_hart_cycles(g.h) == 2 * own[i].end + 1,
+              "%s: the read at %llu, the write at %llu (want %llu %llu), end %llu", w, ULL(g.p->log[0].t),
+              ULL(g.p->log[1].t), ULL(own[i].r), ULL(own[i].w), ULL(uam_hart_cycles(g.h)));
+        tm_free(g.m);
+    }
+    t2_reset_cfg();
+}
+
+/* The cuts' run with stalls and steals: the probe stalls each access 2 cycles; the timer
+ * device steals 2 cycles from timer 0's deadline (every 7 ticks, raising line 0), 3 from a
+ * write of 12 (now) and of 13 (14 ticks later: pending at many boundaries); both declare the
+ * most an access of theirs takes (uam_device_max_stall). */
+static tmpl tcut5[4] = {
+    { 4, { { S_ST, 1, F_TDEV, 0, 0, 0 }, { S_ST, 2, F_TDEV, 1, 0, 0 } } },
+    { 6, { { S_LD, 1, F_TDEV, 4, 0, 0 }, { S_LD, 2, 0, 0, 0, 0 }, { S_LD, 4, F_TDEV, 5, 0, 0 },
+           { S_ST, 5, F_TDEV, 7, 0, 0 } } },
+    { 5, { { S_LD, 2, F_TDEV, 12, 0, 0 }, { S_ST, 3, F_TDEV, 12, 0, 0 }, { S_ST, 4, F_RAM, 1, 0, 0 },
+           { S_COSTG, 0, 0, 0, 2, 6 } } },
+    { 3, { { S_ST, 0, F_TDEV, 13, 0, 0 }, { S_ST, 2, 0, 1, 0, 0 } } },
+};
+static const uint32_t cut5_code[10] = {
+    INSN(O_ADDI, 1, 24), INSN(0, 0, 0),
+    INSN(1, 0, 0), INSN(2, 0, 0), INSN(O_ADDI, 6, 1), INSN(3, 0, 0), INSN(1, 0, 0), INSN(O_XORI, 6, 1),
+    INSN(O_DBNZ, 1, -6),
+    INSN(O_HALT, 0, 0),
+};
+
+static void cut5_cfg(void)
+{
+    cut_cfg();
+    T = tcut5;
+    g_act[0] |= A_STEAL;
+    g_tsteal = 2;
+    g_wsteal = 3;
+    g_wsteal_at = 14;
+    g_declare_t = 2 + 3;   /* a fire's and a write's at one access */
+    g_declare_p = true;
+}
+
+/* As test_cuts, with stalls and steals, on a bus-timed hart (1/1, 2/3) and one without bus
+ * timing: cut by the time limit at every tick, never past it; run on, the whole run; restored
+ * on a fresh machine (snapshots taken while a steal is pending among them), its end. */
+static void test_steal_cuts(void)
+{
+    static const cfg cs[3] = {
+        { .mul = 1, .div = 1, .bus = true, .stall = 2, .verify = true },
+        { .mul = 2, .div = 3, .bus = true, .stall = 2, .verify = true },
+        { .mul = 1, .div = 1, .bus = false, .stall = 2, .verify = true },
+    };
+    for (unsigned ci = 0; ci < 3; ci++) {
+        const cfg *c = &cs[ci];
+        t2end whole[2];
+        for (int k = 0; k < 2; k++) {
+            jit_on = k;
+            cut5_cfg();
+            rig g = t2_rig(c, cut5_code, UAM_ARRAY_LEN(cut5_code));
+            t2_end(&g, uam_machine_run(g.m, 0), &whole[k]);
+            tm_free(g.m);
+        }
+        jit_on = false;
+        char w[64];
+        snprintf(w, sizeof(w), "steal cuts %u/%u%s", c->mul, c->div, c->bus ? "" : " (no bus timing)");
+        /* the steals moved it: the run without them ends earlier */
+        {
+            cut5_cfg();
+            g_tsteal = g_wsteal = 0;
+            rig g = t2_rig(c, cut5_code, UAM_ARRAY_LEN(cut5_code));
+            t2_end(&g, uam_machine_run(g.m, 0), &cp);
+            tm_free(g.m);
+            CHECK(whole[0].cycles > cp.cycles + 100, "%s: the steals take time (%llu, without %llu)", w,
+                  ULL(whole[0].cycles), ULL(cp.cycles));
+        }
+        CHECK(t2_same(&whole[0], &whole[1]) && whole[0].why == UAM_STOP_HALT && whole[0].nt > 10
+              && whole[0].nfire > 20 && !n_steal_refused, "%s: the whole run, interpreter = JIT (%u "
+              "interrupts, %u fires, %llu cycles)", w, whole[0].nt, whole[0].nfire, ULL(whole[0].cycles));
+        const uint64_t end_tick = m_tick(whole[0].cycles, c->mul, c->div);
+        for (int k = 0; k < 2; k++) {
+            jit_on = k;
+            unsigned bad_limit = 0, bad_fire = 0, bad_log = 0, bad_on = 0, bad_restore = 0, n = 0;
+            unsigned pending_snaps = 0, max_over = 0;
+            for (uint64_t lim = 1; lim < end_tick; lim++, n++) {
+                cut5_cfg();
+                rig g = t2_rig(c, cut5_code, UAM_ARRAY_LEN(cut5_code));
+                uam_machine_set_max_time(g.m, lim);
+                t2_end(&g, uam_machine_run(g.m, 0), &cp);
+                const uint64_t at = m_tick(cp.cycles, c->mul, c->div);
+                if (cp.why != UAM_STOP_TIME_LIMIT || at > lim) {
+                    bad_limit++;
+                    if (at > lim && at - lim > max_over)
+                        max_over = (unsigned)(at - lim);
+                }
+                for (unsigned i = 0; i < cp.n; i++)
+                    if (cp.log[i].kind == K_FIRE && cp.log[i].when > lim)
+                        bad_fire++;
+                if (cp.n > whole[k].n || memcmp(cp.log, whole[k].log, sizeof(tev) * cp.n)
+                    || memcmp(cp.tk, whole[k].tk, sizeof(take) * cp.nt))
+                    bad_log++;
+                const unsigned n0 = cp.n, nt0 = cp.nt;
+                pending_snaps += uam_hart_steal_pending(g.h) != 0;
+                uam_snapshot *snap = NULL;
+                CHECK(uam_snapshot_take(g.m, &snap) == UAM_OK, "a snapshot at %llu", ULL(lim));
+                uam_machine_set_max_time(g.m, 0);
+                t2_end(&g, uam_machine_run(g.m, 0), &cp);
+                if (!t2_same(&cp, &whole[k]))
+                    bad_on++;
+                tm_free(g.m);
+                cut5_cfg();
+                rig r = t2_rig(c, cut5_code, UAM_ARRAY_LEN(cut5_code));
+                CHECK(uam_snapshot_restore(r.m, snap) == UAM_OK, "restored at %llu", ULL(lim));
+                n_takes = 0;
+                t2_end(&r, uam_machine_run(r.m, 0), &cr);
+                if (!t2_same_end(&cr, &whole[k]) || !t2_tail(&whole[k], n0, nt0, &cr))
+                    bad_restore++;
+                uam_snapshot_free(snap);
+                tm_free(r.m);
+            }
+            CHECK(!bad_limit && !bad_fire && !bad_log && !bad_on && !bad_restore,
+                  "%s by the time limit at %u ticks: %u past the limit (by up to %u), %u fires past "
+                  "it, %u logs not the whole's start, %u runs on not the whole, %u restores not its "
+                  "end", w, n, bad_limit, max_over, bad_fire, bad_log, bad_on, bad_restore);
+            CHECK(pending_snaps > 0, "%s: some snapshots taken while a steal is pending (%u)", w, pending_snaps);
+            if (!k)
+                printf("  %s: %u cuts, %u snapshots with a steal pending\n", w, n, pending_snaps);
+            unsigned bad = 0;
+            for (uint64_t ic = 1; ic < whole[k].icount; ic++) {
+                cut5_cfg();
+                rig g = t2_rig(c, cut5_code, UAM_ARRAY_LEN(cut5_code));
+                uam_machine_run(g.m, ic);
+                const unsigned n0 = g.t->n, nt0 = n_takes;
+                uam_snapshot *snap = NULL;
+                uam_snapshot_take(g.m, &snap);
+                t2_end(&g, uam_machine_run(g.m, 0), &cp);
+                bad += !t2_same(&cp, &whole[k]);
+                tm_free(g.m);
+                cut5_cfg();
+                rig r = t2_rig(c, cut5_code, UAM_ARRAY_LEN(cut5_code));
+                uam_snapshot_restore(r.m, snap);
+                n_takes = 0;
+                t2_end(&r, uam_machine_run(r.m, 0), &cr);
+                bad += !t2_same_end(&cr, &whole[k]) || !t2_tail(&whole[k], n0, nt0, &cr);
+                uam_snapshot_free(snap);
+                tm_free(r.m);
+            }
+            CHECK(!bad, "%s by the instruction limit at %llu instructions: %u differ", w,
+                  ULL(whole[k].icount - 1), bad);
+        }
+        jit_on = false;
+    }
+    t2_reset_cfg();
+}
+
+/* A passive timer beside stalls and steals is invisible, as test_passive. */
+static void test_steal_passive(void)
+{
+    for (int k = 0; k < 2; k++) {
+        jit_on = k;
+        cut5_cfg();
+        rig g = t2_rig(&c_bus, cut5_code, UAM_ARRAY_LEN(cut5_code));
+        t2_end(&g, uam_machine_run(g.m, 0), &cr);
+        tm_free(g.m);
+        cut5_cfg();
+        g = t2_rig(&c_bus, cut5_code, UAM_ARRAY_LEN(cut5_code));
+        passive p = { .g = &g };
+        uam_timer_init(&p.t, passive_fire, &p);
+        CHECK(uam_clock_arm_passive(uam_machine_clock(g.m), &p.t, 3) == UAM_OK, "passive");
+        t2_end(&g, uam_machine_run(g.m, 0), &cp);
+        uam_clock_cancel_passive(uam_machine_clock(g.m), &p.t);
+        tm_free(g.m);
+        CHECK(t2_same(&cp, &cr) && p.n >= cr.cycles / 3 - 1 && !p.bad,
+              "with steals, a passive timer every 3 ticks: the run is the run without (%llu and %llu "
+              "cycles), %llu fires, %llu out of place", ULL(cp.cycles), ULL(cr.cycles), ULL(p.n), ULL(p.bad));
+    }
+    jit_on = false;
+    t2_reset_cfg();
+}
+
+/* A steal armed for the time a hart waits (O_WAIT, woken by timer 0's interrupt at 21): what
+ * is left of it when the hart wakes is taken then (all of it over: none); one due after the
+ * wake as on a hart that runs. Cut at every tick: never past the limit, run on and restored
+ * the whole run. */
+static void test_steal_wait(void)
+{
+    static tmpl tw[2] = { { 4, { { S_ST, 1, F_TDEV, 0, 0, 0 } } }, { 4, { { S_LD, 2, 0, 0, 0, 0 } } } };
+    static const uint32_t code[] = { INSN(0, 0, 0), INSN(O_WAIT, 0, 0), INSN(1, 0, 0), INSN(O_HALT, 0, 0) };
+    static const struct { uint64_t f, read, end; } c[] = {
+        { 8, 23, 26 },    /* over while it waits */
+        { 15, 25, 28 },   /* 2 left at the wake */
+        { 18, 28, 31 },   /* 5 left */
+        { 21, 31, 34 },   /* from the wake */
+        { 25, 23, 34 },   /* after the read: at the boundary after it */
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(c); i++) {
+        for (int k = 0; k < 2; k++) {
+            jit_on = k;
+            t2_reset_cfg();
+            T = tw;
+            g_delay[0] = 20;
+            g_act[0] = A_RAISE;
+            rig g = t2_rig(&c_bus, code, UAM_ARRAY_LEN(code));
+            CHECK(uam_hart_steal(g.h, c[i].f, 8) == UAM_OK, "the steal");
+            const uam_stop_reason why = uam_machine_run(g.m, 0);
+            CHECK(why == UAM_STOP_HALT && g.p->n == 1 && g.p->log[0].t == c[i].read && uam_hart_cycles(g.h) == c[i].end
+                  && n_takes == 1 && !uam_hart_steal_pending(g.h),
+                  "a steal of 8 from %llu, the hart waiting from 5 to 21 (%s): %s, the read at %llu (want %llu), "
+                  "the end %llu (want %llu)", ULL(c[i].f), k ? "jit" : "interpreter", uam_stop_reason_str(why),
+                  ULL(g.p->n ? g.p->log[0].t : 0), ULL(c[i].read), ULL(uam_hart_cycles(g.h)), ULL(c[i].end));
+            const uint64_t end = uam_hart_cycles(g.h);
+            tm_free(g.m);
+            unsigned bad = 0;
+            for (uint64_t lim = 1; lim < end; lim++) {
+                t2_reset_cfg();
+                T = tw;
+                g_delay[0] = 20;
+                g_act[0] = A_RAISE;
+                rig a = t2_rig(&c_bus, code, UAM_ARRAY_LEN(code));
+                uam_hart_steal(a.h, c[i].f, 8);
+                uam_machine_set_max_time(a.m, lim);
+                const uam_stop_reason w1 = uam_machine_run(a.m, 0);
+                bad += w1 != UAM_STOP_TIME_LIMIT || uam_hart_cycles(a.h) > lim;
+                uam_snapshot *snap = NULL;
+                uam_snapshot_take(a.m, &snap);
+                uam_machine_set_max_time(a.m, 0);
+                uam_machine_run(a.m, 0);
+                bad += uam_hart_cycles(a.h) != end || a.p->n != 1 || a.p->log[0].t != c[i].read;
+                tm_free(a.m);
+                t2_reset_cfg();
+                T = tw;
+                g_delay[0] = 20;
+                g_act[0] = A_RAISE;
+                rig r = t2_rig(&c_bus, code, UAM_ARRAY_LEN(code));
+                bad += uam_snapshot_restore(r.m, snap) != UAM_OK;
+                uam_machine_run(r.m, 0);
+                bad += uam_hart_cycles(r.h) != end || (c[i].read > lim && (r.p->n != 1 || r.p->log[0].t != c[i].read));
+                uam_snapshot_free(snap);
+                tm_free(r.m);
+            }
+            CHECK(!bad, "a steal of 8 from %llu, the hart waiting (%s): cut at every tick, %u differ", ULL(c[i].f),
+                  k ? "jit" : "interpreter", bad);
+        }
+    }
+    /* a steal a timer arms for a cycle inside the wait instruction (after its last access,
+     * fired at its end): taken before the hart waits, so the whole of it (30 cycles past the
+     * wake's interrupt at 21) and not what is left at the wake */
+    {
+        static tmpl tw2[2] = { { 6, { { S_ST, 1, F_TDEV, 0, 0, 0 }, { S_ST, 2, F_TDEV, 1, 0, 0 } } },
+                               { 4, { { S_LD, 2, 0, 0, 0, 0 } } } };
+        static const uint32_t code2[] = { INSN(0, 0, 0), INSN(O_WAIT, 0, 2), INSN(1, 0, 0), INSN(O_HALT, 0, 0) };
+        for (int k = 0; k < 2; k++) {
+            jit_on = k;
+            t2_reset_cfg();
+            T = tw2;
+            g_delay[0] = 20;
+            g_act[0] = A_RAISE;
+            g_delay[1] = 5;   /* due at 7, the wait instruction 6 to 9 */
+            g_act[1] = A_STEAL;
+            g_tsteal = 30;
+            rig g = t2_rig(&c_bus, code2, UAM_ARRAY_LEN(code2));
+            uam_machine_run(g.m, 0);
+            CHECK(g.p->n == 1 && g.p->log[0].t == 9 + 30 + 2 && uam_hart_cycles(g.h) == 9 + 30 + 4 + 1,
+                  "a steal due inside the wait instruction (%s): the read at %llu (want 41), the end %llu",
+                  k ? "jit" : "interpreter", ULL(g.p->n ? g.p->log[0].t : 0), ULL(uam_hart_cycles(g.h)));
+            tm_free(g.m);
+        }
+    }
+    jit_on = false;
     t2_reset_cfg();
 }
 
@@ -2106,8 +2724,15 @@ int main(int argc, char **argv)
     test_cancel();
     test_cuts();
     test_passive();
-    test_world();
-    test_recorder();
+    test_world(false);
+    test_recorder(false);
+    test_steal_moves();
+    test_steal_armed();
+    test_steal_cuts();
+    test_steal_passive();
+    test_steal_wait();
+    test_world(true);
+    test_recorder(true);
     printf("test_bus_offsets: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

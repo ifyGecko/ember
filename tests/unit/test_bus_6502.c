@@ -48,6 +48,15 @@
  * stream, a 65C02's rereads of an instruction byte) are not accesses on either side
  * (REDESIGN 23.3): no exception needed, none compared.
  *
+ *   4. Stalls and steals (REDESIGN 23.4, stage T5): every opcode of every model, a few
+ *      states, with every access stalling a cycle (busram.h), then with a steal of 2 or 3
+ *      cycles armed at each cycle of the instruction (uam_hart_steal), and the sample point
+ *      with a steal early and late: I = J = C, R = I but for the accepted exceptions (the
+ *      reference mode's own reads take no stall); by hand, where a steal lands on a
+ *      read-modify-write's dummy cycle and write (the NMOS and the R65C02 halting on read
+ *      cycles only, the W65C02S on any) and on an indexed read's dummy read; generated
+ *      sequences with stalls and the memory's DMA (its timer, and a write of the handler's)
+ *      as in part 3, cut and restored.
  * `test_bus_6502 --long` runs many more states and sequences; `--bench` reports the
  * stepped interpreter's speed against the bus-timed interpreter's; `--seed N` another
  * seed; `--image FILE [--model M] [--insns N]` runs a firmware image on 6502-test (bus=1)
@@ -144,7 +153,15 @@ static int accept(model_id md, uint8_t op, const uam_stepped_diff *d)
 #define CODE_SIZE 0x1000u
 #define LINE_AT   0x02FFu
 #define HANDLER   0x1700u
+#define DMA_AT    0x02FEu   /* T5: a write there steals its value's cycles (g_dma) */
 #define MAX_DIFF  256
+
+/* Stalls and steals (T5, REDESIGN 23.4): rig_make makes both memories stall each access
+ * g_stall cycles and, with g_dma, the low one a DMA-like master (a write at DMA_AT, its
+ * steal timer). case_steal_n: run_case and run_sample arm a steal of so many cycles from
+ * cycle case_steal_k of the instruction (uam_hart_steal), as a device would. */
+static uint64_t g_stall, case_steal_k, case_steal_n;
+static bool g_dma;
 
 typedef struct rig {
     uam_machine *m;
@@ -212,6 +229,11 @@ static void rig_make(rig *g, model_id md, exec_id ex, unsigned slot)
           && uam_device_set_clock(g->lo, hc) == UAM_OK && uam_device_set_clock(g->hi, hc) == UAM_OK
           && uam_wire_named(g->m, "lo:irq", "hart0:irq1") == UAM_OK, "the memory devices");
     test_busram_set_line_at(g->lo, LINE_AT);
+    if (g_stall)
+        CHECK(test_busram_set_stall(g->lo, g_stall) == UAM_OK && test_busram_set_stall(g->hi, g_stall) == UAM_OK,
+              "the stalls");
+    if (g_dma)
+        CHECK(test_busram_set_dma(g->lo, g->h, DMA_AT, 7) == UAM_OK, "the DMA");
     tm_seal_at(g->m, CODE_BASE);
     if (ex == EX_J)
         CHECK(uam_machine_set_jit(g->m, true), "the JIT");
@@ -396,7 +418,7 @@ static void drop_accepted(rig *g, outcome *o, uint64_t c0)
         const uam_stepped_diff *d = &g->diff[i];
         if (d->kind != UAM_SD_TABLE_ONLY || accept(g->md, mem_of(g, (uint32_t)d->pc), d) < 0)
             continue;
-        const uint64_t t = d->start - c0 + (uint64_t)d->cycle;
+        const uint64_t t = d->start + d->moved - c0 + (uint64_t)d->cycle;
         bool made = false;
         for (size_t k = 0; k < o->n && !made; k++)
             if (o->log[k].t == t && o->log[k].addr == (uint32_t)d->addr && !o->log[k].w) {
@@ -468,6 +490,8 @@ static unsigned run_case(rig *r, const state *s, model_id md)
     for (int e = 0; e < N_EX; e++) {
         set_state(&r[e], s);
         const uint64_t c0 = uam_hart_cycles(r[e].h), i0 = uam_hart_icount(r[e].h);
+        if (case_steal_n)
+            CHECK(uam_hart_steal(r[e].h, c0 + case_steal_k, case_steal_n) == UAM_OK, "the steal");
         uam_machine_run(r[e].m, 1);
         outcome_of(&r[e], &o[e], c0, i0);
         if (e == EX_R)
@@ -483,6 +507,11 @@ static unsigned run_case(rig *r, const state *s, model_id md)
             CHECK(w1->v == r0->v, "%s on %s: the byte read written back (%02x, %02x)", what, model_name[md], r0->v,
                   w1->v);
     }
+    if (case_steal_n)
+        snprintf(what + strlen(what), sizeof what - strlen(what), " steal %llu@%llu", ULL(case_steal_n),
+                 ULL(case_steal_k));
+    else if (g_stall)
+        snprintf(what + strlen(what), sizeof what - strlen(what), " stall %llu", ULL(g_stall));
     CHECK(o[EX_I].icount == 1 && o[EX_I].cycles > 0, "%s on %s: the instruction retired (%llu, %llu cycles)", what,
           model_name[md], ULL(o[EX_I].icount), ULL(o[EX_I].cycles));
     for (int e = EX_J; e < N_EX; e++) {
@@ -517,6 +546,8 @@ static void run_sample(rig *r, const state *s0, model_id md, unsigned n_cyc)
             load_code(&r[e], HANDLER, h, sizeof h);
             const uint64_t c0 = uam_hart_cycles(r[e].h), i0 = uam_hart_icount(r[e].h);
             test_busram_raise_at(r[e].lo, c0 + k);
+            if (case_steal_n)
+                CHECK(uam_hart_steal(r[e].h, c0 + case_steal_k, case_steal_n) == UAM_OK, "the steal");
             uam_machine_run(r[e].m, 3);
             outcome_of(&r[e], &o[e], c0, i0);
             if (e == EX_R)
@@ -524,7 +555,8 @@ static void run_sample(rig *r, const state *s0, model_id md, unsigned n_cyc)
         }
         sample_runs++;
         char what[80];
-        snprintf(what, sizeof what, "op %02x at %04x p=%02x, the line raised at cycle %u", op, s.pc, s.p, k);
+        snprintf(what, sizeof what, "op %02x at %04x p=%02x, the line raised at cycle %u%s", op, s.pc, s.p, k,
+                 case_steal_n ? ", a steal" : g_stall ? ", stalls" : "");
         bool branch_poll = false;
         for (unsigned i = 0; i < r[EX_R].n_diff; i++)
             branch_poll |= r[EX_R].diff[i].kind == UAM_SD_SAMPLE && accept(md, mem_of(&r[EX_R], (uint32_t)r[EX_R].diff[i].pc), &r[EX_R].diff[i]) == XC_BRANCH;
@@ -720,7 +752,13 @@ static void seq_setup(rig *g)
     restore_memory(g);
     load_code(g, SEQ_AT, seq_code, seq_len);
     static const uint8_t h[] = { 0x48, 0xA9, 0x00, 0x8D, LINE_AT & 0xFF, LINE_AT >> 8, 0x68, 0x40 };
-    load_code(g, HANDLER, h, sizeof h);
+    /* with the DMA: the handler starts a transfer of 3 cycles too */
+    static const uint8_t hd[] = { 0x48, 0xA9, 0x00, 0x8D, LINE_AT & 0xFF, LINE_AT >> 8, 0xA9, 0x03,
+                                  0x8D, DMA_AT & 0xFF, DMA_AT >> 8, 0x68, 0x40 };
+    if (g_dma)
+        load_code(g, HANDLER, hd, sizeof hd);
+    else
+        load_code(g, HANDLER, h, sizeof h);
     uam_hart_reg_write(g->h, "a", seq_regs[0]);
     uam_hart_reg_write(g->h, "x", seq_regs[1]);
     uam_hart_reg_write(g->h, "y", seq_regs[2]);
@@ -729,6 +767,8 @@ static void seq_setup(rig *g)
     uam_hart_set_pc(g->h, SEQ_AT);
     clear_logs(g);
     test_busram_set_period(g->lo, uam_hart_cycles(g->h) + seq_first, seq_period);
+    if (g_dma)   /* and steals of 2 cycles every 17 */
+        test_busram_dma_every(g->lo, uam_hart_cycles(g->h) + seq_first / 2 + 3, 17, 2);
 }
 
 static uint64_t seqs_run, seq_cuts, seq_selfmod, seq_insns, seq_irqs;
@@ -837,6 +877,153 @@ static void test_sequences(uint64_t seed, unsigned per_model, uint64_t run_cycle
             }
         }
     }
+}
+
+/* ---- 4: stalls and steals (T5) -------------------------------------------------------- */
+
+/* Every opcode of every model, a few states: with each access stalling a cycle; with a
+ * steal of 2 or 3 cycles from each cycle of the instruction (on the NMOS and its kin taken
+ * at a read cycle, a write's waiting for the next cycle that is none; on the W65C02S at any
+ * cycle); the sample point with a steal before the poll and one after it. I = J = C, R = I
+ * but for the accepted exceptions, as in parts 1 and 2. */
+static uint64_t t5_cases, t5_samples;
+
+static void test_stalls_steals(uint64_t seed)
+{
+    for (unsigned md = 0; md < N_MODELS; md++) {
+        for (int pass = 0; pass < 3; pass++) {
+            g_stall = pass == 0 ? 1 : pass == 2 ? 2 : 0;   /* (2: a steal inside a stall's cycles) */
+            rig r[N_EX];
+            for (int e = 0; e < N_EX; e++)
+                rig_make(&r[e], (model_id)md, (exec_id)e, (unsigned)e);
+            for (unsigned op = 0; op < 256; op++) {
+                rng_state = seed ^ (md * 0x10000 + op * 0x100) ^ 0x7505;
+                for (unsigned c = 0; c < (long_mode_g ? 8u : 2u); c++) {
+                    static const uint16_t at[] = { 0x15F0, 0x1500, 0x15FD, 0x1640 };
+                    state s = { .a = (uint8_t)rnd(), .x = c ? pick8() : 0xFF, .y = c ? pick8() : 0xFF,
+                                .s = (uint8_t)rnd(), .p = (uint8_t)(rnd() | 0x04), .pc = at[c % 4],
+                                .code = { (uint8_t)op, c ? pick8() : 0x30, (uint8_t)(0x08 + rn(0xF0)) } };
+                    if (pass == 2) {   /* stalls and a steal: the poll, the steal in a stall */
+                        if (c)
+                            continue;
+                        case_steal_n = 0;
+                        const unsigned n = run_case(r, &s, (model_id)md);
+                        for (unsigned k = 2; k + 1 < n; k += 2) {
+                            case_steal_k = k;
+                            case_steal_n = 2;
+                            run_sample(r, &s, (model_id)md, n + 2);
+                            t5_samples++;
+                        }
+                        case_steal_n = 0;
+                        continue;
+                    }
+                    if (pass == 0) {   /* stalls */
+                        const unsigned n = run_case(r, &s, (model_id)md);
+                        t5_cases++;
+                        if (!c)
+                            run_sample(r, &s, (model_id)md, n);
+                        continue;
+                    }
+                    g_stall = 0;
+                    case_steal_n = 0;
+                    const unsigned n = run_case(r, &s, (model_id)md);
+                    for (unsigned k = 0; k <= n; k++) {
+                        case_steal_k = k;
+                        case_steal_n = 2 + (k + c) % 2;
+                        run_case(r, &s, (model_id)md);
+                        t5_cases++;
+                    }
+                    if (!c) {   /* the poll with a steal early and late in the instruction */
+                        for (unsigned k = 1; k + 1 < n; k += n - 3 > 0 ? n - 3 : 1) {
+                            case_steal_k = k;
+                            case_steal_n = 3;
+                            run_sample(r, &s, (model_id)md, n + 3);
+                            t5_samples++;
+                        }
+                    }
+                    case_steal_n = 0;
+                }
+            }
+            for (int e = 0; e < N_EX; e++)
+                rig_free(&r[e]);
+        }
+    }
+    g_stall = 0;
+    case_steal_n = 0;
+}
+
+/* On the NMOS: a steal due at the dummy write of a read-modify-write and at its write waits
+ * for the next instruction's first cycle; on the W65C02S (its dummy cycle a read) one due
+ * at the dummy cycle is taken there, the write moving. INC abs: cycles 0-2 the fetches, 3
+ * the read, 4 the dummy, 5 the write. */
+static void test_steal_kinds(void)
+{
+    static const struct { model_id md; unsigned k; uint64_t write_at; } c[] = {
+        { MD_NMOS, 3, 8 },   /* at the read: everything after it moves */
+        { MD_NMOS, 4, 5 },   /* at the dummy write: waits past the write */
+        { MD_NMOS, 5, 5 },   /* at the write: the same */
+        { MD_2A03, 4, 5 },
+        { MD_W65, 4, 8 },    /* at the dummy cycle: taken there */
+        { MD_W65, 5, 8 },    /* at the write: the W65C02S halts on writes */
+        { MD_R65, 5, 5 },    /* the R65C02: on read cycles only */
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(c); i++) {
+        for (int e = 0; e < N_EX; e++) {
+            rig g;
+            rig_make(&g, c[i].md, (exec_id)e, 0);
+            const state s = { .s = 0xFF, .p = 0x04, .pc = 0x1500, .code = { 0xEE, 0x40, 0x03 } };
+            set_state(&g, &s);
+            load_code(&g, 0x1503, (const uint8_t[]){ 0xAD, 0x41, 0x03 }, 3);   /* LDA abs after it */
+            const uint64_t c0 = uam_hart_cycles(g.h);
+            CHECK(uam_hart_steal(g.h, c0 + c[i].k, 3) == UAM_OK, "the steal");
+            uam_machine_run(g.m, 2);
+            ent log[16];
+            const size_t n = gather(&g, log, 16, c0);
+            /* the INC's first read, its last write, the LDA's read (its cycle 3, from 6 + 3) */
+            uint64_t write_at = 0;
+            for (size_t j = 0; j < n; j++)
+                if (log[j].w)
+                    write_at = log[j].t;
+            CHECK(n >= 3 && log[0].t == 3 + (c[i].k <= 3 ? 3u : 0u) && write_at == c[i].write_at
+                  && log[n - 1].t == 12 && !log[n - 1].w && uam_hart_cycles(g.h) - c0 == 13,
+                  "INC abs on %s (%c), a steal of 3 at cycle %u: the read at %llu, the write at %llu (want "
+                  "%llu), the next instruction's read at %llu (want 12)", model_name[c[i].md], exec_letter[e],
+                  c[i].k, ULL(n ? log[0].t : 0), ULL(write_at), ULL(c[i].write_at), ULL(n ? log[n - 1].t : 0));
+            rig_free(&g);
+        }
+    }
+    /* LDA abs,X across a page: the dummy read of the uncorrected address at 3 (an NMOS's;
+     * a CMOS core reads an instruction byte again, no access), the read at 4; a steal of 3
+     * at 3 halts there on every model (a read, or a cycle that is no access) */
+    for (unsigned md = 0; md < N_MODELS; md++)
+        for (int e = 0; e < N_EX; e++) {
+            rig g;
+            rig_make(&g, (model_id)md, (exec_id)e, 0);
+            const state s = { .x = 0x01, .s = 0xFF, .p = 0x04, .pc = 0x1500, .code = { 0xBD, 0xFF, 0x03 } };
+            set_state(&g, &s);
+            const uint64_t c0 = uam_hart_cycles(g.h);
+            CHECK(uam_hart_steal(g.h, c0 + 3, 3) == UAM_OK, "the steal");
+            uam_machine_run(g.m, 1);
+            ent log[8];
+            const size_t n = gather(&g, log, 8, c0);
+            const bool dummy = md <= MD_2A03;
+            CHECK(n == (dummy ? 2u : 1u) && log[n - 1].t == 7 && log[n - 1].addr == 0x0400
+                  && (!dummy || (log[0].t == 6 && log[0].addr == 0x0300)) && uam_hart_cycles(g.h) - c0 == 8,
+                  "LDA abs,X across a page on %s (%c), a steal of 3 at the dummy cycle: %zu reads, the last at "
+                  "%llu (want 7)", model_name[md], exec_letter[e], n, ULL(n ? log[n - 1].t : 0));
+            rig_free(&g);
+        }
+}
+
+/* Sequences with stalls and the DMA (its timer, and a write of the handler's), as part 3:
+ * I = J = C, cut and restored, every disagreement accepted. */
+static void test_dma_sequences(uint64_t seed, unsigned per_model, uint64_t run_cycles)
+{
+    g_dma = true;
+    g_stall = 1;
+    test_sequences(seed ^ 0xD3A, per_model, run_cycles);
+    g_dma = false;
+    g_stall = 0;
 }
 
 /* ---- refusals ------------------------------------------------------------------------ */
@@ -1082,7 +1269,15 @@ int main(int argc, char **argv)
     const double t1 = now_s();
     fill_pattern(seed + 1);
     test_sequences(seed, long_mode ? 64 : 6, long_mode ? 6000 : 2500);
-    printf("test_bus_6502: %.1f s on single instructions, %.1f s on sequences\n", t1 - t0, now_s() - t1);
+    const double t2 = now_s();
+    const uint64_t seqs0 = seqs_run;
+    test_stalls_steals(seed);
+    test_steal_kinds();
+    test_dma_sequences(seed, long_mode ? 32 : 4, long_mode ? 6000 : 2500);
+    printf("test_bus_6502: %.1f s on single instructions, %.1f s on sequences, %.1f s on stalls and steals\n",
+           t1 - t0, t2 - t1, now_s() - t2);
+    printf("test_bus_6502: %llu stall and steal states, %llu sample-point sweeps with a steal, %llu sequences "
+           "with the DMA\n", ULL(t5_cases), ULL(t5_samples), ULL(seqs_run - seqs0));
     printf("test_bus_6502: %llu single-instruction states, %llu sample-point runs, %llu sequences (%llu "
            "writing over their code), %llu instructions and %llu interrupts in I's runs, %llu cut runs\n",
            ULL(cases_run), ULL(sample_runs), ULL(seqs_run), ULL(seq_selfmod), ULL(seq_insns), ULL(seq_irqs),

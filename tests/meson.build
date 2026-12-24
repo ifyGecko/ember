@@ -219,7 +219,8 @@ test('bus_probe_6502', executable('test_bus_probe_6502', 'unit/test_bus_probe_65
 # The differential bus-timing test (unit/test_bus_6502.c, REDESIGN 23.6, stage T4): the bus-timed
 # interpreter, the bus-timed JIT and the stepped interpreter (src/include/uam/stepped.h) with an
 # independent bus-cycle table (unit/bus_table_6502.c) on every opcode and model, the sample point,
-# generated sequences cut and restored, against logging memory devices (boards/busram.c).
+# generated sequences cut and restored, against logging memory devices (boards/busram.c); with
+# stalls and steals (stage T5: the devices' stall and DMA options).
 test('bus_6502', executable('test_bus_6502', 'unit/test_bus_6502.c', 'unit/bus_table_6502.c',
     'boards/busram.c', 'boards/stamp.c', 'boards/m6502_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
