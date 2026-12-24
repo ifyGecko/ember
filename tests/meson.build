@@ -216,6 +216,13 @@ endforeach
 test('bus_probe_6502', executable('test_bus_probe_6502', 'unit/test_bus_probe_6502.c', 'boards/stamp.c',
     'boards/m6502_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
+# The differential bus-timing test (unit/test_bus_6502.c, REDESIGN 23.6, stage T4): the bus-timed
+# interpreter, the bus-timed JIT and the stepped interpreter (src/include/uam/stepped.h) with an
+# independent bus-cycle table (unit/bus_table_6502.c) on every opcode and model, the sample point,
+# generated sequences cut and restored, against logging memory devices (boards/busram.c).
+test('bus_6502', executable('test_bus_6502', 'unit/test_bus_6502.c', 'unit/bus_table_6502.c',
+    'boards/busram.c', 'boards/stamp.c', 'boards/m6502_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
+  suite: 'unit', kwargs: std)
 # Audio streams (unit/test_audio.c, REDESIGN 23.9, stage B4): the chunk digest, the digest, WAV
 # and pipe sinks, and the sample-generating test device (boards/tone.c) presenting on a
 # machine, a snapshot and a world of two; `test_audio --bench` reports a digest sink's cost.
