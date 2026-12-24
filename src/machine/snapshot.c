@@ -11,6 +11,8 @@
  *     and each timer saved names the clock it is armed on (state.c); a machine whose
  *     harts count on cycle clocks has "timeline" (now, floor) in place of "sched", and
  *     with several harts "rounds" (where the rounds of time stand) in place of "smp";
+ *     a bus-timed hart that holds an interrupt change (exec.h, uam_bus_hart) adds
+ *     "bus/<hart>" after its "exec" record, and only then;
  *   - memory: a copy of each RAM/ROM/ROMD backing store, held in an anonymous
  *     mapping so that all-zero pages, which are never copied, cost nothing. The regions
  *     are those of every address space of the machine, in the order the spaces were
@@ -937,6 +939,15 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         uam_state_begin(w, cpu_key(key, sizeof(key), "exec", i));
         save_exec(m, i, w);
         uam_state_end(w);
+        /* A bus-timed hart's interrupt change held or pending past its sample point
+         * (exec.h, uam_bus_hart): "bus/HART", only when there is one. */
+        if (uam_bus_saves(m->harts[i]->exec)) {
+            char bkey[300];
+            snprintf(bkey, sizeof(bkey), "bus/%s", m->harts[i]->brick.name);
+            uam_state_begin(w, bkey);
+            uam_bus_save(m->harts[i]->exec, w);
+            uam_state_end(w);
+        }
     }
     /* Virtual time, as the first hart's offset (the clock follows the processor
      * running, which a PC hook taking this snapshot mid-slice may not be). */
@@ -1200,7 +1211,7 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
 /* ---- restore -------------------------------------------------------------- */
 
 typedef enum { REC_CPU, REC_ISA, REC_SCHED, REC_TIMELINE, REC_EXEC, REC_SMP, REC_CLOCK, REC_DEV, REC_PART,
-               REC_STREAM, REC_UNKNOWN, REC_ROUNDS, REC_REPLAY } rec_kind;
+               REC_STREAM, REC_UNKNOWN, REC_ROUNDS, REC_REPLAY, REC_BUS } rec_kind;
 
 /* "base" (processor 0) or "base/<n>" for a processor this machine has: its number in *idx. */
 static bool per_cpu(const uam_machine *m, const char *name, const char *base, uint32_t *idx)
@@ -1249,6 +1260,13 @@ static rec_kind classify(uam_machine *m, dev_table *devs, const char *name, uam_
                 return REC_PART;
             }
         }
+    }
+    if (!strncmp(name, "bus/", 4)) {   /* a bus-timed hart's (uam_bus_hart, exec.h) */
+        for (uint32_t i = 0; i < m->nharts; i++)
+            if (m->harts[i]->bus_timing && !strcmp(m->harts[i]->brick.name, name + 4)) {
+                *idx = i;
+                return REC_BUS;
+            }
     }
     if (!strncmp(name, "backend/", 8))
         return REC_STREAM;
@@ -1357,7 +1375,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
             }
             break;
         case REC_PART: n_part++; break;
-        case REC_REPLAY: break;
+        case REC_REPLAY: case REC_BUS: break;
         case REC_STREAM: {
             uam_backend *be;
             ok = record_stream(m, name, &be) && stream_record(m, be, rd, false);
@@ -1444,6 +1462,8 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
     /* Owners re-arm their own timers; anything they do not re-arm stays idle. */
     uam_sched_cancel_all(&m->sched);
     streams_empty(m);
+    for (uint32_t i = 0; i < m->nharts; i++)   /* a hart holds what its "bus/HART" says */
+        uam_bus_clear(m->harts[i]->exec);
     if (m->world->rec)
         uam_record_restore_begin_(m);
     const char *name;
@@ -1490,6 +1510,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
             break;
         }
         case REC_REPLAY: uam_record_place_(m, name + 7, r); break;
+        case REC_BUS:   uam_bus_restore(m->harts[i]->exec, r); break;
         case REC_UNKNOWN: uam_state_fail(r, "unexpected record"); break;
         }
         uam_state_leave(r, name);
