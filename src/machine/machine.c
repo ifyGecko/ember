@@ -11,6 +11,7 @@
 
 #include "uam/instrument.h"
 #include "uam/machine_core.h"
+#include "uam/stepped.h"
 
 /* ---- the namespace ---------------------------------------------------------- */
 
@@ -519,6 +520,7 @@ static void hart_free(uam_hart *h)
     uam_brick_ports_free(&h->brick);
     free(h->reg_spaces);   /* the spaces are the machine's */
     free(h->helper_calls);
+    uam_stepped_free(h);
     free(h->name);
     free(h);
 }

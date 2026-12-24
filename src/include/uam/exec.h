@@ -79,6 +79,10 @@ uam_block_result uam_interp_block_cycles(uam_cpu *cpu, const uam_block *blk,
  * offsets (ir.h, "An access's offset"). Built from the same source by interp_bus.c. */
 uam_block_result uam_interp_block_bus(uam_cpu *cpu, const uam_block *blk,
                                       const uam_helper_table *helpers, uint64_t *temps);
+/* The stepped interpreter's form (stepped.c, uam/stepped.h): a placed hart's block, one
+ * instruction of it, as its bus cycles. The bus form hands it the blocks of such a hart. */
+uam_block_result uam_interp_block_stepped(uam_cpu *cpu, const uam_block *blk,
+                                          const uam_helper_table *helpers, uint64_t *temps);
 
 /* Bus timing's due timers and sample point (uam_bus_hart below; bus_timing.c, none in the
  * hot group). uam_bus_due_at: a bus-timed hart's LD or ST (`kind` UAM_XLATE_LOAD or

@@ -13,6 +13,7 @@
 #include "uam/backend.h"
 #include "uam/machine_core.h"
 #include "uam/name.h"
+#include "uam/stepped.h"
 
 struct uam_fit {
     uam_world   *w;
@@ -175,6 +176,15 @@ static void check_needs(uam_world *w, unsigned needs, const char *who, unsigned 
                             "has no save/restore; implement them (uam/state.h) or mark it "
                             "UAM_BRICK_STATELESS");
         }
+    }
+    /* The stepped interpreter is a test executor (stepped.h): no tool takes it. */
+    for (unsigned i = 0; i < w->n; i++) {
+        uam_machine *m = w->machines[i];
+        for (uint32_t h = 0; h < m->nharts; h++)
+            if (m->harts[h]->stepped)
+                refuse_text(w, count, brick_text(&m->harts[h]->brick, a, sizeof(a)), who,
+                            "is placed with the stepped interpreter (uam_hart_set_stepped), a "
+                            "test executor, which no tool takes");
     }
     if (needs & UAM_NEED_ONE_THREAD && w->runner && w->runner->thr) {
         snprintf(reason, sizeof(reason), "runs the world's machines on several host threads, "
@@ -551,6 +561,10 @@ static void fit_rules(uam_world *w, uam_fit *f)
                                    "(uam_hart_set_bus_timing), and its machine has %u harts: "
                                    "bus timing is of a machine of one hart", (unsigned)m->nharts);
             }
+            /* the stepped interpreter (stepped.h): a bus-timed hart, a table of its ISA */
+            const char *why_stepped = uam_stepped_misfit(hart);
+            if (why_stepped)
+                uam_fit_refuse(f, &hart->brick, NULL, "%s", why_stepped);
             /* every pass placed on the hart knows the profiles its ISA declares */
             for (uint32_t k = 0; isa->profiles && k < hart->exec->n_passes; k++) {
                 char who[200], other[200], why[200];

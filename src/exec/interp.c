@@ -100,10 +100,15 @@ static uam_block_result fault(uam_exc_kind kind, const insn_pos *p, uint64_t tva
 #ifndef UAM_INTERP_BUS
 #define UAM_INTERP_BUS 0
 #endif
+#ifndef UAM_INTERP_STEPPED
+#define UAM_INTERP_STEPPED 0
+#endif
 #if UAM_INTERP_CYCLES
 #include "uam/hot.h"
 #include "uam/sched.h"
-#if UAM_INTERP_BUS
+#if UAM_INTERP_STEPPED
+#define INTERP_BLOCK stepped_block_ir   /* stepped.c: the stepped interpreter's IR form */
+#elif UAM_INTERP_BUS
 #define INTERP_BLOCK uam_interp_block_bus
 #else
 #define INTERP_BLOCK uam_interp_block_cycles
@@ -127,7 +132,14 @@ static uam_block_result fault(uam_exc_kind kind, const insn_pos *p, uint64_t tva
 #define CYCLES_MOVED() ((void)0)
 #endif
 
-#if UAM_INTERP_BUS
+#if UAM_INTERP_STEPPED
+/* The stepped interpreter (stepped.c): each access at the cycle its table gives, the cycles
+ * before it walked one by one (step_enter, step_leave: defined there). */
+#define BUS_ENTER() const uint64_t bus_end = step_enter(cpu, addr, size, in->op == UAM_OP_ST, \
+                                                        in->aux, cost)
+#define BUS_LEAVE() step_leave(cpu, bus_end, in->op == UAM_OP_LD ? v : 0)
+#define BUS_DUE(kind) ((void)0)
+#elif UAM_INTERP_BUS
 /* Bus timing (ir.h, "An access's offset"; interp_bus.c): an access is made at cycle aux - 1
  * of its instruction, whose static cost is `cost` and which stands at its end as known
  * (cycles: its start, the cost, the dynamic costs and stalls so far): bus_enter puts the
@@ -183,6 +195,11 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
 #if UAM_INTERP_BUS
     uint32_t cost = 1;   /* the current instruction's static cost (an access's offset) */
 #endif
+#if UAM_INTERP_BUS && !UAM_INTERP_STEPPED
+    /* a hart placed with the stepped interpreter (stepped.h): its blocks are its */
+    if (__builtin_expect(cpu->hart->stepped != NULL, 0))
+        return uam_interp_block_stepped(cpu, blk, helpers, t);
+#endif
 
     for (uint32_t i = 0; i < blk->n_insn; i++) {
         const uam_insn *in = &blk->insn[i];
@@ -206,7 +223,8 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
              * retire with the branch (UAM_IMARK_CONT). UAM_IMARK_BREAK ends
              * the block here for an executor hook. */
             if (!first && !cont
-                && ((in->flags & UAM_IMARK_BREAK) || cpu->exit_request
+                && (UAM_INTERP_STEPPED   /* the stepped interpreter: one instruction a run */
+                    || (in->flags & UAM_IMARK_BREAK) || cpu->exit_request
                     || (cyc ? cpu->cycles : cpu->icount) >= cpu->icount_deadline))
                 return (uam_block_result){ .kind = UAM_BR_INTERRUPTED, .pc = pc };
             first = false;
@@ -221,6 +239,10 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             cost = uam_imark_cost(in);
             cpu->cycles += cost;
             CYCLES_MOVED();
+#if UAM_INTERP_STEPPED
+            if (!cont)
+                step_begin(cpu, pc, cost);
+#endif
 #else
             if (cyc) {   /* its static cost: charged once its IMARK runs, as it may fault */
                 cpu->cycles += uam_imark_cost(in);

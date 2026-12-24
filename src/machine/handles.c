@@ -323,7 +323,11 @@ void uam_hart_cpu_reset(uam_hart *h)
 uam_status uam_hart_add_pass(uam_hart *h, const uam_pass *p)  { return uam_exec_add_pass(h->exec, p); }
 bool uam_hart_remove_pass(uam_hart *h, const uam_pass *p)     { return uam_exec_remove_pass(h->exec, p); }
 
-bool uam_hart_set_jit(uam_hart *h, bool on)                 { return uam_exec_set_jit(h->exec, on); }
+bool uam_hart_set_jit(uam_hart *h, bool on)
+{
+    /* a hart placed with the stepped interpreter (stepped.h) runs on the interpreter */
+    return uam_exec_set_jit(h->exec, on && !h->stepped);
+}
 void uam_hart_set_chain(uam_hart *h, bool on)               { h->exec->chain = on; }
 void uam_hart_set_optimize(uam_hart *h, bool on)            { h->exec->optimize = on; }
 void uam_hart_set_verify(uam_hart *h, bool on)              { h->exec->verify = on; }

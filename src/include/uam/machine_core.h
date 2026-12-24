@@ -54,6 +54,9 @@ struct uam_hart {
     /* uam_machine_count_helpers: HELPER ops executed, one count per entry of the ISA's
      * helper table (NULL: not counting, the default). Not state. */
     uint64_t      *helper_calls;
+    /* uam_hart_set_stepped (stepped.h, stepped.c): the stepped interpreter's placement, a
+     * test executor; NULL on every other hart. Last: no offset anything reads moves. */
+    struct uam_stepped *stepped;
 };
 
 struct uam_space {             /* type "bus"; the machine's first is named "bus" */
