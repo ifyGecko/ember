@@ -209,6 +209,13 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
+# The 6502's bus schedules (unit/test_bus_probe_6502.c, REDESIGN 23.19 T3): the probes of every
+# addressing mode and class on the four models against cycle-stamping test devices
+# (boards/stamp.c), the timer read, the sample point with the 6502's own latency, cuts and
+# snapshots, interpreter = JIT; 6502-test's bus option (boards/m6502_test.c).
+test('bus_probe_6502', executable('test_bus_probe_6502', 'unit/test_bus_probe_6502.c', 'boards/stamp.c',
+    'boards/m6502_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
+  suite: 'unit', kwargs: std)
 # Audio streams (unit/test_audio.c, REDESIGN 23.9, stage B4): the chunk digest, the digest, WAV
 # and pipe sinks, and the sample-generating test device (boards/tone.c) presenting on a
 # machine, a snapshot and a world of two; `test_audio --bench` reports a digest sink's cost.
