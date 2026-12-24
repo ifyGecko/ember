@@ -9485,7 +9485,9 @@ scripted input file, the 8042's glue on a test board, `uam-run --input`); B6 (no
 `docs/record.md`, the skills, section 7's fit rule, this section made true). After it, the
 turn cuts (2026-12-23): a time limit pauses inside a turn (P1, no ABI change), passive timers
 (P2a, ABI 80, snapshot format 6) and on them the VGA presenter and `uam-run --video` (P2b,
-which completes B3). 23.19 has each as landed; 23.18 is the open list. 10b not started. Two steps of unequal size and unrelated
+which completes B3). 23.19 has each as landed; 23.18 is the open list. 10b: T1 landed
+(2026-12-23, ABI 81: offsets in LD/ST `aux`, both executors, the bus timing brick; 23.19);
+T2 to T7 not started. Two steps of unequal size and unrelated
 code: bus timing (the IR, both executors, the lifters, the scheduler's bridge) and the
 backends (the stream contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b
 with the backends first.
@@ -9597,8 +9599,9 @@ video, audio or input stream class.
   held on both clocks).
 - **Verifier.** An LD or ST with a nonzero `aux` is refused in a block built without bus
   timing, and its offset must be below the instruction's static cost plus the dynamic costs
-  that can run in it (the instruction ends after its last access).
-- **Interpreter (cycle form).** At an LD or ST with an offset: the hart's `cycles` is set to
+  that can run after it in the instruction (the instruction ends after its last access; as
+  landed, 23.19 T1: those before it are already in what the offset counts from).
+- **Interpreter (cycle form; as landed a form of its own, 23.19 T1).** At an LD or ST with an offset: the hart's `cycles` is set to
   the start plus the dynamic costs so far plus the offset for the access, then back to the
   instruction's end plus any stall the access returned. The instruction-clock form ignores
   `aux` (a bus-timed hart is on a cycle clock).
@@ -9904,7 +9907,7 @@ Step 10b, bus timing:
 
 | Stage | What it changes | Gate |
 |---|---|---|
-| T1 | offsets in LD/ST `aux`, builder, verifier, interpreter, both JITs; the bus timing brick and its refusals | `test_bus_offsets`; identity on both clocks |
+| T1 | offsets in LD/ST `aux`, builder, verifier, interpreter, both JITs; the bus timing brick and its refusals | `test_bus_offsets`; identity on both clocks. **Landed** 2026-12-23, ABI 81 (23.19) |
 | T2 | the bus-timed bridges firing due timers; the sample point; `bus/HART` records | the timer-read and sample-point cases; device-access bar |
 | T3 | the 6502 schedules (every model, dummy accesses), the cycle-stamping test device | probe images; bench bar |
 | T4 | the stepped interpreter and the 6502 bus-cycle table; the differential test | `test_bus_6502` |
@@ -11002,3 +11005,106 @@ at the time a machine stands at.
 - **Sanitizers:** the address and undefined-behaviour sanitizers and the thread sanitizer
   on `test_turn_cut` (cuts, world, passive, armed), `test_cycles`, `test_record 100`,
   `dtester check` and `dtester threaded 8`: nothing reported.
+
+**T1** (2026-12-23, ABI 81; commits `3c0cc78` the IR, the builder and the verifier,
+`fa10ba3` the executors, `b2bb8f3` the brick and its refusals, `a480dee` the test, this
+section's commit the text). 23.3 as landed, with the departures below.
+
+- **What landed.** The offset in the `aux` of `UAM_OP_LD` and of a non-`X` `UAM_OP_ST`
+  (`aux = offset + 1`, 0 today's rule; `uam_insn_offset`), counted from the instruction's
+  start plus the `COST`s before the access in IR order and any stall an earlier access of
+  the instruction returned. The builder's `uam_lift_bus` and `uam_bus_at`; the verifier's
+  refusals (`uam_verify_ctx.bus`); `{at=N}` in the printer. `uam_isa.bus_timing`;
+  `uam_hart_set_bus_timing` / `uam_hart_bus_timing` (before sealing), the builder's flag
+  set at sealing beside `costs`, so the decision is taken when a block is translated.
+  Sealing refuses the brick, naming the hart, on an ISA without schedules, on the
+  instruction clock, on unit cost and on a machine of several harts. The interpreter's
+  third form, `uam_interp_block_bus` (`interp_bus.c`), which the cycle run loop calls for a
+  bus-timed hart. JIT form L on x86-64 and AArch64: `cst` (the instruction's static cost)
+  and `boff` (the access's offset plus one) beside `cp`; `jit_cyc_disp` is the flush's
+  displacement (`cp`, or at an offset the offset less `cst - cp`); after the bridge a
+  `repend` path takes the stop register back by it, another leaves `cst` less the offset
+  pending, or takes the register back where the offset is past `cst`. No ISA sets
+  `bus_timing` yet (T3); not in a snapshot (a parameter, as the clock is; T2 adds the
+  records).
+- **Departures.** (1) `uam_bus_at` gives the *next* access its offset and that access takes
+  it (`uam_imark`, `uam_imark_cont` and a new block drop one not taken): one at a time, so
+  an access a lifter adds later never inherits one (the prototype kept it for every
+  following access). `uam_stx` takes none. (2) The verifier's bound is the static cost plus
+  the `COST`s that can run *after* the access up to the next `IMARK` (a computed one bounds
+  nothing, one under a false constant guard runs never): 23.3 said "the dynamic costs that
+  can run in it", but a cost before the access is already in what the offset counts from,
+  and counting it again let an access fall past the instruction's end. (3) A store-
+  conditional, `AMO` and `CAS` carry no offset (23.3 had them "only if a lifter needs it";
+  none does): the verifier refuses an offset on `ST.X`. (4) The interpreter's offsets are a
+  form of their own, not the cycle form: in the cycle form (an `aux` test at each access,
+  out-of-line enter and leave so that the access stays inlined) four harts in rounds on
+  the interpreter ran 1.051 of `7c33ae0`; as a third form outside the hot group, chosen by
+  a test before the cycle form's call, 1.003 (the same choice as a selected function
+  pointer compiled to an indirect call: 1.008). The hot group is laid out as at `7c33ae0`,
+  every function at the same address and size. (5) An offset past the static cost (a cost
+  after the access makes room) takes the stop register back on both paths rather than
+  leaving a negative pending cost, which AArch64's immediates cannot hold (on x86-64 the
+  wrapped unsigned cost happened to add the same through a sign-extended immediate).
+- **Tests and what each catches** (`test_bus_offsets`, unit suite, 1642 checks; a toy ISA:
+  rv32's hart with the test's own lifter of template instructions whose descriptor sets
+  `bus_timing`, and a model of each access's time written in the test). Every probe access
+  at the model's time and the hart's cycles the model's on both executors (the JIT native
+  only), for three sets of templates (inline-capable accesses: the `repend` joins; physical
+  ones: the bridge with nothing to join; mixed), with offsets and today's rule in one
+  instruction, constant, guarded and computed costs before and after, stalls 0 and 3,
+  blocks of one and of many instructions, ratios 1 and 2/3; interpreter = JIT on every
+  case; a hart without the brick whose lifter calls `uam_bus_at` gets today's times; the
+  instruction clock ignores a raw offset, a cycle hart without the brick refuses it at
+  translation; the builder, printer and 15 verifier blocks; the seal refusals and the
+  setter after sealing; snapshots at twelve points of a bus-timed run (in two = whole,
+  restored on a fresh machine runs to the same end). Each part broken on purpose (x86-64,
+  and the JIT parts on AArch64 too): the flush without the bias 59 checks fail (AArch64 59),
+  `repend` by the pending cost 89 (89), nothing pending after an offset 54 (54), the JIT
+  ignoring offsets 48 (48), no take-back past the static cost 0 on x86-64 (see (5)) and 48
+  on AArch64; the interpreter dropping the stall 36, ignoring the offset 72, the run loop
+  never choosing the bus form 48; the verifier counting costs before the access 1, allowing
+  offsets in any block 5, counting a false-guarded cost 1; two harts not refused 2, unit
+  cost not refused 2; the builder giving offsets on any block 205, keeping one for later
+  accesses 49, an `IMARK` keeping one 1, `uam_stx` taking one 2; the flag never set at
+  sealing 48. No mutation found fails the snapshot case alone (it guards the parameter's
+  rule for T2's records).
+- **Gates.** The default suite 674 and one expected failure; four rounds of the threaded
+  group and of the recorder, media, cut and cycle group with `bus_offsets` at `--repeat 20`
+  (160 runs each, none failed); `--suite world` ten times (80), `--suite cut` (109),
+  `--suite threads-long` (15); `test_record 1000` (99165 checks); the skills tests (190).
+  `tools/identity.sh code 3cb9d5c`: identical (176 files); `base 3cb9d5c`: the state digest
+  line of the five `*-unit` SMP rows only (10 files), and the head recordings equal a
+  `7c33ae0` build's on all 138 runs (276 files). AArch64 (cross build): `test_bus_offsets`
+  1642, `test_jit` 1164, `test_jitdiff` 80170, `test_cycles` 87376 checks, none failed. The
+  address and undefined-behaviour sanitizers on `test_bus_offsets`: nothing reported. Each
+  commit builds.
+- **Speed, the brick unplaced** (quiet host, load below 1, pinned, medians of alternated
+  fresh copies against a `7c33ae0` build, twelve runs a side; ratio is time). One hart on
+  the instruction clock and unit cost (rv32) 1.002 and 1.003; four harts 0.998 and 1.001
+  (rv32), 1.008 and 0.998 (ppc), 0.993 and 0.993 (x86); four harts in rounds on the
+  interpreter 1.001 (before it was a form of its own 1.051, see (4)). OS workloads in the
+  table 0.981 to 1.010 (`os-ppc-h8` 1.010, `os-mips` 1.008); again 24 runs a side:
+  `os-mips` 1.010, `-h4` 1.012, `-h8p` 1.003, `os-ppc` 0.990, `-h4` 1.007, `-h8` 1.000
+  (`os-mips` read 0.977 and 1.021 in two earlier tables of the same build's code: these rows
+  move up to 1.5 % per file copy, 19.15). `ab9.py` against `3cb9d5c`: 0.990 to 1.012 but
+  `mips` 1.016. The hot group is byte-placed as at `7c33ae0` and the JIT's emitted code is
+  identical (the code gate); what the OS rows run that changed is translation (a field set
+  per op) and objects outside the group, shifted. Fuzz against `3cb9d5c` (execs/s, higher is
+  faster): 0.993, 1.001, 0.998, 1.011, 0.999. `xbench.sh --world`: every bar passes;
+  `xbench.sh --threads`: every bar but the eight-machine messages row (3.94 against 4.0,
+  the known hover).
+- **What an offset access costs** (`test_bus_offsets --bench`, x86-64, a loop of 4194304
+  device accesses, best of five): the interpreter 23.02 ns an access without bus timing,
+  25.05 at offsets (+2.03 ns: the bus form's two out-of-line calls); the JIT 16.23 and
+  16.27 (+0.04 ns: the flush's displacement and the take-back are the same instructions
+  with other immediates).
+- **Not established:** that the OS rows above 1.005 are noise and not a fixed cost (no
+  placement found that moves them; the code they run per block is the same bytes); the
+  AArch64 speed (only run under emulation); a real ISA's schedule (T3).
+- **For T2 to T6.** The bus form (`interp_bus.c`) is where the stepped and timer-firing
+  work of the interpreter goes, leaving the cycle form alone; the JIT's `boff` is read only
+  at bridges, so T2's due-timer check belongs in the bus-timed bridge path; `cst` and `cp`
+  give the access's time at compile time as `start + dyn + (boff - 1)`. An `AMO`, `CAS` or
+  `ST.X` carries no offset (the verifier refuses one on `ST.X`; an `AMO`'s `aux` is its
+  sub-op): a schedule for an atomic needs a field elsewhere. The snapshot holds no bus state.
