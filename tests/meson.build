@@ -188,7 +188,7 @@ summary({
 # the generic components they leave out (the 0xB2 SMI port, storage, VGA, printer, virtio-net).
 uam_test_run = executable('uam-test-run',
   'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
-  dependencies: uam_dep)
+  'boards/m6502_test.c', 'boards/stamp.c', dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
 # unit
