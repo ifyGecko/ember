@@ -48,7 +48,8 @@ typedef struct uam_stepped {
     bool                 sync_found;
     /* the instruction being stepped */
     bool                 active;
-    uint64_t             pc, start, stall;
+    uint64_t             pc, start, stall;   /* stall: the stalls and steals taken so far */
+    uint64_t             added[UAM_BUS_PLAN_MAX];   /* of them, those at each cycle */
     uint32_t             cost;
     unsigned             k;          /* the next cycle of the plan not walked */
     int                  acc;        /* the cycle of the access being made (-1: no cycle) */
@@ -136,7 +137,7 @@ static void tell(uam_stepped *s, const uam_cpu *cpu, uam_stepped_diff_kind kind,
     if (!s->diff)
         return;
     const uam_stepped_diff d = { .kind = (uint8_t)kind, .what = (uint8_t)what, .write = write,
-                                 .cycle = cycle, .ir = ir, .pc = s->pc, .start = s->start,
+                                 .cycle = cycle, .ir = ir, .pc = s->pc, .start = s->start, .moved = s->stall,
                                  .icount = cpu->icount, .addr = addr };
     s->diff(s->diff_ctx, &d);
 }
@@ -158,11 +159,10 @@ static void find_sync(uam_stepped *s, uam_machine *m)
     }
 }
 
-/* Cycle i of the instruction: the hart's time there, the timers due fired, the devices
- * synced. */
-static void walk(uam_stepped *s, uam_cpu *cpu, unsigned i)
+/* The hart's time at cycle t: there, the timers due fired, the devices synced. */
+static void tick(uam_stepped *s, uam_cpu *cpu, uint64_t t)
 {
-    cpu->cycles = s->start + s->stall + i;
+    cpu->cycles = t;
     uam_cycle_node *cc = uam_cycle_of(cpu->clock);
     uam_cycle_moved(cc);
     uam_exec *x = cpu->hart->exec;
@@ -171,6 +171,43 @@ static void walk(uam_stepped *s, uam_cpu *cpu, unsigned i)
     for (uint32_t k = 0; k < s->n_sync; k++)
         uam_device_ops_of(s->sync[k])->sync(s->sync[k], uam_device_now(s->sync[k]));
     s->stats.cycles++;
+}
+
+/* The kind of steal-halting cycle i of the plan is (isa.h, steal_halts). */
+static unsigned halt_kind(const uam_stepped *s, unsigned i)
+{
+    const unsigned k = i < s->plan.n ? s->plan.c[i].kind : UAM_BC_INTERNAL;
+    return k == UAM_BC_READ ? UAM_STEAL_READ : k == UAM_BC_WRITE ? UAM_STEAL_WRITE
+                                                                 : UAM_STEAL_OTHER;
+}
+
+/* Cycle i of the instruction: the hart's time there (tick); then, at a data access of the
+ * table, each steal due by it, if the model halts there: its cycles walked one by one (the
+ * timers due in them fired, the devices synced) and cycle i again after them; a steal due
+ * at a cycle that does not halt waits for the next. Bus timing's rule (bus_timing.c): a
+ * steal is seen at the accesses, one due before an access taken at its own cycle where the
+ * model halts on cycles that are no access, one due after the last access at the
+ * instruction's end (the run loop, uam_bus_steal_inside) or at the boundary, so that the
+ * time limit's rule covers it either way. */
+static void walk(uam_stepped *s, uam_cpu *cpu, unsigned i)
+{
+    tick(s, cpu, s->start + s->stall + i);
+    uam_exec *x = cpu->hart->exec;
+    const unsigned k = i < s->plan.n ? s->plan.c[i].kind : UAM_BC_INTERNAL;
+    while (x->bt.n_steal && (k == UAM_BC_READ || k == UAM_BC_WRITE)) {
+        uint64_t land = 0;
+        const uint64_t a = cpu->cycles, n = uam_bus_steal_cycle(x, halt_kind(s, i), &land);
+        if (!n)
+            break;
+        /* (the cycle it landed at: an earlier one that is no access, the walk's cycles
+         * between it and this one moved by it) */
+        const unsigned j = a - land <= i ? i - (unsigned)(a - land) : 0;
+        s->stall += n;
+        s->added[j < UAM_BUS_PLAN_MAX ? j : UAM_BUS_PLAN_MAX - 1] += n;
+        s->stats.steals++;
+        for (uint64_t t = 1; t <= n; t++)
+            tick(s, cpu, a + t);
+    }
 }
 
 static void replan(uam_stepped *s)
@@ -193,8 +230,19 @@ static void table_only(uam_stepped *s, uam_cpu *cpu, unsigned j)
         walk(s, cpu, i);
     uint64_t v = 0;
     if (!w && s->mode == UAM_STEPPED_REFERENCE) {
+        /* (a stall the device returns is not taken: the read stands where the IR has no
+         * access, and the timeline stays the IR's) */
+        uam_bus_hart *bt = &cpu->hart->exec->bt;
+        const uint64_t at = cpu->cycles, li = bt->land_icount;
+        const uint8_t nl = bt->n_land;
         (void)uam_bus_read(cpu->bus, c->addr, c->size ? c->size : 1, UAM_ACC_LE, &v);
         s->stats.own_reads++;
+        if (cpu->cycles != at) {
+            cpu->cycles = at;
+            uam_cycle_moved(uam_cycle_of(cpu->clock));
+            bt->n_land = nl;
+            bt->land_icount = li;
+        }
     }
     s->val[j] = v;
     s->known |= UINT64_C(1) << j;
@@ -212,6 +260,7 @@ static void step_begin(uam_cpu *cpu, uint64_t pc, uint32_t cost)
     s->cost = cost;
     s->start = cpu->cycles - cost;
     s->stall = 0;
+    memset(s->added, 0, sizeof s->added);
     s->k = 0;
     s->known = 0;
     memset(s->val, 0, sizeof s->val);
@@ -220,12 +269,13 @@ static void step_begin(uam_cpu *cpu, uint64_t pc, uint32_t cost)
 }
 
 /* An IR access of `size` bytes at addr: walked to its cycle and the hart's time set there;
- * returns the instruction's end as known (cycles before), which step_leave puts back. */
+ * returns the instruction's end as known (cycles before) less its stalls and steals so far,
+ * which step_leave puts back with those it took since. */
 static uint64_t step_enter(uam_cpu *cpu, uint64_t addr, unsigned size, bool store, uint32_t aux,
                            uint32_t cost)
 {
     uam_stepped *s = of(cpu);
-    const uint64_t end = cpu->cycles;
+    const uint64_t end = cpu->cycles, stall0 = s->stall;
     /* the IR's own cycle for it: its offset plus the dynamic costs before it (ir.h), or at
      * the instruction's end without one */
     const uint64_t dyn = end - s->start - cost - s->stall;
@@ -246,7 +296,7 @@ static uint64_t step_enter(uam_cpu *cpu, uint64_t addr, unsigned size, bool stor
             s->acc_at = cpu->cycles;
             if (ir != (int)j)
                 tell(s, cpu, UAM_SD_OFFSET, (int)j, ir, addr, store, s->plan.c[j].what);
-            return end;
+            return end - stall0;
         }
         /* a later cycle of the plan names it: those before are the table's alone */
         unsigned j2 = j + 1;
@@ -267,21 +317,24 @@ static uint64_t step_enter(uam_cpu *cpu, uint64_t addr, unsigned size, bool stor
         s->acc = -1;
         s->acc_at = cpu->cycles;
         tell(s, cpu, UAM_SD_IR_ONLY, -1, ir, addr, store, 0);
-        return end;
+        return end - stall0;
     }
 }
 
 static void step_leave(uam_cpu *cpu, uint64_t end, uint64_t v)
 {
     uam_stepped *s = of(cpu);
-    /* a stall the access returned moves the rest of the instruction */
+    /* a stall the access returned moves the rest of the instruction (and its poll, at or
+     * before it) */
     const uint64_t stall = cpu->cycles > s->acc_at ? cpu->cycles - s->acc_at : 0;
     if (s->acc >= 0) {
         s->val[s->acc] = v;
         s->known |= UINT64_C(1) << s->acc;
     }
+    const unsigned at = s->acc >= 0 ? (unsigned)s->acc : s->k;
+    s->added[at < UAM_BUS_PLAN_MAX ? at : UAM_BUS_PLAN_MAX - 1] += stall;
     s->stall += stall;
-    cpu->cycles = end + stall;
+    cpu->cycles = end + s->stall;
     uam_cycle_moved(uam_cycle_of(cpu->clock));
 }
 
@@ -292,7 +345,8 @@ static void step_end(uam_cpu *cpu)
     if (!s->active)
         return;
     s->active = false;
-    const uint64_t end = cpu->cycles;
+    /* the cycles the IR charged, without the stalls and steals (the walk below may take more) */
+    const uint64_t n_ir = cpu->cycles - s->start - s->stall;
     for (;;) {
         replan(s);
         unsigned j = s->k;
@@ -304,20 +358,25 @@ static void step_end(uam_cpu *cpu)
     }
     /* the rest walked, not past the instruction's end (the core charged its cost: a table
      * longer than the IR is a disagreement, its cycles are not run) */
-    const uint64_t n_ir = end - s->start - s->stall;
     for (unsigned i = s->k; i < s->plan.n && i < n_ir; i++)
         walk(s, cpu, i);
     if (n_ir != s->plan.n)
         tell(s, cpu, UAM_SD_CYCLES, s->plan.n, (int)n_ir, 0, false, 0);
+    const uint64_t end = s->start + s->stall + n_ir;
     cpu->cycles = end;
     uam_cycle_moved(uam_cycle_of(cpu->clock));
     /* The poll: a rise stamped at or before the table's poll cycle is seen at this end,
      * a later one waits an instruction; the model's sample point decides it as
-     * stamp + sample > end (bus_timing.c). */
+     * stamp + sample > end less what landed after the poll (bus_timing.c). The poll's
+     * cycle moves by the stalls and steals taken at or before it. */
     uam_bus_hart *bt = &cpu->hart->exec->bt;
     if (bt->stamped && bt->sample && !cpu->waiting) {
-        const uint64_t poll = s->start + s->stall + s->plan.poll;
-        const bool held = bt->stamp > poll, model = bt->stamp + bt->sample > end;
+        uint64_t before = 0;
+        for (unsigned j = 0; j <= s->plan.poll && j < UAM_BUS_PLAN_MAX; j++)
+            before += s->added[j];
+        const uint64_t poll = s->start + before + s->plan.poll;
+        const bool held = bt->stamp > poll,
+                   model = bt->stamp + bt->sample + uam_bus_poll_late(cpu->hart->exec) > end;
         if (held != model) {
             tell(s, cpu, UAM_SD_SAMPLE, s->plan.poll, (int)(bt->stamp - s->start - s->stall), 0,
                  false, 0);

@@ -313,6 +313,16 @@ void uam_clock_rate(const uam_clock *c, uint64_t *num, uint64_t *den)
 /* Sealing, once every join is carried out and before any brick's seal op: every node's
  * ratio derived (fit has checked each), its epoch at the timeline's now with count 0, and
  * a timer armed on a node before it moved to its deadline. */
+/* The most cycles one access can add to a hart of m inside an instruction: the sum of its
+ * devices' declarations (uam_device_max_stall), saturated. */
+static uint64_t stall_allowance(const uam_machine *m)
+{
+    uint64_t sum = 0;
+    for (uint32_t i = 0; i < m->n_stall_decl; i++)
+        sum = m->stall_decl[i].cycles > UINT64_MAX - sum ? UINT64_MAX : sum + m->stall_decl[i].cycles;
+    return sum;
+}
+
 void uam_machine_clocks_seal(uam_machine *m)
 {
     uam_clock_nodes *all = &m->clock_nodes;
@@ -344,7 +354,12 @@ void uam_machine_clocks_seal(uam_machine *m)
             /* its sample point, as its model was sealed (isa.h, irq_sample) */
             const uam_isa *isa = hart->cpu->isa;
             hart->exec->bt = (uam_bus_hart){
-                .sample = hart->bus_timing && isa->irq_sample ? isa->irq_sample(hart->cpu) : 0 };
+                .sample = hart->bus_timing && isa->irq_sample ? isa->irq_sample(hart->cpu) : 0,
+                /* what its devices declared they can add to an access (uam_device_max_stall),
+                 * and the cycles a steal halts it on (isa.h, steal_halts) */
+                .allow = stall_allowance(m),
+                .halts = (uint8_t)(hart->bus_timing && isa->steal_halts
+                                   ? isa->steal_halts(hart->cpu) & UAM_STEAL_ANY : UAM_STEAL_ANY) };
             m->cycle = cc;
             if (m->nharts > 1) {
                 cc->shared = true;

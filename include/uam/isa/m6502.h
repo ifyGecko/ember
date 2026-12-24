@@ -96,6 +96,11 @@ typedef struct uam_m6502_config {
     bool        wai_stp;   /* CMOS: WAI and STP (WDC); else 1-byte NOPs */
     uint8_t     magic;     /* NMOS: the constant XAA and LXA OR into A (it varies by chip) */
     uint8_t     timing;    /* the cycle clock's column: uam_m6502_timing */
+    /* A bus-timed hart's steals (uam_hart_steal; isa.h, steal_halts): true, the processor
+     * halts on write cycles too (the WDC W65C02S: its RDY stops any cycle); false, on read
+     * cycles only (every cycle that is not a write: a fetch, a dummy read; the NMOS, whose
+     * RDY a write cycle ignores, the 2A03, the R65C02). */
+    bool        rdy_writes;
 } uam_m6502_config;
 
 /* The columns of instruction timing on a cycle clock (Time, above). */

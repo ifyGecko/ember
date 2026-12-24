@@ -755,7 +755,8 @@ static void ran(tr_worker *k, unsigned i, uam_stop_reason res, uint64_t saved)
     uam_machine *m = tt->m;
     tt->now = uam_clock_now(uam_machine_clock(m));
     tt->time = uam_world_from_ticks(tt->now, tt->hz, tt->per_tick, r->unit_hz);
-    /* (no hart on a cost table: no hold, so its time + 1, without reading the machine) */
+    /* (no hart on a cost table or a cycle clock: no hold, so its time + 1, without reading
+     * the machine) */
     tt->need = t->holds ? uam_turn_need(tt, res, r->unit_hz) : sat_add(tt->time, 1);
     if (t->m[i].mates)
         wake_mates(k, i);
@@ -1445,11 +1446,12 @@ bool uam_threaded_run(uam_world *w, uint64_t until)
         solo_seal(w);
         return solo_run(w, until);
     }
-    t->holds = false;   /* a hart on a cost table (22.17) */
+    t->holds = false;   /* a hart on a cost table (22.17), or one a steal can hold (23.4) */
     for (unsigned i = 0; i < n && !t->holds; i++) {
         const uam_run *run = &r->turns[i].m->run;
         for (uint32_t h = 0; h < run->n_harts && !t->holds; h++)
-            t->holds = run->harts[h]->b.costs;
+            t->holds = run->harts[h]->b.costs || (run->harts[h]->cpu->clock
+                                                 && uam_clock_is_cycle(run->harts[h]->cpu->clock));
     }
     atomic_store_explicit(&t->force, -1, memory_order_relaxed);
     bool again = false;   /* the run goes on after all its workers waited (22.17) */

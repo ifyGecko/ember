@@ -8,7 +8,8 @@
  *
  * Instruction timing is modelled on a cycle clock (the model's timing column,
  * m6502_lift.c), and with bus timing each access at its cycle (m6502_lift.c's schedule)
- * and interrupts sampled before an instruction's last cycle (irq_sample, irq_held); on the
+ * and interrupts sampled before an instruction's last cycle (irq_sample, irq_held) and
+ * steals taken on the cycles the model halts on (steal_halts); on the
  * instruction clock every instruction is one tick. Not modelled:
  * the cycles of taking an interrupt, an NMI arriving during BRK's interrupt sequence
  * (which on NMOS takes it with BRK's B bit), and the IRQ poll of a taken branch that crosses no page (the chip delays the
@@ -32,7 +33,7 @@ const uam_m6502_config uam_m6502_2a03 = {
 };
 const uam_m6502_config uam_m6502_w65c02 = {
     .name = "m6502-w65c02", .cmos = true, .decimal = true, .bitops = true, .wai_stp = true,
-    .timing = UAM_M6502_TIMING_W65C02S,
+    .timing = UAM_M6502_TIMING_W65C02S, .rdy_writes = true,
 };
 const uam_m6502_config uam_m6502_r65c02 = {
     .name = "m6502-r65c02", .cmos = true, .decimal = true, .bitops = true,
@@ -248,6 +249,14 @@ static void m6502_irq_held(uam_cpu *cpu)
 {
     m6502_state *s = m6502_st(cpu);
     s->poll_i0 = s->defer_irq = false;
+}
+
+/* Steals (REDESIGN 23.4): the NMOS halts on a read cycle (a write cycle ignores RDY), and
+ * every cycle of it that is not a write reads (a fetch, a dummy read, a data read); a model
+ * whose RDY stops writes too halts on any cycle. */
+static uint32_t m6502_steal_halts(const uam_cpu *cpu)
+{
+    return ((const m6502_state *)cpu->isa_state)->cfg.rdy_writes ? UAM_STEAL_ANY : UAM_STEAL_READ | UAM_STEAL_OTHER;
 }
 
 /* ---- decimal arithmetic ------------------------------------------------------------ */
@@ -531,4 +540,5 @@ const uam_isa uam_isa_m6502 = {
     .bus_timing     = true,   /* the schedules: m6502_lift.c */
     .irq_sample     = m6502_irq_sample,
     .irq_held       = m6502_irq_held,
+    .steal_halts    = m6502_steal_halts,
 };

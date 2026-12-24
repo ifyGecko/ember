@@ -18,7 +18,11 @@
  * (address and direction). Fetch cycles and internal cycles make no access (fetches are not
  * accesses, REDESIGN 23.3). At the instruction's end it checks the instruction's cycles
  * (what the IR charged) against the table's, and decides the interrupt poll at the table's
- * poll cycle. Steals: none yet (REDESIGN 23.4, stage T5).
+ * poll cycle. A steal (uam_hart_steal) is taken at the first cycle at or after its time
+ * whose kind the model halts on (isa.h, steal_halts: a READ or WRITE cycle as such, a FETCH
+ * or INTERNAL one as neither), its cycles walked one by one before that cycle (REDESIGN
+ * 23.4); a stall an access returns moves the cycles after it; both move the poll's cycle
+ * when taken at or before it.
  *
  * Two modes:
  *   UAM_STEPPED_REFERENCE  the table decides: an access the table names and the IR does
@@ -129,6 +133,8 @@ typedef struct uam_stepped_diff {
                            * the cycle of the rise) */
     uint64_t pc;          /* the instruction's */
     uint64_t start;       /* its first cycle (hart cycles) */
+    uint64_t moved;       /* the cycles of its stalls and steals before the cycle reported (so
+                           * TABLE_ONLY's read was made at start + moved + cycle) */
     uint64_t icount;      /* the hart's count with it */
     uint64_t addr;
 } uam_stepped_diff;
@@ -147,9 +153,10 @@ uam_status uam_hart_set_stepped(uam_hart *h, const uam_bus_table *t, uam_stepped
 bool       uam_hart_stepped(const uam_hart *h);
 
 /* What it has done since placement: instructions stepped, cycles walked, accesses the
- * executor made of its own (the reference mode's table-only reads), disagreements. */
+ * executor made of its own (the reference mode's table-only reads), disagreements, steals
+ * taken inside an instruction. */
 typedef struct uam_stepped_stats {
-    uint64_t insns, cycles, own_reads, diffs;
+    uint64_t insns, cycles, own_reads, diffs, steals;
 } uam_stepped_stats;
 void uam_hart_stepped_stats(const uam_hart *h, uam_stepped_stats *out);
 

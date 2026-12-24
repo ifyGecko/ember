@@ -548,6 +548,10 @@ struct uam_machine {
     char               xin_pad0[64];
     _Atomic bool       xin_dirty;
     char               xin_pad1[63];
+    /* uam_device_max_stall: what each device declared (the sum is every hart's
+     * bt.allow from sealing, exec.h). Last: no offset anything reads moves. */
+    struct uam_stall_decl { uam_device *dev; uint64_t cycles; } *stall_decl;
+    uint32_t           n_stall_decl;
 };
 
 /* A cycle machine's timeline brought up to its hart's cycles before it is read: native code

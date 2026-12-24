@@ -11,8 +11,10 @@
  *     and each timer saved names the clock it is armed on (state.c); a machine whose
  *     harts count on cycle clocks has "timeline" (now, floor) in place of "sched", and
  *     with several harts "rounds" (where the rounds of time stand) in place of "smp";
- *     a bus-timed hart that holds an interrupt change (exec.h, uam_bus_hart) adds
- *     "bus/<hart>" after its "exec" record, and only then;
+ *     a bus-timed hart that holds an interrupt change, a hart on a cycle clock that
+ *     holds a steal not yet taken, or a bus-timed hart whose last instruction's stalls or
+ *     steals its boundary has not yet read (exec.h, uam_bus_hart) adds "bus/<hart>" after
+ *     its "exec" record, and only then;
  *   - memory: a copy of each RAM/ROM/ROMD backing store, held in an anonymous
  *     mapping so that all-zero pages, which are never copied, cost nothing. The regions
  *     are those of every address space of the machine, in the order the spaces were
@@ -939,8 +941,9 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         uam_state_begin(w, cpu_key(key, sizeof(key), "exec", i));
         save_exec(m, i, w);
         uam_state_end(w);
-        /* A bus-timed hart's interrupt change held or pending past its sample point
-         * (exec.h, uam_bus_hart): "bus/HART", only when there is one. */
+        /* A bus-timed hart's interrupt change held or pending past its sample point, a
+         * steal not yet taken, where the stalls and steals of an instruction whose poll is
+         * not decided landed (exec.h, uam_bus_hart): "bus/HART", only when there is one. */
         if (uam_bus_saves(m->harts[i]->exec)) {
             char bkey[300];
             snprintf(bkey, sizeof(bkey), "bus/%s", m->harts[i]->brick.name);
@@ -1261,9 +1264,9 @@ static rec_kind classify(uam_machine *m, dev_table *devs, const char *name, uam_
             }
         }
     }
-    if (!strncmp(name, "bus/", 4)) {   /* a bus-timed hart's (uam_bus_hart, exec.h) */
+    if (!strncmp(name, "bus/", 4)) {   /* a bus-timed hart's, or steals (uam_bus_hart, exec.h) */
         for (uint32_t i = 0; i < m->nharts; i++)
-            if (m->harts[i]->bus_timing && !strcmp(m->harts[i]->brick.name, name + 4)) {
+            if (m->cycle && !strcmp(m->harts[i]->brick.name, name + 4)) {
                 *idx = i;
                 return REC_BUS;
             }
@@ -1532,6 +1535,14 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         bt->stamp = bus_rec[i].stamp;
         bt->held = bus_rec[i].held;
         bt->held_icount = bus_rec[i].held_icount;
+        /* (a steal a device's record would arm again is the record's too) */
+        bt->n_steal = bus_rec[i].n_steal;
+        bt->steal_total = bus_rec[i].steal_total;
+        memcpy(bt->steal, bus_rec[i].steal, sizeof bt->steal);
+        bt->n_land = bus_rec[i].n_land;
+        bt->land_stall = bus_rec[i].land_stall;
+        bt->land_icount = bus_rec[i].land_icount;
+        memcpy(bt->land, bus_rec[i].land, sizeof bt->land);
     }
     free(bus_rec);
     /* Every node's ratio follows from the settings restored, before a timer is armed on it. */

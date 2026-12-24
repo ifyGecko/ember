@@ -960,10 +960,34 @@ void uam_device_stall(uam_device *dev, uint64_t cycles)
         if (a->master != &m->harts[h]->brick)
             continue;
         uam_cycle_node *cc = uam_cycle_of(m->harts[h]->cpu->clock);
+        /* where it lands, for the poll of a hart that samples early (bus_timing.c) */
+        uam_bus_land(m->harts[h]->exec, *cc->cycles, cycles, true);
         *cc->cycles += cycles;
         uam_cycle_moved(cc);
         return;
     }
+}
+
+uam_status uam_device_max_stall(uam_device *dev, uint64_t cycles)
+{
+    uam_machine *m = dev ? dev->brick.machine : NULL;
+    if (!m)
+        return UAM_ERR_INVALID;
+    if (uam_world_closed(m->world))
+        return UAM_ERR_SEALED;
+    for (uint32_t i = 0; i < m->n_stall_decl; i++)
+        if (m->stall_decl[i].dev == dev) {
+            m->stall_decl[i].cycles = cycles;
+            return UAM_OK;
+        }
+    if (!cycles)
+        return UAM_OK;
+    struct uam_stall_decl *n = realloc(m->stall_decl, (m->n_stall_decl + 1) * sizeof *n);
+    if (!n)
+        return UAM_ERR_NOMEM;
+    m->stall_decl = n;
+    m->stall_decl[m->n_stall_decl++] = (struct uam_stall_decl){ dev, cycles };
+    return UAM_OK;
 }
 
 /* Phase 4 for one machine: the seal op of every brick placed since the last time. */

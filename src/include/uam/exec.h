@@ -111,6 +111,31 @@ bool     uam_bus_saves(const struct uam_exec *x);
 void     uam_bus_save(const struct uam_exec *x, struct uam_state_writer *w);
 void     uam_bus_restore(struct uam_exec *x, struct uam_state_reader *r);
 void     uam_bus_clear(struct uam_exec *x);
+/* Stalls and steals (T5; bus_timing.c). uam_bus_land: `cycles` added to the hart at its
+ * cycle `at` inside the instruction it runs (a stall of the access at `at`, its wait cycles
+ * after it; a steal taken there, its cycles from `at` on), noted for the poll of a hart that
+ * samples early (nothing elsewhere). uam_bus_steal_boundary: the run loop's cycle
+ * form at a boundary of a hart with steals armed, `T` the run's time limit (root ticks;
+ * UAM_SCHED_TIME_MAX or more: none): 0 nothing due (or the hart waits), 1 taken (the loop
+ * comes round, the timers due in them first), -1 they would carry the hart past the limit
+ * (x->hold set, nothing taken). uam_bus_steal_woke: the hart woke; a steal due is cut to
+ * what is left of it after the wait (true: one is due now). uam_bus_poll_late: the cycles
+ * of the instruction that ended at the hart's cycles landed after its poll (its sample
+ * point's cycle, which those before it move). */
+void     uam_bus_land(struct uam_exec *x, uint64_t at, uint64_t cycles, bool stall);
+int      uam_bus_steal_boundary(struct uam_exec *x, uint64_t T);
+bool     uam_bus_steal_woke(struct uam_exec *x);
+uint64_t uam_bus_poll_late(const struct uam_exec *x);
+/* The stepped interpreter's (stepped.c): at the hart's cycle (cpu->cycles), of kind `kind`
+ * (UAM_STEAL_READ, _WRITE or _OTHER), the first steal due taken if the model halts on such a
+ * cycle (its cycles, which the hart's time moved by; *land where it landed: this cycle, or
+ * an earlier one that is no access), else those due wait for the next cycle (0). */
+uint64_t uam_bus_steal_cycle(struct uam_exec *x, unsigned kind, uint64_t *land);
+/* After a block on a bus-timed hart: where its model halts on cycles that are no access
+ * (UAM_STEAL_OTHER), the steals due before the hart's time (inside the instruction that
+ * ended, no access after them) taken there, each where the one before ends or at its own
+ * cycle if later. */
+void uam_bus_steal_inside(struct uam_exec *x);
 
 /* ------------------------------------------------------------------------ */
 /* Translation cache                                                         */
@@ -279,12 +304,33 @@ struct uam_run;
  *     holds the change for one more instruction (`held`, until the hart's count passes
  *     `held_icount`): the interrupt is not taken there and an exit is requested, so that
  *     the next block runs one instruction. A pending stamp and a hold are state of the
- *     hart, saved as the record "bus/HART" only when there is one (snapshot.c).
+ *     hart, saved as the record "bus/HART" only when there is one (snapshot.c);
+ *   - stalls and steals (T5): `allow`, the most cycles one access can add to the hart
+ *     inside an instruction, the sum of what the machine's devices declared
+ *     (uam_device_max_stall; the time limit's rule adds it for each access of an
+ *     instruction, run.c, limit_rule); `halts`, the kinds of cycle a steal halts the hart
+ *     on (isa.h, steal_halts, read at sealing); the steals armed and not yet taken
+ *     (uam_hart_steal: `steal`, in the order armed, each from a cycle of the hart, and
+ *     `steal_total`, their cycles); and, on a hart that samples early, where the stalls
+ *     and steals of the instruction that just ended landed (`land`, of the instruction
+ *     `land_icount`), which move its poll when they land at or before it. A steal not
+ *     taken and the landings of an instruction whose boundary is not passed are state of
+ *     the hart, in the same record.
  */
+#define UAM_BUS_STEALS 8u    /* steals a hart holds at once (uam_hart_steal) */
+#define UAM_BUS_LANDS  16u   /* landings an instruction notes (more: merged into the last) */
+typedef struct uam_bus_span { uint64_t at, cycles; } uam_bus_span;
 typedef struct uam_bus_hart {
     uint32_t sample;
     bool     firing, stamped, held;
     uint64_t firing_when, stamp, held_icount;
+    /* T5: stalls and steals (all 0 on a machine that declares and steals nothing) */
+    uint64_t allow;
+    uint8_t  halts, n_steal, n_land;
+    uint16_t land_stall;   /* bit i: landing i is a stall's (else a steal's) */
+    uint64_t steal_total, land_icount;
+    uam_bus_span steal[UAM_BUS_STEALS];
+    uam_bus_span land[UAM_BUS_LANDS];
 } uam_bus_hart;
 
 /*

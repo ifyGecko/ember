@@ -318,7 +318,20 @@ typedef struct uam_isa {
      * here as irq_take would have, so that the hold and its own delay add up only where
      * both apply. Called once a hold, at the boundary it begins at. */
     void                     (*irq_held)(uam_cpu *cpu);
+    /* Optional, with bus_timing: the kinds of cycle a steal (uam_hart_steal, hart.h) halts
+     * a bus-timed hart of this ISA on, as its model was sealed: UAM_STEAL_READ (a data
+     * read of the IR's, a dummy read included), UAM_STEAL_WRITE (a write of the IR's, a
+     * dummy write included), UAM_STEAL_OTHER (any other cycle: an opcode or operand
+     * fetch, an internal cycle). A steal is taken at the first cycle at or after its time
+     * that is of such a kind (REDESIGN 23.4). Read once, at sealing. NULL: every cycle. */
+    uint32_t                 (*steal_halts)(const uam_cpu *cpu);
 } uam_isa;
+
+/* The kinds of cycle a steal halts a hart on (uam_isa.steal_halts). */
+#define UAM_STEAL_READ  1u
+#define UAM_STEAL_WRITE 2u
+#define UAM_STEAL_OTHER 4u
+#define UAM_STEAL_ANY   (UAM_STEAL_READ | UAM_STEAL_WRITE | UAM_STEAL_OTHER)
 
 /* The bits of a pc that select an instruction-set state rather than an address
  * (uam_gdb_arch.pc_state_bits), or 0. */

@@ -287,6 +287,29 @@ uam_status     uam_hart_set_unit_cost(uam_hart *h, bool unit);
  * there is one). REDESIGN 23.4. */
 uam_status     uam_hart_set_bus_timing(uam_hart *h, bool on);
 bool           uam_hart_bus_timing(const uam_hart *h);
+/* A steal (REDESIGN 23.4): `cycles` of the hart's clock taken from it from root tick `when`
+ * on, by a device that holds the bus (a DMA, a fetch that halts the processor). A bus-timed
+ * hart takes it at its first cycle at or after `when` of a kind its model halts on (isa.h,
+ * steal_halts), within an instruction or at its end if no such cycle follows: every later
+ * access of the instruction, and its end, move by `cycles`. A hart without bus timing
+ * takes it at its first instruction boundary at or after `when`: its next instruction
+ * starts that much later. A hart that waits takes it when it wakes, as much of it as is
+ * left (none, once `when` + `cycles` has passed). In either case the timers due in the
+ * cycles taken fire before the interrupts of that boundary are taken, and the time limit
+ * holds with it: a steal armed before an instruction is foreseen by the limit's rule, one
+ * taken at a boundary that would end past the limit stops the run before it, and one an
+ * access of the instruction arms (or a timer fired at it) is the declared most of the
+ * devices (uam_device_max_stall, device.h). Several steals taken at one cycle follow
+ * each other. Up to UAM_HART_STEALS at once (UAM_ERR_INVALID past that: none taken). A
+ * steal from a timer's callback names the time the timer was due: on a bus-timed hart a
+ * callback runs at the device access after it, whose time uam_device_now gives. The
+ * instruction clock counts instructions and ignores it (UAM_OK, nothing taken); a world
+ * not sealed refuses it (UAM_ERR_SEALED). A steal not yet taken is state of the hart (the
+ * snapshot record "bus/HART"). */
+#define UAM_HART_STEALS 8u
+uam_status     uam_hart_steal(uam_hart *h, uint64_t when, uint64_t cycles);
+/* The cycles of the steals armed on the hart and not yet taken. */
+uint64_t       uam_hart_steal_pending(const uam_hart *h);
 /* The hart's time: its cycle clock's count (cycles since sealing, with the ones it skipped
  * while waiting); 0 on any other clock. uam_hart_idle_cycles: of them, those skipped while
  * it waited (an idle skip to a timer, a catch-up with the timeline). */

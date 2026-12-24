@@ -169,6 +169,19 @@ unsigned   uam_device_access_bits(const uam_device *dev);
  * instruction clock counts instructions and ignores it, as does an access of a tool or of
  * a device's DMA. */
 void       uam_device_stall(uam_device *dev, uint64_t cycles);
+/* The most cycles one access to the device can add to the hart that makes it, inside the
+ * instruction (REDESIGN 23.4): a stall it returns (uam_device_stall), and the steals it arms
+ * on that hart (uam_hart_steal, hart.h) from its access op, or from its timers' callbacks,
+ * which a bus-timed hart fires at a device access, that the instruction's later accesses
+ * take. The time limit's rule (a hart on a cost table stops before an instruction that
+ * would end past the limit, REDESIGN 22.17) adds the sum of the machine's declarations for
+ * each access of an instruction, so that a stall or a steal never carries a hart past the
+ * time limit or a world's grant. A device that declares nothing must stall and steal
+ * nothing inside an instruction, or the limit may be passed by what it adds (a machine
+ * whose devices declare nothing pays nothing). Before sealing (UAM_ERR_SEALED after); the
+ * device placed in a machine (UAM_ERR_INVALID otherwise); a later declaration replaces an
+ * earlier one; 0 withdraws it. */
+uam_status uam_device_max_stall(uam_device *dev, uint64_t cycles);
 
 /* Ready a device under `name`, which the device keeps pointing at. uam_device_new
  * (machine.h) does this for the device it creates in a machine; a device in storage of

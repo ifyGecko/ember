@@ -728,6 +728,9 @@ void uam_machine_destroy(uam_machine *m)
     free(m->state_parts);
     m->state_parts = NULL;
     m->n_state_parts = m->cap_state_parts = 0;
+    free(m->stall_decl);
+    m->stall_decl = NULL;
+    m->n_stall_decl = 0;
     for (uint32_t i = 0; i < m->n_inputs; i++)
         free(m->inputs[i].name);
     free(m->inputs);

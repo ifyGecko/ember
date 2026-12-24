@@ -1309,9 +1309,13 @@ static __attribute__((noinline)) uint32_t bound_by_blocks(uam_exec *x, const uam
 
 /* An instruction group of blk at insn index i (an IMARK and its continuations, which run
  * whole): its static cost and its worst, every dynamic cost (UAM_OP_COST) of an immediate
- * taken. A computed one (a temp: no lifter of an ISA's cost table emits one) is not
- * foreseen, as a device's stall is not. The index past the group. */
-static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t *st, uint64_t *worst)
+ * taken and, for each of its accesses, `allow` (bt.allow: the most a stall, or a steal an
+ * access arms, adds to it, as the machine's devices declared, uam_device_max_stall; none
+ * proven to reach RAM or ROM). A computed cost (a temp: no lifter of an ISA's cost table
+ * emits one) is not foreseen, nor is a stall or steal no device declared. The index past
+ * the group. */
+static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t allow, uint64_t *st,
+                           uint64_t *worst)
 {
     uint64_t s = 0, w = 0;
     bool seen = false;
@@ -1326,6 +1330,9 @@ static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t *st, uint6
             const uint64_t c = uam_ref_is_imm(in->a)
                              ? blk->imm[uam_ref_index(in->a)] & uam_mask(in->width) : 0;
             w = c > UINT64_MAX - w ? UINT64_MAX : w + c;
+        } else if (allow && (in->op == UAM_OP_LD || in->op == UAM_OP_ST || in->op == UAM_OP_AMO
+                             || in->op == UAM_OP_CAS)) {
+            w = allow > UINT64_MAX - w ? UINT64_MAX : w + allow;
         }
     }
     *st = s;
@@ -1335,12 +1342,12 @@ static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t *st, uint6
 
 /* The worst of blk's instruction groups (x->max_cost is the most over the blocks the hart
  * translated). */
-static uint64_t block_worst(const uam_block *blk)
+static uint64_t block_worst(const uam_block *blk, uint64_t allow)
 {
     uint64_t most = 1;
     for (uint32_t i = 0; i < blk->n_insn;) {
         uint64_t st, w;
-        const uint32_t next = group_cost(blk, i, &st, &w);
+        const uint32_t next = group_cost(blk, i, allow, &st, &w);
         if (w > most)
             most = w;
         i = next > i ? next : i + 1;
@@ -1358,25 +1365,31 @@ static uint64_t block_worst(const uam_block *blk)
  * worst: the deadline where the first that does not would start had no dynamic cost run
  * before it (one before it may stop sooner, which is safe: the loop comes round with the
  * rest), and no chained jump. LIMIT_HELD if blk's first group does not fit: x->hold is
- * then the root tick it would end at, and the run stops at the time limit short of T. */
+ * then the root tick it would end at, and the run stops at the time limit short of T. On
+ * a bus-timed hart the steals armed and not yet taken (bt.steal_total) may land in any of
+ * the instructions: they are foreseen once, before the first (a hart without bus timing
+ * takes them at a boundary, which holds them itself: bus_timing.c). */
 static uint64_t limit_rule(uam_exec *x, uam_cycle_node *cc, const uam_block *blk, uint64_t T,
                            bool *tail)
 {
     const uint64_t at = x->cpu->cycles;
     const uint64_t end = uam_cycle_first(cc, T + 1) - 1;   /* count(T): T > now >= t0 */
-    const uint64_t most = x->max_cost ? x->max_cost : 1;
+    const uint64_t steal = x->b.bus ? x->bt.steal_total : 0;
+    uint64_t most = x->max_cost ? x->max_cost : 1;
+    most = steal > UINT64_MAX - most ? UINT64_MAX : most + steal;
     if (end >= at && end - at >= most)
         return end - (most - 1);
-    uint64_t worst_at = at, st_at = at;
+    const uint64_t from = steal > UINT64_MAX - at ? UINT64_MAX : at + steal;
+    uint64_t worst_at = from, st_at = at;
     unsigned k = 0;
     for (uint32_t i = 0; i < blk->n_insn;) {
         uint64_t st, w;
-        const uint32_t next = group_cost(blk, i, &st, &w);
+        const uint32_t next = group_cost(blk, i, x->bt.allow, &st, &w);
         if (next == i)
             break;
         if (worst_at > end || w > end - worst_at) {
             if (!k) {
-                const uint64_t e = w > UINT64_MAX - at ? UINT64_MAX : at + w;
+                const uint64_t e = w > UINT64_MAX - from ? UINT64_MAX : from + w;
                 const uint64_t h = uam_cycle_tick(cc, e);
                 x->hold = h ? h : 1;
                 return LIMIT_HELD;

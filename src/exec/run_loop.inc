@@ -27,6 +27,10 @@
     for (;;) {
 #if UAM_RUN_CYCLES
         uam_cycle_catch_up(x->sched, cc);
+        /* a bus-timed hart that waits: its steals due by now cut to what is left of them
+         * (none once over), wherever the wait is cut */
+        if (__builtin_expect(x->bt.n_steal != 0, 0) && x->b.bus && cpu->waiting)
+            (void)uam_bus_steal_woke(x);
 #endif
         /* No block of this processor runs here: free what a flush retired. */
         if (x->tc.retired)
@@ -125,6 +129,19 @@
                 return UAM_STOP_REQUEST;
         }
         cpu->exit_request = false;
+#if UAM_RUN_CYCLES
+        /* 1b. Steals due (bus_timing.c): taken here, before the interrupts, unless they would
+         * carry the hart past the time limit (held short of it, as an instruction is); the
+         * loop comes round so that the timers due in them fire first. */
+        if (__builtin_expect(x->bt.n_steal != 0, 0)) {
+            const int st = uam_bus_steal_boundary(x, smp ? time_limit(c) : tlimit);
+            if (st < 0)
+                return UAM_STOP_TIME_LIMIT;
+            if (st > 0)
+                continue;
+        }
+        const bool was_waiting = cpu->waiting;
+#endif
 
         /* 2. Interrupts: only ever taken between blocks. (A bus-timed hart whose model
          * samples its lines before an instruction's end holds a line that rose past its
@@ -145,12 +162,31 @@
             } else {
                 if (smp)
                     return STOP_IDLE;
+#if UAM_RUN_CYCLES
+                /* A bus-timed hart's steals due inside the instruction that began the wait
+                 * (armed by a timer fired at its end): taken before it, as inside any
+                 * instruction (bus_timing.c); those due later go by while it waits (above,
+                 * where its time catches up). */
+                if (__builtin_expect(x->bt.n_steal != 0, 0) && x->b.bus
+                    && x->bt.steal[0].at < cpu->cycles) {
+                    const uint8_t n = x->bt.n_steal;
+                    uam_bus_steal_inside(x);
+                    if (x->bt.n_steal != n)
+                        continue;
+                }
+#endif
                 uam_stop_reason why = idle(c, tlimit, false);
                 if (why != UAM_STOP_NONE)
                     return why;
                 continue;
             }
         }
+#if UAM_RUN_CYCLES
+        /* woken (here or by the interrupt taken): its steals as much as is left of them */
+        if (__builtin_expect(x->bt.n_steal != 0, 0) && was_waiting && !cpu->waiting
+            && uam_bus_steal_woke(x))
+            continue;
+#endif
 
         /* 4. PC hooks, once per arrival at a hooked pc. */
         if (x->n_hooks && uam_exec_has_pc_hook(x, cpu->pc)
@@ -191,7 +227,7 @@
                 x->max_guest = blk->n_guest;
             /* and its longest instruction, where it has a cost table (limit_rule) */
             if (x->b.costs) {
-                const uint64_t w = block_worst(blk);
+                const uint64_t w = block_worst(blk, x->bt.allow);
                 if (w > x->max_cost)
                     x->max_cost = w;
             }
@@ -253,6 +289,11 @@
                 if (deadline > end)
                     deadline = end;
             }
+            /* a steal armed: blocks stop at the first boundary at or past its cycle, and a
+             * bus-timed hart's accesses from it on look (bus_timing.c) */
+            if (__builtin_expect(x->bt.n_steal != 0, 0) && x->bt.steal[0].at > at
+                && x->bt.steal[0].at < deadline)
+                deadline = x->bt.steal[0].at;
             /* A hart on a cost table: no instruction ends past the run's time limit (with
              * several harts the run's, not the round's end, run.c), limit_rule; held short
              * of it, the run stops there (several harts: a pause inside the turn). */
@@ -280,6 +321,7 @@
             && !(x->n_hooks && uam_exec_has_pc_hook(x, cpu->pc))
 #if UAM_RUN_CYCLES
             && !x->bt.held   /* an interrupt held for one instruction: that one alone */
+            && !x->bt.n_steal   /* a steal armed: its cycle is no pass's */
 #endif
             ) {
             if (*spin == 0)
@@ -349,7 +391,13 @@
         const uint32_t hops = tail ? 0 : x->b.costs && cpu->icount_deadline < deadline
                             ? bound_by_blocks(x, blk, limit - cpu->icount, deadline) : UINT32_MAX;
 #endif
-        if (blk->backend && blk->backend != UAM_JIT_INTERP) {
+        if (blk->backend && blk->backend != UAM_JIT_INTERP
+#if UAM_RUN_CYCLES
+            /* a bus-timed hart with a steal armed: the interpreter's bus form, whose every
+             * access looks (bus_timing.c) */
+            && !(__builtin_expect(x->bt.n_steal != 0, 0) && x->b.bus)
+#endif
+            ) {
             uam_jit_chain ch = { .budget = 0, .link = false };
             if (x->chain && !(x->trace & UAM_TRACE_BLOCKS) && !x->hist) {
                 ch.budget = !c->host.poll ? CHAIN_MAX
@@ -387,6 +435,13 @@
         else
             r = uam_interp_block(cpu, blk, &isa->helpers, x->temps);
         x->stats.blocks_executed++;
+#if UAM_RUN_CYCLES
+        /* A bus-timed hart's steals due inside the instruction that ended, where its model
+         * halts on cycles that are no access: taken there, so at its end, before anything
+         * stops the run (bus_timing.c). */
+        if (__builtin_expect(x->bt.n_steal != 0, 0) && x->b.bus)
+            uam_bus_steal_inside(x);
+#endif
 
         switch (r.kind) {
         case UAM_BR_INTERRUPTED:

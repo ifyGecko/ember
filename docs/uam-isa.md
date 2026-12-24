@@ -244,6 +244,25 @@ poll is the one that saw the late line, so the latency of the poll before it is 
 the hook clears it, or the two would add up (the 6502's clears its CLI, SEI and PLP
 deferrals).
 
+**Stalls and steals** (REDESIGN 23.4). A device's stall (`uam_device_stall`) is added at
+the access's time and moves every later access of the instruction and its end; a steal
+(`uam_hart_steal`: a device that holds the bus takes cycles from a time on) is taken at the
+first cycle at or after its time of a kind the model halts on, and moves what follows the
+same way. An ISA with `bus_timing` says which kinds those are with `steal_halts` (read at
+sealing; none: every cycle): `UAM_STEAL_READ` for a read, `UAM_STEAL_WRITE` for a write,
+`UAM_STEAL_OTHER` for a cycle that is no access of the IR (a fetch, an internal cycle; and
+the wait cycles of a stall, which the core cannot tell by kind). The 6502's is read and
+other on the NMOS, the 2A03 and the R65C02 (a write cycle does not halt) and every cycle on
+the W65C02S (`rdy_writes` in its configuration). The core sees a steal at the accesses: one
+due before an access is taken at its own cycle where the model halts on cycles that are no
+access, else at the access if its kind halts, else it waits for the next; one due after the
+instruction's last access at the instruction's end (where `OTHER` halts) or at the boundary.
+The time limit's rule foresees both: a steal armed before an instruction by its cycles, one
+or a stall an access brings by what the machine's devices declare they add an access at
+most (`uam_device_max_stall`, device.h), for every access of the instruction. A hart
+without bus timing takes a steal at its first boundary at or after its time; a hart that
+waits, what is left of it when it wakes.
+
 **Writing a schedule.** Behind `uam_lift_bus` the lifter gives each `LD` and `ST` the
 cycle the processor makes it in (`uam_bus_at` before the op), and emits the accesses the
 processor makes and drops (dummy reads, a read-modify-write's dummy write) as ops whose
