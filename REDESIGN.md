@@ -10168,6 +10168,35 @@ pause state at a timer on the limit decided and fixed: the limit tested before t
   `CYCLES`; its extra cycles are not walked, so time never goes back). A reference mode in
   which the table's count decides would need the run loop to take a cost from the executor.
 
+**From T5** (23.19 T5).
+
+- **Which cycles the 65C02s halt on** (for the owner, or a document): the R65C02 is given
+  the NMOS rule (reads and cycles that are no access; writes not), the W65C02S every cycle
+  (`rdy_writes`: its data sheet's RDY stops the processor on a write too). Neither is
+  established from a cycle-by-cycle listing; a board with a DMA on either should check it.
+- **A steal that falls inside a stall** lands after the stall's last cycle plus one (a
+  stalled cycle is taken for a cycle that is no access, and the stalled access ends it).
+  Every executor shares the rule (`land_at`, `bus_timing.c`), so the differential tests
+  cannot judge it and no test pins its value; a mutation of it is not caught (23.19 T5). The
+  conservative reading; for the owner if a board needs another.
+- **The allowance is blanket**: a machine's declarations (`uam_device_max_stall`) are added
+  for every `LD`, `ST`, `AMO` and `CAS` of an instruction on every hart that charges a cost
+  table, not only for the accesses a block cannot prove reach RAM or ROM (23.16 decision 4):
+  a block's accesses carry no proof of their region. A machine that declares stalls stops
+  some instructions earlier at a limit than it needs to (never later); one that declares
+  nothing is unchanged. A proof per access (the region the access resolved to at
+  translation) would narrow it.
+- **Steals on several harts**: bus timing refuses several harts (23.16), and the steal on
+  a hart without bus timing is tested on one hart; several harts in rounds with a steal are
+  argued (a boundary's hold is the limit rule's, which the threaded runner now honours on
+  every cycle-clock hart) and not run.
+- **A real DMA**: no device in the tree arms a steal; the test device (`test,busram`'s DMA
+  option and steal timer) is the only user. The 2A03's sprite and sample DMA as timings
+  (where their cycles land, the alignment cycle) are a board's, not checked.
+- **Steals and the JIT**: a bus-timed hart with a steal pending runs on the interpreter's
+  bus form until it is taken (the JIT is not entered while one pends), so the JIT is
+  judged on stalls, and on steals only in the time before and after one.
+
 ### 23.19 As landed
 
 **B1** (2026-12-22, ABI 75; commits `ca4a302` the decisions as taken, `b61e735` the input
@@ -11686,3 +11715,155 @@ the 6502, every model, with the departures below.
   longest instruction (23 T-states), and LDIR/CPIR are one plan an iteration. The test's
   shape carries over (four executors, accepted exceptions by name and each required,
   mutations per mode family and model); the Z80's EI latency is `irq_held`'s, as T3 said.
+
+**T5** (2026-12-24, ABI 84; commits `18dbf48` steals and declared stalls in the core, `4a4ab21`
+the DMA-like test device, `cd0f8f3` the stall and steal cases, this section's commit the text).
+23.4's stalls in the limit rule and steals, on every executor and the stepped interpreter,
+with the departures below.
+
+- **What existed.** `uam_device_stall` (a device's stall cycles added to the accessing
+  hart's time; on a bus-timed hart at the access's time, so the later accesses and the end
+  moved, T1 and T2) and the stepped interpreter's stall path (`step_leave`, T4, untested).
+  The time limit's rule (22.17) knew only the cost table: a stall could carry a hart past a
+  limit or a world's grant. No steals.
+- **What landed.** `uam_device_max_stall(dev, cycles)` (device.h, before sealing): the most
+  one access to the device adds to the hart that makes it, its stall and the steals it arms
+  from its access or its timers' callbacks; the sum of the machine's declarations (`allow`,
+  saturating) is added by the limit rule (`group_cost`, `block_worst`, run.c) for each
+  access of an instruction. `uam_hart_steal(h, when, cycles)` and `uam_hart_steal_pending`
+  (hart.h): cycles taken from a hart from a root tick on, up to 8 pending, sorted by time.
+  The ISA declares the kinds of cycle a steal halts on (`steal_halts`, isa.h:
+  `UAM_STEAL_READ`, `_WRITE`, `_OTHER`; none: every cycle); the 6502's is read and other on
+  the NMOS, 2A03 and R65C02, every cycle on the W65C02S (`rdy_writes`, new in its config).
+  How each hart takes one:
+  - **Bus-timed, at an access** (`uam_bus_due_at`'s loop, `steal_at_access`): a steal due
+    before the access lands at its own cycle where the model halts on cycles that are no
+    access (moved past any stall or steal the instruction already took there, `land_at`),
+    else at the access if its kind halts, else it waits for the next access; the cycles move
+    the access and everything after it. Taken steals and stalls are noted per instruction
+    (`land`, with a stall mark) for the sample point: the poll is late by what landed after
+    it (`uam_bus_poll_late`).
+  - **Bus-timed, after the last access**: at the instruction's end where `OTHER` halts (the
+    run loop calls `uam_bus_steal_inside` after a block while one pends), else at the
+    boundary.
+  - **At the boundary** (the run loop's step 1b, `uam_bus_steal_boundary`): every hart
+    without bus timing, and the rest of a bus-timed one's; the timers due in the cycles
+    taken fire before the boundary's interrupts; a steal that would end past the limit
+    stops the run before it (held, as the limit rule's hold).
+  - **Waiting**: a steal due inside the instruction that began the wait is taken before it
+    waits; one due later is cut to what is left of it where the wait's time catches up (none
+    once over), wherever the wait is cut.
+  The run loop lowers its deadline to the first pending steal's time, so a block stops at
+  it; a bus-timed hart with a steal pending runs on the interpreter's bus form (no JIT, no
+  spin pass) until it is taken; a JIT hart's dTLB is flushed when one is armed. The `bus/HART`
+  record carries the pending steals (flag 4) and the landings of the last instruction its
+  boundary has not read (flag 8), each only when there is one: a machine that holds nothing
+  saves the bytes it saved (T2's pinned digest holds), format 6 unchanged. The record is now
+  accepted for any hart of a cycle machine (a hart without bus timing holds steals). The
+  stepped interpreter: `walk()` takes a steal at the table's data cycles (`READ`, `WRITE`,
+  dummy or not) by the bus executor's rule, walks the stolen cycles as cycles (timers due
+  fire, devices sync), and its poll counts what landed before it; a stall is added through
+  `step_leave`; the reference mode's own table-only reads take no stall (the IR did not make
+  them, so the core's time is the IR's). `uam_stepped_diff.moved`, the stall at the time of a
+  difference. The threaded runner honours a hold on every cycle-clock hart, not only on one
+  with a cost table (a steal at a boundary holds on a unit-cost hart too).
+  `tests/boards/busram.c`: a stall option (`test_busram_set_stall`, which declares it), a
+  DMA option (a write to its register steals the value's cycles, capped, from the next
+  cycle: `test_busram_set_dma`, declared) and a steal timer (`test_busram_dma_every`), the
+  timer saved only when the option is set. `docs/uam-isa.md` (stalls and steals, for an ISA
+  writer); `docs/architecture.md`'s device and hart rows.
+- **Departures.** (1) The allowance is added for every memory access of an instruction on
+  every cost-table hart, not only the accesses a block cannot prove reach RAM or ROM (decision
+  4): a block's accesses carry no proof of their region; the cost is an earlier stop at a
+  limit on a machine that declares stalls, none on one that does not (23.18). (2) A steal
+  after the last access on a model whose other cycles do not halt waits for the boundary
+  (23.4: "at the instruction's end"): the same time on the hart, and the timers due in it
+  fire before the interrupts of that boundary either way. (3) A steal inside a stall lands
+  past the stall (a stalled cycle counts as no access; the stalled access ends it): 23.4 is
+  silent; the conservative reading, shared by every executor (23.18). (4) A waiting hart:
+  23.4 is silent; it takes what is left of a steal when it wakes, and a steal due inside the
+  instruction that began the wait before it waits (found by the sequences: a timer fired at
+  the end of a JAM armed one the interpreter left to the wake and the stepped interpreter
+  took). (5) The stepped interpreter takes a steal only at a data cycle of the plan, by the
+  bus executor's rule for one due before it, not at a plan's fetch or internal cycle: the
+  executors are judged on the IR's accesses and the cycles a landing moves are the same; a
+  table that names a fetch the IR does not is not a second landing place. (6) The reference
+  mode's own reads take no stall (the IR's time stands, T4's rule). (7) The 65C02s' kinds
+  are not established from a listing (23.18). (8) The threaded runner's hold, widened as
+  above (not in the spec; without it a held boundary steal on a unit-cost hart would run on
+  past the grant). (9) A pending steal diverts a bus-timed JIT hart to the interpreter (the
+  JIT's bridges do not land steals): a cost only while one pends.
+- **Tests and what each catches** (no new meson test: the cases are in `bus_offsets` and
+  `bus_6502`). `test_bus_offsets` (277132 checks, the toy ISA; interpreter and JIT, bus
+  timing and not): a steal from every cycle of an instruction against a model, for each
+  halting kind (read only, read and other, any) and a hart without bus timing (the access
+  moved and the end, interp = JIT); armed by a timer callback, by the instruction's own
+  access, across a boundary; a steal and a stall cut at every tick by the time limit, run on
+  and restored on a fresh machine (1181, 2213 and 1179 cuts, 631, 499 and 560 snapshots with
+  a steal pending): the whole run each time, never past the limit; a steal armed before the
+  run cut at every tick with nothing declared; passive timers unaffected; a waiting hart (a
+  steal due inside the wait instruction, one cut by the wake); a world of two machines on
+  exact time with steals, its barrier never passed; the recorder with steals, recorded and
+  replayed alike (55 of 95 entries at a device access); T2's pinned digest of a machine that
+  holds nothing. `test_bus_6502` (653445 checks, about 17 s, every model): every opcode and
+  8 states with a stalling device and with a steal at each cycle k (12451 states), I = J = C
+  in log, cycles and state, R = I but for the accepted exceptions; a steal on a read cycle
+  and not a write (INC abs: on the NMOS, the 2A03 and the R65C02 a steal due at the dummy
+  write or the write waits for the next instruction's first cycle; the W65C02S takes it at
+  either) and on a dummy read (LDA abs,X crossing, every model); the sample point
+  with a stall and a steal (3919 sweeps): the interrupt after the same instruction on I, J,
+  C; 16 sequences with the DMA and the steal timer (I = J = C, every disagreement
+  accepted), cut at three points each and restored on a fresh machine across executors (how
+  many cuts held a steal pending is counted on the toy, not here). `--long`: 49549 stall and steal states,
+  128 DMA sequences, 1901632 checks, none failed.
+- **Each rule broken on purpose** (failing checks in `test_bus_offsets` / `test_bus_6502`,
+  x86-64, one at a time): the limit rule without the allowance 6 / 117; blind to pending
+  steals 1 / 0; a boundary steal never held at the limit 7 / 0; the ISA's kinds ignored 5 /
+  16; no landing before the access 2 / 3366; pending steals not saved 3402 / 12; no wake
+  conversion 16 / 6; a wait cut not converted where its time catches up 6 / 6; a wait's own
+  steals left to the wake 2 / 0; steals after the last access left to the boundary 0 / 128;
+  the run loop not taking them at the block's end 0 / 128; the JIT not diverted 0 / 6;
+  landings ignored by the poll 0 / 1269; stalls not noted as landings 0 / 1269; blocks not
+  stopped at a steal's time 601 / 22532; the stepped walk taking no steal 0 / 68120; the
+  stepped steal attributed to the access's cycle 0 / 2138; the reference reads taking their
+  stall 0 / 31. Not caught: a stall span taken for a steal span (departure 3: every
+  executor shares `land_at`, and no model pins it), and the threaded runner's widened hold
+  (no test holds a steal on a unit-cost hart on threads). Caught only after the tests grew:
+  the wait instruction's own steals (a toy wait with a cost), the pending steals in the limit
+  rule (a steal armed before the run, cut at every tick), the ISA's kinds (a toy model
+  read-only).
+- **Gates.** The default suite 676 and one expected failure; the recorder, media, cut and
+  cycle group with `bus_offsets`, `bus_probe_6502`, `bus_6502`, `jit` and `jitdiff` at
+  `--repeat 20` (280), the threaded group at `--repeat 20` (160), `--suite world` ten times
+  (80), `--suite cut` (109), `--suite threads-long` (15), none failed; `test_record 1000`
+  (99165 checks); the skills tests (190). `tools/identity.sh code 3cb9d5c`: identical (176
+  files); `base 3cb9d5c`: the state digest line of the five `*-unit` SMP rows only (10
+  files), as at T2 to T4. The hot group at `cff60b2`'s addresses and sizes (38 symbols).
+  AArch64 (cross build, user-mode emulation): `test_bus_offsets` 277132, `test_bus_6502`
+  653445, `test_bus_probe_6502` 227159, `test_jit` 1164, `test_jitdiff` 80170 checks, none
+  failed; no mutation run there. The address and undefined-behaviour sanitizers on
+  `test_bus_offsets`, `test_bus_6502` and `test_bus_probe_6502`: nothing reported. Each
+  commit builds.
+- **Speed.** The bar (quiet host, pinned, medians of seven interleaved runs; `6502-test` on
+  the cycle clock, 6502-ref's bench at 16 rounds, the JIT): bus-timed 2708 and 2703 ms
+  against 2642 and 2633, **1.025** and **1.027** (bar 1.05; T4 1.031). The device access
+  cost (`test_bus_offsets --bench`, best of 7): interpreter +1.0 to +2.3 ns, JIT +0.4 to
+  +0.9 ns, `cff60b2`'s +1.1 to +1.8 and +0.4 to +0.8 the same hour (bar 3 ns). Nothing
+  placed, against `cff60b2` / `3cb9d5c`: fuzz (execs/s) 0.999; `ab9.py` OS rows (time)
+  `os-x86` 0.995, `-h4` 1.012, `-kpti` 1.011, `os-ppc` 1.014, `-h4` 0.997, `-h8` 0.999,
+  `os-mips` 0.980, `-h4` 0.992, `-h8p` 0.995 (one run; rows swing 1.5 %).
+- **Not established:** the 65C02s' halting kinds (23.18); any DMA's timing on silicon; a
+  steal on several harts or on threads (argued); the JIT on a steal itself (diverted); the
+  AArch64 speed.
+- **For T6 and T7.** T6 (the Z80): its `steal_halts` is every kind (23.4: the bus is
+  granted at the end of a machine cycle, any access), but a grant at a machine cycle's end
+  is not a cycle of an access: where BUSREQ lands within an M-cycle, and whether a WAIT
+  (a stall, `uam_device_stall`, at the access's T-state) and a bus request inside one
+  instruction meet as `land_at` has them (a steal inside a stall lands after it), is the
+  schedule's to say; the stepped interpreter's walk lands a steal at data cycles only, so a
+  Z80 table whose cycles are T-states needs the landing at an M-cycle's last T-state (a
+  plan mark, or a kind) and the I/O kind T4 noted; the cases of `test_bus_6502` part 4 carry
+  over (a stalling and a stealing device, the sample point with both, sequences with a DMA
+  timer). T7: docs/clock.md's bus-timing chapter (stalls declared, steals, which hart takes
+  them where, the blanket allowance), and the skills' device guide (`uam_device_max_stall`
+  for a device that stalls, `uam_hart_steal` for a DMA).
