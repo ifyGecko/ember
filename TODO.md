@@ -249,8 +249,10 @@ replayer or media stream.
 2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17, 2026-12-19, 2026-12-20,
 2026-12-21; step 7 for the F profile, V deferred), and step 10a, the recorder and the media
 streams (2026-12-22; the VGA presenter and `--video` on passive timers since 2026-12-23,
-after the turn cuts); 10b, bus timing, has its first stage (T1, 2026-12-23, ABI 81: access
-offsets in the IR and both executors, `REDESIGN.md` 23.19) and no ISA schedule yet. What step 4 left open is in `REDESIGN.md` 17.27, what step
+after the turn cuts); 10b, bus timing, has its first two stages (T1, 2026-12-23, ABI 81: access
+offsets in the IR and both executors; T2, 2026-12-24, ABI 82: due timers before a device
+access, the sample point, the `bus/HART` record; `REDESIGN.md` 23.19) and no ISA schedule
+yet. What step 4 left open is in `REDESIGN.md` 17.27, what step
 5 left open (kept caches, several translations per pc, the refill path) in 18.12, what
 step 6 left open (the cycle clock) in 19.22, what step 7 left open (the F profile) in
 20.17, what step 8 left open (boards of several machines) in 21.17, what step 9 left open

@@ -9487,7 +9487,8 @@ turn cuts (2026-12-23): a time limit pauses inside a turn (P1, no ABI change), p
 (P2a, ABI 80, snapshot format 6) and on them the VGA presenter and `uam-run --video` (P2b,
 which completes B3). 23.19 has each as landed; 23.18 is the open list. 10b: T1 landed
 (2026-12-23, ABI 81: offsets in LD/ST `aux`, both executors, the bus timing brick; 23.19);
-T2 to T7 not started. Two steps of unequal size and unrelated
+T2 landed (2026-12-24, ABI 82: due timers before a device access, the sample point, the
+`bus/HART` record; 23.19); T3 to T7 not started. Two steps of unequal size and unrelated
 code: bus timing (the IR, both executors, the lifters, the scheduler's bridge) and the
 backends (the stream contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b
 with the backends first.
@@ -9876,7 +9877,9 @@ what its switches name (`--record LOG`, `--replay LOG`, `--audio SINK`, `--input
 ### 23.12 Tests
 
 - `test_bus_offsets`: IR with offsets on both executors, the flush and `repend` paths, the
-  verifier's refusals, an instruction-clock hart ignoring `aux`.
+  verifier's refusals, an instruction-clock hart ignoring `aux`; since T2 the timer read,
+  due timers' order, callbacks, the sample point, cuts and snapshots holding a change, a
+  passive timer, a world message and a recording, on a toy ISA.
 - `test_bus_6502`, `test_bus_z80`: the differential test against the stepped interpreter for
   every instruction form; the probe images; dummy accesses; the timer-read case; the sample
   point (a line raised one cycle before and one after it); a stall and a steal moving later
@@ -9908,7 +9911,7 @@ Step 10b, bus timing:
 | Stage | What it changes | Gate |
 |---|---|---|
 | T1 | offsets in LD/ST `aux`, builder, verifier, interpreter, both JITs; the bus timing brick and its refusals | `test_bus_offsets`; identity on both clocks. **Landed** 2026-12-23, ABI 81 (23.19) |
-| T2 | the bus-timed bridges firing due timers; the sample point; `bus/HART` records | the timer-read and sample-point cases; device-access bar |
+| T2 | the bus-timed bridges firing due timers; the sample point; `bus/HART` records | the timer-read and sample-point cases; device-access bar. **Landed** 2026-12-24, ABI 82 (23.19) |
 | T3 | the 6502 schedules (every model, dummy accesses), the cycle-stamping test device | probe images; bench bar |
 | T4 | the stepped interpreter and the 6502 bus-cycle table; the differential test | `test_bus_6502` |
 | T5 | declared stalls in the limit rule; steals | stall and steal cases; limit never passed |
@@ -9926,7 +9929,8 @@ rule), the identity gate identical at each.
   addressing mode is checked by hand against the documentation (as 23.1's was).
 - **The due-timer check on a device-heavy loop** costs 7 % as prototyped (a device read every
   three instructions). The compare-first form should take most of it back; if not, the bar
-  of 23.11 says so before T3.
+  of 23.11 says so before T3. (T2, as landed: 4.1 to 5.1 % on the interpreter, 2.3 to 3.6 %
+  on the JIT; 23.19.)
 - **Live input a tick late** under a recorder: a guest that measures input latency in ticks
   sees one more. Accepted: it is a live run.
 - **Logs and boards drift.** A log is tied to a brick list; a changed board refuses old logs.
@@ -10093,10 +10097,11 @@ pause state at a timer on the limit decided and fixed: the limit tested before t
 
 - The AArch64 JIT's offset flush: argued, not built or measured.
 - Whether `uam_device_now` in a timer callback is the timer's time on every clock join (the
-  sample point's stamp depends on it): to check in T2.
+  sample point's stamp depends on it): answered in T2, it is not (23.19 T2, departure 1);
+  the stamp takes the timer's deadline instead.
 - How many boards need the multi-master executor: not settled by documentation (23.6).
 - The stepped interpreter's speed: an estimate.
-- The compare-first form of the due-timer check: not measured.
+- The compare-first form of the due-timer check: measured in T2 (23.19 T2).
 
 ### 23.19 As landed
 
@@ -11108,3 +11113,162 @@ section's commit the text). 23.3 as landed, with the departures below.
   give the access's time at compile time as `start + dyn + (boff - 1)`. An `AMO`, `CAS` or
   `ST.X` carries no offset (the verifier refuses one on `ST.X`; an `AMO`'s `aux` is its
   sub-op): a schedule for an atomic needs a field elsewhere. The snapshot holds no bus state.
+
+**T2** (2026-12-24, ABI 82; commits `f43698d` the due timers and the sample point, `583979c`
+the `bus/HART` record, `b468a81` the test, this section's commit the text). 23.4's first,
+second and last bullets as landed (the steal half of the record is T5's), with the
+departures below.
+
+- **What landed.** A bus-timed hart's device access (an I/O region, a ROMD in device mode,
+  the unmapped device, any byte of an access that spans regions; not RAM or ROM) first fires
+  the timers due by its time, in the scheduler's order. The interpreter's bus form tests
+  `cycles >= icount_deadline || exit_request` before each `LD` and `ST` (the deadline the
+  run loop holds; an exit request is how a timer armed since, inside the instruction,
+  says so); the JITs' bus-timed bridges `jit_br_load_bus` and `jit_br_store_bus`, chosen
+  at translation (`uam_jit.bus`), make the same test and then call the bridge every other
+  hart calls. At or past it `uam_bus_due_at` (`bus_timing.c`) translates the address as
+  the access will, looks the region up, and for a device brings the timeline to the
+  access's time (`uam_cycle_moved`) and fires what is due (`uam_sched_run_due_noting`, the
+  scheduler's own loop that notes each timer's deadline before its callback). The block
+  stops at the instruction's end (its deadline was passed, or an exit asked) and the run
+  loop comes round with the next timer's deadline. The sample point: `uam_isa.irq_sample`
+  (read at sealing; 0 or none: at the end) and `uam_bus_hart` in `uam_exec` (`sample`, the
+  stamp, the hold). `uam_cpu_irq_sink` stamps a rising line on a hart that samples early
+  (one test of a field that is 0 elsewhere); the run loop's cycle form, for such a hart
+  alone, fires the boundary's timers through the noting loop and asks `uam_bus_irq_held`
+  before `irq_take`: a stamp later than the instruction's end less the sample point holds
+  the interrupt for one instruction (`irq_take` not asked, an exit requested: the next
+  block runs one instruction), and the spin pass is not taken while one is held. The
+  record `bus/HART` (u8 what it holds: 1 a stamp, 2 a hold; u64 the stamp), written after
+  the hart's exec record only while a stamp can still hold at the next boundary or a hold
+  is pending; a restore clears every hart's first; a reset clears the hart's. Snapshot
+  format 6 unchanged.
+- **How each case is handled.** A callback raising the hart's interrupt: the sink requests
+  an exit and stamps the rise with the timer's deadline; seen at the instruction's end, or
+  one instruction later past the sample point. Arming or cancelling timers: the noting loop
+  is the scheduler's (each pass takes the head again), so a timer a callback arms due by
+  the access fires before it, one cancelled never fires; the arming kicks an exit as
+  before. Stopping the run: `uam_machine_stop` requests an exit; the instruction completes
+  (its later accesses made) and the run returns at its end. A message in a world: sent with
+  the callback's time (the access's), one latency on, exact time keeping its grants since
+  every access is at or before an instruction that began inside the grant. The run loop's
+  deadline after: recomputed at the boundary, the block having stopped. The time limit:
+  only timers due by the access's time fire, and an access is never past the limit (23.5);
+  no fire past it at any cut. The recorder's and the replayer's timers are scheduler timers
+  like any other: an entry due inside an instruction enters at its device access, in the
+  recording and in the replay alike. Passive timers are on their own list, which the noting
+  loop does not read: invisible. Snapshots stay between instructions; a stamp or a hold
+  pending there is the record.
+- **Departures.** (1) The stamp of a change made from a timer's callback is the first
+  hart cycle at whose tick the timer was due (`uam_cycle_first` of its deadline), not
+  `uam_device_now` in the sink: in a callback that is the time it fires at, the access's
+  time or the boundary's, which is at or after the deadline (23.18's open question,
+  answered). A change made in a device access is stamped with the access's time
+  (`cpu->cycles`). (2) Only rising lines are stamped; a falling line is seen as it is at
+  the boundary, and a hart that waits is never held (it samples all the time). A hold
+  skips `irq_take` at that boundary for every line, so an interrupt that became takeable
+  there for another reason (an enable that the last instruction set) waits the one
+  instruction too; a model whose latency matters there keeps it in its ISA (23.4). (3) The
+  run loop's cycle form tests `sample` on every cycle hart (two tests a pass, of a field
+  that is 0 without the brick or without a sample point): 23.4 said none elsewhere; the
+  instruction clock's form is untouched. (4) `AMO`, `CAS` and `ST.X` fire nothing (they
+  take no offset, T1). (5) The JIT's bus bridges are in `bus_timing.c`, a unit of their own
+  outside the hot group, calling the hot bridges: placed in `jit.c` they changed what gcc
+  inlined into `jit_br_store` and moved the group; there it is laid out as at `8a9f6e9`,
+  every function at the same address and size, and its code the same instructions.
+- **Tests and what each catches** (`test_bus_offsets`, unit suite, 61209 checks, about one
+  second; T1's toy ISA with a timer device of the test's: four timers armed by a write at
+  its time plus a delay, a status read, callbacks that raise or lower the toy's line, arm,
+  re-arm or cancel a timer, write RAM, stop the machine, send a link message; the toy's
+  interrupts a line per bit of `x31`, taken between instructions, its `irq_sample` the
+  test's). The timer read (23.1's probe shape, every delay 1 to 11): seen by a later read of
+  the instruction and not by an earlier one, at the boundary after on a hart without the
+  brick; one armed by the instruction's own write (the deadline never held, the exit
+  request alone). Three timers due before one read fire there in the scheduler's order.
+  RAM accesses fire nothing (at the device access after, or the boundary). A callback
+  arming another due inside the instruction (fired at the later read) or past it (at the
+  boundary), cancelling another (never fired, either hart). A stop from a callback: the
+  instruction completes, the run returns at its end, and goes on from there. The sample
+  point 0 to 3: a line raised by a timer at the boundary, by a timer fired at a read (its
+  stamp the due time), by a write at every cycle of the instruction, held exactly when
+  later than the end less the sample point, never with 0 or without the brick; a rise and
+  a fall inside one instruction not taken; a late fall holding nothing; a hold before a
+  spin and inside a spin the run loop skips; each write case cut after the instruction and
+  restored on a fresh machine (a record exactly where the change is held); a reset
+  dropping a hold. Cuts of a loop of two periodic timers (one raising the line, one
+  writing RAM) with reads at offsets, ratios 1 and 2/3: at every tick by the time limit
+  (never past it, no fire past it, the log the whole run's start) and at every instruction,
+  run on and restored from a snapshot on a fresh machine (402 of them carrying a record),
+  each the whole run's end and log; the same loop sampling at the end takes its interrupts
+  elsewhere. A passive timer every 3 ticks: the run is the run without it. A world of two
+  machines on exact time: each message sent from a callback arrives at the fire's time
+  plus 50 ns (the access's on the bus-timed hart, the boundary's without). A recording of a
+  live test stream entering the timer device: every entry entered at a device access (65
+  to 80 a run), the replay agreeing, with the same accesses, fires and interrupts.
+  Interpreter = JIT on every case; a machine holding nothing saves the bytes T1 saved (a
+  digest of every snapshot of T1's snapshot case, pinned from an `8a9f6e9` build). Each
+  part broken on purpose (failing checks on x86-64; the JIT-facing ones on AArch64 too,
+  the same counts): no fire at a device access 22 (AArch64 22), the compare without the
+  exit request in the interpreter 6, in the JIT bridges 3 (3), RAM firing too 9 (9), the
+  JIT taking the plain bridges 42 (42), the interpreter's check removed 62, the stamp at
+  the firing time rather than the due time 19, the boundary's fire not noting 16 (the
+  noted time wrong) and 12 (not noting), a hold without the exit request 43 (43), never
+  holding 16, holding at the end less the sample point too 19, holding past the one
+  instruction 42 (42), no stamp from the sink 26, falls stamped 1, the sample point not
+  read at sealing 26, no record saved 14 (14), a record always 2495, a restore dropping the
+  hold 4 or the stamp 6, the spin pass ignoring a hold 1 (1), a reset keeping the hold 36.
+  One mutation fails nothing: a hold for a hart that waits (the toy cannot wait; T3's ISAs
+  can).
+- **Gates.** The default suite 674 and one expected failure; four rounds of the threaded
+  group (160 runs each) and of the recorder, media, cut and cycle group with `bus_offsets`
+  (240 each) at `--repeat 20`, none failed; `--suite world` ten times (80), `--suite cut`
+  (109), `--suite threads-long` (15); `test_record 1000` (99165 checks); the skills tests
+  (190). `tools/identity.sh code 3cb9d5c`: identical (176 files); `base 3cb9d5c`: the state
+  digest line of the five `*-unit` SMP rows only (10 files), and the head recordings equal
+  an `8a9f6e9` build's on all 138 runs (276 files). The hot group at `8a9f6e9`'s addresses
+  and sizes, its code the same instructions but for data displacements. AArch64 (cross
+  build): `test_bus_offsets` 61209, `test_jit` 1164, `test_jitdiff` 80170, `test_cycles`
+  87376 checks, none failed. The address and undefined-behaviour sanitizers on
+  `test_bus_offsets`: nothing reported. Each commit builds.
+- **Speed, the brick unplaced** (quiet host, load below 1, pinned, medians of alternated
+  fresh copies against an `8a9f6e9` build, twelve runs a side; ratio is time). One hart on
+  the instruction clock and unit cost (rv32) 1.004 and 0.997; four harts 0.998 and 0.998
+  (rv32), 1.000 and 0.999 (ppc), 0.993 and 1.003 (x86); four harts in rounds on the
+  interpreter 0.998. OS workloads 0.988 to 1.013 (`os-x86-h4` 1.012, `os-mips` 1.012,
+  `-h4` 1.013); again 24 runs a side: `os-x86` 1.007, `-h4` 1.000, `-kpti` 0.988,
+  `os-mips` 0.990, `-h4` 0.998, `-h8p` 0.999. `ab9.py` against `3cb9d5c`: 0.959 to 1.005
+  (a first run 0.935 to 1.026 on a host settling). Fuzz against `3cb9d5c` (execs/s, higher
+  is faster): 0.999, 0.997, 1.000, 0.997, 0.996. `xbench.sh --world`: every bar passes.
+  `xbench.sh --threads`: every bar but four rows, which an `8a9f6e9` build misses the same
+  way on this host the same hour (eight busy machines at 4096 4.34 against 4.47 for
+  `8a9f6e9`, bar 4.5; at 1024 2.49 against 2.47, bar 2.5; the crossing event 155.9 against
+  164.4 ns, bar 150; the messages row 2.89 against 2.86, bar 4.0, which hovered at 4.0 in
+  earlier stages: the host's, not this stage's).
+- **What a device access costs with due timers checked** (`test_bus_offsets --bench`,
+  x86-64, pinned, best of seven, three runs; T1's loop of 4194304 device accesses, and
+  23.14's of one device read every third instruction). Dense, the cycle clock 23.6 to 23.8 ns an access on the
+  interpreter, bus-timed with due timers checked 26.0 to 26.2 (+2.29 to +2.49 ns; T1's
+  offsets alone +2.0, so the check +0.3 to +0.5); with a timer firing every 997 cycles
+  +2.28 to +2.46. The JIT 16.5 to 17.0 and 17.3 to 17.8 (+0.71 to +0.83; with the timer
+  +0.59 to +1.01): the bus bridges' call in front of the bridge. The bar of 23.11 (3 ns)
+  met on both. The device-heavy loop (23.14's risk, 7 % as prototyped): the interpreter
+  +4.3 to +4.5 % (+2.57 to +2.72 ns an access), with the timer +4.1 to +5.1 % (+2.51 to
+  +3.09 ns: past 3 ns in two runs of three, an access there carrying the bus form of the
+  two instructions beside it); the JIT +2.6 to +3.6 %, with the timer +2.3 to +2.8 %. The
+  compare-first form (the compare inline, the call only past it) is what landed; inlining
+  the compare into the emitted code (the JIT's +0.7 ns) is not tried.
+- **Not established:** a hold for a hart that waits (the toy has no wait; the rule
+  is that it is never held); the threaded runner on a bus-timed machine (the brick's
+  refusal of several harts stands; a world of one bus-timed machine on threads is not
+  run); an `irq_sample` other than a constant (the hook takes the cpu, read once at
+  sealing); the AArch64 speed (under emulation only).
+- **For T3 to T6.** T3's schedules give `irq_sample` its real values (the
+  6502's last cycle, the Z80's) and its probe images the timer read on a real ISA; an ISA
+  whose own latency defers interrupts (the 6502's after CLI/SEI, PLP) still declines in
+  `irq_take`, and with a hold the two add up only where both apply: T3 checks the
+  documented cases. The stepped interpreter (T4) fires due timers per cycle and samples at
+  its table's cycle: the noting loop and the stamp rule are its model. T5's steals join
+  the record (`bus/HART` holds a u8 of what it holds: room for a steal bit and its fields
+  after the stamp, the format staying the record's own). A hold skips `irq_take` for
+  every line (departure 2); a model that needs one line held and another taken at one
+  boundary needs the hold per line.

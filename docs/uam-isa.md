@@ -226,6 +226,19 @@ the instruction's end as known, plus any stall the access returned; with 0 it is
 that end (the instruction's start, its static cost and the costs so far), as on every block
 without bus timing. The instruction clock's executors ignore `aux` on both ops.
 
+On a bus-timed hart a device access (an I/O region, a ROMD in device mode, the unmapped
+device; not RAM or ROM) first fires every timer due by its time, in the scheduler's order:
+a timer that expires inside an instruction is seen by a later access of that instruction,
+not by an earlier one. A callback that fires there acts as it does at a boundary (a line it
+drives, a timer it arms or cancels, a stop it asks, which is seen at the instruction's
+end). `AMO`, `CAS` and `ST.X` take no offset and fire nothing. An ISA with `bus_timing` may
+also give `irq_sample`, the cycles before an instruction's end at which its harts last
+sample their interrupt lines (read at sealing; 0 or none: at the end). A line raised later
+than the end less that many cycles (at an access's time, or the due time of the timer whose
+callback raised it) is not offered to `irq_take` at that boundary: the hart runs one more
+instruction first, as the 6502's own latency does. A falling line is not held, and a hart
+that waits is never held.
+
 ### 6.3 Exclusive access
 
 - `LD.X` performs the load and sets the hart's reservation to `(addr, W)`.
