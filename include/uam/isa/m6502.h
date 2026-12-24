@@ -46,6 +46,18 @@
  * the read-modify-write of its mode, LAX as LDA, SAX as STA, a NOP as a read in its mode,
  * a JAM 2); a 65C02's unused opcodes cost the W65C02S data sheet's figures; WAI and STP 2
  * up to the wait or the stop. Taking an interrupt costs no cycles here (the part's take 7).
+ *
+ * Bus timing (uam_hart_set_bus_timing, on a cycle clock). Each data access is made at its
+ * cycle in the instruction (cycle 0 the opcode fetch), as the addressing-mode summaries of
+ * each model give it, and the accesses the processor drops are made too: on NMOS cores the
+ * read of a zero-page or (zp,X) base before X or Y is added, the read in the base's page of
+ * an indexed access (for a read only when a page is crossed, for a store or a
+ * read-modify-write always) and a read-modify-write's write of the unmodified byte; on a
+ * 65C02 a read-modify-write's second read of its address, and none of the indexed ones
+ * (they read instruction bytes there). Not made: the read of the stack in the cycle S is
+ * moved (PLA, PLP, PLX, PLY, RTS, RTI, JSR), which reaches a device only if the board maps
+ * one into page 1. Interrupts are sampled in the cycle before an instruction's last: a line
+ * raised in the last cycle is taken one instruction later.
  */
 #ifndef UAM_ISA_M6502_H
 #define UAM_ISA_M6502_H

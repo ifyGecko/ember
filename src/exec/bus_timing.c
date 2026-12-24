@@ -159,6 +159,8 @@ bool uam_bus_irq_held(uam_exec *x)
         if (!cpu->waiting && bt->stamp + bt->sample > cpu->cycles) {
             bt->held = true;
             bt->held_icount = cpu->icount;
+            if (cpu->isa->irq_held)   /* the model's own latency of this poll (isa.h) */
+                cpu->isa->irq_held(cpu);
         }
     }
     if (bt->held) {

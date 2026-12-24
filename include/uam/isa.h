@@ -310,6 +310,14 @@ typedef struct uam_isa {
      * sealing. NULL or 0: at the end (every change made inside an instruction is seen at its
      * boundary, as on every other hart). */
     uint32_t                 (*irq_sample)(const uam_cpu *cpu);
+    /* Optional, with irq_sample: the core holds the interrupt at this boundary (a line rose
+     * past the sample point of the instruction that just ended; irq_take is not asked here,
+     * and the next block runs one instruction). The boundary's poll is taken as having
+     * seen nothing of that change: a model whose own latency belongs to this poll (a flag
+     * write that delays only the next poll, as the 6502's CLI, SEI and PLP do) spends it
+     * here as irq_take would have, so that the hold and its own delay add up only where
+     * both apply. Called once a hold, at the boundary it begins at. */
+    void                     (*irq_held)(uam_cpu *cpu);
 } uam_isa;
 
 /* The bits of a pc that select an instruction-set state rather than an address

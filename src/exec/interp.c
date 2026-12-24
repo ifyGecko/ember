@@ -132,18 +132,19 @@ static uam_block_result fault(uam_exc_kind kind, const insn_pos *p, uint64_t tva
  * of its instruction, whose static cost is `cost` and which stands at its end as known
  * (cycles: its start, the cost, the dynamic costs and stalls so far): bus_enter puts the
  * hart's time there and returns that end; bus_leave puts it at the end again, with any
- * stall the access returned. Out of line, so that the access stays one call, inlined where
- * it is in the other forms. */
-static __attribute__((noinline)) uint64_t bus_enter(uam_cpu *cpu, uam_cycle_node *cc,
-                                                    uint32_t cost, uint32_t aux)
+ * stall the access returned. Inlined: the bus form is compiled apart (interp_bus.c), so
+ * the other forms are what they were whatever it inlines; as two calls they cost a 6502's
+ * bus-timed interpreter 9 % of its time (REDESIGN 23.19 T3). */
+static inline __attribute__((always_inline)) uint64_t bus_enter(uam_cpu *cpu, uam_cycle_node *cc,
+                                                                uint32_t cost, uint32_t aux)
 {
     const uint64_t end = cpu->cycles;
     cpu->cycles = end - cost + (aux - 1);
     CYCLES_MOVED();
     return end;
 }
-static __attribute__((noinline)) void bus_leave(uam_cpu *cpu, uam_cycle_node *cc,
-                                                uint32_t cost, uint32_t aux, uint64_t end)
+static inline __attribute__((always_inline)) void bus_leave(uam_cpu *cpu, uam_cycle_node *cc,
+                                                            uint32_t cost, uint32_t aux, uint64_t end)
 {
     cpu->cycles = end + (cpu->cycles - (end - cost + (aux - 1)));
     CYCLES_MOVED();

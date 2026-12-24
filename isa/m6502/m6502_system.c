@@ -7,7 +7,9 @@
  * the debugger view and snapshots.
  *
  * Instruction timing is modelled on a cycle clock (the model's timing column,
- * m6502_lift.c); on the instruction clock every instruction is one tick. Not modelled:
+ * m6502_lift.c), and with bus timing each access at its cycle (m6502_lift.c's schedule)
+ * and interrupts sampled before an instruction's last cycle (irq_sample, irq_held); on the
+ * instruction clock every instruction is one tick. Not modelled:
  * the cycles of taking an interrupt, an NMI arriving during BRK's interrupt sequence
  * (which on NMOS takes it with BRK's B bit), and the IRQ poll of a taken branch that crosses no page (the chip delays the
  * interrupt by one instruction there; here it is taken after the branch).
@@ -226,6 +228,26 @@ static void m6502_irq_input(uam_cpu *cpu, unsigned line, int level)
 static uint64_t m6502_irq_lines(uam_cpu *cpu)
 {
     return UINT64_C(1) << m6502_st(cpu)->last_line;
+}
+
+/* Bus timing (REDESIGN 23.4): every model polls its interrupt inputs in the cycle before an
+ * instruction's last one, so a line raised in the last cycle (an access there, or a timer
+ * due then: the cycle begins one before the end) is seen only after the next instruction.
+ * In the core's terms the hart last samples 2 cycles before the end: a change stamped
+ * later than that is held. */
+static uint32_t m6502_irq_sample(const uam_cpu *cpu)
+{
+    (void)cpu;
+    return 2;
+}
+
+/* A held boundary's poll saw nothing of the late change: the latency of a CLI, SEI or PLP
+ * just run belongs to that poll (the next one sees I as it is now), and is spent with it,
+ * as irq_take spends it. */
+static void m6502_irq_held(uam_cpu *cpu)
+{
+    m6502_state *s = m6502_st(cpu);
+    s->poll_i0 = s->defer_irq = false;
 }
 
 /* ---- decimal arithmetic ------------------------------------------------------------ */
@@ -506,4 +528,7 @@ const uam_isa uam_isa_m6502 = {
     .save           = m6502_save,
     .restore        = m6502_restore,
     .irq_lines      = m6502_irq_lines,
+    .bus_timing     = true,   /* the schedules: m6502_lift.c */
+    .irq_sample     = m6502_irq_sample,
+    .irq_held       = m6502_irq_held,
 };

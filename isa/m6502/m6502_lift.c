@@ -17,8 +17,10 @@
  * timing column (m6502_cycles below), and a COST under a condition adds what depends on
  * the run: a page crossed by an indexed read, a branch taken (and taken to another page);
  * otherwise the IR is as without them.
- * Not modelled: the dummy reads of indexed modes that cross a page and the other bus
- * cycles that only timing or a device's read side effects could show.
+ * On a bus-timed hart (uam_lift_bus; REDESIGN 23.3) each access is placed at its bus cycle
+ * (uam_bus_at), and the accesses the processor makes and discards are lifted too, as
+ * accesses: the schedule below (ea, the stack, the vectors). Without bus timing the block
+ * makes none of those and is what it was.
  */
 #include "m6502.h"
 
@@ -162,6 +164,9 @@ typedef struct m65_lifter {
     bool                     dec;     /* decimal arithmetic (D, on a model with it) */
     bool                     end;     /* the block ends after this instruction */
     bool                     page;    /* a cycle more when indexing crosses a page */
+    bool                     bus;     /* bus-timed: accesses at their cycles (uam_lift_bus) */
+    unsigned                 t;       /* bus-timed: the cycle of the access at the effective
+                                       * address (ea), the first for a read-modify-write */
 } m65_lifter;
 
 /* ---- IR shorthands ------------------------------------------------------------- */
@@ -202,8 +207,59 @@ static uint16_t abs16(const m65_lifter *L) { return (uint16_t)(L->b1 | L->b2 << 
 
 /* ---- memory -------------------------------------------------------------------- */
 
+/* The bus schedule (a bus-timed hart only; REDESIGN 23.3). Every access of an instruction
+ * is given its cycle, counted from the opcode fetch (cycle 0) as the processor's
+ * addressing-mode summaries number them, and from the page-crossing cycle a COST before
+ * the access charges (an offset counts from the costs before it). Fetches (the opcode,
+ * the operand bytes, the reads of the next byte that implied and branch instructions
+ * make, and the 65C02's reads of the instruction's last byte in its internal cycles) are
+ * not accesses (a code page's device is never read for them). The accesses that carry
+ * nothing, lifted as accesses behind uam_lift_bus:
+ *   - NMOS, an indexed read that crosses a page: the read in the page of the unindexed
+ *     address, one cycle before the read at the effective address (abs,X, abs,Y,
+ *     (zp),Y). A 65C02 reads the instruction's last byte there instead (a fetch).
+ *   - NMOS, an indexed store or read-modify-write: that read always (crossed or not),
+ *     before the cycle the address is fixed in (abs,X, abs,Y, (zp),Y).
+ *   - NMOS, zp,X, zp,Y and (zp,X): the read of the unindexed zero-page address in the
+ *     cycle the index is added in. A 65C02 reads the operand byte there (a fetch).
+ *   - A read-modify-write's middle cycle: the NMOS writes the byte it read back, a
+ *     65C02 reads the effective address again.
+ * Not lifted: the read of the stack at S that PLA, PLP, PLX, PLY, RTS and RTI make in the
+ * cycle S is incremented in, and JSR in the cycle it holds its target's low byte. It
+ * reaches a device only on a board that maps one into page 1, where every push and pull
+ * would reach it too, and it cost 4 % of a bus-timed hart's time on the 6502 bench
+ * (REDESIGN 23.19 T3). The stack's own accesses are at their cycles.
+ * at() places the next access at cycle `off`; dummy() is a read whose value is dropped. */
+static void at(m65_lifter *L, unsigned off)
+{
+    if (L->bus)
+        uam_bus_at(L->b, off);
+}
 static uam_ref rd(m65_lifter *L, uam_ref a16) { return uam_ld(L->b, 8, LE, zext(L, 32, a16), NONE); }
 static void wr(m65_lifter *L, uam_ref a16, uam_ref v) { uam_st(L->b, 8, LE, zext(L, 32, a16), v, NONE); }
+/* An access at cycle `off`, and at the effective address's cycle plus d (L->t, read here,
+ * after the address was computed). */
+static uam_ref rd_at(m65_lifter *L, uam_ref a16, unsigned off)
+{
+    at(L, off);
+    return rd(L, a16);
+}
+static void wr_at(m65_lifter *L, uam_ref a16, uam_ref v, unsigned off)
+{
+    at(L, off);
+    wr(L, a16, v);
+}
+static uam_ref rd_t(m65_lifter *L, uam_ref a16, unsigned d) { return rd_at(L, a16, L->t + d); }
+static void wr_t(m65_lifter *L, uam_ref a16, uam_ref v, unsigned d) { wr_at(L, a16, v, L->t + d); }
+/* A read the processor makes and drops, at cycle `off`, where `guard` holds (a bus-timed
+ * block only). */
+static void dummy(m65_lifter *L, uam_ref a16, unsigned off, uam_ref guard)
+{
+    if (!L->bus)
+        return;
+    uam_bus_at(L->b, off);
+    (void)uam_ld(L->b, 8, LE, zext(L, 32, a16), guard);
+}
 
 /* A 16-bit value from two bytes. */
 static uam_ref word(m65_lifter *L, uam_ref lo, uam_ref hi)
@@ -211,46 +267,91 @@ static uam_ref word(m65_lifter *L, uam_ref lo, uam_ref hi)
     return bin(L, UAM_OP_OR, 16, zext(L, 16, lo), bin(L, UAM_OP_SHL, 16, zext(L, 16, hi), imm(L, 8)));
 }
 
-/* The pointer in the zero page at z (an 8-bit value): its high byte wraps within the page. */
-static uam_ref zp_ptr(m65_lifter *L, uam_ref z)
+/* The pointer in the zero page at z (an 8-bit value): its high byte wraps within the page.
+ * Its bytes are read at cycles off and off + 1. */
+static uam_ref zp_ptr(m65_lifter *L, uam_ref z, unsigned off)
 {
-    uam_ref lo = rd(L, zext(L, 16, z));
-    uam_ref hi = rd(L, zext(L, 16, bin(L, UAM_OP_ADD, 8, z, imm(L, 1))));
+    uam_ref lo = rd_at(L, zext(L, 16, z), off);
+    uam_ref hi = rd_at(L, zext(L, 16, bin(L, UAM_OP_ADD, 8, z, imm(L, 1))), off + 1);
     return word(L, lo, hi);
 }
 
+/* What the instruction does at its effective address (the bus schedule differs). */
+typedef enum { K_READ, K_STORE, K_RMW } access_kind;
+
+/* The NMOS read in the page of the unindexed address `bse` (its high byte, a's low byte),
+ * at cycle `off`; where `cross` holds only (an indexed read), or always. */
+static void indexed_dummy(m65_lifter *L, uam_ref bse, uam_ref a, unsigned off, access_kind k)
+{
+    if (!L->bus || L->cfg->cmos)
+        return;
+    uam_ref part = bin(L, UAM_OP_OR, 16, bin(L, UAM_OP_AND, 16, bse, imm(L, 0xFF00)),
+                       bin(L, UAM_OP_AND, 16, a, imm(L, 0xFF)));
+    uam_ref cross = k != K_READ ? NONE
+                  : bin(L, UAM_OP_NE, 16, bin(L, UAM_OP_AND, 16, bin(L, UAM_OP_XOR, 16, a, bse), imm(L, 0xFF00)),
+                        imm(L, 0));
+    dummy(L, part, off, cross);
+}
+
 /* The effective address of the instruction's operand, 16 bits; *base, if asked, is the
- * address before indexing (the SHA/SHX/SHY/TAS store depends on it). */
-static uam_ref ea(m65_lifter *L, uam_ref *base)
+ * address before indexing (the SHA/SHX/SHY/TAS store depends on it). On a bus-timed hart
+ * it also makes the mode's accesses before the one at the effective address and sets L->t
+ * to that one's cycle (the schedule above), from the documents' addressing-mode summaries:
+ *   zp 2; zp,X and zp,Y 3 (NMOS: the base read at 2); abs 3;
+ *   abs,X and abs,Y: a read 3 (one more on a crossing, the COST below; NMOS: the read in
+ *     the base's page at 3 when it crosses), a store 4, a read-modify-write 4 (NMOS: the
+ *     read in the base's page at 3 for both; the W65C02S: 3, one more on a crossing);
+ *   (zp,X) 5 (the pointer at 3 and 4; NMOS: the base read at 2);
+ *   (zp),Y: the pointer at 2 and 3; a read 4 (one more on a crossing; NMOS: the read in
+ *     the pointer's page at 4 when it crosses), a store or read-modify-write 5 (NMOS: that
+ *     read at 4 for both);
+ *   (zp) 4 (the pointer at 2 and 3). */
+static uam_ref ea(m65_lifter *L, uam_ref *base, access_kind k)
 {
     uam_ref bse = NONE, a;
+    const bool nmos = !L->cfg->cmos;
+    unsigned t = 0;
     switch (L->d.mode) {
     case M_ZP: case M_ZPR:
         a = imm(L, L->b1);
+        t = 2;
         break;
     case M_ZPX: case M_ZPY: {
+        if (nmos)
+            dummy(L, imm(L, L->b1), 2, NONE);
         uam_ref i = get8(L, L->d.mode == M_ZPX ? M6502_X : M6502_Y);
         a = zext(L, 16, bin(L, UAM_OP_ADD, 8, imm(L, L->b1), i));
+        t = 3;
         break;
     }
     case M_ABS:
         a = imm(L, abs16(L));
+        t = 3;
         break;
     case M_ABX: case M_ABY:
         bse = imm(L, abs16(L));
         a = bin(L, UAM_OP_ADD, 16, bse, zext(L, 16, get8(L, L->d.mode == M_ABX ? M6502_X : M6502_Y)));
+        indexed_dummy(L, bse, a, 3, k);
+        t = k == K_READ || (k == K_RMW && L->page) ? 3 : 4;
         break;
     case M_IZX:
-        a = zp_ptr(L, bin(L, UAM_OP_ADD, 8, imm(L, L->b1), get8(L, M6502_X)));
+        if (nmos)
+            dummy(L, imm(L, L->b1), 2, NONE);
+        a = zp_ptr(L, bin(L, UAM_OP_ADD, 8, imm(L, L->b1), get8(L, M6502_X)), 3);
+        t = 5;
         break;
     case M_IZY:
-        bse = zp_ptr(L, imm(L, L->b1));
+        bse = zp_ptr(L, imm(L, L->b1), 2);
         a = bin(L, UAM_OP_ADD, 16, bse, zext(L, 16, get8(L, M6502_Y)));
+        indexed_dummy(L, bse, a, 4, k);
+        t = k == K_READ ? 4 : 5;
         break;
     default:   /* M_IZP */
-        a = zp_ptr(L, imm(L, L->b1));
+        a = zp_ptr(L, imm(L, L->b1), 2);
+        t = 4;
         break;
     }
+    L->t = t;
     if (L->page && bse != NONE)   /* indexing carried into the high byte */
         cost_if(L, bin(L, UAM_OP_NE, 16, bin(L, UAM_OP_AND, 16, bin(L, UAM_OP_XOR, 16, a, bse), imm(L, 0xFF00)),
                        imm(L, 0)), 1);
@@ -266,7 +367,7 @@ static uam_ref operand(m65_lifter *L)
         return imm(L, L->b1);
     if (L->d.mode == M_ACC)
         return get8(L, M6502_A);
-    return rd(L, ea(L, NULL));
+    return rd_t(L, ea(L, NULL, K_READ), 0);
 }
 
 /* The stack: S points at the next free byte of page 1. */
@@ -278,16 +379,16 @@ static uam_ref s_add(m65_lifter *L, uam_ref s8, int k)
 {
     return bin(L, UAM_OP_ADD, 8, s8, imm(L, (uint8_t)k));
 }
-/* Push v at *s, moving *s down (the caller PUTs it). */
-static void push(m65_lifter *L, uam_ref *s, uam_ref v)
+/* Push v at *s at cycle off, moving *s down (the caller PUTs it). */
+static void push(m65_lifter *L, uam_ref *s, uam_ref v, unsigned off)
 {
-    wr(L, stack_addr(L, *s), v);
+    wr_at(L, stack_addr(L, *s), v, off);
     *s = s_add(L, *s, -1);
 }
-static uam_ref pull(m65_lifter *L, uam_ref *s)
+static uam_ref pull(m65_lifter *L, uam_ref *s, unsigned off)
 {
     *s = s_add(L, *s, 1);
-    return rd(L, stack_addr(L, *s));
+    return rd_at(L, stack_addr(L, *s), off);
 }
 
 /* ---- flags --------------------------------------------------------------------- */
@@ -400,31 +501,34 @@ static uint16_t rel(const m65_lifter *L, uint8_t off) { return (uint16_t)(next_p
 
 /* ---- instructions ---------------------------------------------------------------- */
 
-/* A read-modify-write of memory: read, (NMOS) write the byte back, write the result. */
+/* A read-modify-write of memory: read, (NMOS) write the byte back, write the result; on
+ * a bus-timed hart at three cycles in a row, the middle one a 65C02's second read. */
 static uam_ref rmw_read(m65_lifter *L, uam_ref *a)
 {
-    *a = ea(L, NULL);
-    return rd(L, *a);
+    *a = ea(L, NULL, K_RMW);
+    return rd_t(L, *a, 0);
 }
 static void rmw_write(m65_lifter *L, uam_ref a, uam_ref old, uam_ref r)
 {
     if (!L->cfg->cmos)
-        wr(L, a, old);
-    wr(L, a, r);
+        wr_t(L, a, old, 1);
+    else
+        dummy(L, a, L->t + 1, NONE);
+    wr_t(L, a, r, 2);
 }
 
 /* SHA, SHX, SHY, TAS: store v & (H + 1), H the high byte of the unindexed address; when
  * indexing carried into the high byte, the stored value is that byte too. */
 static void store_hi(m65_lifter *L, uam_ref v)
 {
-    uam_ref base, a = ea(L, &base);
+    uam_ref base, a = ea(L, &base, K_STORE);
     uam_ref h1 = bin(L, UAM_OP_ADD, 8, trunc_(L, 8, bin(L, UAM_OP_LSHR, 16, base, imm(L, 8))), imm(L, 1));
     uam_ref val = and8(L, v, h1);
     uam_ref cross = bin(L, UAM_OP_NE, 16, bin(L, UAM_OP_AND, 16, bin(L, UAM_OP_XOR, 16, a, base), imm(L, 0xFF00)),
                         imm(L, 0));
     uam_ref crossed = bin(L, UAM_OP_OR, 16, bin(L, UAM_OP_AND, 16, a, imm(L, 0xFF)),
                           bin(L, UAM_OP_SHL, 16, zext(L, 16, val), imm(L, 8)));
-    wr(L, uam_select(L->b, 16, cross, crossed, a), val);
+    wr_t(L, uam_select(L->b, 16, cross, crossed, a), val, 0);
 }
 
 static lift_result lift_insn(m65_lifter *L)
@@ -442,11 +546,11 @@ static lift_result lift_insn(m65_lifter *L)
         if (o == O_LDX || o == O_LAX) put8(L, M6502_X, v);
         if (o == O_LDY) put8(L, M6502_Y, v);
         break;
-    case O_STA: wr(L, ea(L, NULL), get8(L, M6502_A)); return LIFT_CONTINUE;
-    case O_STX: wr(L, ea(L, NULL), get8(L, M6502_X)); return LIFT_CONTINUE;
-    case O_STY: wr(L, ea(L, NULL), get8(L, M6502_Y)); return LIFT_CONTINUE;
-    case O_STZ: wr(L, ea(L, NULL), imm(L, 0)); return LIFT_CONTINUE;
-    case O_SAX: wr(L, ea(L, NULL), and8(L, get8(L, M6502_A), get8(L, M6502_X))); return LIFT_CONTINUE;
+    case O_STA: wr_t(L, ea(L, NULL, K_STORE), get8(L, M6502_A), 0); return LIFT_CONTINUE;
+    case O_STX: wr_t(L, ea(L, NULL, K_STORE), get8(L, M6502_X), 0); return LIFT_CONTINUE;
+    case O_STY: wr_t(L, ea(L, NULL, K_STORE), get8(L, M6502_Y), 0); return LIFT_CONTINUE;
+    case O_STZ: wr_t(L, ea(L, NULL, K_STORE), imm(L, 0), 0); return LIFT_CONTINUE;
+    case O_SAX: wr_t(L, ea(L, NULL, K_STORE), and8(L, get8(L, M6502_A), get8(L, M6502_X)), 0); return LIFT_CONTINUE;
     case O_TAX: case O_TAY: case O_TXA: case O_TYA: case O_TSX: {
         static const uint8_t src[] = { [O_TAX] = M6502_A, [O_TAY] = M6502_A, [O_TXA] = M6502_X,
                                        [O_TYA] = M6502_Y, [O_TSX] = M6502_S };
@@ -538,19 +642,19 @@ static lift_result lift_insn(m65_lifter *L)
     case O_PHA: case O_PHP: case O_PHX: case O_PHY:
         s = get8(L, M6502_S);
         v = o == O_PHP ? p_get(L) : get8(L, o == O_PHA ? M6502_A : o == O_PHX ? M6502_X : M6502_Y);
-        push(L, &s, v);
+        push(L, &s, v, 2);
         put8(L, M6502_S, s);
         return LIFT_CONTINUE;
     case O_PLA: case O_PLX: case O_PLY:
         s = get8(L, M6502_S);
-        v = pull(L, &s);
+        v = pull(L, &s, 3);
         nz(L, &f, v);
         put8(L, M6502_S, s);
         put8(L, o == O_PLA ? M6502_A : o == O_PLX ? M6502_X : M6502_Y, v);
         break;
     case O_PLP:
         s = get8(L, M6502_S);
-        v = pull(L, &s);
+        v = pull(L, &s, 3);
         px_write(L, v, false);
         f = p_flags(L, v);
         put8(L, M6502_S, s);
@@ -564,25 +668,36 @@ static lift_result lift_insn(m65_lifter *L)
             const uint16_t p = abs16(L);
             /* NMOS: the pointer's high byte comes from the start of its page */
             const uint16_t p1 = L->cfg->cmos ? (uint16_t)(p + 1) : (uint16_t)((p & 0xFF00) | ((p + 1) & 0xFF));
-            a = word(L, rd(L, imm(L, p)), rd(L, imm(L, p1)));
+            if (L->bus) {   /* the pointer at 3 and 4; the 65C02's one more cycle before it */
+                const unsigned at3 = L->cfg->cmos ? 4 : 3;
+                uam_ref lo = rd_at(L, imm(L, p), at3);
+                a = word(L, lo, rd_at(L, imm(L, p1), at3 + 1));
+            } else {
+                a = word(L, rd(L, imm(L, p)), rd(L, imm(L, p1)));
+            }
         } else {   /* (abs,X) */
             uam_ref p = bin(L, UAM_OP_ADD, 16, imm(L, abs16(L)), zext(L, 16, get8(L, M6502_X)));
-            a = word(L, rd(L, p), rd(L, bin(L, UAM_OP_ADD, 16, p, imm(L, 1))));
+            if (L->bus) {   /* the pointer at 4 and 5, after the cycle X is added in */
+                uam_ref lo = rd_at(L, p, 4);
+                a = word(L, lo, rd_at(L, bin(L, UAM_OP_ADD, 16, p, imm(L, 1)), 5));
+            } else {
+                a = word(L, rd(L, p), rd(L, bin(L, UAM_OP_ADD, 16, p, imm(L, 1))));
+            }
         }
         uam_exit(L->b, NONE, zext(L, 32, a), UAM_EXIT_JUMP);
         return LIFT_END;
     case O_JSR: {
         const uint16_t ret = (uint16_t)(L->pc + 2);   /* the address of its last byte */
         s = get8(L, M6502_S);
-        push(L, &s, imm(L, ret >> 8));
-        push(L, &s, imm(L, ret & 0xFF));
+        push(L, &s, imm(L, ret >> 8), 3);
+        push(L, &s, imm(L, ret & 0xFF), 4);
         put8(L, M6502_S, s);
         uam_exit(L->b, NONE, imm(L, abs16(L)), UAM_EXIT_CALL);
         return LIFT_END;
     }
     case O_RTS: {
         s = get8(L, M6502_S);
-        uam_ref lo = pull(L, &s), hi = pull(L, &s);
+        uam_ref lo = pull(L, &s, 3), hi = pull(L, &s, 4);
         put8(L, M6502_S, s);
         uam_ref t = bin(L, UAM_OP_ADD, 16, word(L, lo, hi), imm(L, 1));
         /* A hint for analysis: `pha; rts` (the jump-table idiom) is a jump, not a return
@@ -595,8 +710,8 @@ static lift_result lift_insn(m65_lifter *L)
     }
     case O_RTI: {
         s = get8(L, M6502_S);
-        uam_ref p = pull(L, &s);
-        uam_ref lo = pull(L, &s), hi = pull(L, &s);
+        uam_ref p = pull(L, &s, 3);
+        uam_ref lo = pull(L, &s, 4), hi = pull(L, &s, 5);
         px_write(L, p, true);
         f = p_flags(L, p);
         put_flags(L, &f);
@@ -607,10 +722,16 @@ static lift_result lift_insn(m65_lifter *L)
     case O_BRK: {
         const uint16_t ret = (uint16_t)(L->pc + 2);   /* BRK skips a signature byte */
         s = get8(L, M6502_S);
-        push(L, &s, imm(L, ret >> 8));
-        push(L, &s, imm(L, ret & 0xFF));
-        push(L, &s, p_get(L));
-        uam_ref t = word(L, rd(L, imm(L, UAM_M6502_VEC_IRQ)), rd(L, imm(L, UAM_M6502_VEC_IRQ + 1)));
+        push(L, &s, imm(L, ret >> 8), 2);
+        push(L, &s, imm(L, ret & 0xFF), 3);
+        push(L, &s, p_get(L), 4);
+        uam_ref t;
+        if (L->bus) {   /* the vector at 5 and 6 */
+            uam_ref lo = rd_at(L, imm(L, UAM_M6502_VEC_IRQ), 5);
+            t = word(L, lo, rd_at(L, imm(L, UAM_M6502_VEC_IRQ + 1), 6));
+        } else {
+            t = word(L, rd(L, imm(L, UAM_M6502_VEC_IRQ)), rd(L, imm(L, UAM_M6502_VEC_IRQ + 1)));
+        }
         uam_ref px = or8(L, get8(L, M6502_PX), imm(L, UAM_M6502_P_I));
         if (L->cfg->cmos)
             px = and8(L, px, imm(L, 0xFF & ~UAM_M6502_P_D));
@@ -632,7 +753,7 @@ static lift_result lift_insn(m65_lifter *L)
     case O_NOP:
         /* The NMOS NOPs with an operand read it (a device register sees the read). */
         if (!L->cfg->cmos && L->d.mode != M_IMP && L->d.mode != M_IMM)
-            (void)rd(L, ea(L, NULL));
+            (void)rd_t(L, ea(L, NULL, K_READ), 0);
         return LIFT_CONTINUE;
 
     /* 65C02 */
@@ -641,17 +762,18 @@ static lift_result lift_insn(m65_lifter *L)
         r = o == O_TSB ? or8(L, v, get8(L, M6502_A))
                        : and8(L, v, bin(L, UAM_OP_XOR, 8, get8(L, M6502_A), imm(L, 0xFF)));
         f.z = bin(L, UAM_OP_EQ, 8, and8(L, get8(L, M6502_A), v), imm(L, 0));
-        wr(L, a, r);
+        rmw_write(L, a, v, r);   /* a 65C02's: one write (and on a bus-timed hart, a read) */
         break;
     case O_RMB: case O_SMB: {
         const unsigned m = 1u << ((L->op >> 4) & 7);
         a = imm(L, L->b1);
-        v = rd(L, a);
-        wr(L, a, o == O_SMB ? or8(L, v, imm(L, m)) : and8(L, v, imm(L, 0xFF & ~m)));
+        L->t = 2;   /* a read-modify-write of the zero page */
+        v = rd_t(L, a, 0);
+        rmw_write(L, a, v, o == O_SMB ? or8(L, v, imm(L, m)) : and8(L, v, imm(L, 0xFF & ~m)));
         return LIFT_CONTINUE;
     }
     case O_BBR: case O_BBS: {
-        uam_ref b = bit(L, 8, rd(L, imm(L, L->b1)), (L->op >> 4) & 7);
+        uam_ref b = bit(L, 8, rd_at(L, imm(L, L->b1), 2), (L->op >> 4) & 7);
         return branch(L, o == O_BBS ? b : not1(L, b), rel(L, L->b2));
     }
     case O_WAI:
@@ -736,7 +858,7 @@ static lift_result lift_insn(m65_lifter *L)
         break;
     }
     case O_LAS:
-        r = and8(L, rd(L, ea(L, NULL)), get8(L, M6502_S));
+        r = and8(L, rd_t(L, ea(L, NULL, K_READ), 0), get8(L, M6502_S));
         nz(L, &f, r);
         put8(L, M6502_A, r);
         put8(L, M6502_X, r);
@@ -854,7 +976,7 @@ uam_status m6502_lift(uam_lift_ctx *lc)
         }
         m65_lifter L = { .lc = lc, .b = lc->b, .cfg = cfg, .pc = pc, .len = len,
                          .op = (uint8_t)byte[0], .b1 = (uint8_t)byte[1], .b2 = (uint8_t)byte[2],
-                         .d = decode(cfg, (uint8_t)byte[0]), .dec = dec };
+                         .d = decode(cfg, (uint8_t)byte[0]), .dec = dec, .bus = uam_lift_bus(lc->b) };
         uam_imark(lc->b, pc, len);
         if (uam_lift_cycles(lc->b)) {
             bool page;
