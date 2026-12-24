@@ -9488,7 +9488,9 @@ turn cuts (2026-12-23): a time limit pauses inside a turn (P1, no ABI change), p
 which completes B3). 23.19 has each as landed; 23.18 is the open list. 10b: T1 landed
 (2026-12-23, ABI 81: offsets in LD/ST `aux`, both executors, the bus timing brick; 23.19);
 T2 landed (2026-12-24, ABI 82: due timers before a device access, the sample point, the
-`bus/HART` record; 23.19); T3 to T7 not started. Two steps of unequal size and unrelated
+`bus/HART` record; 23.19); T3 landed (2026-12-24, ABI 83: the 6502's schedules on every
+model, its sample point and `irq_held`, the cycle-stamping test device and `6502-test`;
+23.19); T4 to T7 not started. Two steps of unequal size and unrelated
 code: bus timing (the IR, both executors, the lifters, the scheduler's bridge) and the
 backends (the stream contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b
 with the backends first.
@@ -9912,7 +9914,7 @@ Step 10b, bus timing:
 |---|---|---|
 | T1 | offsets in LD/ST `aux`, builder, verifier, interpreter, both JITs; the bus timing brick and its refusals | `test_bus_offsets`; identity on both clocks. **Landed** 2026-12-23, ABI 81 (23.19) |
 | T2 | the bus-timed bridges firing due timers; the sample point; `bus/HART` records | the timer-read and sample-point cases; device-access bar. **Landed** 2026-12-24, ABI 82 (23.19) |
-| T3 | the 6502 schedules (every model, dummy accesses), the cycle-stamping test device | probe images; bench bar |
+| T3 | the 6502 schedules (every model, dummy accesses), the cycle-stamping test device | probe images; bench bar. **Landed** 2026-12-24, ABI 83 (23.19) |
 | T4 | the stepped interpreter and the 6502 bus-cycle table; the differential test | `test_bus_6502` |
 | T5 | declared stalls in the limit rule; steals | stall and steal cases; limit never passed |
 | T6 | the Z80 schedule, table and differential test | `test_bus_z80` |
@@ -10102,6 +10104,26 @@ pause state at a timer on the limit decided and fixed: the limit tested before t
 - How many boards need the multi-master executor: not settled by documentation (23.6).
 - The stepped interpreter's speed: an estimate.
 - The compare-first form of the due-timer check: measured in T2 (23.19 T2).
+
+**From T3** (23.19 T3).
+
+- **The 6502's taken branch that crosses no page** delays an interrupt by one instruction
+  on the processor (its poll is in the cycle before the branch's second-to-last); it is
+  taken after the branch, with the brick or without, as before T3. A per-instruction sample
+  point (a hook taking the instruction's end, or a bit the lifter sets) would model it; the
+  sample point is one constant per ISA, read at sealing (23.19 T2). For the owner: worth the
+  hook, or left to the stepped interpreter (T4), whose table has the cycle.
+- **The read of the stack in the cycle S moves** (PLA, PLP, PLX, PLY, RTS, RTI, and JSR's
+  read before its pushes) is not made (departure 2): a board with a device in page 1 sees
+  one access fewer than the processor makes. Reopens if such a board appears, at 4 % of a
+  bus-timed hart's JIT time.
+- **One line held, another taken at one boundary** (T2's departure 2, met in T3): on the
+  6502, a hold after SEI or PLP for a line raised late clears the model's own latency
+  (`irq_held`), so another line raised early enough, which the processor would take after
+  SEI, waits with it; and an NMI raised late holds a pending IRQ too. Not tested; needs the
+  hold per line.
+- **The 65C02's unused opcodes** make no access with the brick (as their cost-only lifting
+  did before): the W65C02S's reads of a NOP's operand address in some of them are not made.
 
 ### 23.19 As landed
 
@@ -11272,3 +11294,164 @@ departures below.
   after the stamp, the format staying the record's own). A hold skips `irq_take` for
   every line (departure 2); a model that needs one line held and another taken at one
   boundary needs the hold per line.
+
+**T3** (2026-12-24, ABI 83; commits `99a3401` the schedules, the sample point and `irq_held`,
+`399dba4` the cycle-stamping device and `6502-test`, `f2573f8` the test, this section's
+commit the text). 23.3's dummy accesses and 23.4's sample point on the 6502, every model, with
+the departures below.
+
+- **What landed.** `isa/m6502/m6502_lift.c`: behind `uam_lift_bus` each access at its cycle
+  (cycle 0 the opcode fetch), from the addressing-mode summaries of each model's
+  documentation, in one function (`ea`) that gives the effective address, the data access's
+  cycle and the dummy reads before it. NMOS (6502, 2A03): zp 2; zp,X and zp,Y 3 after a read
+  of the base at 2; abs 3; abs,X and abs,Y a read at the base's page and the indexed low byte
+  at 3, the data at 3 (no crossing) or 4 (crossing: the read at 3 guarded by it and placed
+  before the crossing's `COST`); stores and read-modify-writes of those modes always make
+  the read at 3 and their access at 4; (zp,X) the base read at 2, the pointer at 3 and 4, the
+  data at 5; (zp),Y the pointer at 2 and 3, the read in the pointer's page at 4 (guarded for
+  a read, always for a store or read-modify-write), the data at 4 or 5 (5 for stores and
+  read-modify-writes); a read-modify-write's read at t, the unmodified byte written at t+1,
+  the result at t+2. 65C02 (W65C02S, R65C02): the same data cycles and no indexed dummy
+  reads (its extra cycles read instruction bytes, which are fetches); a read-modify-write's
+  read at t, a second read at t+1, the write at t+2; abs,X read-modify-writes at 3 on the
+  W65C02S in one page (6 cycles) and 4 across, at 4 on the R65C02 (7 cycles); (zp) the
+  pointer at 2 and 3, the data at 4; JMP (abs) the pointer one cycle later than the NMOS (4
+  and 5, across a page on the 65C02, within it on the NMOS); JMP (abs,X) at 4 and 5; BBR
+  and BBS the zero page at 2; RMB, SMB, TRB and TSB as read-modify-writes; decimal ADC and
+  SBC the extra cycle after the data. Every model: PHA, PHP, PHX, PHY push at 2; PLA, PLP,
+  PLX, PLY pull at 3; JSR pushes at 3 and 4; RTS pulls at 3 and 4; RTI at 3, 4 and 5; BRK
+  pushes at 2, 3, 4 and reads the vector at 5 and 6. NMOS undocumented opcodes by their
+  modes (a NOP with an operand reads it, the combined read-modify-writes as read-modify-
+  writes, SHA/SHX/SHY/TAS as indexed stores). Without the brick the lifter emits what it
+  emitted (the dummies are not emitted, `uam_bus_at` is not called, JMP (abs) and BRK keep
+  their one expression). `m6502_system.c`: `bus_timing`, `irq_sample` 2 (the poll in the
+  cycle before the last: a line raised in the last cycle is held one instruction), and a new
+  optional hook in `uam_isa`, `irq_held` (the ABI change), which the core calls when a hold
+  begins (`uam_bus_irq_held`); the 6502's clears its CLI/PLP deferral (`defer_irq`) and its
+  SEI/PLP poll of the old I (`poll_i0`). `tests/boards/stamp.c`: a generic cycle-stamping
+  device (`test,stamp`: a read returns the low bits of its time, every access logged with
+  time, offset, value and kind; a register drives an output line; saved and restored).
+  `tests/boards/m6502_test.c`: `6502-test`, 6502-ref with a stamp device at 0x7F40 on IRQ 2
+  and `-o bus=1` placing the brick (off by default; refused at sealing on the instruction
+  clock or unit cost, as the brick is). `src/exec/interp.c`: the bus form's `bus_enter` and
+  `bus_leave` inlined (the bus form is a unit of its own, `interp_bus.c`; the other forms'
+  code is unchanged).
+- **The sample point and the 6502's own latency.** The 6502 polls in the cycle before an
+  instruction's last; after CLI and PLP (I cleared) the next instruction's poll still sees
+  the old I, and SEI's and PLP's (I set) own poll sees the old I clear. A hold says the held
+  instruction's poll is the one that saw the line: without the hook a hold after CLI added
+  the deferral (two instructions late), and after SEI a hold followed by `poll_i0` took the
+  interrupt after the instruction after SEI, with I set. With it the two add up only where
+  both apply: a line raised before CLI's poll waits the deferral alone; one raised in the
+  last cycle of an instruction before CLI is held, and the deferral spent at CLI's boundary
+  is not added again; a line raised in the last cycle of the instruction before SEI is
+  taken after SEI (SEI's poll sees the old I), with I set in the pushed P. Tested on every
+  model, interpreter and JIT.
+- **Departures.** (1) `irq_held`, a hook 23.4 did not name: 23.4 said a model whose latency
+  depends on the instruction keeps it in its ISA, and T2's notes asked that the two add up
+  only where both apply; without telling the ISA that a hold began it cannot know, and
+  the hold alone delays CLI's case by two instructions and takes SEI's with I set. (2) The
+  read of the stack in the cycle S moves (PLA, PLP, PLX, PLY, RTS, RTI at 2; JSR's at 2) is
+  not lifted: it cost 4 % of a bus-timed hart's JIT time on the 6502 bench (2428 against
+  2333 ms, three rounds, with it and without) and reaches a device only on a board with a
+  device in page 1, where every push and pull goes too; it is in 23.18. (3) The 65C02's
+  unused opcodes make no access (cost only, as they were lifted); the W65C02S's reads of
+  some NOPs' operand address are not made. (4) The taken branch that crosses no page is not
+  given its interrupt delay (one constant sample point per ISA; 23.18). (5) The interpreter's
+  bus form changed (inlined calls) outside the lifter: as two calls `bus_enter` and
+  `bus_leave` cost the bus-timed 6502 interpreter 9 % of its time; inlined, the interpreter
+  bar of 23.11 that T3 reports (not a bar) went from 1.18 to 1.07, and a device access on
+  `test_bus_offsets --bench` from +2.2 to +3.2 ns to +0.0 to +1.1 ns. Spec silent, done
+  because they can address a device: the zp,X / zp,Y / (zp,X) base reads (the zero page can
+  hold a device), the always-made read of indexed stores and read-modify-writes, BRK's
+  vector reads at their cycles. Branch dummy fetches: none (fetches, 23.3).
+- **Tests and what each catches** (`bus_probe_6502`, unit suite, `tests/unit/test_bus_probe_6502.c`,
+  227159 checks, about 2.5 seconds; a one-hart machine on a cycle clock, five stamp devices
+  in the zero page, the stack page, at 0x2000, at the end of that page and over the vectors,
+  the general-purpose timer at 0x3000 on IRQ 1, the stamp at 0x2000's line on IRQ 2). The
+  probes: 79 instructions, every addressing mode and class (reads, stores, read-modify-
+  writes, NMOS undocumented, 65C02-only, stack, jumps, BRK, decimal, branches), each from a
+  fresh machine on each of the four models, with the brick and without, interpreter and
+  JIT, each access's device, offset, kind and cycle and the instruction's cycles against an
+  expectation written by hand with its reasoning in the test (a crossed page's read reaching
+  the device it addresses, a read-modify-write's three accesses at their cycles, the NMOS
+  dummy write and the 65C02's dummy read, JMP (abs)'s page bug on the NMOS, BBR's outcome
+  depending on the time the device returns); without the brick, every access but the dummy
+  ones at the instruction's end and no dummy; the interpreter's log the JIT's, values
+  included. The timer read: a timer armed by a store at its cycle (11), expiring 1 to 14
+  cycles later, read by LDA, LDX, LDY at 15, 19, 23: each sees it iff at or after the
+  expiry; without the brick at the boundaries. The sample point: a timer's line raised at
+  every cycle of NOP, INC abs, LDA abs,X crossing, JSR, CLI, PLP and SEI, taken after the
+  first instruction whose poll (end less 2) sees it, with CLI's and PLP's deferral and SEI's
+  old I; lines raised by device writes (STA abs and abs,X in the last cycle: held; LSR abs's
+  NMOS dummy write raising it before the last cycle: taken after it, the 65C02's write in the
+  last: held; a store's last-cycle write before CLI and before SEI, and after CLI); WAI on the
+  W65C02S never held (the handler's read at its cycle), woken with I set and not taken. Cuts:
+  a loop of device read-modify-writes, crossings and indexed stores with a periodic timer
+  interrupt, cut by the time limit at every tick 1 to 639 (no access and no hart past it),
+  run on, and snapshotted there and restored on a fresh machine and run on: the whole run's
+  registers, RAM and access log each time, every model, interpreter and JIT. The board:
+  `6502-test` without `bus` and with `bus=0` places no brick, `bus=1` places it on every
+  model, the instruction clock and unit cost refuse it at sealing, `bus=2` is refused.
+- **Each rule broken on purpose** (failing checks of 227159, x86-64): the NMOS crossed
+  read's page read removed 20, made unguarded 40; the indexed store and read-modify-write
+  page read removed 56, placed after the crossing's `COST` 56; the zp,X base read removed
+  48; the (zp,X) base read removed 20; base reads on the 65C02 too 44; indexed page reads on
+  the 65C02 too 52; the 65C02 read-modify-write's second read removed 48; a read-modify-
+  write's three accesses at one cycle 86; the NMOS write-back at the result's cycle 42;
+  abs,X stores at 3 44; the W65C02S's abs,X read-modify-write as the R65C02's 26; (zp),Y
+  stores at 4 16; the (zp),Y pointer a cycle early 8; the (zp,X) pointer a cycle early 8;
+  the (zp,X) data at 4 24; zp,X data at 2 80; the 65C02's JMP (abs) as the NMOS's 8;
+  JMP (abs,X)'s pointer a cycle early 4; BRK's vector a cycle early 8; PLA and PLP pulling at
+  2 12; JSR pushing at 2 and 3 8; RTI pulling at 2 to 4 8; the stack read at S lifted for
+  PLA 12; no offsets at all 551; the dummy reads on a hart without the brick too 112; the
+  sample point 1 86, 0 134, 3 14; no `irq_held` 24; `irq_held` keeping the CLI/PLP deferral
+  16, keeping SEI's old-I poll 8; the core not calling it 24; a waiting hart held 1 (and 0
+  for the first of T2's two tests alone: the second releases a waiting hart); `6502-test`
+  ignoring `bus=1` 7.
+- **Gates.** The default suite 675 and one expected failure (T2's 674 and `bus_probe_6502`);
+  the recorder, media, cut and cycle group with `bus_offsets` and `bus_probe_6502` at
+  `--repeat 20` (260 runs), none failed; `--suite world` ten times (80), `--suite cut`
+  (109), `--suite threads-long` (15); `test_record 1000` (99165 checks); the skills tests
+  (190). `tools/identity.sh code 3cb9d5c`: identical (176 files); `base 3cb9d5c`: the state
+  digest line of the five `*-unit` SMP rows only (10 files), as at T2. The hot group at
+  `6a1e271`'s addresses and sizes (every function up to `uam_bus_irq_held`, which grew by
+  the hook's call and lies outside it). AArch64 (cross build, under user-mode emulation):
+  `test_bus_probe_6502` 227159, `test_bus_offsets` 61209, `test_jit` 1164, `test_jitdiff`
+  80170, `test_cycles` 87376 checks, none failed; five of the mutations above there, the
+  same counts (the crossed read unguarded 40, one cycle 86, no offsets 551, sample point 0
+  134, no `irq_held` call 24). The address and undefined-behaviour sanitizers on
+  `test_bus_probe_6502`: nothing reported. Each commit builds.
+- **Speed.** The bar of 23.11 (quiet host, pinned, medians of seven interleaved runs;
+  `6502-test` on the cycle clock, 6502-ref's bench at 16 rounds, 2.84 G instructions): the
+  JIT bus-timed 2331 ms against 2271 ms without the brick, **1.026** (bar 1.05); the
+  interpreter, 100 M instructions, 4448 against 4145 ms, 1.073 (reported, not a bar; 1.18
+  before the inlining). IR ops lifted with the brick +3.9 % and code bytes +4.4 % with the
+  stack reads (the variant measured; without them less). What the bus-timed JIT's time goes
+  to (three rounds, the stack reads still lifted: 2428 ms against 2305): the stack reads
+  95 ms, the zp,X base reads about 40, the rest the indexed and read-modify-write dummies
+  and the offsets. `test_bus_offsets --bench` (best of seven, three runs, against a
+  `6a1e271` build): the interpreter's bus form +0.0 to +1.1 ns a device access (`6a1e271`
+  +2.2 to +3.3), the JIT's unchanged (+0.4 to +0.9 ns). The brick unplaced against
+  `6a1e271` / `3cb9d5c` (ratio is time unless said): fuzz (execs/s, higher is faster)
+  0.996, 1.003, 1.000, 0.992, 0.997; `ab9.py` OS rows `os-x86` 0.997, `-h4` 0.999, `-kpti`
+  0.992, `os-ppc` 0.984, `-h4` 1.006, `-h8` 1.001, `os-mips` 0.963, `-h4` 0.983, `-h8p`
+  0.992 (one run; rows swing 1.5 %); 6502-ref's bench on the cycle clock (JIT) 2277 to
+  2284 ms against `6a1e271`'s 2302 to 2314.
+- **Not established:** the cycles against silicon or against an independent table (T4's
+  differential test); the wired-OR and NMI cases of a hold for one line and not another
+  (23.18); the taken branch's delay (23.18); the 2A03's DMA steals (T5); a bus-timed
+  6502 in a world on threads (refused with several harts; a world of one such machine not
+  run); the AArch64 speed (emulated only).
+- **For T4 to T6.** T4's bus-cycle table is to be written from the cycle-by-cycle
+  appendix independently of `ea` and compared, access by access, against the lifter for
+  every opcode, model and crossing: the probe table here is the hand-written subset, and
+  `6502-test` with `bus=1` and the stamp device is the board for its images. The stepped
+  interpreter samples at its table's cycle and can model the taken branch's delay, which
+  the lifter cannot (23.18); `irq_held` is its contract too if it uses the core's hold.
+  The stack reads not lifted (departure 2) are in the table and are the first difference
+  T4 must accept or reopen. T5: the NMOS halts on read cycles, and the dummy reads are
+  read cycles (a steal lands on them); the 2A03's DMA is a board's, `6502-test` has none.
+  T6: the Z80's schedule follows this shape (`ea`-like placement, guarded dummies none,
+  `irq_sample` its last T-state); the stamp device and the probe-test layout carry over;
+  an ISA with its own interrupt latency (the Z80's EI) gives `irq_held` the same way.

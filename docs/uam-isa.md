@@ -237,7 +237,23 @@ sample their interrupt lines (read at sealing; 0 or none: at the end). A line ra
 than the end less that many cycles (at an access's time, or the due time of the timer whose
 callback raised it) is not offered to `irq_take` at that boundary: the hart runs one more
 instruction first, as the 6502's own latency does. A falling line is not held, and a hart
-that waits is never held.
+that waits is never held. A hold is for every line at that boundary; an ISA whose own
+interrupt latency is kept in its state (a flag write that delays the next interrupt by one
+instruction) may give `irq_held`, called when a hold begins: the held instruction's own
+poll is the one that saw the late line, so the latency of the poll before it is spent, and
+the hook clears it, or the two would add up (the 6502's clears its CLI, SEI and PLP
+deferrals).
+
+**Writing a schedule.** Behind `uam_lift_bus` the lifter gives each `LD` and `ST` the
+cycle the processor makes it in (`uam_bus_at` before the op), and emits the accesses the
+processor makes and drops (dummy reads, a read-modify-write's dummy write) as ops whose
+value is unused; one that depends on a run-time condition (a crossed page) is guarded by
+it, and placed before the `COST` the condition adds, so its offset counts from the
+instruction's start alone. Fetches (opcode and operand bytes, the reads of the next byte by
+an implied instruction) are not accesses. Without `uam_lift_bus` the lifter emits what it
+emitted before, so a hart without the brick is unchanged byte for byte (the identity gate).
+The 6502's (`isa/m6502/m6502_lift.c`) is a worked example: the addressing modes give each
+access its cycle in one function (`ea`), every model's differences there.
 
 ### 6.3 Exclusive access
 
