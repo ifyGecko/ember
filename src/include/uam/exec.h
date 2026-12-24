@@ -75,6 +75,10 @@ uam_block_result uam_interp_block(uam_cpu *cpu, const uam_block *blk,
  * instruction-clock code it leaves as it was; nothing calls it yet. */
 uam_block_result uam_interp_block_cycles(uam_cpu *cpu, const uam_block *blk,
                                          const uam_helper_table *helpers, uint64_t *temps);
+/* The cycle form of a bus-timed hart (uam_hart_set_bus_timing): its accesses at their
+ * offsets (ir.h, "An access's offset"). Built from the same source by interp_bus.c. */
+uam_block_result uam_interp_block_bus(uam_cpu *cpu, const uam_block *blk,
+                                      const uam_helper_table *helpers, uint64_t *temps);
 
 /* ------------------------------------------------------------------------ */
 /* Translation cache                                                         */

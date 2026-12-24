@@ -682,13 +682,14 @@ static void cyc_settle(uam_jit *j)
     reg_add(j, IC, j->cp);
     reg_add(j, CNT, j->ck);
 }
-/* Before a bridge: cpu->cycles = ic_base + x23 + cp, the count settled (the call stores
- * it). Clobbers x16, x17. */
+/* Before a bridge: cpu->cycles = ic_base + x23 + d, the count settled (the call stores
+ * it); d the pending cost cp, or for an access at an offset the offset less what x23
+ * holds of the cost (jit_cyc_disp). Clobbers x16, x17. */
 static void cyc_flush(uam_jit *j)
 {
     ld64(j, X17, JC, OFF(ic_base));
     addsub_reg(j, false, true, false, X17, X17, IC, 0);
-    reg_add(j, X17, j->cp);
+    reg_add(j, X17, jit_cyc_disp(j));
     cycles_mem(j, false, X17);
     reg_add(j, CNT, j->ck);
 }
@@ -704,14 +705,23 @@ static void cyc_reload(uam_jit *j)
 }
 /* After a bridge's fault test (the epilogue takes the settled state): a path that joins
  * one which did not call the bridge (an inline access, a false guard) has the cost and
- * count pending again; otherwise nothing is pending from here on. */
+ * count pending again (repend: x23 taken back by what the flush added); otherwise nothing
+ * is pending from here on, or after an access at an offset the cost less the offset (x23
+ * taken back instead where the offset is past the static cost). */
 static void cyc_after(uam_jit *j, bool repend)
 {
+    const uint32_t off = j->boff - 1;
     if (repend) {
-        reg_add(j, IC, -(int64_t)j->cp);
+        reg_add(j, IC, -jit_cyc_disp(j));
         reg_add(j, CNT, -(int64_t)j->ck);
-    } else {
+    } else if (!j->boff) {
         j->cp = j->ck = 0;
+    } else if (off <= j->cst) {
+        j->cp = j->cst - off;
+        j->ck = 0;
+    } else {
+        reg_add(j, IC, -jit_cyc_disp(j));
+        j->ck = 0;
     }
 }
 static void br_flush(uam_jit *j)
@@ -1627,6 +1637,10 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             continue;
         }
 
+        /* An access at its offset (bus timing): the flush and the pending cost around its
+         * bridge take it (cyc_flush, cyc_after). */
+        j->boff = j->cyc ? uam_insn_offset(in) : 0;
+
         /* Guard on an effectful op. */
         size_t guard_skip = 0;
         bool guarded = false;
@@ -1689,7 +1703,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                     addsub_imm(j, true, true, true, XZR, IC, 0, false);     /* cmp x23, #0 */
                     jit_stub_add(j, blk, bcond_fwd(j, CC_GE), pc, i);
                 }
-                j->cp = uam_imark_cost(in);
+                j->cp = j->cst = uam_imark_cost(in);
                 j->ck++;
                 break;
             }
@@ -1974,6 +1988,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
         else if (has_dst)
             jit_ra_def(j, in->dst, rd);
     }
+    j->boff = 0;   /* (no access of the block is emitted from here on) */
 
     /* out-of-line stops at IMARKs */
     jit_mark(j, MK_STUB, 0);

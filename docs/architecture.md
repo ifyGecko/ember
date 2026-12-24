@@ -269,7 +269,8 @@ src/core/         bus.c sched.c common.c chardev.c netdev.c input.c (an input st
                   delivery, grants, a node's saved state) link_hub.c (the hub: routing, granting)
                   regs.c (register tables: the check, the index, access, reset, the save plan)
                   regs_names.c (register names, the listing, the regs op) regs_int.h
-src/exec/         interp.c interp_cycles.c (the interpreter's cycle form) tcache.c run.c
+src/exec/         interp.c interp_cycles.c (the interpreter's cycle form) interp_bus.c
+                  (its form for a bus-timed hart) tcache.c run.c
                   run_cycles.c (the run loop's cycle form) run_loop.inc (the run loop's
                   body, in both forms) cpu.c jit.c jit_x86.c
                   jit_a64.c coverage.c cmp.c frames.c spin.c jit.h jit_impl.h execops.h spin.h

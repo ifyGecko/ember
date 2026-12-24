@@ -14,7 +14,10 @@
  * here, and uam_interp_block_cycles for a hart on a cycle clock, built from this file by
  * interp_cycles.c (UAM_INTERP_CYCLES 1). Each in a translation unit of its own: the
  * instruction clock's form is compiled exactly as it was, the compiler deciding what to
- * inline into it with no other caller in view.
+ * inline into it with no other caller in view. A third, uam_interp_block_bus, is the cycle
+ * form that makes an access at its offset (bus timing, ir.h), built by interp_bus.c
+ * (UAM_INTERP_BUS 1) for a bus-timed hart alone, so the cycle form of every other hart is
+ * compiled as it was.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -94,15 +97,26 @@ static uam_block_result fault(uam_exc_kind kind, const insn_pos *p, uint64_t tva
 #ifndef UAM_INTERP_CYCLES
 #define UAM_INTERP_CYCLES 0
 #endif
+#ifndef UAM_INTERP_BUS
+#define UAM_INTERP_BUS 0
+#endif
 #if UAM_INTERP_CYCLES
 #include "uam/hot.h"
 #include "uam/sched.h"
+#if UAM_INTERP_BUS
+#define INTERP_BLOCK uam_interp_block_bus
+#else
 #define INTERP_BLOCK uam_interp_block_cycles
+#endif
 /* The cycle form is the hot path of a hart on a cycle clock on the interpreter (hot.h): in
  * the group, last, its place there its own, not where the objects before it in the link
  * leave it (the cycle unit's run loop growing by a few bytes moved it, and four harts in
  * rounds on the interpreter by 2 %). */
+#if UAM_INTERP_BUS
+#define INTERP_HOT   /* a bus-timed hart's form: not in the group (it is the rare one) */
+#else
 #define INTERP_HOT UAM_HOT("90_interp_cycles")
+#endif
 /* The hart's cycles moved: a timeline that does not count them itself (a cycle clock whose
  * ratio is not 1, sched.h) moves with them, so that what the instruction asks of a device
  * sees its time. */
@@ -111,6 +125,36 @@ static uam_block_result fault(uam_exc_kind kind, const insn_pos *p, uint64_t tva
 #define INTERP_BLOCK uam_interp_block
 #define INTERP_HOT
 #define CYCLES_MOVED() ((void)0)
+#endif
+
+#if UAM_INTERP_BUS
+/* Bus timing (ir.h, "An access's offset"; interp_bus.c): an access is made at cycle aux - 1
+ * of its instruction, whose static cost is `cost` and which stands at its end as known
+ * (cycles: its start, the cost, the dynamic costs and stalls so far): bus_enter puts the
+ * hart's time there and returns that end; bus_leave puts it at the end again, with any
+ * stall the access returned. Out of line, so that the access stays one call, inlined where
+ * it is in the other forms. */
+static __attribute__((noinline)) uint64_t bus_enter(uam_cpu *cpu, uam_cycle_node *cc,
+                                                    uint32_t cost, uint32_t aux)
+{
+    const uint64_t end = cpu->cycles;
+    cpu->cycles = end - cost + (aux - 1);
+    CYCLES_MOVED();
+    return end;
+}
+static __attribute__((noinline)) void bus_leave(uam_cpu *cpu, uam_cycle_node *cc,
+                                                uint32_t cost, uint32_t aux, uint64_t end)
+{
+    cpu->cycles = end + (cpu->cycles - (end - cost + (aux - 1)));
+    CYCLES_MOVED();
+}
+#define BUS_ENTER() const uint64_t bus_end = __builtin_expect(in->aux != 0, 0)          \
+                        ? bus_enter(cpu, cc, cost, in->aux) : 0
+#define BUS_LEAVE() do { if (__builtin_expect(in->aux != 0, 0))                          \
+                             bus_leave(cpu, cc, cost, in->aux, bus_end); } while (0)
+#else
+#define BUS_ENTER() ((void)0)
+#define BUS_LEAVE() ((void)0)
 #endif
 
 INTERP_HOT
@@ -128,6 +172,9 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
     /* its clock, a cycle clock (NULL: none, a bare processor of a test) */
     uam_cycle_node *const cc = cpu->clock && uam_clock_is_cycle(cpu->clock)
                              ? uam_cycle_of(cpu->clock) : NULL;
+#endif
+#if UAM_INTERP_BUS
+    uint32_t cost = 1;   /* the current instruction's static cost (an access's offset) */
 #endif
 
     for (uint32_t i = 0; i < blk->n_insn; i++) {
@@ -162,10 +209,17 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             pos.cont = cont;
             cpu->insn_pc = pc;
             cpu->icount++;
+#if UAM_INTERP_BUS
+            /* its static cost: charged once its IMARK runs, as it may fault */
+            cost = uam_imark_cost(in);
+            cpu->cycles += cost;
+            CYCLES_MOVED();
+#else
             if (cyc) {   /* its static cost: charged once its IMARK runs, as it may fault */
                 cpu->cycles += uam_imark_cost(in);
                 CYCLES_MOVED();
             }
+#endif
             break;
         }
 
@@ -185,7 +239,9 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
 
         case UAM_OP_LD: {
             uint64_t addr = opnd(blk, t, in->a, aw), v = 0, fva;
+            BUS_ENTER();   /* at its offset, on a bus-timed hart */
             uam_status st = uam_execops_load(cpu, addr, in->flags, size, &v, &xf, &fva);
+            BUS_LEAVE();
             if (st != UAM_OK)
                 return fault(mem_fault_kind(st, false), &pos, fva, xf);
             t[in->dst] = v;
@@ -202,7 +258,9 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
                 t[in->dst] = ok;
                 break;
             }
+            BUS_ENTER();
             uam_status st = uam_execops_store(cpu, addr, v, in->flags, size, &xf, &fva);
+            BUS_LEAVE();
             if (st != UAM_OK)
                 return fault(mem_fault_kind(st, true), &pos, fva, xf);
             break;

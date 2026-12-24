@@ -658,14 +658,17 @@ static void cyc_settle(uam_jit *j)
     r13_add(j, j->cp, false);
     icount_add(j, j->ck);
 }
-/* Before a bridge: cpu->cycles = ic_base + r13 + cp, the count settled. Clobbers rax. */
+/* Before a bridge: cpu->cycles = ic_base + r13 + d, the count settled; d the pending cost
+ * cp, or for an access at an offset the offset less what r13 holds of the cost
+ * (jit_cyc_disp). Clobbers rax. */
 static void cyc_flush(uam_jit *j)
 {
+    const int64_t d = jit_cyc_disp(j);
     ld_mem(j, RAX, RBX, OFF(ic_base));
-    if (j->cp) {                                                   /* lea rax, [rax+r13+cp] */
+    if (d) {                                                       /* lea rax, [rax+r13+d] */
         g8(j, 0x4A); g8(j, 0x8D);
-        if (fits_s8(j->cp)) { g8(j, 0x44); g8(j, 0x28); g8(j, (uint8_t)j->cp); }
-        else { g8(j, 0x84); g8(j, 0x28); g32(j, j->cp); }
+        if (fits_s8(d)) { g8(j, 0x44); g8(j, 0x28); g8(j, (uint8_t)d); }
+        else { g8(j, 0x84); g8(j, 0x28); g32(j, (uint32_t)d); }
     } else {
         rex(j, 1, 1, 0, 0); g8(j, 0x01); modrm_reg(j, R13, RAX);   /* add rax, r13 */
     }
@@ -684,14 +687,23 @@ static void cyc_reload(uam_jit *j)
 }
 /* After a bridge's fault test (the epilogue takes the settled state): a path that joins
  * one which did not call the bridge (an inline access, a false guard) has the cost and
- * count pending again; otherwise nothing is pending from here on. */
+ * count pending again (repend: r13 taken back by what the flush added); otherwise nothing
+ * is pending from here on, or after an access at an offset the cost less the offset (r13
+ * taken back instead where the offset is past the static cost). */
 static void cyc_after(uam_jit *j, bool repend)
 {
+    const uint32_t off = j->boff - 1;
     if (repend) {
-        r13_add(j, -(int64_t)j->cp, false);
+        r13_add(j, -jit_cyc_disp(j), false);
         icount_add(j, -(int64_t)j->ck);
-    } else {
+    } else if (!j->boff) {
         j->cp = j->ck = 0;
+    } else if (off <= j->cst) {
+        j->cp = j->cst - off;
+        j->ck = 0;
+    } else {
+        r13_add(j, -jit_cyc_disp(j), false);
+        j->ck = 0;
     }
 }
 /* Around a bridge that may read time: the form's flush and rebase. */
@@ -2487,6 +2499,10 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             continue;
         }
 
+        /* An access at its offset (bus timing): the flush and the pending cost around its
+         * bridge take it (cyc_flush, cyc_after). */
+        j->boff = j->cyc ? uam_insn_offset(in) : 0;
+
         /* Guard on an effectful op. */
         size_t guard_skip = 0;
         bool guarded = false;
@@ -2549,7 +2565,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                     g8(j, 0x4D); g8(j, 0x85); g8(j, 0xED);           /* test r13, r13 */
                     jit_stub_add(j, blk, jcc_fwd(j, 0x89), pc, i);   /* jns */
                 }
-                j->cp = uam_imark_cost(in);
+                j->cp = j->cst = uam_imark_cost(in);
                 j->ck++;
                 break;
             }
@@ -2896,6 +2912,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
         else if (has_dst)
             jit_ra_def(j, in->dst, rd);
     }
+    j->boff = 0;   /* (no access of the block is emitted from here on) */
 
     /* out-of-line stops at IMARKs */
     jit_mark(j, MK_STUB, 0);

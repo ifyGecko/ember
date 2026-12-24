@@ -345,6 +345,14 @@ struct uam_jit {
      * (each code generator's cyc_settle). Set per translation by uam_jit_compile. */
     bool         cyc;
     uint32_t     cp, ck;
+    /* Bus timing in the cycle form (ir.h, "An access's offset"; REDESIGN 23.3): cst the
+     * current instruction's static cost; boff the offset plus one of the access being
+     * emitted (uam_insn_offset; 0 for every other op, and for every op of a block without
+     * bus timing). The stop register stands cst - cp past the instruction's start plus its
+     * dynamic costs and stalls so far: 0 until a bridge leaves less than the whole cost
+     * pending (cyc_after). jit_cyc_disp: what a bridge's flush adds to it for the time of
+     * the access, the pending cost (the end as known) or the offset less that. */
+    uint32_t     cst, boff;
     /* A cycle translation's chain under the instruction bound by whole blocks (run.c,
      * bound_by_blocks): when its hop budget runs out, jit_br_refill gives it the blocks
      * that still fit before refill_limit (an instruction count), at most refill_cap more
@@ -414,6 +422,10 @@ bool     jit_fusable(const uam_jit *j, const uam_block *blk, uint32_t i);
 /* A cycle translation's COST at insn i that the EXIT after it adds on its way out: what it
  * adds, or 0 (jit.c). */
 uint32_t jit_cost_folds(const uam_jit *j, const uam_block *blk, uint32_t i);
+static inline int64_t jit_cyc_disp(const uam_jit *j)
+{
+    return j->boff ? (int64_t)j->boff - 1 - (int64_t)(j->cst - j->cp) : (int64_t)j->cp;
+}
 /* The condition on flags `hf` that is the result of the compare, carry or overflow op
  * `in`, if they hold one: then the op is a set-on-condition and no compare. */
 bool     jit_hf_cond(const jit_hf *hf, const uam_block *blk, const uam_insn *in, jit_hcond *c);

@@ -362,8 +362,11 @@
             if (c->host.poll)
                 c->blocks_since_poll += ch.hops;
         }
-        else if (cyc)   /* a block the JIT did not compile, in the interpreter's cycle form */
+        else if (cyc && __builtin_expect(!x->b.bus, 1))
+            /* a block the JIT did not compile, in the interpreter's cycle form */
             r = uam_interp_block_cycles(cpu, blk, &isa->helpers, x->temps);
+        else if (cyc)   /* the same on a bus-timed hart: its accesses at their offsets */
+            r = uam_interp_block_bus(cpu, blk, &isa->helpers, x->temps);
         else
             r = uam_interp_block(cpu, blk, &isa->helpers, x->temps);
         x->stats.blocks_executed++;
