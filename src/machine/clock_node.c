@@ -341,6 +341,10 @@ void uam_machine_clocks_seal(uam_machine *m)
             cc->node.c0 = hart->cpu->cycles;
             hart->exec->b.costs = !hart->unit_cost;
             hart->exec->b.bus = hart->bus_timing;   /* refused but on cost (fit_rules) */
+            /* its sample point, as its model was sealed (isa.h, irq_sample) */
+            const uam_isa *isa = hart->cpu->isa;
+            hart->exec->bt = (uam_bus_hart){
+                .sample = hart->bus_timing && isa->irq_sample ? isa->irq_sample(hart->cpu) : 0 };
             m->cycle = cc;
             if (m->nharts > 1) {
                 cc->shared = true;

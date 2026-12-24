@@ -324,6 +324,9 @@ unsigned uam_sched_run_due(uam_sched *s);
 /* The same for timers whose deadline is <= T, whatever now is: on a machine of several harts
  * on cycle clocks, where a timer fires once every hart has reached it (run.c, rounds). */
 unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T);
+/* uam_sched_run_due, with the deadline of each timer in *at while its callback runs (a
+ * bus-timed hart's, exec.h: the time a change its callback makes is stamped with). */
+unsigned uam_sched_run_due_noting(uam_sched *s, uint64_t *at);
 /* Idle: advance time to `when` (no-op if in the past), saturating at
  * UAM_SCHED_TIME_MAX. */
 void     uam_sched_skip_to(uam_sched *s, uint64_t when);

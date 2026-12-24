@@ -152,9 +152,15 @@ static __attribute__((noinline)) void bus_leave(uam_cpu *cpu, uam_cycle_node *cc
                         ? bus_enter(cpu, cc, cost, in->aux) : 0
 #define BUS_LEAVE() do { if (__builtin_expect(in->aux != 0, 0))                          \
                              bus_leave(cpu, cc, cost, in->aux, bus_end); } while (0)
+/* Before every access, at its time: the timers due before a device access fire
+ * (bus_timing.c), where that time is at or past the hart's deadline or an exit is asked. */
+#define BUS_DUE(kind) do { if (__builtin_expect(cpu->cycles >= cpu->icount_deadline          \
+                                                || cpu->exit_request, 0))                    \
+                               uam_bus_due_at(cpu, addr, in->flags, size, (kind)); } while (0)
 #else
 #define BUS_ENTER() ((void)0)
 #define BUS_LEAVE() ((void)0)
+#define BUS_DUE(kind) ((void)0)
 #endif
 
 INTERP_HOT
@@ -240,6 +246,7 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
         case UAM_OP_LD: {
             uint64_t addr = opnd(blk, t, in->a, aw), v = 0, fva;
             BUS_ENTER();   /* at its offset, on a bus-timed hart */
+            BUS_DUE(UAM_XLATE_LOAD);
             uam_status st = uam_execops_load(cpu, addr, in->flags, size, &v, &xf, &fva);
             BUS_LEAVE();
             if (st != UAM_OK)
@@ -259,6 +266,7 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
                 break;
             }
             BUS_ENTER();
+            BUS_DUE(UAM_XLATE_STORE);
             uam_status st = uam_execops_store(cpu, addr, v, in->flags, size, &xf, &fva);
             BUS_LEAVE();
             if (st != UAM_OK)

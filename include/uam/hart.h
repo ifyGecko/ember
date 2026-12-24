@@ -278,7 +278,13 @@ uam_status     uam_hart_set_unit_cost(uam_hart *h, bool unit);
  * blocks are translated. Before sealing (UAM_ERR_SEALED after it). Sealing refuses it,
  * naming the hart: on an ISA without schedules (isa.h, bus_timing), on the instruction
  * clock (no cycle clock), on unit cost (uam_hart_set_unit_cost), and on a machine of
- * several harts. Not in a snapshot (a parameter, as the clock and unit cost are). */
+ * several harts. Not in a snapshot (a parameter, as the clock and unit cost are). On a
+ * bus-timed hart a device access (not RAM or ROM) first fires the timers due by its time,
+ * in the scheduler's order, so a timer that expires inside an instruction is seen by a
+ * later access of it; and a model may sample its interrupt lines before an instruction's
+ * end (isa.h, irq_sample), a line raised after that point taken one instruction later. An
+ * interrupt change held so is saved in a snapshot (the record "bus/HART", only while
+ * there is one). REDESIGN 23.4. */
 uam_status     uam_hart_set_bus_timing(uam_hart *h, bool on);
 bool           uam_hart_bus_timing(const uam_hart *h);
 /* The hart's time: its cycle clock's count (cycles since sealing, with the ones it skipped

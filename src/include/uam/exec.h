@@ -80,6 +80,34 @@ uam_block_result uam_interp_block_cycles(uam_cpu *cpu, const uam_block *blk,
 uam_block_result uam_interp_block_bus(uam_cpu *cpu, const uam_block *blk,
                                       const uam_helper_table *helpers, uint64_t *temps);
 
+/* Bus timing's due timers and sample point (uam_bus_hart below; bus_timing.c, none in the
+ * hot group). uam_bus_due_at: a bus-timed hart's LD or ST (`kind` UAM_XLATE_LOAD or
+ * _STORE) of `size` bytes at `addr` with `flags`, about to be made at its time
+ * (cpu->cycles), which the interpreter's bus form and the JIT's bus bridges call where that
+ * time is at or past the hart's deadline or an exit is requested: if the access reaches a
+ * device (an I/O region, a ROMD in device mode, the unmapped device; any byte of one that
+ * spans regions or pages), the timeline is brought to it and the timers due fire, in the
+ * scheduler's order. RAM and ROM fire nothing, nor does an access whose translation
+ * fails (it faults, reaching nothing). uam_bus_run_due: the run loop's firing of
+ * due timers on a hart that samples early (bt.sample), noting each timer's deadline.
+ * uam_bus_irq_stamp: a line of the hart rose (uam_cpu_irq_sink). uam_bus_irq_held: at an
+ * interrupt boundary, whether a change is held (an exit then requested). The snapshot's
+ * record "bus/HART": uam_bus_saves whether there is one, uam_bus_save and uam_bus_restore
+ * write and read it, uam_bus_clear drops what a hart holds (a restore without the record,
+ * a reset). */
+struct uam_exec;
+struct uam_state_writer;
+struct uam_state_reader;
+void     uam_bus_due_at(uam_cpu *cpu, uint64_t addr, unsigned flags, unsigned size,
+                        uam_xlate_kind kind);
+unsigned uam_bus_run_due(struct uam_exec *x);
+void     uam_bus_irq_stamp(struct uam_exec *x);
+bool     uam_bus_irq_held(struct uam_exec *x);
+bool     uam_bus_saves(const struct uam_exec *x);
+void     uam_bus_save(const struct uam_exec *x, struct uam_state_writer *w);
+void     uam_bus_restore(struct uam_exec *x, struct uam_state_reader *r);
+void     uam_bus_clear(struct uam_exec *x);
+
 /* ------------------------------------------------------------------------ */
 /* Translation cache                                                         */
 /* ------------------------------------------------------------------------ */
@@ -232,6 +260,30 @@ typedef struct uam_run_host {
 struct uam_run;
 
 /*
+ * Bus timing's state of a hart (uam_hart_set_bus_timing; REDESIGN 23.4; bus_timing.c),
+ * beside the offsets of its accesses (ir.h):
+ *   - due timers: a device access of a bus-timed hart first fires the timers due at its
+ *     time (uam_bus_due_at, from the interpreter's bus form and the JIT's bus bridges),
+ *     `firing` and `firing_when` saying, while a callback runs, that a timer fires and
+ *     its deadline (root ticks);
+ *   - the sample point: `sample` the cycles before an instruction's end at which the
+ *     hart last samples its interrupt lines (isa.h, irq_sample, read at sealing; 0: at
+ *     the end, and then nothing below is kept). A line that rises is stamped with the time
+ *     of the change in the hart's cycles (`stamp`, the latest since the last interrupt
+ *     boundary: an access's time, or the first cycle at which the timer that made it was
+ *     due); at the boundary (uam_bus_irq_held) a stamp past the end less the sample point
+ *     holds the change for one more instruction (`held`, until the hart's count passes
+ *     `held_icount`): the interrupt is not taken there and an exit is requested, so that
+ *     the next block runs one instruction. A pending stamp and a hold are state of the
+ *     hart, saved as the record "bus/HART" only when there is one (snapshot.c).
+ */
+typedef struct uam_bus_hart {
+    uint32_t sample;
+    bool     firing, stamped, held;
+    uint64_t firing_when, stamp, held_icount;
+} uam_bus_hart;
+
+/*
  * The translator: one per hart, allocated with its processor. It turns the hart's guest
  * code into blocks and runs them (run_loop), with what is the hart's own: its translation
  * cache and JIT and their settings, its hooks, passes and observers, its history and
@@ -313,6 +365,9 @@ typedef struct uam_exec {
      * would have ended past it, the root tick that instruction would end at (0: not so). */
     uint64_t         max_cost;
     uint64_t         hold;
+    /* Bus timing's state of the hart (bus_timing.c; all 0 on a hart without it). Last: no
+     * offset anything reads moves. */
+    uam_bus_hart     bt;
 } uam_exec;
 
 /*

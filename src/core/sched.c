@@ -159,6 +159,24 @@ unsigned uam_sched_run_due(uam_sched *s)
     return fired;
 }
 
+/* uam_sched_run_due, each timer's deadline in *at while its callback runs (bus timing,
+ * exec.h: the time a line change made by a timer is stamped with). Not in the hot group:
+ * only a bus-timed hart's executor calls it. */
+unsigned uam_sched_run_due_noting(uam_sched *s, uint64_t *at)
+{
+    unsigned fired = 0;
+    while (fired < UAM_SCHED_MAX_FIRE && s->head && s->head->when <= uam_sched_now(s)) {
+        uam_timer *t = s->head;
+        s->head = t->next;
+        t->next = NULL;
+        t->armed = false;
+        *at = t->when;
+        t->fn(t->ctx); /* may re-arm itself */
+        fired++;
+    }
+    return fired;
+}
+
 unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T)
 {
     unsigned fired = 0;

@@ -316,6 +316,7 @@ void uam_hart_cpu_reset(uam_hart *h)
     /* what F ops raised before the reset belongs to the state it replaces: dropped, not
      * folded (cpu.h, uam_cpu_fp) */
     h->cpu->fp.acc = h->cpu->fp.last = h->cpu->fp.res = 0;
+    uam_bus_clear(h->exec);   /* an interrupt change held belongs to the state replaced */
     h->cpu->isa->reset(h->cpu, uam_hart_reset_pc(h));
 }
 

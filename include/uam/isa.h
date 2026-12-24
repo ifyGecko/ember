@@ -301,6 +301,15 @@ typedef struct uam_isa {
      * uam_lift_bus says the block is bus-timed (ir.h; REDESIGN 23.3): a schedule beside its
      * cost table. Only a hart of such an ISA takes bus timing (uam_hart_set_bus_timing). */
     bool                     bus_timing;
+    /* Optional, with bus_timing: how many cycles before an instruction's end a hart of this
+     * ISA, as its model was sealed, last samples its interrupt lines (its sample point;
+     * REDESIGN 23.4). On a bus-timed hart a line that rises later than the end less this is
+     * seen only after the next instruction: the core stamps each rise with the time it is
+     * made (an access's, or the time the timer that made it was due) and, at the boundary,
+     * asks irq_take nothing and has the next block run one instruction. Read once, at
+     * sealing. NULL or 0: at the end (every change made inside an instruction is seen at its
+     * boundary, as on every other hart). */
+    uint32_t                 (*irq_sample)(const uam_cpu *cpu);
 } uam_isa;
 
 /* The bits of a pc that select an instruction-set state rather than an address

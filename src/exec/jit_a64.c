@@ -1769,7 +1769,10 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, X0, JC);
             mov_imm(j, X2, in->flags);
             mov_imm(j, X3, size);
-            call_bridge(j, jit_br_load);
+            if (j->bus)   /* a bus-timed hart's: due timers fire before a device access */
+                call_bridge(j, jit_br_load_bus);
+            else
+                call_bridge(j, jit_br_load);
             bridge_leave(j, epi, &n_epi, fast || guarded);
             ld64(j, rd, JC, OFF(scratch));
             if (fast)
@@ -1840,7 +1843,10 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, X0, JC);
             mov_imm(j, X3, in->flags);
             mov_imm(j, X4, size);
-            call_bridge(j, jit_br_store);
+            if (j->bus)
+                call_bridge(j, jit_br_store_bus);
+            else
+                call_bridge(j, jit_br_store);
             bridge_leave(j, epi, &n_epi, fast || guarded);
             if (fast) {
                 patch(j, done);

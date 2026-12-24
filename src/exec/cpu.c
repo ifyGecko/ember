@@ -9,6 +9,7 @@
 #include "uam/exec.h"
 #include "uam/isa.h"
 #include "uam/world.h"
+#include "uam/machine_core.h"
 #include "uam/hot.h"
 
 /* One call round over cpu->obs: every observer with callback `cb` gets the event. */
@@ -378,6 +379,11 @@ void uam_cpu_irq_sink(void *hart, unsigned line, int level)
     uam_cpu *cpu = uam_hart_cpu(hart);
     uam_cpu_observe_irq_input(cpu, line, level);
     cpu->isa->irq_input(cpu, line, level);
+    /* A bus-timed hart that samples its lines before an instruction's end: a rise is
+     * stamped with its time (bus_timing.c). */
+    uam_exec *x = ((uam_hart *)hart)->exec;
+    if (__builtin_expect(level && x->bt.sample, 0))
+        uam_bus_irq_stamp(x);
     /* Interrupt state changed: re-evaluate at the next instruction boundary. */
     uam_cpu_request_exit(cpu);
 }

@@ -148,6 +148,12 @@ typedef struct uam_jit_ctx {
  * with jc->res filled, else 0 with a loaded value, if any, in jc->scratch. */
 int      jit_br_load(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size);
 int      jit_br_store(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size);
+/* The same for a block of a bus-timed hart (uam_jit.bus): the timers due before a device
+ * access fire first (bus_timing.c, where they are, outside the hot group and out of this
+ * file's view, which inlines into the bridges above as it did), then the bridge above. */
+int      jit_br_load_bus(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size);
+int      jit_br_store_bus(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags,
+                          uint32_t size);
 /* store-conditional: jc->scratch = 1 if the store was performed, 0 if not */
 int      jit_br_store_x(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size);
 /* AMO / CAS: jc->scratch = the old memory value. packed = op | sub << 8 | width << 16. */
@@ -353,6 +359,9 @@ struct uam_jit {
      * pending (cyc_after). jit_cyc_disp: what a bridge's flush adds to it for the time of
      * the access, the pending cost (the end as known) or the offset less that. */
     uint32_t     cst, boff;
+    /* The block is a bus-timed hart's (its builder's `bus`): its LD and ST bridges are the
+     * bus forms (jit_br_load_bus, jit_br_store_bus). Set per translation by uam_jit_compile. */
+    bool         bus;
     /* A cycle translation's chain under the instruction bound by whole blocks (run.c,
      * bound_by_blocks): when its hop budget runs out, jit_br_refill gives it the blocks
      * that still fit before refill_limit (an instruction count), at most refill_cap more

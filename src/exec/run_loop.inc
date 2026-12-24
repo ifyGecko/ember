@@ -94,7 +94,13 @@
 #endif
         {
             uam_sched_run_passive_before(x->sched, uam_sched_now(x->sched));
+#if UAM_RUN_CYCLES
+            /* a bus-timed hart that samples early notes each timer's deadline (bus_timing.c) */
+            const unsigned fired = __builtin_expect(x->bt.sample != 0, 0) ? uam_bus_run_due(x)
+                                 : uam_sched_run_due(x->sched);
+#else
             const unsigned fired = uam_sched_run_due(x->sched);
+#endif
             if (fired) {
                 if (cpu->waiting)
                     stall_fired(c);
@@ -120,8 +126,15 @@
         }
         cpu->exit_request = false;
 
-        /* 2. Interrupts: only ever taken between blocks. */
+        /* 2. Interrupts: only ever taken between blocks. (A bus-timed hart whose model
+         * samples its lines before an instruction's end holds a line that rose past its
+         * sample point for one more instruction: bus_timing.c.) */
         const uint64_t from_pc = cpu->pc;
+#if UAM_RUN_CYCLES
+        if (__builtin_expect(x->bt.sample != 0, 0) && uam_bus_irq_held(x))
+            ;   /* held: not asked, an exit requested */
+        else
+#endif
         if (isa->irq_take(cpu) && !irq_taken(x, from_pc))
             return UAM_STOP_IRQ_HOOK;
 
@@ -264,7 +277,11 @@
          * TODO: a trace that detects device polling loops of any shape; the removed
          * --trace polls hung off this check (see the TODO at the end of spin.c). */
         if (spin && *spin >= 0 && !(x->trace & UAM_TRACE_BLOCKS)
-            && !(x->n_hooks && uam_exec_has_pc_hook(x, cpu->pc))) {
+            && !(x->n_hooks && uam_exec_has_pc_hook(x, cpu->pc))
+#if UAM_RUN_CYCLES
+            && !x->bt.held   /* an interrupt held for one instruction: that one alone */
+#endif
+            ) {
             if (*spin == 0)
                 *spin = uam_spin_candidate(blk) ? SPIN_CAND : -1;
 #if !UAM_RUN_CYCLES
