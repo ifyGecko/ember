@@ -255,6 +255,29 @@ emitted before, so a hart without the brick is unchanged byte for byte (the iden
 The 6502's (`isa/m6502/m6502_lift.c`) is a worked example: the addressing modes give each
 access its cycle in one function (`ea`), every model's differences there.
 
+**Checking a schedule: the bus-cycle table.** A schedule is checked against a second
+transcription of the same documents, made without reading the lifter: a bus-cycle table
+(`uam_bus_table`, `src/include/uam/stepped.h`, core-private, test-only), driven by the
+stepped interpreter (`uam_hart_set_stepped`). For each instruction the table's `begin` keeps
+what it needs from the hart at the instruction's start (pc, registers, the code bytes
+through `uam_stepped_peek`), and `plan` lists the instruction's bus cycles from cycle 0, each
+one `INTERNAL`, `FETCH` (opcode, operands, any read of the code stream: not an access, as
+above), `READ` or `WRITE` with its address and a `dummy` mark, and `poll`, the last cycle
+whose line changes the instruction's interrupt poll sees. A cycle whose address depends on
+a value read earlier in the instruction (a pointer, a pulled return address, a bit BBR
+tests) is given from `val[]`, which holds the reads made so far; the executor plans again
+after every read. The stepped interpreter makes each IR access at the table's cycle for it
+and reports every difference: an access only one side makes, another cycle, another count
+of cycles, another poll. The table is the test's (`tests/unit/bus_table_6502.c` for the
+6502, with what the documents leave open listed in its head); the differential test
+(`tests/unit/test_bus_6502.c`) runs every opcode of every model on the bus-timed
+interpreter, the JIT and the stepped interpreter against logging memory devices
+(`tests/boards/busram.h`) and accepts by name only the differences the ISA's notes justify.
+Two things a table writer needs to know: the sample point stays the ISA's one constant
+(`irq_sample`); a table whose poll differs for some instructions (the 6502's taken branch
+in its page) shows as a reported difference, which the test names. And a poll at an
+instruction's last cycle (`poll == n`) is not expressible: `poll < n`.
+
 ### 6.3 Exclusive access
 
 - `LD.X` performs the load and sets the hart's reservation to `(addr, W)`.

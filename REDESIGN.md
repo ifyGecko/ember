@@ -9490,7 +9490,9 @@ which completes B3). 23.19 has each as landed; 23.18 is the open list. 10b: T1 l
 T2 landed (2026-12-24, ABI 82: due timers before a device access, the sample point, the
 `bus/HART` record; 23.19); T3 landed (2026-12-24, ABI 83: the 6502's schedules on every
 model, its sample point and `irq_held`, the cycle-stamping test device and `6502-test`;
-23.19); T4 to T7 not started. Two steps of unequal size and unrelated
+23.19); T4 landed (2026-12-24, no ABI change: the stepped interpreter, the 6502's bus-cycle
+table, `test_bus_6502`, and a restore's interrupt stamp fixed; 23.19); T5 to T7 not started.
+Two steps of unequal size and unrelated
 code: bus timing (the IR, both executors, the lifters, the scheduler's bridge) and the
 backends (the stream contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b
 with the backends first.
@@ -9915,7 +9917,7 @@ Step 10b, bus timing:
 | T1 | offsets in LD/ST `aux`, builder, verifier, interpreter, both JITs; the bus timing brick and its refusals | `test_bus_offsets`; identity on both clocks. **Landed** 2026-12-23, ABI 81 (23.19) |
 | T2 | the bus-timed bridges firing due timers; the sample point; `bus/HART` records | the timer-read and sample-point cases; device-access bar. **Landed** 2026-12-24, ABI 82 (23.19) |
 | T3 | the 6502 schedules (every model, dummy accesses), the cycle-stamping test device | probe images; bench bar. **Landed** 2026-12-24, ABI 83 (23.19) |
-| T4 | the stepped interpreter and the 6502 bus-cycle table; the differential test | `test_bus_6502` |
+| T4 | the stepped interpreter and the 6502 bus-cycle table; the differential test | `test_bus_6502`. **Landed** 2026-12-24, no ABI change (23.19) |
 | T5 | declared stalls in the limit rule; steals | stall and steal cases; limit never passed |
 | T6 | the Z80 schedule, table and differential test | `test_bus_z80` |
 | T7 | docs/clock.md's bus timing, skills, this section made true | review |
@@ -10102,17 +10104,24 @@ pause state at a timer on the limit decided and fixed: the limit tested before t
   sample point's stamp depends on it): answered in T2, it is not (23.19 T2, departure 1);
   the stamp takes the timer's deadline instead.
 - How many boards need the multi-master executor: not settled by documentation (23.6).
-- The stepped interpreter's speed: an estimate.
+- The stepped interpreter's speed: measured in T4, about 200 ns an instruction on the 6502
+  bench (23.19 T4), inside the study's estimate.
 - The compare-first form of the due-timer check: measured in T2 (23.19 T2).
 
 **From T3** (23.19 T3).
 
 - **The 6502's taken branch that crosses no page** delays an interrupt by one instruction
   on the processor (its poll is in the cycle before the branch's second-to-last); it is
-  taken after the branch, with the brick or without, as before T3. A per-instruction sample
-  point (a hook taking the instruction's end, or a bit the lifter sets) would model it; the
-  sample point is one constant per ISA, read at sealing (23.19 T2). For the owner: worth the
-  hook, or left to the stepped interpreter (T4), whose table has the cycle.
+  taken after the branch, with the brick or without, as before T3. T4's table carries the
+  poll cycle, and the stepped interpreter's reference mode applies it (23.19 T4); the
+  bus-timed interpreter and JIT do not, and `test_bus_6502` accepts the difference by name
+  (`branch-poll`). For the owner, three ways: (a) leave it (today; the stepped interpreter
+  is the reference that has it); (b) a flag the lifter sets on the branch's `IMARK` when it
+  is taken without crossing (a guarded value, as the dummies are), read by the hold rule
+  at the boundary (the hold test runs on bus-timed harts only, so a hart without the brick
+  pays nothing; the bus-timed JIT pays a store a taken branch); (c) an ISA hook
+  `irq_sample_of(cpu)` the hold rule calls instead of the constant (one indirect call a
+  boundary with a stamp, bus-timed harts only). `irq_sample`'s contract unchanged in T4.
 - **The read of the stack in the cycle S moves** (PLA, PLP, PLX, PLY, RTS, RTI, and JSR's
   read before its pushes) is not made (departure 2): a board with a device in page 1 sees
   one access fewer than the processor makes. Reopens if such a board appears, at 4 % of a
@@ -10124,6 +10133,40 @@ pause state at a timer on the limit decided and fixed: the limit tested before t
   hold per line.
 - **The 65C02's unused opcodes** make no access with the brick (as their cost-only lifting
   did before): the W65C02S's reads of a NOP's operand address in some of them are not made.
+  T4's table, written from the data sheets apart from the lifter, gives them none either
+  (the sheets give bytes and cycles only; its head note 8): no disagreement, and the
+  reads T3 assumed are not established by either transcription.
+
+**From T4** (23.19 T4).
+
+- **WAI and STP on the W65C02S: 3 cycles or 2** (for the owner). The table gives 3, from
+  the W65C02S opcode matrix; the cost table and its second transcription
+  (`cycles_6502_manual.inc`) give 2. Neither side was changed: no document read in T4 lists
+  the cycles of the two cycle by cycle. `test_bus_6502` accepts it by name (`wai-stp`).
+- **BBR and BBS: a second read of the zero page in cycle 3.** The table gives 0F 1F 2R(zp)
+  3R(zp, dropped) 4F, the lifter one read at 2; the cycle count agrees (5, +1 taken, +1
+  crossing). The second read is the table's reading of the R65C02 sheet's 5 cycles; no
+  listing of the mode cycle by cycle was found. Accepted by name (`bbr-reread`): a board
+  with a device in the zero page whose read has an effect would see one read fewer.
+- **Code in a region that does not hold its page's base is not invalidated by its own
+  writes** (found in T4, before it on every executor and both clocks). A translation keeps
+  the generation of each code page as `uam_bus_page_gen` gives it for the page's base
+  address; when another region (a device, other RAM) holds that base, the generation read
+  is that region's (0 for a device), and a guest write to the code changes another region's
+  generation, so the stale translation runs on. Seen on a 6502 machine with 1 KiB of RAM at
+  0x0400 between devices: a routine rewritten and called again ran its old code. Which
+  boards in the tree meet it was not checked. The fix is the bus's
+  (a generation per bus page, or the block keeping its region and the offset), on the
+  lookup path; not done in T4, for the owner. `test_bus_6502` maps its code RAM as a whole
+  page.
+- **A poll at the last cycle** is not expressible in a table (`poll < n`, stepped.h): a
+  change in an instruction's last cycle always waits an instruction in the stepped
+  interpreter. Right for the 6502; the Z80 samples INT at the last T-state of an
+  instruction, so T6 must widen the plan (poll == n: seen at this boundary) or say why not.
+- **The stepped interpreter does not run a table's extra cycles past the IR's count**: an
+  instruction takes the cycles the core charged (a table that gives more reports
+  `CYCLES`; its extra cycles are not walked, so time never goes back). A reference mode in
+  which the table's count decides would need the run loop to take a cost from the executor.
 
 ### 23.19 As landed
 
@@ -11455,3 +11498,191 @@ the departures below.
   T6: the Z80's schedule follows this shape (`ea`-like placement, guarded dummies none,
   `irq_sample` its last T-state); the stamp device and the probe-test layout carry over;
   an ISA with its own interrupt latency (the Z80's EI) gives `irq_held` the same way.
+
+**T4** (2026-12-24, no ABI change; commits `7d25e74` the stepped interpreter, `997f49f` a
+restore's interrupt stamp, `447c8f5` the logging memory device, `8b8f0c7` the table and the
+test, this section's commit the text). 23.6's stepped interpreter and differential test on
+the 6502, every model, with the departures below.
+
+- **What landed.** `src/include/uam/stepped.h` (core-private, test-only) and
+  `src/exec/stepped.c` (its own unit, outside the hot group): `uam_hart_set_stepped(h,
+  table, mode, diff, ctx)` places the stepped interpreter on one hart before sealing, with a
+  bus-cycle table (`uam_bus_table`: `begin` keeps what it needs at an instruction's start,
+  `plan` lists its cycles given the values read so far, each `INTERNAL`, `FETCH`, `READ` or
+  `WRITE` with an address and a dummy mark, and `poll`, the last cycle whose line change
+  the poll sees). The hart's blocks then run in a fourth form of the interpreter, built in
+  `stepped.c` from `interp.c` (`UAM_INTERP_STEPPED`: the bus form with every access handed to
+  the executor, a stop at every instruction after the first). Per instruction: the table's
+  plan; each cycle walked (the hart's time there, the timers due fired through bus timing's
+  noting loop, so a callback's line is stamped at its deadline, every device with a `sync`
+  op synced); each IR access matched to the table's next data cycle by address and
+  direction and made at that cycle; at the end the counts and the poll compared. Two modes:
+  reference (the table decides: a read the IR lacks is made by the executor, the poll is the
+  table's) and check (the IR decides, every access the IR's, the poll the model's sample
+  point); in both every disagreement goes to the callback (table-only read, unmade write,
+  IR-only access, offset, cycles, sample). Sealing refuses a placement on a hart without bus
+  timing (so on every hart bus timing refuses) and a table of another ISA, naming the hart;
+  every tool's `uam_world_require` (the fuzz harness, the monitor, the gdb stub) refuses a
+  world with a stepped hart. `tests/unit/bus_table_6502.c`: the 6502 family's table, every
+  opcode of the NMOS 6502, 2A03, W65C02S and R65C02, written from the MOS hardware manual's
+  single-cycle summary, the W65C02S data sheet's opcode matrix and addressing-mode listing
+  and the R65C02 sheet's matrix and differences, by a sub-agent that did not read the
+  lifter; what the documents leave open is in its head (13 notes). `tests/boards/busram.c`
+  (`test,busram`): a logging memory device (every access with its time, address, value,
+  kind; a line driven by a write or by a timer of its own; a `sync` op that counts time
+  going backwards). `tests/unit/test_bus_6502.c` (meson `bus_6502`, unit suite). `docs/uam-
+  isa.md`: checking a schedule with a table.
+- **Every table-against-schedule disagreement and how it was settled.** The table and the
+  lifter were compared on every opcode and model from 8 states each (the first four fixed:
+  every flag set with decimal, or every flag clear, each branch taken in two of them and not
+  in the others, to its page and to the next; X = Y = 0xFF and operands that cross; a
+  pointer at a page's end), and the line raised at every cycle of every instruction from
+  two of them. Four disagreements, none fixed on either side:
+  (1) **`stack-at-S`**: the table reads the stack at S in cycle 2 of PLA, PLP, PLX, PLY,
+  RTS, RTI and JSR (the MOS summary's "S on the bus while it is incremented"); the lifter
+  does not (T3's departure 2, 4 % of the bus-timed JIT's time; the documentation is clear,
+  but the fix costs above this stage's 1.05 bar's margin, and only a device in page 1 sees
+  it). Accepted by name. (2) **`branch-poll`**: a taken branch that crosses no page polls
+  before its added cycle (the table's poll 0 of 3 cycles), the core's sample point is one
+  constant (2): a line raised in the branch's cycle 1 is taken one instruction earlier on
+  the core. `irq_sample`'s contract unchanged; the stepped interpreter's reference mode
+  models it (its poll is the table's), the bus-timed executors do not; options in 23.18.
+  Accepted by name. (3) **`bbr-reread`**: the table gives BBR and BBS a second read of the
+  zero page in cycle 3 (from the R65C02 sheet's 5 cycles, head note 7); the lifter reads it
+  once, at 2. No cycle-by-cycle listing of the mode was found: not established, accepted by
+  name, in 23.18. (4) **`wai-stp`**: the table gives WAI and STP 3 cycles on the W65C02S
+  (its opcode matrix), the cost table and `cycles_6502_manual.inc` 2. For the owner (23.18);
+  accepted by name. Agreed, where T3 had flagged a doubt: the 65C02's unused opcodes make no
+  access on either side (the sheets give bytes and cycles only; T3's reads are not
+  established by either); branch dummy reads are fetches on both; the NMOS RMW write-back,
+  the 65C02 second read, the indexed page reads, the zp,X/(zp,X) base reads, JMP (abs)'s
+  page wrap, SHA/SHX/SHY/TAS's address on a crossing, the CMOS decimal cycle, and the
+  W65C02S/R65C02 abs,X RMW timing agree access for access. Each accepted exception must still
+  be seen as its kind of disagreement, or the test fails.
+- **Departures.** (1) The dispatch: one test of a pointer at the end of `uam_hart` at the
+  entry of the bus form (`interp_bus.c`, not hot): a bus-timed hart on the interpreter pays
+  a load and a branch a block; no other form, and no JIT, reaches `stepped.c`
+  (`uam_hart_set_jit` refuses the JIT for a stepped hart). 23.6 is silent on the way in.
+  (2) Core-private: 23.6 says refused by `uam-run` and the fuzz harness; `uam-run` has no
+  option for it at all, and every tool's `uam_world_require` refuses it. No ABI change (the
+  interface and `uam_hart` are core-private). (3) The poll: 23.6 says the executor samples
+  at the table's cycle. In the reference mode it does so by leaving the core's bus timing
+  state as the core's hold rule reads it (a rise the table's poll saw: no stamp; one it did
+  not: a stamp at the end, which the model's sample point holds), so `irq_take`,
+  `irq_held` and the `bus/HART` record work unchanged and a snapshot between instructions
+  restores on any executor; the executor saves nothing. (4) An IR access no cycle names is
+  made where the walk stands, in both modes (not at its own offset in the check mode: time
+  must not go back for the cycles still to walk). (5) A table that gives more cycles than
+  the IR charged reports `CYCLES` and its extra cycles are not walked: the core's cost
+  stands (a reference mode in which the table's count decides would need the run loop to
+  take a cost from the executor; 23.18). (6) Steals: none (T5). (7) A restore fix beyond the
+  spec (`997f49f`): a device whose record drives its line again stamped a rise on a
+  bus-timed hart and replaced what `bus/HART` said, so a cut and restored run took an
+  interrupt at another instruction than the whole run; the bus timing state is now put
+  back from its record (or to none) after every record is read. Found by the cuts; T2's
+  and T3's tests had no device that re-drives its line on restore. (8) The table reads the
+  registers through the ISA's debugger view with the numbers found once:
+  `uam_hart_reg_read` by name cost 1.6 us an instruction (most of a stepped instruction).
+  (9) The test's code RAM is one whole 4 KiB page: a pre-existing defect (23.18, found here)
+  hides a guest's writes to code in a region that does not hold its page's base. (10) The
+  firmware run of 23.6 (the bench on the stepped interpreter) is `test_bus_6502 --image`,
+  behind an argument, as the bench image needs the cross toolchain.
+- **Tests and what each catches** (`bus_6502`, unit suite, 93928 checks, about 4 seconds;
+  a hart on a cycle clock with two logging memory devices at 0x0000-0x0FFF and
+  0x2000-0xFFFF around a code RAM at 0x1000, the low device's line on IRQ 1, the vector at
+  0x1700; four executors: the bus-timed interpreter I, the JIT J, the stepped interpreter's
+  reference mode R and check mode C). Every opcode, every model, 8 states (8192 runs): I = J
+  = C in access log (cycle, address, kind, value), cycles, registers and memory; R = I but
+  for the reads the accepted exceptions name (each found in R's log at its cycle); every
+  disagreement reported accepted; every instruction retired; the NMOS write-back's value
+  the byte read; every branch's three cycle counts (BRA's two), a crossing and not for
+  abs,X, abs,Y, (zp),Y reads, decimal and not for the 65C02's ADC and SBC, seen. The sample
+  point: from two states of every opcode and model, the line raised by the device's timer at
+  each cycle 0 to n (10412 runs): the interrupt after the same instruction on I, J, C, and
+  on R one instruction later exactly where the `branch-poll` difference is reported.
+  Sequences (24 a run, 6 a model, seeded): random instructions of every model (no BRK, JSR,
+  RTS, RTI, JMP, SEI, PLP, WAI and STP on the W65C02S, JAMs) with short forward branches, a loop, a
+  periodic line and a handler that lowers it (13050 instructions, 550 interrupts on I): I =
+  J = C in the whole log and the state digest; each device synced at least once a cycle
+  stepped and never back in time; every disagreement accepted; cut by the time limit at
+  three points each, run on, and snapshotted and restored on a fresh machine of the same
+  executor and across (I on C, C on I, J on C, R on R; 432 cut runs): the whole run's end
+  each time. Refusals: a mode that is none, a hart without bus timing, a table of another
+  ISA, after sealing, the fuzz harness's and the monitor's needs (the reason names it), a
+  bus-timed hart without the placement taking the JIT and a tool. `--long` (96 states, 64
+  sequences a model): 98304 states, 82744 sample-point runs, 256 sequences (20 of them writing over their own code, judged as the rest), 4608 cut runs, 942288 checks, none failed, 37 seconds. `--image` on the 6502 bench (3 M instructions, 6502-test
+  with bus=1): I, J, R and C end with the same state digest and cycles on the NMOS, the
+  2A03, the W65C02S and the R65C02 (the 65C02 image); the only disagreements are 16396
+  (NMOS) and 24588 (65C02) `stack-at-S` reads, which in R read RAM.
+- **Each rule broken on purpose** (failing checks of 93928, x86-64, one at a time). The
+  table: the NMOS zp RMW write-back removed 1572; the NMOS abs,X/Y read always reading the
+  wrong page 198; (zp,X)'s pointer not wrapped in page 0 43; the NMOS (zp),Y store's page
+  read removed 94; the NMOS zp,X base read removed 1849; the NMOS JMP (abs) across the page
+  30; the R65C02's abs,X RMW given the W65C02S's timing 107; no CMOS decimal cycle 420; the
+  taken branch's poll at n - 2 1; PLA/PLP pulling S + 2 898; RTS a cycle short 96; BRK's
+  vector two bytes low 198; the R65C02 given WAI and STP 28; the CMOS zp RMW writing back
+  (the NMOS rule) 3012; SHA/SHX/SHY keeping the address on a crossing 115; the 65C02 NOP 44
+  a cycle short 42; the CMOS (zp) store a cycle late 142. The stepped interpreter: no due
+  timers fired in a walked cycle 3; the poll normalised the wrong way 36; no table-only
+  reads in the reference mode 1342; no device sync 48; the offset compared off by one 15456;
+  the poll never compared 1; the counts never compared 1; a read matching a write cycle 264;
+  cycle 2 walked a cycle late 15956. The lifter: the NMOS zp,X base read removed 2555;
+  abs,X/Y reads at 4 1057; the NMOS indexed read's page read unguarded 519; the (zp,X)
+  pointer a cycle early 8641; the (zp),Y store a cycle early 1519; the NMOS write-back of
+  the result 887; the CMOS second read removed 3677; the W65C02S's abs,X RMW as the
+  R65C02's 81; the NMOS JMP (abs) across the page 30; no crossing cycle on a taken branch
+  318; SHA/SHX/SHY keeping the address 115; zp a cycle late 1162. Every mutation is caught.
+  Three were not on the first try and the test was extended for them: the instruction that
+  no longer translated (every executor faulted alike: now each must retire), JMP (abs)'s
+  page wrap (no state had a pointer at a page's end: now two fixed states do), the NMOS
+  write-back value (the table gives no values: now checked from the log); and two removed
+  rules made the accepted exception disappear silently (each must now be seen).
+- **Gates.** The default suite 676 and one expected failure (T3's 675 and `bus_6502`); the
+  recorder, media, cut and cycle group with `bus_offsets`, `bus_probe_6502` and `bus_6502` at
+  `--repeat 20` (280 runs), none failed; `--suite world` ten times (80), `--suite cut` (109),
+  `--suite threads-long` (15); `test_record 1000` (99165 checks); the skills tests (190).
+  `tools/identity.sh code 3cb9d5c`: identical (176 files); `base 3cb9d5c`: the state digest
+  line of the five `*-unit` SMP rows only (10 files), as at T2 and T3, and all 138 runs
+  identical to `ccd3c5c`'s runners. The hot group at `ccd3c5c`'s addresses and sizes (every
+  function of `hot.h`'s sections; the only symbols that moved are four non-hot statics
+  after it). AArch64 (cross build, under user-mode emulation): `test_bus_6502` 93928,
+  `test_bus_probe_6502` 227159, `test_bus_offsets` 61209, `test_jit` 1164, `test_jitdiff`
+  80170 checks, none failed; no mutation run there. The address and undefined-behaviour
+  sanitizers on `test_bus_6502` (default mode, and `--image` for 300 k instructions):
+  nothing reported. Each commit builds.
+- **Speed.** The bar of 23.11 (quiet host, pinned, medians of seven interleaved runs; `6502-test`
+  on the cycle clock, 6502-ref's bench at 16 rounds, the JIT): bus-timed 2338 and 2346 ms
+  against 2269 and 2276 without the brick, **1.031** twice (bar 1.05; `ccd3c5c`'s runner the
+  same hour 2318 against 2257, 1.027): the JIT does not reach the new code, the 0.4 % is the
+  layout's. The bus-timed interpreter (100 M instructions, where the dispatch test is):
+  4327 ms against `ccd3c5c`'s 4349, 0.995. The stepped interpreter: **198 ns an instruction**
+  in the reference mode and 200 in the check mode on the 6502 bench (10 M instructions,
+  6502-test; the bus-timed interpreter 43 ns there, so 4.6 times; the study's estimate 76
+  to 205 ns, 1.7 to 4.7 times); 370 ns on the test's rig, where the bus-timed interpreter
+  takes 100 (every access is a device's). Before the table read registers by number it was
+  1.8 us. Nothing placed, against `ccd3c5c` / `3cb9d5c` (ratio is time unless said): fuzz
+  (execs/s, higher is faster) 0.999, 0.998; `ab9.py` OS rows `os-x86` 0.994, `-h4` 1.009,
+  `-kpti` 0.999, `os-ppc` 0.988, `-h4` 1.000, `-h8` 1.008, `os-mips` 1.005, `-h4` 0.986,
+  `-h8p` 0.997 (one run; rows swing 1.5 %).
+- **Not established:** the cycles against silicon (both transcriptions are of documents);
+  the four accepted exceptions' truth on the parts (WAI/STP's count, BBR/BBS's second read);
+  the NMOS undocumented opcodes' bus behaviour beyond their modes (the table's assumption);
+  a 2A03 difference (none in either: its DMA is T5's); the stepped interpreter with a stall
+  (`step_leave` moves the rest of the instruction by a stall an access returns; no test
+  device stalls: T5); a stepped hart in a world of several machines or on threads (bus
+  timing refuses several harts; a world of one such machine not run); the AArch64 speed
+  (emulated only).
+- **For T5 and T6.** T5 (declared stalls in the limit rule, steals): a steal belongs in
+  the walk (`walk()` in `stepped.c`), which knows each cycle's kind from the plan: the NMOS
+  halts on read cycles, which the plan marks (`READ`, dummy or not), so a steal can land on
+  the first read cycle at or after its time and move the rest; the stall path
+  (`step_leave`) is in place and untested; the time limit with the stepped interpreter is
+  exact (one instruction a block run). A stall/steal case in `test_bus_6502` needs a busram
+  option that stalls. T6 (the Z80): the plan's `poll < n` must widen (the Z80 samples INT at
+  the last T-state: `poll == n`, seen at this boundary) or the table must say why not; the
+  cycle kinds need I/O (IN, OUT, the block I/O instructions address the port space, not
+  memory: a kind or a space for `step_enter`'s match, and a logging I/O device beside
+  busram); M1's refresh cycle is a fetch-like non-access; 32 cycles a plan hold the Z80's
+  longest instruction (23 T-states), and LDIR/CPIR are one plan an iteration. The test's
+  shape carries over (four executors, accepted exceptions by name and each required,
+  mutations per mode family and model); the Z80's EI latency is `irq_held`'s, as T3 said.
