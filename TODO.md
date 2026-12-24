@@ -190,15 +190,10 @@ tables no longer overrun their grant (fixed 2026-12-21, `21acc19`: a hart on a c
 before an instruction that would end past its time limit; `REDESIGN.md` 22.17,
 `docs/clock.md`). Their stall count no longer depends on where runs are cut (fixed
 2026-12-23: an idle that stops a run is gone on with by the next; `REDESIGN.md` 22.17).
+Nor does the state at a pause depend on whether a timer due at the limit was armed before
+the run or after it, as a message due at a bound is on threads (fixed 2026-12-23: the time
+limit is tested before the barrier; `REDESIGN.md` 19.9, 22.17).
 
-- **A message due at the tick a hart's turn paused at,** taken in after that run (threads),
-  leaves the other hart of a machine of several harts in rounds behind at the pause, where
-  taken in before it (the turn runner) the limit falls on the turn's barrier and both stand
-  at the limit: the state at that pause point differs, what runs after it does not (about
-  one threaded run of the tester's `takeback-harts` world in 150). Fixing it changes a
-  decided rule (the limit tested after the barrier, or the runner's take-in before a run),
-  so `takeback-harts` is left out of the threaded modes unless named; `REDESIGN.md` 22.17,
-  "A message due at the tick a turn paused at". *(seen)*
 - **The determinism tester cannot see two orders:** END_FIRST's bound read again after the
   slots, and the heavy fence after a park's store (a store buffer's window, unreachable on
   x86-64). Planted by hand, both were missed; they rest on the reasoning in

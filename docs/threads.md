@@ -88,7 +88,9 @@ with nothing to run spins about 50 us, then sleeps until a machine it depends on
   the other. That holds for a machine of several harts on cycle clocks too: a grant pauses
   its running hart inside its turn rather than ending every hart's turn, so where the
   grants fall (which depends on how far the other workers have got) changes nothing
-  (`docs/clock.md`, "Several harts"; the `turn-cut-world` test).
+  (`docs/clock.md`, "Several harts"; the `turn-cut-world` test); and so does a message due
+  at the bound itself, which a worker may take in before or after its run to the bound
+  (the time limit is tested before the barrier: the `turn-cut-armed` test).
 - **A run ended by a machine's stop under `UAM_WORLD_END_FIRST`** (what `uam-run` uses: the
   first machine to stop in world time ends the run): the stop that ends the run is the turn
   runner's, and the stopped machine and every machine at or behind its world time are the
@@ -474,11 +476,12 @@ unit-cost cycle clocks, both asleep, whose snapshot's stall count depended on wh
 were cut (a message due at the tick a run was cut at, or one waking it after it parked, was
 met by rounds rather than reached by the idle that counts). It is an ordinary test now, on
 the turn runner; `REDESIGN.md` 22.17, "Several harts on cycle clocks and the stall count".
-Its threaded runs show another defect (about one in 150 differs at a pause point: a message
-due at the tick where a hart's turn paused, taken in after that run, leaves the other hart
-behind at the pause; `REDESIGN.md` 22.17, "A message due at the tick a turn paused at"), so
-the threaded modes leave it out unless it is named (`--world takeback-harts`), and it is not
-among the long mode's worlds.
+Its threaded runs showed another, fixed since: a message due at the bound of a run, taken in
+after that run on threads and before it on the turn runner, left the machine in two states at
+that pause point (about one threaded run in 150 differed). The time limit is now tested
+before the barrier, so a pause there is one state whenever the message was armed
+(`docs/clock.md`, "Several harts"; `REDESIGN.md` 22.17, "A message due at the tick a turn
+paused at"); the world is among the threaded modes' and the long mode's again.
 
 **What it cannot see** (`REDESIGN.md` 22.10, 22.17). It samples schedules and cannot prove
 that none is wrong. Two orders of the runner are beyond it: END_FIRST's bound read again

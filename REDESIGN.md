@@ -5695,12 +5695,18 @@ them stand fires (`uam_sched_run_due_to` at the floor, the least of the harts' t
 the round goes on if the floor is short of its end. **A limit is a pause, never a
 barrier:** the instruction limit stops a run mid-turn (a MIPS delay slot may pass it by
 one, the rest of the limit saturating at 0), and so, since the turn cuts (23.19, "Turn
-cuts"), does the time limit: the barrier is tested first, so a limit on a round's end or
-a timer ends the turn there; else the running hart pauses where it would start an
+cuts"), does the time limit: the running hart pauses where it would start an
 instruction at or past the limit (its first cycle at the limit, `first(limit)`, folded
 into the turn's deadline), where its cost table's hold rule applies (19.6,
 `limit_rule`), or where a waiting hart's catch-up to its barrier would pass the limit (it
-catches up to `first(limit)` and the run pauses, the hart still waiting). The run stops
+catches up to `first(limit)` and the run pauses, the hart still waiting). **The limit is
+tested before the barrier:** a limit on a round's end or a timer's tick pauses the turn
+there as any limit does, and a round in which no hart ran stops its idle at the limit,
+counting no stall round there, whether or not a timer is due at it (the next run goes on
+with the idle, which reaches the timer and counts it). So the state at a pause at T is
+the same whether a timer due at T was armed before the run or after it (23.19, "The limit
+before the barrier"; before it the barrier was tested first, a limit on one ended the
+turn, and a message due at a world's bound left two states). The run stops
 with `UAM_STOP_TIME_LIMIT`, the running hart, the rest of the round and whether any hart
 ran in it as they stand, and the next run goes on in that turn. So cuts, by either limit,
 do not move the interleaving: a run cut anywhere and run on, in one run or in many, ends
@@ -9257,21 +9263,23 @@ is under "Decided after step 9".
   (212992 among its 196 checks) as before, `tools/identity.sh base` and `code` against
   `3cb9d5c` identical (276 and 176 files). `takeback-harts` is an ordinary world on the
   turn runner now (`tester-takeback-harts` kept by name, among `tester-reference`'s
-  worlds); its threaded runs show the next item, so the threaded modes leave it out unless
-  named (`DT_TURN_ONLY`), and it is not among `threads-long`'s. Counting at the fire on such
+  worlds); its threaded runs showed the next item, so the threaded modes left it out unless
+  named (`DT_TURN_ONLY`) until that was fixed; it is among the threaded modes' and
+  `threads-long`'s worlds again. Counting at the fire on such
   machines (7ac9ae3's rule as it stands) was not needed and would have moved the livelock
   tick.
 
-- **A message due at the tick a turn paused at** (found 2026-12-23, open; the owner's
-  choice). With `takeback-harts` in the threaded modes, about one threaded run in 150
+- **A message due at the tick a turn paused at** (found 2026-12-23; *fixed* the same day,
+  the owner's choice (a), below). With `takeback-harts` in the threaded modes, about one
+  threaded run in 150
   differed from the reference at a pause point (`dtester replay takeback-harts 0 --route
   whole --threads 4`: 10 of 1500 at `d3bb2a0`, 3 of 900 after P2a; at `7c53bb6`, the stall
   count left out of the digest, 65 of 1500; seen in `tester-threaded` and `tester-draws`, in
   three of four rounds of `--repeat 20`): m2's second hart
   behind. The run to the bound (274400, both harts in wfi, the round's end 274500) differs
   by whether the message due at 274400 is armed before it: armed, the first hart's wait
-  reaches its barrier (the timer) at the limit, the limit falls on the barrier and ends the
-  turn (run_loop: "the barrier is tested first"), the second hart catches up to it, and the
+  reaches its barrier (the timer) at the limit, the limit falls on the barrier and ended the
+  turn (the barrier was tested first then), the second hart catches up to it, and the
   run pauses with both at 274400 (the reference's state); not armed yet (on threads a
   message due at the bound may be taken in after the run), the first hart pauses inside its
   turn at the limit (19.9, decision 1B) and the second stays at 274280. The run after is the
@@ -9284,9 +9292,19 @@ is under "Decided after step 9".
   the second hart is behind in both orders; this changes the state at such pauses on the
   turn runner (cut pins where a cut falls on a timer's tick may move); or (b) the runner
   takes in, before a run of such a machine to a bound, every message due at the bound (a
-  runner-side rule; on threads that waits on senders). Neither taken: both change a decided
-  rule. Machines of one hart are not affected (a timer at the limit fires after the pause in
-  both orders).
+  runner-side rule; on threads that waits on senders). Machines of one hart are not affected
+  (a timer at the limit fires after the pause in both orders). The pause-state study
+  (2026-12-23) found it a machine property, not a runner one: any run of such a machine to
+  T with a timer due at T armed after the run (a board's host code, a tool) meets it, and
+  the rounds' idle had the same split (armed, its skip reached the timer at T, counted a
+  stall round and began a new round before stopping; not armed, it stopped short of it).
+  (b) leaves the machine-level split and stalls worlds whose lookahead is one tick of the
+  receiver; a third, settling at the pause point, covers world pauses only. *Fixed* by (a)
+  with the idle's half (`7c4d263`; 19.9 as now written; 23.19, "The limit before the
+  barrier"): the limit is tested before the barrier, and the idle counts no stall round at
+  the limit and stops there whether or not a timer is due at it. `turn-cut-armed` pins it
+  (108 of 432 checks fail before, 0 after); `takeback-harts` is back in the threaded modes
+  and `threads-long`.
 
 - **One mismatch of the tester not explained** (2026-12-21). In twelve rounds of the
   threaded tests (`--repeat 20 --num-processes 8`) at `27897eb`, one run of
@@ -10013,7 +10031,9 @@ chosen from and what it costs, for the record.
 ### 23.18 Open
 
 As 10a left it (B6 gathered what B1 to B5 left open; each item names where it is argued),
-and the turn cuts after it (the VGA presenter's decision taken: passive timers, 23.19).
+and the turn cuts after it (the VGA presenter's decision taken: passive timers, 23.19; the
+pause state at a timer on the limit decided and fixed: the limit tested before the barrier,
+23.19, which closes 22.17's "A message due at the tick a turn paused at").
 
 **For the owner to decide.**
 
@@ -10702,7 +10722,8 @@ landed.
 
 - **The rule** (19.9 as now written). The barrier is `min(round end, next timer)`; the
   time limit is a pause, as the instruction limit already was. The barrier is tested
-  first, so a limit on a round's end or a timer ends the turn there as before. Else the
+  first, so a limit on a round's end or a timer ends the turn there as before (reversed
+  since: the limit is tested first, "The limit before the barrier" below). Else the
   running hart pauses (`UAM_STOP_TIME_LIMIT`; `slice_cpu`, `slice_left` and `round_ran` as
   they stand) where it would start an instruction at or past the limit (`first(limit)`
   folded into the turn's deadline: the monotone timeline makes `first(min(a, b))` the
@@ -10900,3 +10921,84 @@ parking all read it).
   snapshot (99 + 100 frames), `pair-test` on the turn runner against `--threads=2`, the
   refusals. The identity rows carry no VGA, so guest-state equality is shown on these
   rows instead. The skills tests gain a `--video digest` check (190 in all).
+
+**The limit before the barrier** (2026-12-23, no ABI or format change; the owner's choice
+(a) of the pause-state study, which closes 22.17's "A message due at the tick a turn paused
+at"; commits `2a84954` the cycle interpreter's placement, `7c4d263` the rule and its test,
+`0ad931d` the tester, this section's commit the text). On a machine of several harts in
+rounds on cycle clocks the state at a pause at T depended on whether a timer due at T was
+armed before the run to T or after it: armed, the barrier (tested first) ended the turn at
+T and the later harts caught up; not armed, the hart paused inside its turn and the later
+harts stayed behind; the rounds' idle likewise counted a stall round and began a new round
+at a timer on the limit, and stopped short of it otherwise. What runs after was the same;
+the pause state, its snapshot and digest were two. A world meets it when a message due at
+a bound is taken in after the run to it (threads), and so does any host code arming a timer
+at the time a machine stands at.
+
+- **The rule** (19.9 as now written): the limit is tested before the barrier. A hart that
+  reaches `first(min(limit, barrier))` pauses when the limit is at or before the barrier
+  (`run_loop.inc`), else its turn ends; a waiting hart's catch-up pauses when the limit is
+  at or before its barrier (`run_smp`); a turn that stopped at the time limit does not
+  advance `slice_cpu`, a barrier on the limit or not; the idle counts no stall round for a
+  skip that ends at the limit, and a run whose idle reaches the limit stops there whether
+  or not a timer is due at it (the next run goes on with the idle, P2-pre's rule, which
+  reaches the timer with a skip of 0 and counts it: one count either way). One hart and
+  the instruction clock are untouched (their code is the same objects' as before; only the
+  cycle unit changed). No hart of a machine in rounds passes the limit, and the run pauses
+  where the first one reaches it, whatever is due there. The recorder's closing record
+  keeps its pending times (a timer before the log's end and not entered is still a
+  barrier); its comment says one at the end decides nothing now.
+- **Tests and what each catches:** `test_turn_cut armed` (`turn-cut-armed`, 432 checks):
+  the 6502 machine of `test_turn_cut` with a timer of the delivery order class at T, armed
+  before the run to T against after it, for every T in 1..100 (1..1500 in `--long`), on the
+  instruction clock, unit cost, the cost table and 2/3, one to three harts, busy, hart 0
+  waiting between interrupts or every hart waiting (only hart 0 woken: rounds that idle),
+  rounds of 4096, 64 and 8, interpreter and JIT: the same stop and digest at T, and both run
+  on 300 ticks as the run not cut. Before the rule 108 checks fail (8064 of 21600 pauses
+  differ: every row of several harts on a cycle clock; one hart and the instruction clock
+  clean); the study's probe (`T` to 400, run on to 700) reads 15568 of 43200 on both
+  backends at `7768a8f` as in the study, 0 after. `takeback-harts` is back in the threaded
+  modes and among `threads-long`'s worlds (fifteen), `DT_TURN_ONLY` gone; the study's replay
+  sweep (`dtester replay takeback-harts`, seeds 0 to 3, routes whole, random and events, 2,
+  3 and 4 workers, 1500 replays each) gives 0 of 54000 differing, against 292 of 54000 at
+  `7768a8f` on the same host that day (150 in the study: rare and host-dependent, so the
+  armed test is the evidence); every tester mode with the world named (check, threaded 8
+  and 40, planted 16, draws 4 and 20, threaded 200 `--long`) passes.
+- **What changes:** the state at pauses where a timer or a round's end falls exactly on the
+  limit, on such machines only. No pinned value moved: the default suite (673 and one
+  expected failure), `--suite world` ten times (80), `--suite cut` (109), `--suite
+  threads-long` (15), `test_turn_cut --long` (1046 checks, the armed part's 324000 pauses
+  among them, none failed, in 30 minutes), `test_record 1000` three times (99165 checks
+  each), the skills tests (190), and four rounds each of the threaded and the recorder,
+  media and cut tests at `--repeat 20` (160 and 360 runs a round, none failed).
+  `tools/identity.sh
+  code 3cb9d5c`: identical (176 files); `base 3cb9d5c`: the state digest line of the five
+  `*-unit` SMP rows only, as at `7768a8f`, and the head recordings equal `7768a8f`'s on all
+  138 runs (276 files). Not pinned, moved: `dtester ref takeback-harts` point 1 (235600000
+  ps), digest `f2d521966126c4e7` to `76b75e9bc03874e2` (the idle's half), as the study
+  found.
+- **Speed** (quiet host, load below 1, pinned, medians of alternated fresh copies against
+  `7768a8f`; ratio is time). The prototype's 2 % on four harts in rounds on the interpreter
+  (`rv32-ref -o cpus=4 -o clock=unit`) was measured again (1.026, then 1.025 and 1.023) and
+  placed: the rule shrinks the cycle unit's run loop and turn runner by about 0x1d0 bytes,
+  which moved `uam_interp_block_cycles` and everything after it by 512 bytes; the same
+  build with a dead pad in the cycle unit restoring that layout ran at 0.999. None of the
+  rule's statements is on that row's per-block path. `2a84954` puts the cycle interpreter
+  in the `UAM_HOT` group under a key after every other (`90_interp_cycles`; a first key of
+  `80_interp_cycles` sorted before `80_mips` and moved MIPS's hot functions, and was not
+  kept): the row is then 0.910 of `7768a8f` with the old rule and 0.911 with the new (eight
+  runs a side; 0.916 in the twelve-run table), so the rule costs nothing there at a fixed
+  placement (0.999 of the placement alone). Every other row of the table, twelve runs a
+  side: one hart on the instruction clock and unit cost 1.002 and 1.003, four harts 1.001
+  and 0.999 (rv32), 1.004 and 1.000 (ppc), 0.997 and 1.000 (x86); the instruction clock's
+  interpreter 1.001. OS workloads: in the table 0.999 to 1.005 but `os-x86-h4` 1.014,
+  `-kpti` 1.013 and `os-mips` 1.026; `ab9.py` against `7768a8f` 0.986 to 1.009 but `mips`
+  1.013 (against `3cb9d5c` 0.983 to 1.011); again 24 runs a side of those rows against
+  `7768a8f`: `os-mips` 1.003, `-h4` 0.996, `-h8p` 1.002, `os-x86-h4` 0.996, `-kpti` 0.996,
+  `os-ppc-h4` 1.000. These rows move up to 1.5 % per file copy (19.15); the placement alone
+  read 0.990 to 1.000 on them in the same run. Fuzz against `3cb9d5c` (execs/s, higher is
+  faster): 1.004, 1.002, 1.004, 1.002, 1.001. `xbench.sh --world`: every bar passes;
+  `xbench.sh --threads`: every bar passes, the messages row at 4.03 this time.
+- **Sanitizers:** the address and undefined-behaviour sanitizers and the thread sanitizer
+  on `test_turn_cut` (cuts, world, passive, armed), `test_cycles`, `test_record 100`,
+  `dtester check` and `dtester threaded 8`: nothing reported.

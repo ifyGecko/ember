@@ -290,8 +290,9 @@ and take turns in **rounds of time**:
   of its turn at once, its cycles counted idle;
 - a round in which no hart ran and none woke skips to the next timer (a
   stall round for `--max-stall`); a run whose time limit falls inside that
-  skip stops there with the round over, and the next run goes on with the skip
-  (as it does after a skip that found nothing armed or a stop asked), so a run
+  skip, or on the timer's tick, stops there with the round over, counting no
+  stall round, and the next run goes on with the skip (as it does after a skip
+  that found nothing armed or a stop asked), which counts it there, so a run
   cut anywhere counts the stall rounds of one whole run, a timer armed in
   between and due where it stopped (a world's message) included;
 - the run's **time limit** (`--max-time`, `--max-ticks`,
@@ -301,8 +302,11 @@ and take turns in **rounds of time**:
   instruction at or past the limit (on a cost table: before one that would end
   past it; waiting: where its catch-up reaches the limit). The next run goes on
   in that turn, the same hart first, then the later harts, exactly as the run
-  that was never paused. A limit that falls on a barrier (a round's end, a
-  timer) ends the turn there instead, as the barrier does.
+  that was never paused. The limit is tested before the barrier: a limit that
+  falls on one (a round's end, a timer's tick) pauses the turn there too, so
+  the state at a pause is the same whether a timer due at the limit was armed
+  before the run or after it (a world's message taken in after the run to its
+  bound, a board's host code arming one at the time it stands at).
 
 At such a pause the harts stand apart: those earlier in the round at their
 barriers, the paused hart at the limit, those after it where their last turn

@@ -126,9 +126,11 @@ same turns on several host threads, with the same result ([`threads.md`](threads
 
 A machine of **several harts on cycle clocks** (harts in rounds, `docs/clock.md`) is cut by
 its grant as by any time limit: the grant pauses the hart whose turn it is, and the next
-turn goes on from there, so where its turns are cut changes nothing either. A bound
-therefore leaves such a machine's harts apart, up to a round: the ones after the paused
-hart stand where their last turn ended. Its time, the one it publishes and the one a
+turn goes on from there, so where its turns are cut changes nothing either. A bound that
+falls on a barrier (the round's end, a timer, a message due at the bound) pauses the hart
+there too, so the pause is the same whether that message was taken in before the run or
+after it. A bound therefore leaves such a machine's harts apart, up to a round: the ones
+after the paused hart stand where their last turn ended. Its time, the one it publishes and the one a
 world snapshot and `uam-run`'s lines report, is its timeline (the latest any hart has shown
 it), never past the bound; every message it sends carries that time.
 
