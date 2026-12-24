@@ -600,7 +600,7 @@ static uam_status run_passes(uam_exec *x, uam_block *blk)
         if (ok && x->verify) {
             uam_verify_ctx vc = { .regfile_size = isa->regfile_size, .helpers = &isa->helpers,
                                   .max_guest_insns = x->max_block_insns,
-                                  .profiles = isa->profiles };
+                                  .profiles = isa->profiles, .bus = x->b.bus };
             ok = uam_verify(blk, &vc, err, sizeof(err));
         }
         if (!ok) {
@@ -816,7 +816,7 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
         char err[256];
         uam_verify_ctx vc = { .regfile_size = isa->regfile_size, .helpers = &isa->helpers,
                               .max_guest_insns = x->max_block_insns,
-                              .profiles = isa->profiles };
+                              .profiles = isa->profiles, .bus = x->b.bus };
         if (!uam_verify(blk, &vc, err, sizeof(err))) {
             uam_log(UAM_LOG_ERROR, "exec", "lifter produced an invalid block at 0x%llx: %s",
                     (unsigned long long)pc, err);
@@ -836,7 +836,7 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
             char err[256];
             uam_verify_ctx vc = { .regfile_size = isa->regfile_size, .helpers = &isa->helpers,
                                   .max_guest_insns = x->max_block_insns,
-                                  .profiles = isa->profiles };
+                                  .profiles = isa->profiles, .bus = x->b.bus };
             if (!uam_verify(blk, &vc, err, sizeof(err))) {
                 uam_log(UAM_LOG_ERROR, "exec", "optimizer produced an invalid block at 0x%llx: %s",
                         (unsigned long long)pc, err);

@@ -210,11 +210,21 @@ Address operands have the hart's **address width** (AW = 32 or 64), which the IS
 
 | Op | Form | Semantics |
 |---|---|---|
-| `LD` | `dst:W = LD.W addr {flags}` | Read W bits (8–64) from `addr`. May fault. |
-| `ST` | `ST.W addr, val {flags}` | Write W bits. May fault. With `X`: `dst:1 = ST.W.X addr, val` (§6.3). |
+| `LD` | `dst:W = LD.W addr {flags, aux=offset+1}` | Read W bits (8–64) from `addr`. May fault. |
+| `ST` | `ST.W addr, val {flags, aux=offset+1}` | Write W bits. May fault. With `X`: `dst:1 = ST.W.X addr, val` (§6.3), which takes no offset. |
+
 | `AMO` | `dst:W = AMO.W addr, val {aux=subop, flags}` | Atomically: `old = mem[addr]; mem[addr] = subop(old, val); dst = old`. Sub-ops: `XCHG ADD AND OR XOR SMIN SMAX UMIN UMAX`. |
 | `CAS` | `dst:W = CAS.W addr, expected, new {flags}` | Atomically: `old = mem[addr]; if old == expected: mem[addr] = new; dst = old`. |
 | `FENCE` | `FENCE {aux=kind}` | Ordering barrier. Kinds: `ACQ`, `REL`, `FULL`, `INSN`. `INSN` synchronises the instruction stream. The op does nothing itself, since a write to translated code already invalidates it; it must be directly followed by the block's terminator, so the next block is looked up afresh. |
+
+An `LD`'s or a non-`X` `ST`'s `aux` is 0, or on a block of a bus-timed hart (`uam_lift_bus`,
+`uam_bus_at`; `uam_hart_set_bus_timing`) the access's **offset** plus one: the cycle inside
+its instruction at which the access is made, counted from the instruction's start plus the
+`COST`s that ran before it in IR order (and any stall an earlier access of the instruction
+returned). On a cycle clock the access is then made at that time and the hart goes on from
+the instruction's end as known, plus any stall the access returned; with 0 it is made at
+that end (the instruction's start, its static cost and the costs so far), as on every block
+without bus timing. The instruction clock's executors ignore `aux` on both ops.
 
 ### 6.3 Exclusive access
 
@@ -574,6 +584,11 @@ The verifier (run on every lifted block unless disabled with `--no-verify`) enfo
     with `RF32`, or on an `FCVT` of width 64; not `REPORT` and `REPORT_OR` together), the
     operands and the result width of the table in §7.8, an environment of 32 bits; an `FENV`
     is directly followed by an `FMA` and every `FMA` directly follows an `FENV`.
+14. **Access offsets.** An `LD` or `ST` with a nonzero `aux` (an offset, §6.2) is refused in a
+    block not built with bus timing, on a store-conditional, and where the offset is not
+    below its instruction's static cost plus the `COST`s that can run after it up to the next
+    `IMARK` (one of a computed amount bounds nothing; one under a false constant guard never
+    runs): the instruction ends after its last access.
 
 The verifier runs after the lifter, again after the optimizer, and after each pass. The
 optimizer (`uam_optimize`) keeps side effects, `IMARK`s and the order of the remaining `PUT`s;
@@ -1231,7 +1246,8 @@ imark   0x80000010 {len=4}
 The guard, if any, comes first in its own column, then the result, then the op.
 
 Each block starts with a `block 0x...: N guest insns, N ops, N temps` line. An `imark` shows
-`,cont` or `,break`, and `,cost=N` where it carries a static cost. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W a, b, c {call|ret|eret}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one. An F op prints its operands up to the last present one and its aux bits by name (`t3:32  = fadd.64 t1, t2, t0 {rf32,report}`, `fma.64 t1, t2, t3 {neg=2}`, `ffromi.32 t1, _, t0 {i64,scale=-3}`).
+`,cont` or `,break`, and `,cost=N` where it carries a static cost; an access with an offset
+ends with `{at=N}`. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W a, b, c {call|ret|eret}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one. An F op prints its operands up to the last present one and its aux bits by name (`t3:32  = fadd.64 t1, t2, t0 {rf32,report}`, `fma.64 t1, t2, t3 {neg=2}`, `ffromi.32 t1, _, t0 {i64,scale=-3}`).
 Immediates below 10 are decimal and the rest hex. A register offset prints by name when the
 ISA's table has one of that width (`{reg+N}` otherwise), and a system register as `{sys 0xN}`.
 

@@ -59,6 +59,7 @@ void uam_builder_begin(uam_builder *b, uint64_t guest_pc)
     b->n_imm = 0;
     b->n_pages = 0;
     b->oom = false;
+    b->bus_off = 0;
 }
 
 bool uam_builder_add_page(uam_builder *b, uint64_t page_base)
@@ -177,12 +178,14 @@ uam_ref uam_emit(uam_builder *b, uam_opcode op, unsigned width, unsigned flags,
 
 void uam_imark(uam_builder *b, uint64_t pc, unsigned len)
 {
+    b->bus_off = 0;
     b->n_guest++;
     uam_emit(b, UAM_OP_IMARK, b->addr_width, 0, len, NONE, uam_imm(b, pc), NONE, NONE, 0);
 }
 
 void uam_imark_cont(uam_builder *b, uint64_t pc, unsigned len)
 {
+    b->bus_off = 0;
     b->n_guest++;
     uam_emit(b, UAM_OP_IMARK, b->addr_width, UAM_IMARK_CONT, len, NONE, uam_imm(b, pc), NONE, NONE, 0);
 }
@@ -197,14 +200,23 @@ void uam_put(uam_builder *b, unsigned w, uint32_t reg_off, uam_ref v, uam_ref gu
     uam_emit(b, UAM_OP_PUT, w, 0, reg_off, guard, v, NONE, NONE, 0);
 }
 
+/* The offset uam_bus_at gave the next access, taken by it (0: none; always 0 on a block
+ * without bus timing). */
+static inline uint32_t bus_take(uam_builder *b)
+{
+    const uint32_t o = b->bus_off;
+    b->bus_off = 0;
+    return o;
+}
+
 uam_ref uam_ld(uam_builder *b, unsigned w, unsigned flags, uam_ref addr, uam_ref guard)
 {
-    return uam_emit(b, UAM_OP_LD, w, flags, 0, guard, addr, NONE, NONE, w);
+    return uam_emit(b, UAM_OP_LD, w, flags, bus_take(b), guard, addr, NONE, NONE, w);
 }
 
 void uam_st(uam_builder *b, unsigned w, unsigned flags, uam_ref addr, uam_ref v, uam_ref guard)
 {
-    uam_emit(b, UAM_OP_ST, w, flags & ~UAM_ACC_X, 0, guard, addr, v, NONE, 0);
+    uam_emit(b, UAM_OP_ST, w, flags & ~UAM_ACC_X, bus_take(b), guard, addr, v, NONE, 0);
 }
 
 uam_ref uam_stx(uam_builder *b, unsigned w, unsigned flags, uam_ref addr, uam_ref v, uam_ref guard)
@@ -313,6 +325,17 @@ uam_ref uam_fma(uam_builder *b, unsigned w, uint32_t aux, uam_ref a, uam_ref bb,
 }
 
 /* ---- costs (a hart on a cycle clock) ------------------------------------- */
+
+bool uam_lift_bus(const uam_builder *b)
+{
+    return b->bus;
+}
+
+void uam_bus_at(uam_builder *b, unsigned offset)
+{
+    if (b->bus)
+        b->bus_off = (uint16_t)(offset < 0xFFFFu ? offset + 1 : 0xFFFFu);
+}
 
 bool uam_lift_cycles(const uam_builder *b)
 {

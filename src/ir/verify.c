@@ -432,6 +432,38 @@ static bool may_fault(const uam_insn *in, const uam_verify_ctx *ctx)
     return false;
 }
 
+/* An LD's or ST's offset (ir.h, "An access's offset"): only in a block built with bus
+ * timing, never on a store-conditional, and below the static cost `cost` of its
+ * instruction plus the dynamic costs that can run after it there (to the next IMARK): the
+ * access is made before the instruction ends. A COST of a computed amount bounds nothing;
+ * one whose guard is a false constant never runs. */
+static bool check_offset(vstate *v, const uam_insn *in, uint32_t cost)
+{
+    if (!v->ctx || !v->ctx->bus)
+        return fail(v, "an access offset (aux %u) in a block built without bus timing", in->aux);
+    if (in->op == UAM_OP_ST && (in->flags & UAM_ACC_X))
+        return fail(v, "a store-conditional takes no access offset");
+    const uam_block *blk = v->blk;
+    uint64_t room = cost;
+    for (uint32_t k = v->idx + 1; k < blk->n_insn && blk->insn[k].op != UAM_OP_IMARK; k++) {
+        const uam_insn *c = &blk->insn[k];
+        if (c->op != UAM_OP_COST)
+            continue;
+        if (uam_ref_is_imm(c->guard) && !(blk->imm[uam_ref_index(c->guard)] & 1))
+            continue;
+        if (!uam_ref_is_imm(c->a))
+            return true;
+        room += blk->imm[uam_ref_index(c->a)] & uam_mask(c->width);
+        if (room > UINT32_MAX)
+            return true;
+    }
+    if (in->aux - 1 >= room)
+        return fail(v, "access offset %u is not before its instruction's end (%llu cycles at "
+                    "most from its start and the costs before it)", in->aux - 1,
+                    (unsigned long long)room);
+    return true;
+}
+
 static bool is_terminator(const uam_insn *in)
 {
     if (in->op == UAM_OP_TRAP || in->op == UAM_OP_EXIT)
@@ -459,6 +491,7 @@ bool uam_verify(const uam_block *blk, const uam_verify_ctx *ctx, char *err, size
     bool ok = true;
     bool put_seen = false;      /* commit rule: a PUT in the current instruction */
     uint32_t imarks = 0;
+    uint32_t cost = 1;          /* the current instruction's static cost */
 
     for (v.idx = 0; v.idx < blk->n_insn && ok; v.idx++) {
         const uam_insn *in = &blk->insn[v.idx];
@@ -469,8 +502,14 @@ bool uam_verify(const uam_block *blk, const uam_verify_ctx *ctx, char *err, size
         if (in->op == UAM_OP_IMARK) {
             put_seen = false;
             imarks++;
+            cost = uam_imark_cost(in);
         }
         if (!check_insn(&v, in, blk->addr_width)) {
+            ok = false;
+            break;
+        }
+        if ((in->op == UAM_OP_LD || in->op == UAM_OP_ST) && in->aux
+            && !check_offset(&v, in, cost)) {
             ok = false;
             break;
         }

@@ -137,6 +137,11 @@ void uam_print_insn(FILE *out, const uam_block *blk, const uam_insn *in, const u
             fprintf(out, " {reg+%u}", in->aux);
         break;
     }
+    case UAM_OP_LD:
+    case UAM_OP_ST:
+        if (in->aux)   /* an access offset (bus timing) */
+            fprintf(out, " {at=%u}", in->aux - 1);
+        break;
     case UAM_OP_FENCE:
         fprintf(out, " {%s}", in->aux < 4 ? fence_names[in->aux] : "?");
         break;

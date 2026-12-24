@@ -251,6 +251,19 @@ typedef enum uam_exit_kind {
  */
 
 /*
+ * An access's offset (bus timing, REDESIGN 23.3): the aux of UAM_OP_LD and of a UAM_OP_ST
+ * that is not a store-conditional is the cycle inside its instruction at which the access
+ * is made, plus one; 0 is the rule of every other block, the access at the instruction's
+ * start plus its static cost plus the dynamic costs that ran before it (its end as then
+ * known). The offset counts from the instruction's start plus the dynamic costs (COST ops,
+ * a static cost's rest above UAM_IMARK_COST_MAX among them) that ran before the access in
+ * IR order, and plus any stall an earlier access of the instruction returned. Set only on
+ * blocks of a bus-timed hart (uam_lift_bus); on a cycle clock the executors make the
+ * access at that time and then carry on from the instruction's end, a stall the access
+ * returned added; the instruction clock's executors ignore it. uam_insn_offset reads it.
+ */
+
+/*
  * CMPLOG kind flags (the `flags` field on a CMPLOG instruction, section 7.6): what the
  * guest compared. A difference tested for zero (a flags ISA's compare) is EQ; a sign or
  * overflow test of it is ORDER | SIGNED.
@@ -368,6 +381,13 @@ typedef struct uam_insn {
     uam_ref  guard, dst, a, b, c;
 } uam_insn;
 
+/* An LD's or ST's offset plus one (above, "An access's offset"), 0 if it has none. */
+static inline unsigned uam_insn_offset(const uam_insn *in)
+{
+    return (in->op == UAM_OP_LD || (in->op == UAM_OP_ST && !(in->flags & UAM_ACC_X)))
+         ? in->aux : 0;
+}
+
 typedef struct uam_block {
     uint64_t  guest_pc;     /* address of the first guest instruction */
     uint8_t   addr_width;   /* guest address width AW (32 or 64) */
@@ -474,6 +494,11 @@ typedef struct uam_builder {
      * the executor at sealing, kept by uam_builder_begin. In what was the struct's tail
      * padding: its size and every other member's offset are as they were. */
     bool      costs;
+    /* The block is for a bus-timed hart (uam_lift_bus): set by the executor at sealing, kept
+     * by uam_builder_begin; bus_off, the offset plus one uam_bus_at gave the next access (0:
+     * none). In the tail padding too. */
+    bool      bus;
+    uint16_t  bus_off;
 } uam_builder;
 
 void      uam_builder_init(uam_builder *b, unsigned addr_width);
@@ -540,6 +565,19 @@ bool    uam_lift_cycles(const uam_builder *b);
 void    uam_cost(uam_builder *b, uint32_t cycles);
 void    uam_cost_dyn(uam_builder *b, uam_ref a, uam_ref guard);
 
+/*
+ * Bus timing (REDESIGN 23.3; "An access's offset" above). uam_lift_bus: is the block
+ * translated with offsets (a bus-timed hart, uam_hart_set_bus_timing; its blocks charge
+ * costs too)? uam_bus_at: the next uam_ld or uam_st (not a store-conditional) of the
+ * instruction is made at cycle `offset` of it (below 65535); uam_imark drops one not
+ * taken. It does nothing on a block without bus timing, but a lifter calls it, and
+ * computes what it needs for it, only behind uam_lift_bus, so that every other block is
+ * what it was. A dummy access (one the processor makes and discards) is lifted, behind
+ * uam_lift_bus, as an access like any other.
+ */
+bool    uam_lift_bus(const uam_builder *b);
+void    uam_bus_at(uam_builder *b, unsigned offset);
+
 /* ------------------------------------------------------------------------ */
 /* Optimizer                                                                 */
 /* ------------------------------------------------------------------------ */
@@ -565,6 +603,10 @@ typedef struct uam_verify_ctx {
     const uam_helper_table *helpers;        /* may be NULL if no HELPER ops */
     uint32_t                max_guest_insns;/* 0 = unlimited */
     uint32_t                profiles;       /* UAM_PROFILE_*: what the block's ISA declared */
+    /* The block was built with bus timing (uam_lift_bus): only then may an LD or ST carry
+     * an offset, which must be below its instruction's static cost plus the dynamic costs
+     * that can run after it in the instruction (its last access is before its end). */
+    bool                    bus;
 } uam_verify_ctx;
 
 /* Returns true if the block is well formed; otherwise writes a reason. */
