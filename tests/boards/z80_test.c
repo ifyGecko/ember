@@ -3,12 +3,15 @@
  * (stamp.h) and a logging memory device (busram.h) in memory and on the I/O ports, and bus
  * timing on its hart as an option. ember's tests only: only uam-test-run registers it.
  *
- * Memory: z80-ref's RAM, at most 0xFF00 bytes (--ram as z80-ref's; its default 64 KiB is
- * cut there), then
- *   0xFF40  "stamp" (TEST_STAMP_SIZE bytes): a read returns the low byte of the access's
- *           time, every access logged; its line (a write of bit 0 at 0xFF7F) is ORed into
+ * Memory: z80-ref's RAM, at most 0xE000 bytes (--ram as z80-ref's; its default 64 KiB is
+ * cut there), a page of devices, and RAM again in the last page (the stack z80-ref's start
+ * code sets, at 0xFF00, in RAM; the devices in a page of their own, so that the RAM pages
+ * stay in the JIT's data TLB):
+ *   0xE040  "stamp" (TEST_STAMP_SIZE bytes): a read returns the low byte of the access's
+ *           time, every access logged; its line (a write of bit 0 at 0xE07F) is ORed into
  *           /INT ("int", as the UART's and the CTC's are)
- *   0xFF80  "mram", 128 bytes of logging memory (every access logged with its time)
+ *   0xE080  "mram", 128 bytes of logging memory (every access logged with its time)
+ *   0xF000  "ram-top", 4 KiB of RAM
  * I/O ports (beside z80-ref's, the low byte decoded as there):
  *   0x40    "iostamp" (TEST_STAMP_SIZE ports): as "stamp"; its line (port 0x7F) drives /NMI
  *   0x80    "ioram", 64 ports of logging memory
@@ -31,9 +34,11 @@
 #include "stamp.h"
 #include "test_boards.h"
 
-#define RAM_TOP     0xFF00u
-#define STAMP_BASE  0xFF40u
-#define MRAM_BASE   0xFF80u
+#define RAM_TOP     0xE000u
+#define STAMP_BASE  0xE040u
+#define MRAM_BASE   0xE080u
+#define TOP_BASE    0xF000u
+#define TOP_SIZE    0x1000u
 #define MRAM_SIZE   0x80u
 #define IOSTAMP_PORT 0x40u
 #define IORAM_PORT  0x80u
@@ -62,7 +67,8 @@ static uam_status z80_test_build(uam_world *w, const uam_board_config *cfg)
     uam_hart *h = uam_machine_hart(m, 0);
     uam_clock *hc = uam_hart_clock(h);
 
-    if ((st = place(m, test_stamp_create(m, "stamp"), STAMP_BASE, TEST_STAMP_SIZE, hc)) != UAM_OK
+    if ((st = uam_space_map_ram(uam_machine_space(m), "ram-top", TOP_BASE, TOP_SIZE)) != UAM_OK
+        || (st = place(m, test_stamp_create(m, "stamp"), STAMP_BASE, TEST_STAMP_SIZE, hc)) != UAM_OK
         || (st = place(m, test_busram_create(m, "mram", MRAM_BASE, MRAM_SIZE), MRAM_BASE, MRAM_SIZE, hc)) != UAM_OK
         || (st = place(m, test_stamp_create(m, "iostamp"), UAM_Z80_IO_BASE + IOSTAMP_PORT, TEST_STAMP_SIZE, hc))
                != UAM_OK
@@ -84,7 +90,7 @@ static uam_status z80_test_build(uam_world *w, const uam_board_config *cfg)
 
 const uam_board test_board_z80 = {
     .name = "z80-test",
-    .description = "z80-ref plus cycle-stamping and logging memory devices in memory (0xFF40, 0xFF80) "
+    .description = "z80-ref plus cycle-stamping and logging memory devices in memory (0xE040, 0xE080) "
                    "and on ports (0x40, 0x80) and, with -o bus=1, bus timing on the hart (tests only)",
     .build = z80_test_build,
 };
