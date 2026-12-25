@@ -165,6 +165,11 @@ static int accept(model_id md, uint8_t op, const uam_stepped_diff *d)
 static uint64_t g_stall, case_steal_k, case_steal_n;
 static bool g_dma;
 static bool g_nmi;   /* the high device's line on NMI too (test_irq_entry_held) */
+/* test_irq_entry_held: g_one, the low device alone stalling, mirrored at 0xF000 over the
+ * vectors (the high one mapped to 0xEFFF), so that an entry's every access stalls in one
+ * device and the allowance is one stall; g_reset, the high device's line requests a reset
+ * of the hart (the machine's "reset" brick, its input "cpu"), counted as an entry. */
+static bool g_one, g_reset;
 
 typedef struct rig {
     uam_machine *m;
@@ -205,6 +210,14 @@ static uam_hook_action irq_to_cur(void *ctx, uam_cpu *cpu, const uam_interrupt *
     return on_irq(cur_rig[(uintptr_t)ctx], irq);
 }
 
+static void reset_to_cur(uam_machine *m, uam_reset_kind kind, uam_brick *domain, void *ctx)
+{
+    (void)m;
+    (void)kind;
+    (void)domain;
+    (void)on_irq(cur_rig[(uintptr_t)ctx], NULL);
+}
+
 /* A rig whose callbacks reach it wherever it is kept (cur_rig[slot]). */
 static void rig_make(rig *g, model_id md, exec_id ex, unsigned slot)
 {
@@ -228,15 +241,18 @@ static void rig_make(rig *g, model_id md, exec_id ex, unsigned slot)
     g->lo = test_busram_create(g->m, "lo", 0x0000, 0x1000);
     g->hi = test_busram_create(g->m, "hi", 0x2000, 0xE000);
     CHECK(g->lo && g->hi && uam_space_map_device(sp, g->lo, 0x0000, 0x1000, NULL) == UAM_OK
-          && uam_space_map_device(sp, g->hi, 0x2000, 0xE000, NULL) == UAM_OK
+          && uam_space_map_device(sp, g->hi, 0x2000, g_one ? 0xD000 : 0xE000, NULL) == UAM_OK
+          && (!g_one || uam_space_map_device(sp, g->lo, 0xF000, 0x1000, NULL) == UAM_OK)
           && uam_device_set_clock(g->lo, hc) == UAM_OK && uam_device_set_clock(g->hi, hc) == UAM_OK
           && uam_wire_named(g->m, "lo:irq", "hart0:irq1") == UAM_OK, "the memory devices");
     test_busram_set_line_at(g->lo, LINE_AT);
     if (g_nmi)
         CHECK(uam_wire_named(g->m, "hi:irq", "hart0:nmi") == UAM_OK, "the NMI");
+    if (g_reset)
+        CHECK(uam_machine_resets(g->m) && uam_wire_named(g->m, "hi:irq", "reset:cpu") == UAM_OK, "the reset");
     if (g_stall)
-        CHECK(test_busram_set_stall(g->lo, g_stall) == UAM_OK && test_busram_set_stall(g->hi, g_stall) == UAM_OK,
-              "the stalls");
+        CHECK(test_busram_set_stall(g->lo, g_stall) == UAM_OK
+                  && (g_one || test_busram_set_stall(g->hi, g_stall) == UAM_OK), "the stalls");
     if (g_dma)
         CHECK(test_busram_set_dma(g->lo, g->h, DMA_AT, 7) == UAM_OK, "the DMA");
     tm_seal_at(g->m, CODE_BASE);
@@ -245,6 +261,8 @@ static void rig_make(rig *g, model_id md, exec_id ex, unsigned slot)
     if (ex == EX_R || ex == EX_C)
         CHECK(!uam_machine_set_jit(g->m, true), "a stepped hart refuses the JIT");
     uam_hart_add_irq_hook(g->h, irq_to_cur, (void *)(uintptr_t)slot);
+    if (g_reset)
+        uam_machine_add_reset_hook(g->m, reset_to_cur, (void *)(uintptr_t)slot);
 }
 
 /* ---- memory and logs ------------------------------------------------------------------ */
@@ -253,6 +271,8 @@ static uint8_t mem_of(rig *g, uint32_t a)
 {
     if (a < 0x1000)
         return test_busram_bytes(g->lo)[a];
+    if (g_one && a >= 0xF000)
+        return test_busram_bytes(g->lo)[a - 0xF000];
     if (a >= 0x2000)
         return test_busram_bytes(g->hi)[a - 0x2000];
     uint64_t v = 0;
@@ -379,6 +399,8 @@ static void restore_memory(rig *g)
 {
     memcpy(test_busram_bytes(g->lo), pattern, 0x1000);
     memcpy(test_busram_bytes(g->hi), pattern + 0x2000, 0xE000);
+    if (g_one)   /* the vectors, in the low device's mirror */
+        memcpy(test_busram_bytes(g->lo) + 0xFF0, pattern + 0xFFF0, 0x10);
 }
 
 static void set_state(rig *g, const state *s)
@@ -1052,21 +1074,29 @@ typedef struct entry_run {
     uint64_t end_irq_at;
 } entry_run;
 
-enum { EC_IRQ, EC_NMI, EC_WAI, N_EC };
+enum { EC_IRQ, EC_NMI, EC_WAI, EC_RESET, N_EC };
 static uint64_t n_entry_held, n_entry_cuts;
 
 static void entry_run_one(model_id md, int e, int c, uint64_t k, uint64_t w, entry_run *o)
 {
     g_stall = 1;
     g_nmi = c == EC_NMI;
+    g_reset = c == EC_RESET;
     rig g;
     rig_make(&g, md, (exec_id)e, 0);
     state s = { .a = 0x12, .s = 0xF0, .p = 0x20, .pc = 0x1400 };
     s.code[0] = c == EC_WAI ? 0xCB : 0xEA;
     s.code[1] = s.code[2] = 0xEA;
     set_state(&g, &s);
+    if (c == EC_RESET) {   /* the reset vector: the handler (NOPs); set_state's reset not counted */
+        uint8_t *v = g_one ? test_busram_bytes(g.lo) + 0xFFC : test_busram_bytes(g.hi) + 0xFFFC - 0x2000;
+        v[0] = HANDLER & 0xFF;
+        v[1] = HANDLER >> 8;
+        g.n_irq = 0;
+        g.irq_icount = UINT64_MAX;
+    }
     const uint64_t c0 = uam_hart_cycles(g.h), i0 = uam_hart_icount(g.h);
-    test_busram_raise_at(c == EC_NMI ? g.hi : g.lo, c0 + (c == EC_WAI ? 10 : 0));
+    test_busram_raise_at(c == EC_NMI || c == EC_RESET ? g.hi : g.lo, c0 + (c == EC_WAI ? 10 : 0));
     *o = (entry_run){ 0 };
     if (k) {
         uam_machine_set_max_time(g.m, c0 + k);
@@ -1085,48 +1115,56 @@ static void entry_run_one(model_id md, int e, int c, uint64_t k, uint64_t w, ent
     o->end_irq_at = g.irq_icount - i0;
     rig_free(&g);
     g_stall = 0;
-    g_nmi = false;
+    g_nmi = g_reset = false;
 }
 
 static void test_irq_entry_held(void)
 {
-    static const char *const cname[N_EC] = { "IRQ", "NMI", "WAI, IRQ" };
+    static const char *const cname[N_EC] = { "IRQ", "NMI", "WAI, IRQ", "a reset" };
     const uint64_t W = 40;
-    for (unsigned md = 0; md < N_MODELS; md++)
-        for (int e = 0; e < N_EX; e++)
-            for (int c = 0; c < N_EC; c++) {
-                if (c == EC_WAI && md != MD_W65)
-                    continue;
-                entry_run whole;
-                entry_run_one((model_id)md, e, c, 0, W, &whole);
-                CHECK(whole.end.irqs >= 1, "%s on %s (%c): the run not cut takes the interrupt (%llu)", cname[c],
-                      model_name[md], exec_letter[e], ULL(whole.end.irqs));
-                for (uint64_t k = 1; k < W; k++) {
-                    entry_run r;
-                    entry_run_one((model_id)md, e, c, k, W, &r);
-                    CHECK(r.at <= k, "%s on %s (%c): cut at %llu: the hart not past it (%llu, at %04llx)", cname[c],
-                          model_name[md], exec_letter[e], ULL(k), ULL(r.at), ULL(r.pc));
-                    const bool held = !r.irqs && r.ic == whole.end_irq_at && r.at < k;
-                    n_entry_held += held;
-                    if (k == 3 && c != EC_WAI)
-                        CHECK(r.at == 2 && r.ic == 1 && r.pc == 0x1401 && held && r.pending,
-                              "%s on %s (%c): the limit at 3, the entry not fitting: the hart at 2 (%llu), at 1401 "
-                              "(%04llx), nothing taken (%llu), the interrupt pending (%d)", cname[c], model_name[md],
-                              exec_letter[e], ULL(r.at), ULL(r.pc), ULL(r.irqs), r.pending);
-                    if (k == 11 && c == EC_WAI)
-                        CHECK(r.at == 10 && held && r.waiting && r.pending,
-                              "%s on %s (%c): the limit at 11: the hart waiting at 10 (%llu), nothing taken (%llu), "
-                              "the line pending (%d)", cname[c], model_name[md], exec_letter[e], ULL(r.at),
-                              ULL(r.irqs), r.pending);
-                    CHECK(seq_same(&r.end, &whole.end) && r.end_irq_at == whole.end_irq_at
-                              && r.end.irqs == whole.end.irqs,
-                          "%s on %s (%c): cut at %llu and run on: the whole run's end (cycles %llu/%llu, the interrupt "
-                          "at instruction %llu/%llu)", cname[c], model_name[md], exec_letter[e], ULL(k),
-                          ULL(r.end.cycles), ULL(whole.end.cycles), ULL(r.end_irq_at), ULL(whole.end_irq_at));
-                    n_entry_cuts++;
+    for (int one = 0; one < 2; one++)
+        for (unsigned md = 0; md < N_MODELS; md++)
+            for (int e = 0; e < N_EX; e++)
+                for (int c = 0; c < N_EC; c++) {
+                    if (c == EC_WAI && md != MD_W65)
+                        continue;
+                    g_one = one;
+                    const char *dv = one ? "one device" : "two devices";
+                    entry_run whole;
+                    entry_run_one((model_id)md, e, c, 0, W, &whole);
+                    CHECK(whole.end.irqs >= 1, "%s on %s (%c, %s): the run not cut takes it (%llu)", cname[c],
+                          model_name[md], exec_letter[e], dv, ULL(whole.end.irqs));
+                    for (uint64_t k = 1; k < W; k++) {
+                        entry_run r;
+                        entry_run_one((model_id)md, e, c, k, W, &r);
+                        CHECK(r.at <= k, "%s on %s (%c, %s): cut at %llu: the hart not past it (%llu, at %04llx)",
+                              cname[c], model_name[md], exec_letter[e], dv, ULL(k), ULL(r.at), ULL(r.pc));
+                        const bool held = !r.irqs && r.ic == whole.end_irq_at && r.at < k;
+                        n_entry_held += held;
+                        if (k == 3 && (c == EC_IRQ || c == EC_NMI))
+                            CHECK(r.at == 2 && r.ic == 1 && r.pc == 0x1401 && held && r.pending,
+                                  "%s on %s (%c, %s): the limit at 3, the entry not fitting: the hart at 2 (%llu), "
+                                  "at 1401 (%04llx), nothing taken (%llu), the interrupt pending (%d)", cname[c],
+                                  model_name[md], exec_letter[e], dv, ULL(r.at), ULL(r.pc), ULL(r.irqs), r.pending);
+                        if (k == 11 && c == EC_WAI)
+                            CHECK(r.at == 10 && held && r.waiting && r.pending,
+                                  "%s on %s (%c, %s): the limit at 11: the hart waiting at 10 (%llu), nothing taken "
+                                  "(%llu), the line pending (%d)", cname[c], model_name[md], exec_letter[e], dv,
+                                  ULL(r.at), ULL(r.irqs), r.pending);
+                        if (k == 3 && c == EC_RESET)   /* requested at 0: held there (2 reads, twice foreseen) */
+                            CHECK(r.at == 0 && r.ic == 0 && held, "%s on %s (%c, %s): the limit at 3: the hart at 0 "
+                                  "(%llu), nothing reset (%llu)", cname[c], model_name[md], exec_letter[e], dv,
+                                  ULL(r.at), ULL(r.irqs));
+                        CHECK(seq_same(&r.end, &whole.end) && r.end_irq_at == whole.end_irq_at
+                                  && r.end.irqs == whole.end.irqs,
+                              "%s on %s (%c, %s): cut at %llu and run on: the whole run's end (cycles %llu/%llu, the "
+                              "entry at instruction %llu/%llu)", cname[c], model_name[md], exec_letter[e], dv, ULL(k),
+                              ULL(r.end.cycles), ULL(whole.end.cycles), ULL(r.end_irq_at), ULL(whole.end_irq_at));
+                        n_entry_cuts++;
+                    }
                 }
-            }
-    CHECK(n_entry_held >= N_MODELS * N_EX * 2, "interrupts held at a limit: %llu", ULL(n_entry_held));
+    g_one = false;
+    CHECK(n_entry_held >= 2 * N_MODELS * N_EX * 3, "entries held at a limit: %llu", ULL(n_entry_held));
 }
 
 /* ---- refusals ------------------------------------------------------------------------ */
