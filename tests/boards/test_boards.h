@@ -13,6 +13,7 @@ extern const uam_board test_board_rv32_domain; /* "rv32-domain-test" */
 extern const uam_board test_board_pair;        /* "pair-test": two machines */
 extern const uam_board test_board_rv32_mips_pair; /* "rv32-mips-pair-test" */
 extern const uam_board test_board_m6502;       /* "6502-test" (m6502_test.c, with stamp.c) */
+extern const uam_board test_board_z80;         /* "z80-test" (z80_test.c, with stamp.c and busram.c) */
 
 /* heap_hooks.c: with -o heap=BASE+SIZE, a guarded heap behind the firmware's allocation
  * functions (-o malloc=ADDR, free=ADDR, realloc=ADDR), on a RISC-V board. */
