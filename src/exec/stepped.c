@@ -174,11 +174,14 @@ static void tick(uam_stepped *s, uam_cpu *cpu, uint64_t t)
 }
 
 /* The kind of steal-halting cycle i of the plan is (isa.h, steal_halts). */
+static bool is_read(unsigned k) { return k == UAM_BC_READ || k == UAM_BC_IO_READ; }
+static bool is_write(unsigned k) { return k == UAM_BC_WRITE || k == UAM_BC_IO_WRITE; }
+static bool data(const uam_bus_cycle *c) { return is_read(c->kind) || is_write(c->kind); }
+
 static unsigned halt_kind(const uam_stepped *s, unsigned i)
 {
     const unsigned k = i < s->plan.n ? s->plan.c[i].kind : UAM_BC_INTERNAL;
-    return k == UAM_BC_READ ? UAM_STEAL_READ : k == UAM_BC_WRITE ? UAM_STEAL_WRITE
-                                                                 : UAM_STEAL_OTHER;
+    return is_read(k) ? UAM_STEAL_READ : is_write(k) ? UAM_STEAL_WRITE : UAM_STEAL_OTHER;
 }
 
 /* Cycle i of the instruction: the hart's time there (tick); then, at a data access of the
@@ -194,7 +197,7 @@ static void walk(uam_stepped *s, uam_cpu *cpu, unsigned i)
     tick(s, cpu, s->start + s->stall + i);
     uam_exec *x = cpu->hart->exec;
     const unsigned k = i < s->plan.n ? s->plan.c[i].kind : UAM_BC_INTERNAL;
-    while (x->bt.n_steal && (k == UAM_BC_READ || k == UAM_BC_WRITE)) {
+    while (x->bt.n_steal && (is_read(k) || is_write(k))) {
         uint64_t land = 0;
         const uint64_t a = cpu->cycles, n = uam_bus_steal_cycle(x, halt_kind(s, i), &land);
         if (!n)
@@ -218,14 +221,12 @@ static void replan(uam_stepped *s)
         s->plan.n = UAM_BUS_PLAN_MAX;
 }
 
-static bool data(const uam_bus_cycle *c) { return c->kind == UAM_BC_READ || c->kind == UAM_BC_WRITE; }
-
 /* The table's cycle j, an access the IR does not make: a read made in the reference mode
  * (its value kept for the plans after it), reported either way. */
 static void table_only(uam_stepped *s, uam_cpu *cpu, unsigned j)
 {
     const uam_bus_cycle *c = &s->plan.c[j];
-    const bool w = c->kind == UAM_BC_WRITE;
+    const bool w = is_write(c->kind);
     for (unsigned i = s->k; i <= j; i++)
         walk(s, cpu, i);
     uint64_t v = 0;
@@ -264,6 +265,9 @@ static void step_begin(uam_cpu *cpu, uint64_t pc, uint32_t cost)
     s->k = 0;
     s->known = 0;
     memset(s->val, 0, sizeof s->val);
+    /* (the table reads the instruction's pc as the hart's: a continuation's too, which a
+     * block reaches without an exit; the block's exit sets the pc after it either way) */
+    cpu->pc = pc;
     s->t->begin(s->t, cpu->hart, s->st);
     s->stats.insns++;
 }
@@ -287,7 +291,7 @@ static uint64_t step_enter(uam_cpu *cpu, uint64_t addr, unsigned size, bool stor
         while (j < s->plan.n && !data(&s->plan.c[j]))
             j++;
         const bool here = j < s->plan.n && s->plan.c[j].addr == (uint32_t)addr
-                          && (s->plan.c[j].kind == UAM_BC_WRITE) == store;
+                          && is_write(s->plan.c[j].kind) == store;
         if (here) {
             for (unsigned i = s->k; i <= j; i++)
                 walk(s, cpu, i);
@@ -301,7 +305,7 @@ static uint64_t step_enter(uam_cpu *cpu, uint64_t addr, unsigned size, bool stor
         /* a later cycle of the plan names it: those before are the table's alone */
         unsigned j2 = j + 1;
         while (j2 < s->plan.n && !(data(&s->plan.c[j2]) && s->plan.c[j2].addr == (uint32_t)addr
-                                   && (s->plan.c[j2].kind == UAM_BC_WRITE) == store))
+                                   && is_write(s->plan.c[j2].kind) == store))
             j2++;
         if (j < s->plan.n && j2 < s->plan.n) {
             table_only(s, cpu, j);
@@ -338,8 +342,11 @@ static void step_leave(uam_cpu *cpu, uint64_t end, uint64_t v)
     uam_cycle_moved(uam_cycle_of(cpu->clock));
 }
 
-/* The instruction ended (completed: not on a fault). */
-static void step_end(uam_cpu *cpu)
+/* The instruction ended (completed: not on a fault): at a boundary, or where a
+ * continuation (ir.h, UAM_IMARK_CONT) begins, which is an instruction of its own on the bus
+ * (the Z80's after EI or an ignored prefix) but no boundary: no interrupt is taken there,
+ * so its end decides no poll (a change stays stamped for the continuation's end). */
+static void step_finish(uam_cpu *cpu, bool boundary)
 {
     uam_stepped *s = of(cpu);
     if (!s->active)
@@ -370,7 +377,7 @@ static void step_end(uam_cpu *cpu)
      * stamp + sample > end less what landed after the poll (bus_timing.c). The poll's
      * cycle moves by the stalls and steals taken at or before it. */
     uam_bus_hart *bt = &cpu->hart->exec->bt;
-    if (bt->stamped && bt->sample && !cpu->waiting) {
+    if (boundary && bt->stamped && bt->sample && !cpu->waiting) {
         uint64_t before = 0;
         for (unsigned j = 0; j <= s->plan.poll && j < UAM_BUS_PLAN_MAX; j++)
             before += s->added[j];
@@ -389,6 +396,10 @@ static void step_end(uam_cpu *cpu)
         }
     }
 }
+
+static void step_end(uam_cpu *cpu) { step_finish(cpu, true); }
+/* A continuation's IMARK, before it charges its cost: the instruction before it ended. */
+static void step_cont(uam_cpu *cpu) { step_finish(cpu, false); }
 
 /* ---- the IR form ------------------------------------------------------------------ */
 

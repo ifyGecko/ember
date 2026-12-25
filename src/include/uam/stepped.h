@@ -55,12 +55,22 @@
 
 #include "uam/hart.h"
 
-/* What a bus cycle does. */
+/* What a bus cycle does. READ, WRITE, IO_READ and IO_WRITE are the data cycles, matched
+ * against the IR's accesses (a read against a load, a write against a store, by address);
+ * the others make no access a device sees. An ISA whose I/O space is a window of its bus
+ * (the Z80's ports at UAM_Z80_IO_BASE, uam/isa/z80.h) gives an I/O cycle the bus address
+ * the access goes to; the kind says which space it is to a reader of the plan and of the
+ * disagreements, the match is by that address. For steals (isa.h, steal_halts) an I/O
+ * read is a read and an I/O write a write; FETCH, REFRESH and INTERNAL are other cycles. */
 typedef enum uam_bus_cycle_kind {
     UAM_BC_INTERNAL,   /* nothing a device sees (an internal operation) */
     UAM_BC_FETCH,      /* an instruction fetch, or a read of the code stream: not an access */
     UAM_BC_READ,       /* a data read at addr (dummy: its value dropped) */
     UAM_BC_WRITE,      /* a data write at addr (dummy: not the result, e.g. a byte written back) */
+    UAM_BC_REFRESH,    /* a memory refresh the processor drives (the Z80's after an opcode
+                        * fetch, at addr): not an access, as a fetch is not */
+    UAM_BC_IO_READ,    /* a read of the I/O space at bus address addr */
+    UAM_BC_IO_WRITE,   /* a write of the I/O space at bus address addr */
 } uam_bus_cycle_kind;
 
 typedef struct uam_bus_cycle {
@@ -74,10 +84,14 @@ typedef struct uam_bus_cycle {
 #define UAM_BUS_PLAN_MAX 32u
 
 /* An instruction's bus cycles, from cycle 0 (the first of the instruction: on the 6502 the
- * opcode fetch). `poll` is the last cycle whose changes the instruction's interrupt poll
- * sees: a line raised by an access in cycle k, or by a timer due at the instruction's start
- * plus k, is seen at the instruction's end iff k <= poll; a later one only after the next
- * instruction. poll < n. */
+ * opcode fetch, on the Z80 the first T-state of its first opcode fetch). A cycle's access
+ * is made in it: its time is the instruction's start plus the cycle (plus the stalls and
+ * steals taken before it). `poll` is the last cycle whose changes the instruction's
+ * interrupt poll sees: a line raised by an access in cycle k, or by a timer due at the
+ * instruction's start plus k, is seen at the instruction's end iff k <= poll; a later one
+ * only after the next instruction. poll < n. An instruction here is what an IMARK begins,
+ * a continuation's (ir.h, UAM_IMARK_CONT) included: its own plan, its own cycles (a
+ * continuation's end decides no poll, as no interrupt is taken there). */
 typedef struct uam_bus_plan {
     uint8_t       n;
     uint8_t       poll;

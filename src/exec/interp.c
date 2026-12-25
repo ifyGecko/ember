@@ -235,13 +235,16 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             cpu->insn_pc = pc;
             cpu->icount++;
 #if UAM_INTERP_BUS
+#if UAM_INTERP_STEPPED
+            if (cont)
+                step_cont(cpu);   /* a continuation: the instruction before it ended */
+#endif
             /* its static cost: charged once its IMARK runs, as it may fault */
             cost = uam_imark_cost(in);
             cpu->cycles += cost;
             CYCLES_MOVED();
 #if UAM_INTERP_STEPPED
-            if (!cont)
-                step_begin(cpu, pc, cost);
+            step_begin(cpu, pc, cost);
 #endif
 #else
             if (cyc) {   /* its static cost: charged once its IMARK runs, as it may fault */
