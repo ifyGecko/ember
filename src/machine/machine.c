@@ -702,7 +702,6 @@ void uam_machine_destroy(uam_machine *m)
     }
     uam_machine_cross_fini(m);    /* the ends of the cross wires into it, the wired-ORs gone */
     uam_machine_crossings_fini(m);   /* its crossing queues (crossing.c) */
-    uam_machine_clocks_free(m);   /* the clock nodes, whose bricks were on the list */
     m->n_wires = 0;
     m->bricks = m->bricks_last = m->sealed_upto = NULL;
     for (uint32_t i = 0; i < m->n_joins; i++)
@@ -723,6 +722,9 @@ void uam_machine_destroy(uam_machine *m)
     free(m->harts);
     m->harts = NULL;
     m->nharts = 0;
+    /* The clock nodes, whose bricks were on the list: after the harts, whose ISA's fini may
+     * cancel a timer on its hart's clock (a cycle clock is one of them). */
+    uam_machine_clocks_free(m);
     for (uint32_t i = 0; i < m->n_state_parts; i++)
         free(m->state_parts[i].name);
     free(m->state_parts);
