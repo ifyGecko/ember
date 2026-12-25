@@ -936,7 +936,7 @@ How a hart turns guest code into work. Chosen per hart.
 | **block translator** (default) | a block at a time, guest registers in memory between blocks; today's JIT | none |
 | **interpreter** | today's; the reference for the JITs | slow |
 | **region tier** | added to a block-translated hart: hot chains of blocks recompiled as one region, guest registers in host registers across it | compile time; a second code generator path to keep exact |
-| **stepped interpreter** | runs an instruction as its bus cycles, every device synchronised at each (5.4, tier C's last resort) | very slow; small machines only |
+| **stepped interpreter** | runs an instruction as its bus cycles, every device synchronised at each (5.4, tier C's last resort) | very slow; small machines only. *As built in step 10 (23.6, 23.19 T4 and T6): a test executor over the IR and an independent bus-cycle table, core-private, refused by every tool; about 200 ns an instruction on the 6502, 310 to 370 on the Z80* |
 
 *Why a region tier:* register-heavy ISAs (128 vector registers) and tight kernels lose most
 of their time to loading and storing the register file at block boundaries. It runs only
@@ -1096,7 +1096,7 @@ are step 6's.
 |---|---|---|---|
 | **instruction clock** (default) | A | one clock for the machine, following whichever hart runs, one tick per instruction; today | none |
 | **cycle clock** | B | a clock per hart; each instruction costs what the hart's CPU model says (1 where it says nothing) | a table per CPU model; hashes differ from the default |
-| **bus timing** | C | on a cycle clock: each bus access at its own cycle, stall cycles from devices, interrupts sampled at the CPU's sample point | more exits from translated code around device accesses |
+| **bus timing** | C | on a cycle clock: each bus access at its own cycle, stall cycles from devices, interrupts sampled at the CPU's sample point | more exits from translated code around device accesses. *As built in step 10: no exits (an offset in the bridge's flush, a due-timer test before a device access); 1.025 to 1.031 of the cycle clock on the 6502 bench, 1.001 on the Z80's (23.19)* |
 | **clock tree node** | any | a derived clock: multiplier, divider, gate | a rescale when firmware changes it |
 
 *Why a cycle clock:* DSP code is written against sample timing; timer-calibrated delay
@@ -1149,7 +1149,13 @@ names.
 Built in step 6 (section 19): cycle clocks with cost tables for the five 8-bit families
 and a unit-cost cycle clock for any ISA, costs in the interpreter and both JITs, per-hart
 idle and spin skipping, several harts in rounds of time, and the clock tree with exact
-rescale; departures from this section in 19.19. Bus timing is step 10's.
+rescale; departures from this section in 19.19. Built in step 10b (section 23): bus timing
+on the 6502 (every model) and the Z80, a hart alone in its machine on its model's costs:
+offsets in LD/ST `aux`, due timers fired before a device access, the model's sample point
+(declared by the ISA, not marked by the lifter), declared stalls in the time limit's rule,
+steals, and the stepped interpreter as the test executor offsets are checked against;
+departures from this section in 23.15 and 23.19, what is open in 23.18. `docs/clock.md`
+"Bus timing" is the guide.
 
 ### 5.5 Wire
 
@@ -1206,7 +1212,9 @@ the device lazily up to the timestamp of whatever touches it.
   events.
 - Optional return from an access: **stall cycles**, added to the accessing hart's clock (a
   wait state, a DMA that steals cycles). Ignored on an instruction clock. Built as
-  `uam_device_stall`; real on a cycle clock since step 6 (19.10).
+  `uam_device_stall`; real on a cycle clock since step 6 (19.10); at the access's cycle on a
+  bus-timed hart, with the most a device adds declared (`uam_device_max_stall`), and a
+  DMA's cycles a steal of their own (`uam_hart_steal`) since step 10 (23.19 T5).
 - A device takes the time of the access from its clock (5.4), reads access attributes if it
   cares (5.3), and sits under a reset domain (5.1).
 - A device that masters the bus (DMA) names its address space and carries a master id.
@@ -1640,8 +1648,8 @@ refuses with the two bricks and the reason. The rules known now:
 |---|---|---|
 | cycle clock (19.3) | every hart of its machine on a cycle clock, one hart per cycle clock | a clock faster than the root; a closed gate above a hart's clock; a parent of another machine or a cycle of parents |
 | speculative hart runner | a cycle clock on its machine | |
-| bus timing | a cycle clock; an ISA module that marks access offsets | a host-mapped space on pages a device watches |
-| stepped interpreter | a cycle clock | the region tier on the same hart |
+| bus timing | a cycle clock; an ISA module that marks access offsets | a host-mapped space on pages a device watches. *As built (23.19 T1): needs a cycle clock with the model's costs (not unit cost), an ISA with `bus_timing`, a machine of one hart* |
+| stepped interpreter | a cycle clock | the region tier on the same hart. *As built (23.19 T4): needs a bus-timed hart and a table of its ISA; refused by every tool (`uam_world_require`) and with the JIT* |
 | region tier | a block-translated hart | |
 | host-mapped space | regions of whole pages with an 8-bit address unit | guards, redzones and the uninitialised-read check on that space; fuzzing |
 | kept caches | an ISA module that keeps (`isa->keeps_scopes`): x86-64, classic PowerPC, MIPS | |
@@ -1708,7 +1716,8 @@ Bricks multiply tests: ISAs x backends x bricks x hosts. Rules:
 - the defaults' hashes and bench figures are checked on every change (rule 1);
 - every fit rule has a test that the refusal fires and names both bricks;
 - cycle tables are tested against a source of truth per CPU model (the manual's counts, a
-  test ROM where one exists), and bus-timing offsets against the stepped interpreter.
+  test ROM where one exists), and bus-timing offsets against the stepped interpreter (as
+  built: `test_bus_6502`, `test_bus_z80`, 23.19 T4 and T6).
 
 ---
 
@@ -1825,8 +1834,11 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
     (2026-12-22): the recorder and the replayer (`--record`, `--replay`), the video, audio
     and input stream classes with their sinks and the scripted input file (`--audio`,
     `--input`), `docs/record.md`; the VGA presenter and `--video` landed after the turn cuts
-    (2026-12-23, passive timers, ABI 80); what is open is in 23.18. 10b (bus timing) not
-    started.
+    (2026-12-23, passive timers, ABI 80); what is open is in 23.18. 10b (bus timing)
+    **done** (2026-12-24, ABI 84, stages T1 to T7): offsets in the IR and both executors,
+    due timers before a device access, the sample point, declared stalls and steals, the
+    6502's and the Z80's schedules, the stepped interpreter with a bus-cycle table per ISA
+    and the differential tests, `docs/clock.md` "Bus timing"; what is open is in 23.18.
 11. **Peripheral buses, storage, device bases** (6.2 to 6.6), as boards ask; **slots and
     hot-plug** (5.1) with region add and remove, after in-machine ports.
 12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
@@ -5162,7 +5174,9 @@ did not move a byte.
 
 - Bus timing: a cycle offset per access inside an instruction, interrupts sampled at a
   marked cycle, wait states of a region, a DMA that steals another hart's cycles, the
-  stepped interpreter (step 10). Step 6 left the hooks step 10 needs (19.10).
+  stepped interpreter (step 10). Step 6 left the hooks step 10 needs (19.10). (Built in
+  step 10b, section 23, but for wait states of a region, deferred in 23.17; the sample
+  point is the ISA's declaration, not a marked cycle.)
 - The threaded runner and the atomic publication of a machine's clock and promise
   (step 9); 19.8 says what a cycle machine has to publish.
 - The speculative hart runner (step 13); 19.9 states the properties it relies on.
@@ -5465,7 +5479,8 @@ column; two did:
 | PIC | the family and XINST the config already has |
 
 A board's own model chooses a column as the reference ones do. A board does not edit a
-table in step 6: memory wait states, the board-side reason to, are bus timing (step 10).
+table in step 6: memory wait states, the board-side reason to, are bus timing (step 10;
+as built, a device's stall at its access, a region's data wait states deferred, 23.17).
 Where the table says nothing (an ISA without one, a model with no column, or unit cost),
 every instruction costs one cycle.
 
@@ -5763,7 +5778,8 @@ rate and at two (19.16).
 instruction was counted, now the instruction's start plus its static cost and the dynamic
 costs already run. On unit cost that is the instruction clock's number, which keeps the
 equivalence of 19.16. Step 10 replaces "plus its static cost" by "plus the access's
-offset": in form L that is the flush's immediate `cp` becoming the offset.
+offset": in form L that is the flush's immediate `cp` becoming the offset (as built on a
+bus-timed hart only, `jit_cyc_disp`, 23.19 T1).
 
 **`uam_device_stall(dev, cycles)` takes effect on a cycle machine** (decision 6;
 `src/machine/seal.c`): it adds `cycles` of the accessing hart's clock to that hart's
@@ -5773,7 +5789,7 @@ it after the bridge (19.7). The rest of the instruction and the next stop test s
 stalled time. On the instruction clock it stays ignored (`tests/unit/test_clock.c` pins
 it); `test_cycles` pins it on a cycle clock. What stays for step 10 is what needs offsets:
 a stall at the cycle of the access, and a DMA stealing cycles from a hart that made no
-access.
+access (both built in step 10b: 23.19 T1, T2 and T5).
 
 ### 19.11 The clock tree at run time: rate changes and exact rescale
 
@@ -9493,8 +9509,10 @@ model, its sample point and `irq_held`, the cycle-stamping test device and `6502
 23.19); T4 landed (2026-12-24, no ABI change: the stepped interpreter, the 6502's bus-cycle
 table, `test_bus_6502`, and a restore's interrupt stamp fixed; 23.19); T5 landed (2026-12-24,
 ABI 84: declared stalls in the limit rule, steals; 23.19); T6 landed (2026-12-24, no ABI
-change: the Z80's schedule, its bus-cycle table, `test_bus_z80`, `z80-test`; 23.19); T7 not
-started.
+change: the Z80's schedule, its bus-cycle table, `test_bus_z80`, `z80-test`; 23.19); T7 landed
+(2026-12-24, no ABI change: `docs/clock.md`'s bus timing chapter, the skills' guide and worked
+example, this section made true; 23.19). Step 10 is complete; 23.18 is its open list, 23.2 to
+23.17 say where the landed stages departed from them.
 Two steps of unequal size and unrelated
 code: bus timing (the IR, both executors, the lifters, the scheduler's bridge) and the
 backends (the stream contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b
@@ -9574,11 +9592,16 @@ video, audio or input stream class.
   and steals at the cycles they happen. A hart without it is today's, byte for byte.
 - **The executors gain no new path.** The offset is an immediate the interpreter adds and
   the JIT folds into the bridge's flush. Blocks of a bus-timed hart are translated with
-  offsets; the decision is at translation (rule 5).
+  offsets; the decision is at translation (rule 5). *As landed:* the JIT's is so (the flush's
+  displacement, and bus bridges in front of the plain ones, `jit_br_load_bus` and
+  `jit_br_store_bus`); the interpreter has a form of its own for a bus-timed hart
+  (`interp_bus.c`, 23.19 T1 departure 4), and a bus-timed JIT hart with a steal pending runs
+  on it (T5 departure 9).
 - **The stepped interpreter is a test executor**: it runs one hart's lifted IR an
   instruction at a time, cycle by cycle, from an independent per-ISA table of bus cycles,
   bringing every device and timer up at each cycle. It is the reference the offsets are
-  tested against; it does not make two processors sharing plain RAM exact (23.6).
+  tested against; it does not make two processors sharing plain RAM exact (23.6). *As
+  landed* core-private (`src/include/uam/stepped.h`) and refused by every tool (23.19 T4).
 - **Live input is the only nondeterminism, and the recorder makes it a file.** A recorder
   placed on a world writes every entry of the live streams it watches, at its virtual time;
   a replayer placed in its stead enters the same bytes at the same times from timers. A run
@@ -9595,7 +9618,10 @@ video, audio or input stream class.
 
 - **Where the offset lives.** In the `aux` of `UAM_OP_LD` and `UAM_OP_ST` (and of the
   sysreg and atomic ops only if a lifter needs it; none does): `aux = offset + 1`, 0 meaning
-  "at the instruction's start plus its cost", today's rule. No new op; no field grows.
+  "at the instruction's start plus its cost", today's rule. No new op; no field grows. *As
+  landed* (23.19 T1): not on a store-conditional (`ST.X`, refused by the verifier), an `AMO`
+  or a `CAS`, which carry none and fire no timers; the offset also counts any stall an
+  earlier access of the instruction returned.
 - **What it counts from.** The instruction's start plus the dynamic costs (`UAM_OP_COST`)
   that ran before the access in IR order. A lifter places a page-crossing cost before the
   read it delays (the 6502's indexed reads) and after an access it follows; the offset then
@@ -9604,7 +9630,8 @@ video, audio or input stream class.
   the executor from the hart, as `uam_lift_cycles` is); `uam_bus_at(b, offset)` gives the
   next access its offset; `uam_imark` clears it. A lifter calls `uam_bus_at` only behind
   `uam_lift_bus`, so a block without bus timing is byte-identical (the prototype's identity
-  held on both clocks).
+  held on both clocks). *As landed* the next access takes the offset and no later one
+  inherits it (23.19 T1 departure 1).
 - **Verifier.** An LD or ST with a nonzero `aux` is refused in a block built without bus
   timing, and its offset must be below the instruction's static cost plus the dynamic costs
   that can run after it in the instruction (the instruction ends after its last access; as
@@ -9620,13 +9647,16 @@ video, audio or input stream class.
 - **Dummy accesses** are accesses: a lifter of a bus-timed hart emits the reads and writes
   the processor makes and discards (the 6502's read of a crossed page's wrong address, its
   NMOS read-modify-write's dummy write, the Z80's none), guarded where they depend on a
-  page crossing. A hart without bus timing makes none of them (today's IR).
+  page crossing. A hart without bus timing makes none of them (today's IR). *As landed*
+  (23.19 T3): the NMOS read-modify-write's write-back was lifted before step 10 and still is
+  on every hart; the 6502's read of the stack at S is not made (T3 departure 2; 23.18).
 - **Fetches** are not accesses: a code page's device is never read for an opcode (5.3), and
   a code region's wait states are folded into the static cost when the block is translated
   (its region is known then). A device that must see opcode fetches is out of scope (23.15).
 - **An ISA declares** that it has schedules (`uam_isa.bus_timing`); bus timing on a hart of
   any other ISA, on a unit-cost cycle clock or on an instruction clock is refused when the
-  machine is sealed, naming the hart.
+  machine is sealed, naming the hart (and on a machine of several harts, 23.5; the messages
+  are in `docs/clock.md`, "Placing it").
 
 ### 23.4 Timers, interrupts, stalls and steals
 
@@ -9636,7 +9666,10 @@ video, audio or input stream class.
   it, bring the timeline up and run what is due, in the scheduler's order; then `sync` and
   the access. A timer due inside the instruction thus fires before an access that follows
   it, as the processor would see it. RAM and ROM accesses do not check (5.4's rule; a board
-  that needs a RAM access to see a device places watched pages, 5.3). Bar in 23.11.
+  that needs a RAM access to see a device places watched pages, 5.3). Bar in 23.11. *As
+  landed* (23.19 T2): the interpreter's bus form makes the same test (`cycles >=
+  icount_deadline || exit_request`: an exit request is how a timer armed inside the
+  instruction says so), and the block stops at the instruction's end after a fire.
 - **The sample point.** A model declares how many cycles before an instruction's end it last
   samples its interrupt lines (`irq_sample`; 0 = at the end, today's behaviour). The core
   stamps a line's change with the time it is made (`uam_device_now` in the sink: an
@@ -9645,31 +9678,54 @@ video, audio or input stream class.
   uses (`irq_take` declines and requests an exit, so the next block runs one instruction).
   A model whose latency depends on the instruction (a flag write that delays the next
   interrupt) keeps doing that in its ISA, as today. Cost: one compare at an interrupt
-  boundary of a bus-timed hart; none elsewhere.
+  boundary of a bus-timed hart; none elsewhere. *As landed* (23.19 T2, T3): a change made
+  from a timer's callback is stamped with the time the timer was due, not `uam_device_now`
+  (the time it fires at); only rising lines are stamped, and a waiting hart is never held;
+  a hold skips `irq_take` for every line; the ISA is told a hold began (`irq_held`, a hook
+  added in T3) so that its own latency and the hold add up only where both apply; the cycle
+  run loop tests the sample field on every cycle hart (two tests a pass of a field that is 0
+  without the brick).
 - **Stalls.** A device returns stall cycles as today (`uam_device_stall`); on a bus-timed
   hart they are added at the access's time and move every later access of the instruction.
   The time limit's rule (stop before an instruction that would end past the limit) must
   hold with them: a device that stalls declares the most it stalls an access
   (`uam_device_max_stall`), and the rule adds it for each access of the instruction a
   translated block cannot prove reaches RAM or ROM (23.16 decision 4). A machine whose
-  devices declare nothing stalls nothing past a limit, and pays nothing.
+  devices declare nothing stalls nothing past a limit, and pays nothing. *As landed*
+  (23.19 T5 departure 1): the allowance is blanket, the sum of the machine's declarations
+  for every `LD`, `ST`, `AMO` and `CAS` on every cost-table hart (a block's accesses carry
+  no proof of their region); open in 23.18. Not foreseen: the accesses an interrupt's
+  entry makes (irq-entry-past, 23.18).
 - **Steals.** A device that takes the bus (a DMA, a video fetch that halts the processor)
   arms a steal: cycles taken from a hart from a time on. A bus-timed hart applies it at its
   first access at or after that time of a kind its model halts on (the NMOS 6502 halts on
   read cycles only; the Z80 grants the bus at the end of a machine cycle, any access), and at
   the instruction's end if none follows; the cycles move every later access, like a stall,
   and are foreseen the same way. A hart without bus timing takes a steal at its next
-  boundary (as a stall of its next instruction).
+  boundary (as a stall of its next instruction). *As landed* (23.19 T5, T6): a steal is
+  taken at its own cycle where the model halts on cycles that are no access (`steal_halts`,
+  `UAM_STEAL_OTHER`), else at the next access of a kind that halts; after the last access
+  at the instruction's end where `OTHER` halts, else at the boundary; one inside a stall
+  lands after the stall; a waiting hart takes what is left of it when it wakes; at most 8
+  pend; the Z80's lands at its own T-state, not at the end of its machine cycle (the core
+  has no mark for a machine cycle's end; 23.18); while one pends a bus-timed hart runs on
+  the interpreter, and the run loop's deadline is lowered to its time.
 - **What the hart saves.** Offsets and the bridge's base are transient; a held interrupt
   change and a steal not yet taken are state of the hart, saved as a record (`bus/HART`)
   only when there is one, so a bus-timed machine that holds nothing saves what it saved.
+  *As landed*: the record's first byte says what it holds (1 a stamp that can still hold,
+  2 a hold, 4 pending steals, 8 the landings of the last instruction its boundary has not
+  read), and it is accepted for any hart of a cycle machine (a hart without bus timing
+  holds steals).
 
 ### 23.5 Composition with steps 6, 8 and 9
 
 - **The time limit (22.17's rule).** Every access is at or before its instruction's end, and
   an instruction is never begun past the limit, so no access is ever past a limit or a
   grant. With declared stalls, neither is a stall (23.4). `uam_exec.hold`, `uam_turn.need`
-  and the forced turn are unchanged.
+  and the forced turn are unchanged. *As landed*, but for an interrupt's entry: its pushes
+  and vector reads in a device that stalls can carry the hart past a limit or a grant
+  (irq-entry-past, found in T6; 23.18).
 - **Several harts in rounds.** A shared device reads the monotone timeline, up to a quantum
   ahead of a hart behind it; per-access times are exact only for devices on the hart's own
   clock. Bus timing is refused on a machine of several harts in step 10 (23.16 decision 12;
@@ -9680,14 +9736,19 @@ video, audio or input stream class.
   makes inside an instruction that straddles that time is not seen: the case 5.4 names, not
   covered (23.6).
 - **The threaded runner.** Nothing new: a machine's accesses, timers and steals are all on
-  its own thread.
+  its own thread. *As landed* (23.19 T5 departure 8): the runner honours a boundary's hold
+  on every cycle-clock hart, unit cost included (a steal held at a boundary); untested, as
+  is a bus-timed machine on threads (23.18).
 - **Snapshots.** Taken between instructions, as now; 23.4's records. Format unchanged
   (records only).
 - **The fuzz harness.** Accepted: everything is deterministic. Throughput is the bus-timed
-  bridges' and the dummy accesses' (23.11).
+  bridges' and the dummy accesses' (23.11). *As landed*; a `--fuzz-replay` on a bus-timed
+  6502 was run in T7. A fuzz throughput with the brick placed was not measured.
 - **The monitor and gdb.** Step stays an instruction. A trace of device accesses prints the
   access's time on a bus-timed hart (it is `uam_device_now`), so a bring-up can read the
-  cycle of each access. Stepping by cycle is the stepped interpreter's (23.15).
+  cycle of each access. Stepping by cycle is the stepped interpreter's (23.15). *Not as
+  landed* (found in T7): `--trace mmio` prints an access's pc and instruction count and no
+  time, on any hart; a device that logs `uam_device_now` shows the cycle (23.18).
 
 ### 23.6 The stepped interpreter
 
@@ -9702,7 +9763,14 @@ timers due, calls `sync` on every device that has one, applies steals, and makes
 the table names at that cycle, checking that it is the IR's next access (address and
 direction); it samples the interrupt lines at the table's sample cycle. Its results are the
 instruction's state and the log of device-visible accesses (address, direction, value,
-time).
+time). *As landed:* core-private (`src/include/uam/stepped.h`, no ABI), and every tool's
+`uam_world_require` refuses it (`uam-run` has no option for it); two modes, reference (the
+table decides: its reads the IR lacks are made, its poll is the poll) and check (the IR
+decides, the model's sample point); an IR access no cycle names is made where the walk
+stands; a table that gives more cycles than the core charged reports it and is not walked
+past them; steals land at the plan's data cycles only (T5 departure 5); a continuation
+(`UAM_IMARK_CONT`) is stepped as an instruction of its own, and I/O and refresh are kinds
+of cycle (T6).
 
 **Why this one.** Two kinds were weighed (`plans/step10/sizing.md` 5): a second
 implementation of every ISA as resumable per-cycle state machines, or the IR run per cycle
@@ -9718,10 +9786,15 @@ page-crossing and branch outcome: run it from a fixed state against a cycle-stam
 device (a test board's device in `tests/boards` that records the time of each access) on the
 interpreter, the JIT and the stepped interpreter; the access logs and end states are equal.
 Then a firmware run (the bench, the ISA's test firmware) on a bus-timed hart and on the
-stepped interpreter: equal access logs and state digests.
+stepped interpreter: equal access logs and state digests. *As landed:* `test_bus_6502` and
+`test_bus_z80` run four executors (the bus-timed interpreter, the JIT, the stepped
+interpreter's reference and check modes) and accept by name only the differences the
+ISA's notes justify; the firmware run is `--image`, behind an argument (the bench image
+needs the cross toolchain); the 6502's hand-written probes are `test_bus_probe_6502`.
 
 **Cost.** Estimated 1.7 to 4.7 times the interpreter (23.1). It is a test executor; speed is
-reported, not a bar.
+reported, not a bar. *Measured:* about 200 ns an instruction on the 6502 bench (4.6 times
+the bus-timed interpreter), 313 to 369 on the Z80 (23.19 T4, T6).
 
 **Which machines need more than offsets** (section 14's question, in general terms). One
 processor with devices that `sync`, timers, interrupts at the sample point, wait states,
@@ -9738,8 +9811,8 @@ it. A resumable per-cycle executor for that case waits for such a board (23.17).
 
 | ISA | Unit | What the documentation gives | Value of offsets | In step 10 |
 |---|---|---|---|---|
-| 6502 (all models) | clock | every cycle of every addressing mode is a bus cycle, dummy reads and the NMOS read-modify-write's dummy write included; interrupts sampled before the last cycle | high: 2 to 7 cycles, dummy accesses reach devices | schedule, table, differential test |
-| Z80 | T-state | machine cycles and T-states of every instruction, the kind of each (fetch, memory, I/O with its wait state), WAIT sampled in T2, INT on the last clock | high: 4 to 23 T-states, I/O inside | schedule, table, differential test |
+| 6502 (all models) | clock | every cycle of every addressing mode is a bus cycle, dummy reads and the NMOS read-modify-write's dummy write included; interrupts sampled before the last cycle | high: 2 to 7 cycles, dummy accesses reach devices | schedule, table, differential test; *landed* (T3, T4), but for the stack read at S and four accepted differences (23.18) |
+| Z80 | T-state | machine cycles and T-states of every instruction, the kind of each (fetch, memory, I/O with its wait state), WAIT sampled in T2, INT on the last clock | high: 4 to 23 T-states, I/O inside | schedule, table, differential test; *landed* (T6) |
 | 8-bit PIC | instruction cycle | Q1 to Q4: a file register read in Q2, written in Q4 | medium; the hart would count Q-states (its cost table times four), a change of unit | deferred (23.17) |
 | 8051 | machine cycle | MOVX and port sampling phases inside a machine cycle | low: offsets of 0 or 1 | deferred |
 | AVR | clock | LD/ST data in the second cycle, stack cycles of PUSH, POP, CALL, RET | low: offsets of 0 to 3 | deferred |
@@ -9750,7 +9823,11 @@ indexed modes and the undocumented opcodes of the NMOS models), the dummy access
 reach memory, the model's sample point, the kinds of access a steal halts on, and an
 independent bus-cycle table with the differential test. The Z80's schedule comes from its
 machine-cycle list, about 60 patterns over the prefixed tables (estimate). Every test is on
-a test board with the cycle-stamping device; none names a product.
+a test board with the cycle-stamping device; none names a product. *As landed:* the
+schedules are one function each (`ea` in `m6502_lift.c`, `schedule` in `z80_lift.c`); the
+test boards are `6502-test` and `z80-test` (`-o bus=1`, `tests/boards`), with the devices
+`stamp` and `busram`; a model's sample point is the ISA's (`irq_sample` 2 on both), with
+`irq_held` and `steal_halts`.
 
 ### 23.8 The recorder
 
@@ -9855,7 +9932,8 @@ counting one machine's ticks (21.6), with fuzzing or without.
 
 ember: the offset contract, the bus-timed bridges, the sample point, stalls and steals, the
 schedules and bus-cycle tables of the ISAs in step, the stepped interpreter, the
-cycle-stamping test device; the recorder, the replayer and the log; the video, audio and
+cycle-stamping test device (and, as landed, the logging memory device `busram` and the test
+boards `6502-test` and `z80-test`); the recorder, the replayer and the log; the video, audio and
 input stream classes, the digest, file and pipe sinks, the scripted input source, passive
 timers and the VGA presenter. The board: which harts are bus-timed, which device presents
 frames or samples and at what rate, key maps, a device's declared stall. `uam-run` places
@@ -9870,9 +9948,13 @@ what its switches name (`--record LOG`, `--replay LOG`, `--audio SINK`, `--input
 - **Bus timing's speed.** On the 6502 bench (6502-ref, JIT and interpreter), a bus-timed hart
   within 1.05 of the cycle clock's time (prototype: 1.003); with due timers checked, a device
   access within 3 ns of the cycle clock's (prototype as a call: 2.0 ns); measured as 23.1.
+  *Met* (23.19): the 6502 JIT 1.025 to 1.031 (T3 to T6), the Z80 JIT 1.001 (T6); a device
+  access +0.4 to +0.9 ns on the JIT, +1.0 to +2.3 ns on the interpreter (T5); the
+  interpreters, reported: the 6502 about 1.07, the Z80 1.10.
 - **Bus timing's correctness.** The differential test of 23.6 equal for every instruction
   form of each ISA in step; the probe of 23.1 giving the documented cycles; the timer read of
-  23.1 seeing its expiry.
+  23.1 seeing its expiry. *Met* (23.19 T3, T4, T6), with the accepted differences of 23.18
+  named in the tests.
 - **The recorder.** Unplaced: nothing (identity). Placed: within 30 ns an entry on
   `recbench` (prototype observer 17.6 ns). Replay: 23.8's tests equal in every run of a
   tester-style loop of 100 (short mode in `meson test`). Met at each of B1 to B5 (21 to 23
@@ -9890,7 +9972,11 @@ what its switches name (`--record LOG`, `--replay LOG`, `--audio SINK`, `--input
 - `test_bus_6502`, `test_bus_z80`: the differential test against the stepped interpreter for
   every instruction form; the probe images; dummy accesses; the timer-read case; the sample
   point (a line raised one cycle before and one after it); a stall and a steal moving later
-  accesses; the limit never passed with declared stalls.
+  accesses; the limit never passed with declared stalls. *As landed* the 6502's probes are
+  a test of their own, `test_bus_probe_6502` (meson `bus_probe_6502`); the stall and steal
+  cases are in `bus_offsets` and `bus_6502` (no new test in T5); the Z80's probes are in
+  `bus_z80`; `bus_6502` and `bus_z80` have a `--long` mode. The skills tests run a board of a user's with a DMA
+  engine (step 8, T7).
 - `test_record`: record and replay of a test live source, chardev and netdev, every clock
   and hart count, a world, threads; snapshots mid-replay; refusals (format, brick list, a tool
   write). As landed, with `record-run.sh` and `record-tools.py` through `uam-run`.
@@ -9923,7 +10009,7 @@ Step 10b, bus timing:
 | T4 | the stepped interpreter and the 6502 bus-cycle table; the differential test | `test_bus_6502`. **Landed** 2026-12-24, no ABI change (23.19) |
 | T5 | declared stalls in the limit rule; steals | stall and steal cases; limit never passed. **Landed** 2026-12-24, ABI 84 (23.19) |
 | T6 | the Z80 schedule, table and differential test | `test_bus_z80`. **Landed** 2026-12-24, no ABI change (23.19) |
-| T7 | docs/clock.md's bus timing, skills, this section made true | review |
+| T7 | docs/clock.md's bus timing, skills, this section made true | review. **Landed** 2026-12-24, no ABI change (23.19) |
 
 Each stage one ABI version or none, landed on main and pushed before the next (the owner's
 rule), the identity gate identical at each.
@@ -9938,6 +10024,10 @@ rule), the identity gate identical at each.
   three instructions). The compare-first form should take most of it back; if not, the bar
   of 23.11 says so before T3. (T2, as landed: 4.1 to 5.1 % on the interpreter, 2.3 to 3.6 %
   on the JIT; 23.19.)
+- *Outcome of the first risk* (T4, T6): the tables were written by agents that did not read
+  the lifters; the 6502's differed in four places, each accepted by name (23.18), the Z80's
+  in none, so where the Z80 manual is silent both transcriptions chose alike and nothing
+  judged the choice (the table's open points, 23.18).
 - **Live input a tick late** under a recorder: a guest that measures input latency in ticks
   sees one more. Accepted: it is a live run.
 - **Logs and boards drift.** A log is tied to a brick list; a changed board refuses old logs.
@@ -9956,6 +10046,13 @@ rule), the identity gate identical at each.
 - 5.9's recorder "placed between live backends and the machine": it is, and it also changes
   how live input enters (a timer one tick on) so replay is exact on several harts.
 - Section 7's pacer refusal is dropped (23.9; the table changed in B6).
+- Step 10b's, as landed (each argued in 23.19 and marked in 23.2 to 23.7): the interpreter's
+  bus form is a path of its own; the sample point stamps a timer's change with its due time
+  and the ISA is told a hold began (`irq_held`); the allowance for declared stalls is
+  blanket; steals land per the model's halting kinds, inside a stall after it, on the Z80 at
+  their own T-state; the stepped interpreter is core-private with two modes; the 6502's
+  stack read at S is not made; the interrupt's entry is not foreseen by the limit rule;
+  `--trace mmio` prints no access time.
 
 ### 23.16 Decisions, as taken
 
@@ -10044,209 +10141,177 @@ chosen from and what it costs, for the record.
 
 ### 23.18 Open
 
-As 10a left it (B6 gathered what B1 to B5 left open; each item names where it is argued),
-and the turn cuts after it (the VGA presenter's decision taken: passive timers, 23.19; the
-pause state at a timer on the limit decided and fixed: the limit tested before the barrier,
-23.19, which closes 22.17's "A message due at the tick a turn paused at").
+Step 10's open list, as T7 left it (2026-12-24): what 10a (B1 to B6, the turn cuts) and
+10b (T1 to T6) left, gathered in one place. Each item says what it affects and, where
+there is a choice, the options; where a stage report leaned to one, it says whose. Where
+each is argued: 23.19 under the stage named. Closed since they were listed: the VGA
+presenter's timer (passive timers), the pause state at a timer on the limit (the limit
+tested before the barrier), whether `uam_device_now` in a callback is the timer's time (it
+is not; the stamp takes the deadline, T2), the compare-first form of the due-timer check
+(measured, T2), the stepped interpreter's speed (measured, T4), a poll at the last cycle
+for the Z80 (`irq_sample` 2 and `poll < n` serve it, T6), the AArch64 JIT's offset flush
+(built and tested under emulation, T1).
 
-**For the owner to decide.**
+**Decisions for the owner.**
 
-- **Whether a digest sink's chain should survive a restore** (23.19 B3, B4): today a sink is
-  the host's record of what was presented, in the host's order, untouched by a restore; a
-  cut run presents the frames and chunks after the restore again. Making the chain machine
-  state (`backend/NAME`, only when begun) would let a cut run end with the uncut run's
-  digest line, and would make a sink part of the guest's state digest. Unchanged by the
-  presenter (the turn-cuts study's D8, left undecided): it re-arms from virtual time after
-  a restore, so a cut run presents the frames after the cut again, and its sink holds them
-  after those it had.
-- **Whether a replay should compare media digests itself** (23.19 B4): the log has no place
-  for them; today a replay is compared by its state digests, and the media lines by running
-  `--audio digest` or `--video digest` in both runs.
-- **Frames on several harts in rounds are up to a quantum late** (23.19, "Passive
-  timers"): a frame is the state at the first point between turns past its tick. A board
-  that wants them nearer lowers its quantum or presents from a guest event; whether ember
-  should offer a finer point (a passive deadline that ends turns without being a barrier) is
-  open, and would cost the rounds' turn loop a test.
-- **A replay cut before the log's first entry** (B2's rule, met in B6): a snapshot whose
-  streams have entered nothing holds no place, so a replay from it is taken for the log's
-  start and refused (`the log's run began from power-on, this one from a restored
-  snapshot`). A place written from the recorder's begin (as the input script's is, B5)
-  would allow it, at the cost of a record in every snapshot of a recorded run.
-- **A `--break` during a replay is reported as a disagreement** (exit 133), not as the
-  breakpoint's 127, since the run stopped short of the log's end; a time bound keeps 124.
-  Whether a hook stop should keep 127 with "no digests compared", as a time bound does, is
-  `uam-run`'s to decide; `docs/record.md` documents today's.
-- **Hit counts as state**: an `--on` rule's and a `--log-pc`'s counts are machine state, so
-  a replay with one ends with another digest (exit 133) although it ran the same. Whether
-  observing instruments should keep their counts out of the digest is open.
-- **Live input with fuzzing in `uam-run`** (found in B6): 23.16 decision 11 says only live
-  input is refused by fuzzing; `uam-run`'s one-machine fuzz runs take a live console
-  (`stdio`, `tcp:`), and the fuzz harness asks `UAM_NEED_RESTORABLE`, `SNAPSHOT` and
-  `ONE_THREAD`, not `UAM_NEED_DETERMINISTIC`. A live console between inputs is host state
-  the snapshot does not restore. Refusing it would change what `uam-run` takes today.
+- **irq-entry-past: an interrupt's entry can carry a hart past the time limit** (T6). The
+  limit rule foresees an instruction's accesses (the machine's declared stalls for each,
+  `uam_device_max_stall`) but not those the ISA makes taking an interrupt (`irq_take`: the
+  Z80's two pushes and IM 2's two vector reads, the 6502's three pushes and two vector
+  reads). With the stack in a device that stalls, an interrupt taken just short of the
+  limit stands the hart past it by the entry's stalls (seen on the Z80 in `test_bus_z80
+  --long`, pinned by hand as `irq-entry-past`; the 6502 open to it by reading). Affects a
+  world's grant (passed by those cycles) and the "never past the limit" rule; a cut run
+  still ends as the uncut one. Options: (a) the ISA declares the most accesses its entry
+  makes (a descriptor field, an ABI change) and the run loop holds an interrupt that would
+  not fit, as it holds a boundary steal; (b) the entry's accesses made at their cycles as
+  instructions' are, with the acknowledge cycles (below); (c) leave it, documented
+  (`docs/clock.md`, known limits).
+- **Code in a RAM region that does not hold its 4 KiB page's base is not invalidated by its
+  own writes** (found in T4; before step 10, every executor, both clocks). A translation
+  keeps each code page's generation as `uam_bus_page_gen` gives it for the page's base;
+  where another region (a device, other RAM) holds that base the generation read is that
+  region's (0 for a device), and a guest write to the code changes another region's, so the
+  stale translation runs on. Seen on a 6502 machine with 1 KiB of RAM at 0x0400 between
+  devices. Affects self-modifying or loaded code in a small RAM region that shares its
+  page; which boards in the tree meet it was not checked. Options, both on the lookup path:
+  a generation per bus page, or the block keeping its region and the offset. `test_bus_6502`
+  maps its code RAM as a whole page.
+- **WAI and STP on the W65C02S: 3 cycles or 2** (T4). The bus-cycle table gives 3 (the
+  opcode matrix), the cost table and `cycles_6502_manual.inc` 2; no document read lists
+  them cycle by cycle. Affects a W65C02S's time across a WAI or an STP by one cycle.
+  Options: keep 2; change both cost-table transcriptions to 3. Accepted by name
+  (`wai-stp`).
+- **The 6502's taken branch that crosses no page** delays an interrupt by one instruction on
+  the processor; ember takes it after the branch, with the brick or without (T3, T4). The
+  stepped interpreter's reference mode has it; `test_bus_6502` accepts the difference by
+  name (`branch-poll`). Affects interrupt latency after such a branch by one instruction.
+  Options (T3's): (a) leave it; (b) a flag the lifter sets on the branch's `IMARK` when it
+  is taken without crossing, read by the hold rule at the boundary (bus-timed harts only;
+  the bus-timed JIT pays a store a taken branch); (c) an ISA hook `irq_sample_of(cpu)` the
+  hold rule calls instead of the constant (one indirect call a boundary with a stamp,
+  bus-timed harts only).
+- **BBR and BBS: a second read of the zero page in cycle 3** (T4). The table gives it (its
+  reading of the R65C02 sheet's 5 cycles), the lifter one read at 2; the cycle count
+  agrees. Affects a board with a device in the zero page whose read has an effect (one read
+  fewer). Options: keep one read; add the second if a cycle-by-cycle listing shows it.
+  Accepted by name (`bbr-reread`).
+- **The read of the stack in the cycle S moves** (PLA, PLP, PLX, PLY, RTS, RTI, JSR's) is
+  not made (T3 departure 2). Affects a board with a device in page 1 (one access fewer than
+  the processor). Options: keep it out; lift it, at 4 % of a bus-timed hart's JIT time on
+  the bench. Accepted by name (`stack-at-S`).
+- **A steal that falls inside a stall** lands after the stall's last cycle plus one (T5
+  departure 3), the conservative reading, shared by every executor (`land_at`,
+  `bus_timing.c`), so the differential tests cannot judge it and no test pins its value; on
+  the Z80 it is the end of the stalled machine cycle, as the processor has it (T6). Affects
+  where a DMA lands against a wait state on a model that halts on other cycles. Options:
+  keep; another rule where a board needs it.
+- **Which cycles the 65C02s halt on** (T5): the R65C02 is given the NMOS rule (reads and
+  cycles that are no access), the W65C02S every cycle (`rdy_writes`). Neither is
+  established from a cycle-by-cycle listing. Affects where a DMA's steal lands on those two.
+  Settled by a document or by a board that needs it.
+- **The stall allowance is blanket** (T5 departure 1): a machine's declarations are added
+  for every `LD`, `ST`, `AMO` and `CAS` of an instruction on every cost-table hart, RAM
+  accesses too, since a block's accesses carry no proof of their region (23.16 decision 4
+  said only the accesses a block cannot prove reach RAM or ROM). Affects how early a
+  machine that declares stalls stops at a limit (never later; T7's worked example stops at
+  cycle 58 under a limit of 80). Options: keep; a proof per access (the region the access
+  resolved to at translation) would narrow it.
+- **Where a Z80 bus request lands** (T6 departure 3): the processor grants it at the end of
+  the machine cycle in which it samples it; the core lands it at its own T-state. Affects an
+  access in the machine cycle the request arrives in (made after the stolen T-states, where
+  the processor makes it before) and, with a request in the last machine cycle, which poll
+  sees a line change in the stolen T-states. Options: keep; the machine cycles' ends in the
+  IR (a mark beside `uam_bus_at`) or in the ISA (a hook from an offset to the next cycle
+  end), on the bus executor's steal path only.
+- **The Z80's interrupt acknowledge** is not modelled (T6 departure 2): no T-states charged
+  (11 to 19 on the processor), its pushes and IM 2's vector reads at the boundary at the
+  hart's time, the acknowledge cycle no access; the 6502's entry likewise (7 cycles on the
+  part). Affects a board whose device times the acknowledge, and any firmware that counts
+  cycles across interrupts, on every cycle-clock hart. Options: keep (the cost table's rule
+  since step 6); charge the entry's cycles (a change to the cycle clock on those ISAs, with
+  or without the brick); with irq-entry-past (b), make its accesses at their cycles.
+- **A hold is for every line** (T2 departure 2, met in T3): on the 6502 a hold after SEI or
+  PLP for a line raised late clears the model's own latency, so another line raised in time
+  waits with it; an NMI raised late holds a pending IRQ too. Not tested. Affects interrupt
+  order on a board with two sources at one boundary. Options: keep; a hold per line.
+- **`--trace mmio` prints no access time** (found in T7; 23.5 said it would). Affects a
+  bring-up that wants each access's cycle from the trace; today a device's own log shows
+  it. Options: add the time to the trace's line on a cycle clock (the output changes); leave
+  it, documented (`docs/clock.md`).
+- **Whether a digest sink's chain should survive a restore** (B3, B4; the turn-cuts
+  study's D8): a sink is the host's record of what was presented, untouched by a restore,
+  so a cut run presents the frames and chunks after the restore again (the presenter
+  re-arms from virtual time). Options: keep; the chain as machine state (`backend/NAME`,
+  only when begun), which would let a cut run end with the uncut run's digest line and make
+  a sink part of the guest's state digest.
+- **Whether a replay should compare media digests itself** (B4): the log has no place for
+  them; today `--audio digest` or `--video digest` in both runs.
+- **Frames on several harts in rounds are up to a quantum late** (passive timers): whether
+  ember should offer a finer point (a passive deadline that ends turns without being a
+  barrier), at a test in the rounds' turn loop; today a board lowers its quantum or
+  presents from a guest event.
+- **A replay cut before the log's first entry** is refused (B2's rule): a place written
+  from the recorder's begin would allow it, at a record in every snapshot of a recorded
+  run.
+- **A `--break` during a replay exits 133**, not 127; whether a hook stop should keep 127
+  with "no digests compared", as a time bound keeps 124 (`uam-run`'s to decide;
+  `docs/record.md` documents today's).
+- **Hit counts as state**: an `--on` rule's and a `--log-pc`'s counts are machine state, so a
+  replay with one ends with another digest (exit 133). Whether observing instruments keep
+  their counts out of the digest.
+- **Live input with fuzzing in `uam-run`** (B6): one-machine fuzz runs take a live console
+  although decision 11 says only live input is refused; refusing it would change what
+  `uam-run` takes today.
 
-**Not tested** (as each stage said):
+**Known limits** (documented in `docs/clock.md` and `docs/record.md`; no decision pending).
 
-- A host of big-endian byte order: the audio digest, the input encoding (both defined byte
-  by byte and fixed in the tests; the AArch64 cross build is little-endian).
-- A WAV file past 4 GiB (the rule is the rate change's, which is tested).
-- Two-hart cycle-clock machines with the tone device: by hand only, after the turn cuts
-  (two and three harts on unit cost, quanta 4096, 97 and 333, cut by a snapshot at six
-  times and run on: the uncut state each time; its guest waits, so this held before them
-  too).
-- `uam-run --input` with `--threads` end to end: no board of several machines in the tree has
-  an input controller (the library's world of two with a script each is tested on both
-  runners).
-- `--record` with a host network port (tap, tun, udp) through `uam-run`: the netdev path is
-  `test_record`'s, by a test source.
+- Bus timing on one hart, on the 6502 and the Z80 only, on the model's costs; PIC, 8051
+  and AVR schedules, data wait states of a region, opcode fetches seen by devices, several
+  bus-timed harts and the multi-master executor are 23.17's.
+- A remote window's owner is brought up by whole instructions: a write inside an
+  instruction that straddles the reader's time is not seen (23.5).
+- The 65C02s' unused opcodes make no access (neither transcription establishes the reads
+  T3 assumed); the NMOS undocumented opcodes' bus behaviour is their modes'.
+- A bus-timed hart with a steal pending runs on the interpreter until it is taken.
+- The stepped interpreter: a poll at an instruction's last cycle is not expressible
+  (`poll < n`; neither ISA needs it); a table's cycles past the IR's count are reported, not
+  walked; it is not placeable outside tests (stepping by cycle in the monitor and gdb is
+  23.17's).
 
-**Step 10b's, from the study.**
+**Not established.**
 
-- The AArch64 JIT's offset flush: argued, not built or measured.
-- Whether `uam_device_now` in a timer callback is the timer's time on every clock join (the
-  sample point's stamp depends on it): answered in T2, it is not (23.19 T2, departure 1);
-  the stamp takes the timer's deadline instead.
-- How many boards need the multi-master executor: not settled by documentation (23.6).
-- The stepped interpreter's speed: measured in T4, about 200 ns an instruction on the 6502
-  bench (23.19 T4), inside the study's estimate.
-- The compare-first form of the due-timer check: measured in T2 (23.19 T2).
+- The cycles against silicon: both transcriptions of each ISA are of documents.
+- The Z80 table's twelve open points (`tests/unit/bus_table_z80.c`, its head): where a long
+  machine cycle's extra T-states go, INI's machine cycles, the byte order of two-byte stack
+  and memory accesses, the refresh address, the DD CB forms' fourth byte, the undocumented
+  forms' cycles, a repeating iteration's 5 T-states as internal, CPIR's repeat, the poll for
+  EI, HALT and a lone prefix. The lifter made the same choices from the same manual, so the
+  test cannot judge them; a cycle-by-cycle listing would. The CMOS part's timing
+  differences (one table for both).
+- Any DMA's timing on silicon: no device in the tree arms a steal but the test devices and
+  the skills' example; the 2A03's sprite and sample DMA are a board's.
+- How many boards need the multi-master executor (23.6).
+- The AArch64 speed of every figure (cross builds, under user-mode emulation only).
+- That the OS rows above 1.005 in T1's tables are noise and not a fixed cost.
 
-**From T3** (23.19 T3).
+**Test gaps.**
 
-- **The 6502's taken branch that crosses no page** delays an interrupt by one instruction
-  on the processor (its poll is in the cycle before the branch's second-to-last); it is
-  taken after the branch, with the brick or without, as before T3. T4's table carries the
-  poll cycle, and the stepped interpreter's reference mode applies it (23.19 T4); the
-  bus-timed interpreter and JIT do not, and `test_bus_6502` accepts the difference by name
-  (`branch-poll`). For the owner, three ways: (a) leave it (today; the stepped interpreter
-  is the reference that has it); (b) a flag the lifter sets on the branch's `IMARK` when it
-  is taken without crossing (a guarded value, as the dummies are), read by the hold rule
-  at the boundary (the hold test runs on bus-timed harts only, so a hart without the brick
-  pays nothing; the bus-timed JIT pays a store a taken branch); (c) an ISA hook
-  `irq_sample_of(cpu)` the hold rule calls instead of the constant (one indirect call a
-  boundary with a stamp, bus-timed harts only). `irq_sample`'s contract unchanged in T4.
-- **The read of the stack in the cycle S moves** (PLA, PLP, PLX, PLY, RTS, RTI, and JSR's
-  read before its pushes) is not made (departure 2): a board with a device in page 1 sees
-  one access fewer than the processor makes. Reopens if such a board appears, at 4 % of a
-  bus-timed hart's JIT time.
-- **One line held, another taken at one boundary** (T2's departure 2, met in T3): on the
-  6502, a hold after SEI or PLP for a line raised late clears the model's own latency
-  (`irq_held`), so another line raised early enough, which the processor would take after
-  SEI, waits with it; and an NMI raised late holds a pending IRQ too. Not tested; needs the
-  hold per line.
-- **The 65C02's unused opcodes** make no access with the brick (as their cost-only lifting
-  did before): the W65C02S's reads of a NOP's operand address in some of them are not made.
-  T4's table, written from the data sheets apart from the lifter, gives them none either
-  (the sheets give bytes and cycles only; its head note 8): no disagreement, and the
-  reads T3 assumed are not established by either transcription.
-
-**From T4** (23.19 T4).
-
-- **WAI and STP on the W65C02S: 3 cycles or 2** (for the owner). The table gives 3, from
-  the W65C02S opcode matrix; the cost table and its second transcription
-  (`cycles_6502_manual.inc`) give 2. Neither side was changed: no document read in T4 lists
-  the cycles of the two cycle by cycle. `test_bus_6502` accepts it by name (`wai-stp`).
-- **BBR and BBS: a second read of the zero page in cycle 3.** The table gives 0F 1F 2R(zp)
-  3R(zp, dropped) 4F, the lifter one read at 2; the cycle count agrees (5, +1 taken, +1
-  crossing). The second read is the table's reading of the R65C02 sheet's 5 cycles; no
-  listing of the mode cycle by cycle was found. Accepted by name (`bbr-reread`): a board
-  with a device in the zero page whose read has an effect would see one read fewer.
-- **Code in a region that does not hold its page's base is not invalidated by its own
-  writes** (found in T4, before it on every executor and both clocks). A translation keeps
-  the generation of each code page as `uam_bus_page_gen` gives it for the page's base
-  address; when another region (a device, other RAM) holds that base, the generation read
-  is that region's (0 for a device), and a guest write to the code changes another region's
-  generation, so the stale translation runs on. Seen on a 6502 machine with 1 KiB of RAM at
-  0x0400 between devices: a routine rewritten and called again ran its old code. Which
-  boards in the tree meet it was not checked. The fix is the bus's
-  (a generation per bus page, or the block keeping its region and the offset), on the
-  lookup path; not done in T4, for the owner. `test_bus_6502` maps its code RAM as a whole
-  page.
-- **A poll at the last cycle** is not expressible in a table (`poll < n`, stepped.h): a
-  change in an instruction's last cycle always waits an instruction in the stepped
-  interpreter. Right for the 6502; the Z80 samples INT at the last T-state of an
-  instruction, so T6 must widen the plan (poll == n: seen at this boundary) or say why not.
-- **The stepped interpreter does not run a table's extra cycles past the IR's count**: an
-  instruction takes the cycles the core charged (a table that gives more reports
-  `CYCLES`; its extra cycles are not walked, so time never goes back). A reference mode in
-  which the table's count decides would need the run loop to take a cost from the executor.
-
-**From T5** (23.19 T5).
-
-- **Which cycles the 65C02s halt on** (for the owner, or a document): the R65C02 is given
-  the NMOS rule (reads and cycles that are no access; writes not), the W65C02S every cycle
-  (`rdy_writes`: its data sheet's RDY stops the processor on a write too). Neither is
-  established from a cycle-by-cycle listing; a board with a DMA on either should check it.
-- **A steal that falls inside a stall** lands after the stall's last cycle plus one (a
-  stalled cycle is taken for a cycle that is no access, and the stalled access ends it).
-  Every executor shares the rule (`land_at`, `bus_timing.c`), so the differential tests
-  cannot judge it and no test pins its value; a mutation of it is not caught (23.19 T5). The
-  conservative reading; for the owner if a board needs another.
-- **The allowance is blanket**: a machine's declarations (`uam_device_max_stall`) are added
-  for every `LD`, `ST`, `AMO` and `CAS` of an instruction on every hart that charges a cost
-  table, not only for the accesses a block cannot prove reach RAM or ROM (23.16 decision 4):
-  a block's accesses carry no proof of their region. A machine that declares stalls stops
-  some instructions earlier at a limit than it needs to (never later); one that declares
-  nothing is unchanged. A proof per access (the region the access resolved to at
-  translation) would narrow it.
-- **Steals on several harts**: bus timing refuses several harts (23.16), and the steal on
-  a hart without bus timing is tested on one hart; several harts in rounds with a steal are
-  argued (a boundary's hold is the limit rule's, which the threaded runner now honours on
-  every cycle-clock hart) and not run.
-- **A real DMA**: no device in the tree arms a steal; the test device (`test,busram`'s DMA
-  option and steal timer) is the only user. The 2A03's sprite and sample DMA as timings
-  (where their cycles land, the alignment cycle) are a board's, not checked.
-- **Steals and the JIT**: a bus-timed hart with a steal pending runs on the interpreter's
-  bus form until it is taken (the JIT is not entered while one pends), so the JIT is
-  judged on stalls, and on steals only in the time before and after one.
-
-**From T6** (23.19 T6).
-
-- **irq-entry-past: an interrupt's entry can carry a hart past the time limit** (found in
-  T6, for the owner; T5's bar). The limit rule foresees an instruction's accesses (the
-  machine's declared stalls for each, `uam_device_max_stall`) but not those the ISA makes
-  taking an interrupt (`irq_take`: the Z80's two pushes of the pc and IM 2's two vector
-  reads, the 6502's three pushes and two vector reads). With the stack in a device that
-  stalls, an interrupt taken at a boundary short of the limit stands the hart past it by
-  the entry's stalls: on the Z80, one T-state a push with a device that stalls one (seen
-  in `test_bus_z80 --long`'s DMA sequences, 18 cut runs, every executor alike; pinned by
-  hand as `irq-entry-past`). The 6502 is open to the same by reading (`test_bus_6502` keeps
-  its stack in a stalling device; not seen there). A cut run still ends as the uncut one
-  (the hart's time is the same on every executor and restores), but a world's grant is
-  passed by those T-states. Ways: the ISA declares the most accesses its entry makes (a
-  descriptor field, an ABI change) and the run loop holds an interrupt that would not fit,
-  as it holds a boundary steal; or the entry's accesses are made at their T-states as
-  instructions' are (with the acknowledge cycles, below).
-- **Where a Z80 bus request lands** (T6's departure 3, for the owner if a board needs it):
-  the processor grants BUSREQ at the end of the machine cycle in which it samples it; the
-  core lands a steal at its own T-state (`land_at`), so an access in the machine cycle in
-  which the request arrives is made after the stolen T-states where the processor makes it
-  before them, and with a request in the instruction's last machine cycle a line change in
-  the stolen T-states is seen by the instruction's poll, where the processor, granting after
-  the instruction, would see it an instruction later. Expressing the grant needs
-  the machine cycles' ends in the IR (a mark beside `uam_bus_at`) or in the ISA (a hook
-  from an offset to the next cycle end), on the bus executor's steal path only.
-- **The Z80's interrupt acknowledge** is not modelled: no T-states charged for taking an
-  interrupt (11 to 19 on the processor), its pushes and IM 2's vector reads made at the
-  boundary, at the hart's time, its acknowledge cycle no access. As before T6 (the cost
-  table's rule); a board whose device times the acknowledge, or counts T-states across
-  interrupts, sees the difference.
-- **The Z80 table's open points** (`tests/unit/bus_table_z80.c`, its head): where a long
-  machine cycle's extra T-states go (after T3: the accesses at T3); INI's machine cycles
-  (the manual's list (4, 5, 3, 4) against its text, input before the write: the text
-  followed, by the table and the lifter); the byte order of two-byte stack and memory
-  accesses (high first on a push, low first on a pop and a 16-bit load or store, EX
-  (SP),HL high then low on its writes); the refresh address; the DD CB forms' fourth byte
-  as a code read; the undocumented ED and DD/FD forms' cycles; a repeating iteration's 5
-  T-states as internal; CPIR's repeat from the byte read; the poll for EI, HALT and a lone
-  prefix. The lifter's transcription made the same choices from the same manual, so the
-  test cannot judge them; a cycle-by-cycle listing of the processor would.
-- **Mutations not caught** (23.19 T6): `steal_halts` without `OTHER` on the Z80 (a steal
-  that waits for the next data cycle or the boundary moves the same accesses by the same
-  T-states as one that lands at its own T-state, and the poll counts it late by the same:
-  the core's rules cannot tell the two on the Z80's instructions); the stepped
-  interpreter's continuation polling as an instruction's end (it applies only where the
-  table's poll and the model's differ, which they do nowhere on the Z80).
+- **Mutations not caught** (T5, T6): a stall span taken for a steal span (`land_at`, shared
+  by every executor); `steal_halts` without `OTHER` on the Z80 (the core's rules cannot tell
+  the two on its instructions); the stepped interpreter's continuation polling as an
+  instruction's end (the table's poll and the model's differ nowhere on the Z80).
+- **The threaded runner's widened hold** (T5 departure 8): no test holds a steal on a
+  unit-cost hart on threads; and no test runs a bus-timed machine, or a world of one, on
+  threads.
+- **Steals on several harts in rounds** (harts without bus timing): argued, not run.
+- **One line held, another taken at one boundary**: not tested (above).
+- **Fuzz throughput with the brick placed**: not measured (T7 ran a `--fuzz-replay` on a
+  bus-timed 6502: taken, verdicts ok).
+- From 10a: a host of big-endian byte order (the audio digest, the input encoding); a WAV
+  file past 4 GiB; two-hart cycle-clock machines with the tone device (by hand only);
+  `uam-run --input` with `--threads` end to end; `--record` with a host network port
+  through `uam-run`.
 
 ### 23.19 As landed
 
@@ -12092,3 +12157,53 @@ models, its bus-cycle table and `test_bus_z80`, with the departures below.
   T-state, EI's latency and `irq_held`), its steal departure, the stepped interpreter's
   continuations and I/O kinds; the skills' device guide can name `z80-test -o bus=1` as a
   worked board. irq-entry-past (23.18) bears on the limit rule's description.
+
+**T7** (2026-12-24, no ABI change, no library code; commits: the docs, the skills, this
+section). 23.13's row T7: `docs/clock.md`'s bus timing, the skills, this section made true.
+
+- **What landed.** `docs/clock.md`: a chapter "Bus timing" (when a board needs it, placing
+  it with the sealing refusals as printed, what changes for devices, the sample point and
+  held interrupts, declared stalls and the blanket allowance, steals and who takes them
+  where, snapshots, recording, fuzzing and tools, worlds and threads, the 6502 and the Z80,
+  checking a schedule, what it costs, known limits), and its stale lines fixed (below).
+  `docs/uam-isa.md` 6.2: the stalls-and-steals paragraph cut to what an ISA declares
+  (`steal_halts`, the Z80's every kind, the machine-cycle grant not expressible, the
+  interrupt's entry), the device side linked to `clock.md`, and "Adding bus timing to an
+  ISA, in order" (six steps, from the descriptor to the bench). `docs/architecture.md`,
+  `docs/world.md`, `docs/record.md`, `docs/threads.md`, `README.md`, `TODO.md` (the step
+  line, "Left open by step 10b"). The skills: `ember-dev-build/references/bus-timing.md`
+  (when, how to place it, a device that stalls, a device that steals through a hook the
+  board gives, since a device file may not include `uam/hart.h`; a worked example with its
+  cycles worked by hand), the example device `references/examples/soc_dma.c` (a block-copy
+  DMA behind wait states: `uam_device_stall`, `uam_device_max_stall`, a steal), pointers
+  from `SKILL.md` (its description: "or bus-timed", 1020 characters), `device-anatomy.md`,
+  `board-skeleton.md` and the board template's time comment; `ember-fuzz`'s `harness.md`
+  and `ember-fuzz-triage`'s `flags.md` say what bus timing changes for them. The skills
+  tests' step 8: the 6502 scaffold on `skills/tests/fixture/bus/m6502_test_board.c` with the
+  example device; the worked example's program to its hand-worked cycles (69 with one wait
+  state on the interpreter and the JIT; 62 with the brick and 71 without when there is
+  none, the engine read busy only without it), a snapshot after the start holding the
+  pending steal (`bus/hart0`) restored on the JIT, `--max-ticks 80` stopping at cycle 58
+  and the rest from its snapshot, the refusal on the instruction clock; and a check that
+  `SKILL.md` links the page (7 checks; 190 before, 197 after).
+- **Stale statements found and fixed.** `docs/clock.md`: "Not modelled: bus timing ... A
+  device's access happens at the instruction's start plus its static cost"; "Limits: No bus
+  timing, interrupt-entry cycles or stepped interpreter"; the time limit's "not foreseen: a
+  device's stall" (declared stalls are foreseen since T5); "the 6502's dummy reads (their
+  time is charged, the access is not made)" (so only without the brick); its API map
+  without `uam_device_max_stall`, bus timing or steals. `docs/world.md`: "the only place a
+  grant is passed" (irq-entry-past is another). `docs/architecture.md`: the source layout
+  without `bus_timing.c` and `stepped.c`, the `hart.h`, `isa.h` and `ir.h` rows without
+  bus timing. `TODO.md`: "10b ... has its first two stages ... and no ISA schedule yet".
+  This document: section 12's "10b (bus timing) not started", 5.4's "Bus timing is step
+  10's" and its bricks' rows, 5.6's stall line, 7's fit rows, 19's pointers to step 10,
+  23.1's "T7 not started"; 23.2 to 23.7 annotated where the stages departed (*As landed*).
+- **Found untrue of the tree.** 23.5's "a trace of device accesses prints the access's time
+  on a bus-timed hart": `--trace mmio` prints the pc and the instruction count only (run on
+  `6502-test -o bus=1` and on the skills' board); 23.5 annotated, in 23.18 for the owner.
+  Nothing in 23.19 T1 to T6 was found untrue where it was checked (the refusals and their
+  messages, `6502-test`'s `bus=2` refusal, `z80-test`'s T-states of `IN A,(n)` and `LD
+  A,(nn)` with the brick and without, a `--fuzz-replay` and a monitor script on a bus-timed
+  6502).
+- **23.18** rewritten as one list: decisions for the owner (thirteen of bus timing, seven
+  of 10a), known limits, not established, test gaps.

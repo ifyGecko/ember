@@ -107,7 +107,9 @@ spin-skipped (every instruction advances R; skipping them needs a wider spin det
 - **The PowerPC and x86 ISA hot functions are not in the `UAM_HOT` group**
   (`src/include/uam/hot.h`); the group needs the default GNU ELF link script, and other
   linkers and Mach-O are untested. *(read)*
-- **Not modelled:** the clocks of interrupt entry on every ISA, the CIP-51's
+- **Not modelled:** the clocks of interrupt entry on every ISA (on a bus-timed 6502 or Z80
+  too: its pushes and vector reads are made at the boundary, and the time limit does not
+  foresee their stalls, `REDESIGN.md` 23.18), the CIP-51's
   clock-control register and interrupt latency, AVRxt's extra clocks for data in
   NVM-mapped space; the monitor's `hart` shows no cycles. *(read)*
 - **Stale comments:** `isa/pic8/pic_system.c`'s header still lists instruction timing as
@@ -235,6 +237,28 @@ replayer or media stream.
   clocks; `--input` with `--threads` end to end; `--record` of a host network port through
   `uam-run`. *(read)*
 
+## Left open by step 10b
+
+Bus timing (`REDESIGN.md` 23.18 has the detail and the options; `docs/clock.md` "Bus
+timing" is the guide). Nothing here changes a run that places no bus timing, declares no
+stall and arms no steal.
+
+- **An interrupt's entry can carry a hart past the time limit** (irq-entry-past): its pushes
+  and vector reads stall in a device the limit rule does not foresee there; a world's grant
+  is passed by those stalls. Seen on the Z80. *(seen)*
+- **Code in a RAM region that does not hold its 4 KiB page's base is not invalidated by its
+  own writes,** on every executor and clock (a translation reads the generation of the
+  region at the page's base). *(seen)*
+- **Accepted differences from the processors' documents:** the 6502's stack read at S, its
+  taken branch's interrupt delay, BBR/BBS's second read, WAI/STP's cycles on the W65C02S;
+  the Z80's steal landing at its own T-state and its unmodelled acknowledge. *(read)*
+- **Rules no test pins:** a steal inside a stall; `steal_halts` without `OTHER` on the Z80;
+  the threaded runner's hold of a boundary steal on a unit-cost hart. *(read)*
+- **The allowance for declared stalls is blanket** (every access, RAM too): earlier stops at
+  a limit. *(read)*
+- **`--trace mmio` prints no access time** on a bus-timed hart (23.5 said it would).
+  *(seen)*
+
 ## Build and tools
 
 - **Sanitizer builds do not link the ext-run and pkgconfig tests.** *(seen)*
@@ -247,14 +271,14 @@ replayer or media stream.
 
 `REDESIGN.md` section 12 is the order of work. Steps 1 to 9 are done (2026-12-06,
 2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17, 2026-12-19, 2026-12-20,
-2026-12-21; step 7 for the F profile, V deferred), and step 10a, the recorder and the media
-streams (2026-12-22; the VGA presenter and `--video` on passive timers since 2026-12-23,
-after the turn cuts); 10b, bus timing, has its first two stages (T1, 2026-12-23, ABI 81: access
-offsets in the IR and both executors; T2, 2026-12-24, ABI 82: due timers before a device
-access, the sample point, the `bus/HART` record; `REDESIGN.md` 23.19) and no ISA schedule
-yet. What step 4 left open is in `REDESIGN.md` 17.27, what step
+2026-12-21; step 7 for the F profile, V deferred), and step 10: 10a, the recorder and the
+media streams (2026-12-22; the VGA presenter and `--video` on passive timers since
+2026-12-23, after the turn cuts), and 10b, bus timing (2026-12-24, ABI 84: access offsets,
+due timers before a device access, the sample point, declared stalls and steals, the 6502's
+and the Z80's schedules, the stepped interpreter as their test; `docs/clock.md` "Bus
+timing", `REDESIGN.md` 23.19). What step 4 left open is in `REDESIGN.md` 17.27, what step
 5 left open (kept caches, several translations per pc, the refill path) in 18.12, what
 step 6 left open (the cycle clock) in 19.22, what step 7 left open (the F profile) in
 20.17, what step 8 left open (boards of several machines) in 21.17, what step 9 left open
-(the threaded runner) in 22.17, what step 10a left open (the recorder and the media streams)
-in 23.18.
+(the threaded runner) in 22.17, what step 10 left open (the recorder, the media streams and
+bus timing) in 23.18.
