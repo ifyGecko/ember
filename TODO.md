@@ -243,18 +243,20 @@ Bus timing (`REDESIGN.md` 23.18 has the detail and the options; `docs/clock.md` 
 timing" is the guide). Nothing here changes a run that places no bus timing, declares no
 stall and arms no steal.
 
-- **An exception's entry is not foreseen by the time limit** where the ISA delivers one by
-  pushing (`take_exception`: x86-64's faults, AVR32's exceptions): an instruction that
-  faults on a cost table with the stack in a device that stalls can stand its hart past the
-  limit by those stalls, as an interrupt's entry did before `irq_entry_accesses`. No test
-  board meets it. *(read)*
 - **Accepted differences from the processors' documents:** the 6502's stack read at S, its
   taken branch's interrupt delay, BBR/BBS's second read, WAI/STP's cycles on the W65C02S;
   the Z80's steal landing at its own T-state and its unmodelled acknowledge. *(read)*
 - **Rules no test pins:** a steal inside a stall; `steal_halts` without `OTHER` on the Z80;
   the threaded runner's hold of a boundary steal on a unit-cost hart. *(read)*
 - **The allowance for declared stalls is blanket** (every access, RAM too): earlier stops at
-  a limit. *(read)*
+  a limit; x86-64's entries are foreseen at a bound of 544 accesses, so a stalling x86-64
+  hart on a cost table stops up to 545 allowances early before an instruction that touches
+  memory. *(read)*
+- **Accesses the limit's rule does not foresee:** an access the bus splits (one spanning
+  regions, or wider than its device serves) stalls per piece and is counted once; a
+  PowerPC page's referenced or changed bit written while an access translates; a PowerPC
+  SPR a board serves in the hart's "spr" space (`mfspr`, `mtspr`, system register ops, not
+  helpers); what a board's reset hook does on the bus. *(read)*
 - **`--trace mmio` prints no access time** on a bus-timed hart (23.5 said it would).
   *(seen)*
 

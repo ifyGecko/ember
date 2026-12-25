@@ -9695,8 +9695,9 @@ video, audio or input stream class.
   (23.19 T5 departure 1): the allowance is blanket, the sum of the machine's declarations
   for every `LD`, `ST`, `AMO` and `CAS` on every cost-table hart (a block's accesses carry
   no proof of their region); open in 23.18. The accesses an interrupt's entry makes are
-  foreseen since irq-entry-past's fix (74ba17b, 23.18): the ISA declares their most
-  (`irq_entry_accesses`), each with the same allowance.
+  foreseen since irq-entry-past's fix (74ba17b, 23.18), and an exception's, a reset's and a
+  helper's since d4a78ef (23.18): the ISA declares their most (`entry_accesses` by kind,
+  `uam_helper_desc.accesses`), each with the same allowance.
 - **Steals.** A device that takes the bus (a DMA, a video fetch that halts the processor)
   arms a steal: cycles taken from a hart from a time on. A bus-timed hart applies it at its
   first access at or after that time of a kind its model halts on (the NMOS 6502 halts on
@@ -9724,10 +9725,14 @@ video, audio or input stream class.
 - **The time limit (22.17's rule).** Every access is at or before its instruction's end, and
   an instruction is never begun past the limit, so no access is ever past a limit or a
   grant. With declared stalls, neither is a stall (23.4). `uam_exec.hold`, `uam_turn.need`
-  and the forced turn are unchanged. *As landed*, but for an interrupt's entry: its pushes
+  and the forced turn are unchanged. *As landed*, but for the entries: an interrupt's pushes
   and vector reads in a device that stalls could carry the hart past a limit or a grant
   (irq-entry-past, found in T6); fixed since in 74ba17b (23.18): an entry that would not fit
-  is held at its boundary, `uam_exec.hold` its end, and a forced turn takes it.
+  is held at its boundary, `uam_exec.hold` its end, and a forced turn takes it. An
+  exception's entry, a reset's vector reads and a helper's accesses could too, until
+  d4a78ef (23.18): an instruction that may raise an exception runs only where its
+  exception's entry fits, a fetch fault and a reset are held at their boundary as an
+  interrupt is.
 - **Several harts in rounds.** A shared device reads the monotone timeline, up to a quantum
   ahead of a hart behind it; per-access times are exact only for devices on the hart's own
   clock. Bus timing is refused on a machine of several harts in step 10 (23.16 decision 12;
@@ -10054,7 +10059,8 @@ rule), the identity gate identical at each.
   blanket; steals land per the model's halting kinds, inside a stall after it, on the Z80 at
   their own T-state; the stepped interpreter is core-private with two modes; the 6502's
   stack read at S is not made; the interrupt's entry is not foreseen by the limit rule
-  (foreseen since 74ba17b, 23.18);
+  (foreseen since 74ba17b, an exception's, a reset's and a helper's accesses since d4a78ef,
+  23.18);
   `--trace mmio` prints no access time.
 
 ### 23.16 Decisions, as taken
@@ -10169,7 +10175,29 @@ entry would not fit held at the boundary where the ISA's wake condition holds, t
 `hold` the entry's end, taken there by the next run or a forced turn; cut-independent
 because every boundary where it could hold is a boundary of every timeline;
 `test_bus_z80`, `test_bus_6502`, `test_cycles_avr`, a world case on both runners;
-`docs/clock.md`, the time limit).
+`docs/clock.md`, the time limit), and the same of an exception's entry, a reset's vector
+reads and a helper's accesses (read after T7; fixed in d4a78ef, ABI 86, by option (a)
+again: `irq_entry_accesses` became `uam_isa.entry_accesses(cpu, kind)`, `UAM_ENTRY_IRQ`,
+`_EXC` and `_RESET`, and `uam_helper_desc` gained `accesses`. Counted from the code: an
+exception's entry x86-64 544 (four delivery attempts, each at most a task gate's 136, its
+page walks read as a debugger reads and so not counted, which also brought its interrupt
+bound from 4608 to 544), AVR32A 2, none on the rest (the 8-bit ISAs halt); a reset's the
+6502 2 (its vector), counted twice for every hart of the machine; helpers: x86-64's far
+transfers, task switches, state saves and MSRs, PowerPC's `lswx`/`stswx` and DCRs, Xtensa's
+external registers, the PIC's indirect core registers. A group that may raise an exception
+(an op with `UAM_P_FAULT`, a helper with `UAM_HELPER_MAY_FAULT`) runs only where it fits
+with the exception's entry, by its worst; the groups after it arrive by its worst alone (an
+exception ends the block); the exception is folded into a block's worst cost (`max_cost`).
+A fetch fault, at a block's start, and a requested reset are held at their boundary, the
+hart's `hold` their end, as an interrupt is; cut-independent for the same reason (every
+place a hold is decided is the true arrival at a boundary of every timeline, the pending
+state architectural or saved: the pc, `reset_request`). One defect found on the way and
+fixed in the same commit: a reset a timer requested between blocks was taken after the
+next block, whose end depends on where the run was cut; the run loop now takes it at that
+boundary. `test_entry_held` (x86-64 #DE, #DE after an access, INT3, UD2 and an NMI; AVR32A
+an address exception, SCALL, a fetch fault and INT0; Xtensa's RER: interpreter and JIT, cut
+at every limit, and a world on both runners), `test_bus_6502`'s one-device and reset
+cases; `docs/clock.md`, the time limit).
 
 **Decisions for the owner.**
 
@@ -10271,10 +10299,15 @@ because every boundary where it could hold is a boundary of every timeline;
 - The 65C02s' unused opcodes make no access (neither transcription establishes the reads
   T3 assumed); the NMOS undocumented opcodes' bus behaviour is their modes'.
 - A bus-timed hart with a steal pending runs on the interpreter until it is taken.
-- An exception's entry is not foreseen by the time limit: where `take_exception` pushes
-  (x86-64's faults, AVR32's exceptions), a faulting instruction with the stack in a device
-  that stalls can stand its hart past the limit by those stalls (by reading; no test board
-  meets it). An interrupt's entry is foreseen (74ba17b).
+- Accesses the time limit's rule does not foresee (read after d4a78ef): an access the bus
+  splits (spanning regions, or wider than its device serves) stalls per piece and is
+  counted once; a PowerPC page's referenced or changed bit written while an access
+  translates (an `LD` or `ST` counts one access); a PowerPC SPR a board serves in the hart's
+  "spr" space (`mfspr`, `mtspr` are system register ops, counted as none); what a board's
+  reset hook does on the bus.
+- x86-64 on a cost table foresees every entry at its bound, 544 accesses, so with stalls
+  declared it stops before an instruction that touches memory up to 545 allowances early,
+  and a world forces its turns there (its cost table is a cycle an instruction).
 - The stepped interpreter: a poll at an instruction's last cycle is not expressible
   (`poll < n`; neither ISA needs it); a table's cycles past the IR's count are reported, not
   walked; it is not placeable outside tests (stepping by cycle in the monitor and gdb is
@@ -10295,17 +10328,24 @@ because every boundary where it could hold is a boundary of every timeline;
 - How many boards need the multi-master executor (23.6).
 - The AArch64 speed of every figure (cross builds, under user-mode emulation only).
 - That the OS rows above 1.005 in T1's tables are noise and not a fixed cost.
-- x86-64's `irq_entry_accesses` (4608): a bound from reading the delivery code (an SMI's
-  save map, up to four delivery attempts of a page-walked frame), not a count measured; the
-  8-bit AVR's and AVR32's counts are read, not run on a stalling stack (the AVR's is run,
-  `test_cycles_avr`).
+- x86-64's `entry_accesses` (544) and its helpers' counts: bounds from reading the delivery,
+  task-switch and state-save code, not counts measured (real mode's 3 pushes are run,
+  `test_entry_held`); AVR32A's are run on a stalling stack (`test_entry_held`), the 8-bit
+  AVR's too (`test_cycles_avr`); the PowerPC's and the PIC's helper counts are read, not
+  run.
 
 **Test gaps.**
 
 - **Mutations not caught** (T5, T6): a stall span taken for a steal span (`land_at`, shared
   by every executor); `steal_halts` without `OTHER` on the Z80 (the core's rules cannot tell
   the two on its instructions); the stepped interpreter's continuation polling as an
-  instruction's end (the table's poll and the model's differ nowhere on the Z80).
+  instruction's end (the table's poll and the model's differ nowhere on the Z80). Since
+  d4a78ef: the exception's entry dropped from a block's worst (`block_worst`: every ISA's
+  interrupt entry is at least its exception's, and `max_cost` holds the interrupt's), and
+  x86-64's count lowered within its bound (544 against real mode's 3 pushes: lowered to 2
+  it is caught). The 6502's reset count lowered to 1, or counted once a hart, is caught only
+  by `test_bus_6502`'s pinned hold (the hart at 0 under a limit of 3): one reset of one
+  hart reads 2, under either.
 - **The threaded runner's widened hold** (T5 departure 8): no test holds a steal on a
   unit-cost hart on threads; and no test runs a world of one bus-timed machine on threads
   (a world of two, a bus-timed Z80 and a spinning hart, runs on threads in `test_bus_z80`'s

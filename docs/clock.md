@@ -265,9 +265,18 @@ starts past it. Its clock is therefore never past the limit at the end of a run:
 - foreseen too: the stalls and steals the machine's devices declare
   (`uam_device_max_stall`), added for every access of the instruction, and the
   steals armed on the hart before it ([bus timing](#steals));
-- and an interrupt's entry, where the machine declares stalls: its pushes and
-  vector reads (as many as the ISA declares, `irq_entry_accesses`: the Z80 4,
-  the 6502 5, the AVR 2 or 3) each with the same allowance. An interrupt
+- and the entries, where the machine declares stalls: their pushes and vector
+  reads (as many as the ISA declares, `entry_accesses`), each with the same
+  allowance. An instruction that can raise an exception (an access that may
+  fault, a trap, a helper that may fault) runs only where it fits with its
+  exception's entry (x86-64 544 accesses, AVR32A 2; the 8-bit ISAs halt on an
+  exception and declare none); a helper's own accesses count as an access's
+  do (each as many as its table declares: x86-64's far calls, task switches
+  and state saves, PowerPC's `lswx`/`stswx`, Xtensa's `rer`/`wer`). A fetch
+  fault (at a block's start) and a reset requested by a device (the 6502's
+  reset vector, two reads for every hart, counted twice) are held at their
+  boundary as an interrupt is. An interrupt's entry: the Z80 4, the 6502 5, the
+  AVR 2 or 3, AVR32A 8, x86-64 544. An interrupt
   pending at a boundary whose entry would not fit is held there: the run ends
   with `UAM_STOP_TIME_LIMIT` short of the limit, the hart at that boundary (or
   waiting there, if the interrupt is what would wake it), the interrupt still
@@ -276,20 +285,27 @@ starts past it. Its clock is therefore never past the limit at the end of a run:
   was cut, a hart within that allowance of its limit runs one instruction a
   block, and stops at any boundary from which an entry might not fit while
   something is pending (enabled or not: the wake condition, `irq_wakeup`), a
-  few instructions early at most; a machine that declares no stalls pays
+  few instructions early at most (an x86-64 hart on a cost table, the one
+  ISA whose entries are long, stops before an instruction that touches memory
+  up to 545 allowances early); a machine that declares no stalls pays
   nothing and stops where it did;
 - not foreseen: a stall or steal a device makes without declaring it, a
-  dynamic cost a lifter computes rather than names (no ISA's table does); and an idle
-  hart's catch-up at a clock slower than the root, which ends at its first
-  cycle at or past the limit (a waiting hart runs no instruction).
+  dynamic cost a lifter computes rather than names (no ISA's table does); an
+  access the bus splits (one that spans regions, or one wider than its device
+  serves: each piece stalls, the access is counted once); a PowerPC page's
+  referenced or changed bit written while an access translates, and a PowerPC
+  SPR a board serves in the hart's "spr" space (`mfspr`, `mtspr`); what a
+  board's reset hook does on the bus; and an idle hart's catch-up at a clock
+  slower than the root, which ends at its first cycle at or past the limit (a
+  waiting hart runs no instruction).
 
 A hart on unit cost, or on the instruction clock, stops as before: every
 instruction costs one cycle, so one that starts before the limit ends by it
 (at a clock slower than the root, at its first cycle at or past the limit).
 
 In a world, a machine short of its grant runs again only on a grant that
-reaches the end of the instruction (or the interrupt's entry, with its
-allowance) it stands before. Where instructions are longer than the latencies
+reaches the end of the instruction (or the entry, with its allowance) it
+stands before. Where instructions are longer than the latencies
 between machines, every machine may be held so at once, each waiting for
 another to move; then the one furthest behind runs that one instruction (or
 that entry) past its grant, the only place a machine passes a grant
@@ -659,10 +675,11 @@ ISA and its table: `docs/uam-isa.md` 6.2.
   of a memory region (a device's stall only); opcode fetches reach no device.
 - **A hold is for every line**: a line raised late holds, for one instruction,
   another that was raised in time.
-- **An exception's entry** is not foreseen by the time limit (an interrupt's
-  is): where the ISA pushes to deliver one (x86-64's faults, AVR32's), a
-  faulting instruction with the stack in a device that stalls can stand the
-  hart past the limit by those stalls.
+- **An x86-64 hart on a cost table** foresees every entry at its bound (544
+  accesses: a double fault through task gates), so with stalls declared it
+  stops up to 545 allowances before its limit at an instruction that touches
+  memory, and a world forces its turns there (its cost is a fiction anyway: a
+  cycle an instruction).
 
 `REDESIGN.md` 23.18 has the open list, with the options for each.
 
@@ -676,8 +693,9 @@ Exact, on a cycle clock:
   deadline (an instruction that starts before it runs whole, as a processor
   finishes an instruction before it takes an interrupt);
 - where a run stops at its **time limit** on a cost table (below): never past it,
-  an interrupt's entry into a stack in a device that stalls included (an
-  exception's entry aside: known limits);
+  an interrupt's or an exception's entry, or a reset's vector reads, into a
+  device that stalls included ([the time limit](#the-time-limit-on-a-cost-table)
+  lists what is not foreseen);
 - with bus timing placed, the cycle of each device access inside its
   instruction, as the ISA's schedule gives it;
 - timer firing times, on every clock and across every rate change;

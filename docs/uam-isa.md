@@ -260,20 +260,33 @@ at the access if its kind halts, else it waits for the next; one due after the i
 last access at the instruction's end (where `OTHER` halts) or at the boundary. A processor
 that grants the bus only at the end of a machine cycle (the Z80) is not expressible: the
 core has no mark for a machine cycle's end, and lands the steal at its own cycle. An
-interrupt's entry (`irq_take`) makes its pushes and vector reads at the boundary, at the
-hart's time, and charges no cycles; each may stall like an instruction's access. What the
-ISA declares is how many bus accesses its entry makes at most, with `irq_entry_accesses`
-(read at sealing; none: 0): every read or write `irq_take` makes through the bus, pushes,
-vector and descriptor reads and any table walk on the way (the Z80 4, its two pushes and IM
-2's two vector reads; the 6502 5; the 8-bit AVR 2, or 3 with a 22-bit pc; AVR32A 8, B 0;
-x86-64 a bound from reading, 4608; the 8051's, the PIC's and every other ISA's entry touches
-no bus: none). On a hart on a cost table whose machine declares stalls, the time limit's
-rule holds an interrupt whose entry, each access with the machine's allowance, would not fit
-before the limit: the hart stops at the boundary, the interrupt pending, and takes it there
-when it next runs (`docs/clock.md`, the time limit). To decide that without calling
-`irq_take`, the core asks `irq_wakeup`: an ISA's `irq_take` must take nothing where
-`irq_wakeup` is false (every ISA's does: it is the wake condition, enables and masks aside).
-The bus timing brick is not needed for this: a hart without it stalls the same.
+interrupt's entry (`irq_take`), an exception's (`take_exception`) and a reset's (`reset`)
+make their pushes and vector reads at the boundary, at the hart's time, and charge no
+cycles; each may stall like an instruction's access. What the ISA declares is how many bus
+accesses each makes at most, with `entry_accesses(cpu, kind)`, `kind` one of
+`UAM_ENTRY_IRQ`, `UAM_ENTRY_EXC` and `UAM_ENTRY_RESET` (read at sealing; none: 0): every
+read or write the entry makes through the bus as the hart, pushes, vector and descriptor
+reads, a task switch, a double fault's delivery on the way (a page walk read as a debugger
+reads, `UAM_ACC_DEBUG`, has no master and stalls nothing: not counted). Interrupts: the Z80
+4, its two pushes and IM 2's two vector reads; the 6502 5; the 8-bit AVR 2, or 3 with a
+22-bit pc; AVR32A 8, B 0; x86-64 544, a bound from reading (four delivery attempts, each at
+most a task gate's 136; an SMI's state save 82). Exceptions: AVR32A 2 (scall's too), B 0;
+x86-64 544, as its interrupts; the 8-bit ISAs halt on an exception: none. Resets: the 6502
+2, its reset vector (the core counts two resets of every hart of the machine, a reset with
+images resetting the harts twice). The 8051's, the PIC's and every other ISA's entries touch
+no bus: none. A helper's accesses are its table's, `uam_helper_desc.accesses` (ir.h: x86-64's
+far transfers, task switches and state saves; PowerPC's `lswx`, `stswx`, `mfdcr` and
+`mtdcr`; Xtensa's `rer` and `wer`; the PIC's indirect core registers). On a hart on a cost
+table whose machine declares stalls, the time limit's rule holds an interrupt whose entry,
+each access with the machine's allowance, would not fit before the limit: the hart stops at
+the boundary, the interrupt pending, and takes it there when it next runs; it runs an
+instruction that may raise an exception (an op that may fault, a helper with
+`UAM_HELPER_MAY_FAULT`) only where the instruction and the exception's entry fit; and it
+holds a fetch fault and a requested reset at their boundary (`docs/clock.md`, the time
+limit). To decide an interrupt's without calling `irq_take`, the core asks `irq_wakeup`: an
+ISA's `irq_take` must take nothing where `irq_wakeup` is false (every ISA's does: it is the
+wake condition, enables and masks aside). The bus timing brick is not needed for this: a
+hart without it stalls the same.
 
 **Writing a schedule.** Behind `uam_lift_bus` the lifter gives each `LD` and `ST` the
 cycle the processor makes it in (`uam_bus_at` before the op), and emits the accesses the
@@ -296,8 +309,9 @@ documentation lists; check that a hart without the brick lifts the same IR as be
 (`tools/identity.sh`). (2) Give `irq_sample` if the processor samples its lines before an
 instruction's end, and `irq_held` if the ISA keeps an interrupt latency of its own in its
 state (a flag a CLI, SEI, PLP or EI sets for the next boundary). (3) Give `steal_halts`, and
-`irq_entry_accesses` if the interrupt's entry makes any bus access (its most, every model
-counted; any ISA on a cost table needs it, bus-timed or not). (4) Write the bus-cycle table
+`entry_accesses` if an interrupt's, an exception's or a reset's entry makes any bus access
+(its most for each kind, every model counted), and each helper's `accesses` (any ISA on a
+cost table needs both, bus-timed or not). (4) Write the bus-cycle table
 (below) from the cycle-by-cycle listings, by someone who has not read the schedule, with
 what the documents leave open in its head. (5) A test board in `tests/boards` with `-o
 bus=1` and the test devices `stamp` (a read returns the low bits of its time) and `busram`
@@ -427,9 +441,12 @@ Comparisons and flag ops take W-bit operands and produce a 1-bit result.
 Each helper is registered with a descriptor:
 
 ```
-{ name, n_args, arg_width[3], result_width, effect, fn }     (HELPER's aux indexes the table)
+{ name, n_args, arg_width[3], result_width, effect, fn, accesses }   (HELPER's aux indexes the table)
 effect ∈ { PURE, READS_STATE, WRITES_STATE, MAY_FAULT }   (a bitmask)
 ```
+
+- `accesses`: the most bus accesses one call makes as the hart, whatever its arguments (0:
+  none), which the time limit's rule foresees on a cost table as it does an `LD`'s (§6.2).
 
 - `PURE` helpers are deterministic functions of their arguments. They do not accept guards,
   and optimisers may move or remove them.
@@ -782,8 +799,8 @@ ISA's own state, `irq_lines` (what the interrupt observer is told), `switch_in` 
 multiprocessor machine is about to run this hart after another: state the platform keeps
 once for all processors follows it), `pc_moved` (§10b), `access_state` (§6.1), `reg_spaces`
 (§7.4), and bus timing's `bus_timing`, `irq_sample`, `irq_held` and `steal_halts` with
-`irq_entry_accesses`, the most bus accesses an interrupt's entry makes, which the time
-limit's rule foresees on a cost table (§6.2). A module reaches the rest of the machine
+`entry_accesses`, the most bus accesses an interrupt's, an exception's and a reset's entry
+make, which the time limit's rule foresees on a cost table (§6.2). A module reaches the rest of the machine
 through its hart: `init` publishes the hart's line ends and declares its port ends on the
 hart's brick (`uam_cpu_brick`; each input into `uam_cpu_irq_sink`), the module reads time
 and arms its timers on the hart's clock (`cpu->clock`), reads the number its guest sees as

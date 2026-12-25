@@ -155,7 +155,8 @@ hart holds (an interrupt held by the sample point, a steal not yet taken) is its
 replays the same, an entry due inside an instruction entering at the device access. The
 monitor's and gdb's step is an instruction. Two things a fuzz run notices: the declared
 stalls make a time budget stop instructions earlier (an interrupt whose entry would not
-fit is held at the boundary, pending, and taken by the next run), and while a steal is
+fit is held at the boundary, pending, and taken by the next run; an instruction that may
+raise an exception waits until its exception's entry fits too), and while a steal is
 pending the hart runs on the interpreter, not the JIT.
 
 ## Known limits
