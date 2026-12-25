@@ -1102,6 +1102,21 @@ devices.
   there calls a shared stub that reads the page's line mask and stores inline if none of its
   bytes is in a code line, else takes the bus path (`uam_bus_page_host_code`). Firmware that
   keeps data on its code pages stores at full speed, and self-modifying code is still seen.
+- **Code wherever it is mapped**: a translation keeps, for each bus page its bytes lie on,
+  the generation `uam_bus_page_gen` gives that page, and is dropped at its next lookup
+  once that differs. A page one region holds whole, on a page of its own, has that region
+  page's generation, as before. Any other page with memory in it (RAM smaller than a page
+  between devices or beside other memory, a region that does not start on a page, an
+  alias at such an offset) has the highest generation of the region pages it shows and of
+  the bus's map generation, marked apart from the first kind; generations come from one
+  counter per machine (64 bits, never repeating), so a write to any byte the page shows,
+  or a region added, enabled, disabled, moved or removed, gives a new one. The code bytes
+  are marked in whichever regions hold them, each in its own pages; a JIT store to a page
+  that shows two pages of its region is cached only where neither holds code (and both are
+  written and filled, for snapshots and lazy pages). The price falls on such pages only: a
+  change of the map retranslates their code, and a write to data beside the code in
+  another region of the page makes the code's next check fail. A page of whole pages pays
+  nothing new (`tests/unit/test_code_pages.c`).
 - **Spin loops** (`src/exec/spin.h`): a block that jumps back to itself and does nothing but read
   memory, compute and write registers (a guest waiting for a flag) leaves the machine as it was
   once one pass has run, until a timer, an exit request or a host poll, which only the run loop

@@ -10150,7 +10150,12 @@ tested before the barrier), whether `uam_device_now` in a callback is the timer'
 is not; the stamp takes the deadline, T2), the compare-first form of the due-timer check
 (measured, T2), the stepped interpreter's speed (measured, T4), a poll at the last cycle
 for the Z80 (`irq_sample` 2 and `poll < n` serve it, T6), the AArch64 JIT's offset flush
-(built and tested under emulation, T1).
+(built and tested under emulation, T1), code in a RAM region that does not hold its 4 KiB
+page's base not invalidated by its own writes (found in T4; fixed in b28f324: a bus page
+that no one region holds whole, on a page of its own, takes the highest generation of the
+region pages it shows and of the map, the code is marked in every region that holds it,
+and a page that shows two pages of its region keeps no inline store where either holds
+code; `test_code_pages`; `docs/architecture.md`, "Code wherever it is mapped").
 
 **Decisions for the owner.**
 
@@ -10167,16 +10172,6 @@ for the Z80 (`irq_sample` 2 and `poll < n` serve it, T6), the AArch64 JIT's offs
   not fit, as it holds a boundary steal; (b) the entry's accesses made at their cycles as
   instructions' are, with the acknowledge cycles (below); (c) leave it, documented
   (`docs/clock.md`, known limits).
-- **Code in a RAM region that does not hold its 4 KiB page's base is not invalidated by its
-  own writes** (found in T4; before step 10, every executor, both clocks). A translation
-  keeps each code page's generation as `uam_bus_page_gen` gives it for the page's base;
-  where another region (a device, other RAM) holds that base the generation read is that
-  region's (0 for a device), and a guest write to the code changes another region's, so the
-  stale translation runs on. Seen on a 6502 machine with 1 KiB of RAM at 0x0400 between
-  devices. Affects self-modifying or loaded code in a small RAM region that shares its
-  page; which boards in the tree meet it was not checked. Options, both on the lookup path:
-  a generation per bus page, or the block keeping its region and the offset. `test_bus_6502`
-  maps its code RAM as a whole page.
 - **WAI and STP on the W65C02S: 3 cycles or 2** (T4). The bus-cycle table gives 3 (the
   opcode matrix), the cost table and `cycles_6502_manual.inc` 2; no document read lists
   them cycle by cycle. Affects a W65C02S's time across a WAI or an STP by one cycle.
@@ -11728,8 +11723,9 @@ the 6502, every model, with the departures below.
   and T3's tests had no device that re-drives its line on restore. (8) The table reads the
   registers through the ISA's debugger view with the numbers found once:
   `uam_hart_reg_read` by name cost 1.6 us an instruction (most of a stepped instruction).
-  (9) The test's code RAM is one whole 4 KiB page: a pre-existing defect (23.18, found here)
-  hides a guest's writes to code in a region that does not hold its page's base. (10) The
+  (9) The test's code RAM is one whole 4 KiB page: a pre-existing defect (found here, fixed
+  since in b28f324) hid a guest's writes to code in a region that does not hold its
+  page's base. (10) The
   firmware run of 23.6 (the bench on the stepped interpreter) is `test_bus_6502 --image`,
   behind an argument, as the bench image needs the cross toolchain.
 - **Tests and what each catches** (`bus_6502`, unit suite, 93928 checks, about 4 seconds;

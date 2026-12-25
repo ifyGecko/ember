@@ -246,9 +246,6 @@ stall and arms no steal.
 - **An interrupt's entry can carry a hart past the time limit** (irq-entry-past): its pushes
   and vector reads stall in a device the limit rule does not foresee there; a world's grant
   is passed by those stalls. Seen on the Z80. *(seen)*
-- **Code in a RAM region that does not hold its 4 KiB page's base is not invalidated by its
-  own writes,** on every executor and clock (a translation reads the generation of the
-  region at the page's base). *(seen)*
 - **Accepted differences from the processors' documents:** the 6502's stack read at S, its
   taken branch's interrupt delay, BBR/BBS's second read, WAI/STP's cycles on the W65C02S;
   the Z80's steal landing at its own T-state and its unmodelled acknowledge. *(read)*
