@@ -11,7 +11,12 @@
  * past it; what happened is read from the pc it left (or the pointer it used). The same
  * runs on the instruction clock and on a unit-cost cycle clock cost one per instruction.
  * DES after DES, SEI with the instruction after it, a timer in the middle of a loop (with
- * spin skipping allowed and not), and avr-ref's clock options.
+ * spin skipping allowed and not), and avr-ref's clock options. An interrupt's entry and the
+ * time limit (REDESIGN 23.18, irq-entry-past): with the stack in a device that stalls every
+ * access a clock (tests/boards/busram.h), an interrupt whose pushes would not fit before
+ * the limit is held at the boundary, pending, and taken there when the run goes on; cut
+ * at every clock, the run ends as the run not cut, on every model, both executors, a
+ * running hart and one woken from SLEEP.
  *
  * The figures are this test's own transcription of the AVR Instruction Set Manual's
  * per-core cycle tables (cycles_avr_manual.inc, written apart from the lifter's table in
@@ -28,9 +33,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "busram.h"
 #include "test_machine.h"
 #include "uam/boards.h"
 #include "uam/isa/avr.h"
+#include "uam/snapshot.h"
+#include "uam/wire.h"
+
+#include "../../isa/avr8/avr.h"
 #include "uam/world.h"
 
 static int n_checks, n_failed;
@@ -371,6 +381,112 @@ static void test_loop(unsigned mi)
     unsetenv("UAM_SPIN_SKIP");
 }
 
+/* ---- an interrupt's entry and the time limit ----------------------------------------- */
+
+/* A hart on its model's cost table, its data RAM below 0x2000 and above it a device that
+ * stalls every access a clock (the stack at 0x3000), its line on irq1; NOPs from 0x200 (or
+ * SLEEP there), the line raised at clock `raise`; cut at c0 + k (0: not), then on to c0 + w.
+ * What it ends with, and at the cut the clock, the count and the interrupts taken. */
+typedef struct entry_end { uint64_t at, ic, irqs, cycles, icount, pc, digest, logs, n, irq_at; } entry_end;
+static uint64_t e_irqs, e_irq_at;
+static uam_hook_action e_irq(void *ctx, uam_cpu *cpu, const uam_interrupt *irq)
+{
+    (void)irq;
+    if (!e_irqs++)
+        e_irq_at = cpu->icount - (uint64_t)(uintptr_t)ctx;
+    return UAM_HOOK_CONTINUE;
+}
+
+static void entry_run(const model *md, bool sleep, uint64_t raise, uint64_t k, uint64_t w, entry_end *o)
+{
+    uam_machine *m = tm_new(&uam_isa_avr);
+    if (!m)
+        exit(1);
+    uam_hart *h = uam_machine_hart(m, 0);
+    CHECK(uam_avr_configure(h, md->cfg) == UAM_OK, "%s: configure", md->cfg->name);
+    uam_clock *root = uam_machine_clock(m);
+    uam_clock *hc = uam_cycle_clock(m, "hart0.clock", root, 1, 1);
+    uam_device *st = test_busram_create(m, "stack", (uint32_t)UAM_AVR_DATA_BASE + 0x2000, 0xE000);
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "flash", 0, 0x20000) == UAM_OK
+              && uam_bus_map_ram(uam_machine_bus(m), "data", UAM_AVR_DATA_BASE, 0x2000) == UAM_OK
+              && st && uam_space_map_device(uam_machine_space(m), st, UAM_AVR_DATA_BASE + 0x2000, 0xE000, NULL)
+                           == UAM_OK
+              && uam_clock_set_hz(root, 16000000) == UAM_OK && hc && uam_hart_set_clock(h, hc) == UAM_OK
+              && uam_hart_set_unit_cost(h, false) == UAM_OK && uam_device_set_clock(st, hc) == UAM_OK
+              && test_busram_set_stall(st, 1) == UAM_OK && uam_wire_named(m, "stack:irq", "hart0:irq1") == UAM_OK,
+          "%s: the rig", md->cfg->name);
+    tm_seal_at(m, CODE);
+    if (jit_on)
+        CHECK(uam_machine_set_jit(m, true), "the JIT");
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    c->regfile[40] = (uint8_t)SPV;
+    c->regfile[41] = (uint8_t)(SPV >> 8);
+    c->regfile[32 + 7] = 1;   /* I */
+    if (md->cfg->core == UAM_AVR_XM)
+        avr_st(c)->ctrl = 1;   /* PMIC.CTRL: the low level enabled */
+    if (sleep)
+        put16(m, 0x200, 0x9588);   /* SLEEP */
+    uam_hart_set_pc(h, 0x200);
+    const uint64_t c0 = uam_hart_cycles(h), i0 = uam_hart_icount(h);
+    e_irqs = 0;
+    e_irq_at = UINT64_MAX;
+    uam_hart_add_irq_hook(h, e_irq, (void *)(uintptr_t)i0);
+    test_busram_raise_at(st, c0 + raise);
+    *o = (entry_end){ 0 };
+    if (k) {
+        uam_machine_set_max_time(m, c0 + k);
+        uam_machine_run(m, 0);
+        o->at = uam_hart_cycles(h) - c0;
+        o->ic = uam_hart_icount(h) - i0;
+        o->irqs = e_irqs;
+    }
+    uam_machine_set_max_time(m, c0 + w);
+    uam_machine_run(m, 0);
+    o->cycles = uam_hart_cycles(h) - c0;
+    o->icount = uam_hart_icount(h) - i0;
+    o->pc = uam_hart_pc(h);
+    o->irq_at = e_irq_at;
+    uam_snapshot *snap = NULL;
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "a snapshot");
+    o->digest = snap ? uam_snapshot_digest(snap) : 0;
+    uam_snapshot_free(snap);
+    size_t n;
+    const test_busram_entry *l = test_busram_log(st, &n, &o->n);
+    uint64_t hsh = UINT64_C(0xcbf29ce484222325);
+    for (size_t i = 0; i < n; i++)
+        hsh = (hsh ^ (l[i].time * 31 + l[i].addr * 7 + l[i].value * 3 + l[i].write)) * UINT64_C(0x100000001b3);
+    o->logs = hsh;
+    o->irqs = k ? o->irqs : e_irqs;
+    tm_free(m);
+}
+
+static uint64_t n_entry_cuts, n_entry_held;
+
+static void test_entry_held(unsigned mi)
+{
+    const model *md = &models[mi];
+    const uint64_t W = 30;
+    for (int sl = 0; sl < 2; sl++) {
+        const uint64_t raise = sl ? 6 : 0;
+        entry_end whole;
+        entry_run(md, sl, raise, 0, W, &whole);
+        CHECK(whole.irqs >= 1, "%s%s: the run not cut takes the interrupt", md->cfg->name, sl ? " (SLEEP)" : "");
+        for (uint64_t k = 1; k < W; k++) {
+            entry_end r;
+            entry_run(md, sl, raise, k, W, &r);
+            CHECK(r.at <= k, "%s%s: cut at %llu: the hart not past it (%llu)", md->cfg->name, sl ? " (SLEEP)" : "",
+                  ULL(k), ULL(r.at));
+            n_entry_held += !r.irqs && r.ic == whole.irq_at && r.at < k;
+            CHECK(r.cycles == whole.cycles && r.icount == whole.icount && r.pc == whole.pc && r.digest == whole.digest
+                      && r.logs == whole.logs && r.n == whole.n && r.irq_at == whole.irq_at,
+                  "%s%s: cut at %llu and run on: the whole run's end (cycles %llu/%llu, the interrupt at %llu/%llu)",
+                  md->cfg->name, sl ? " (SLEEP)" : "", ULL(k), ULL(r.cycles), ULL(whole.cycles), ULL(r.irq_at),
+                  ULL(whole.irq_at));
+            n_entry_cuts++;
+        }
+    }
+}
+
 /* ---- avr-ref's options ------------------------------------------------------------------- */
 
 static uam_world *board(const char *model_name, const char *clock, const char *osc)
@@ -449,6 +565,7 @@ int main(int argc, char **argv)
             run_all(mi, CLOCK_INSN, stride * 16);
             run_pairs(mi);
             test_loop(mi);
+            test_entry_held(mi);
         }
         /* every branch, skip and load form went every way it can on every model */
         for (size_t fi = 0; fi < UAM_ARRAY_LEN(avr_manual); fi++) {
@@ -470,6 +587,9 @@ int main(int argc, char **argv)
             }
         }
     }
+    CHECK(n_entry_held >= 20, "interrupts held at a limit: %llu of %llu cuts", ULL(n_entry_held), ULL(n_entry_cuts));
+    printf("test_cycles_avr: %llu cuts of an interrupt's entry (%llu holding it at the limit)\n", ULL(n_entry_cuts),
+           ULL(n_entry_held));
     printf("test_cycles_avr: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

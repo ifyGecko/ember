@@ -45,8 +45,9 @@
  *      a hart without it (every access at the instruction's static end, as before step 10);
  *      EI's latency by hand (the instruction after which /INT is taken, for the line raised
  *      at each T-state, uncut, cut by the time limit and with a pc hook ending the block at
- *      EI) on every executor; irq-entry-past pinned (an interrupt entry's stalls carry the
- *      hart past the time limit: REDESIGN 23.18).
+ *      EI) on every executor; an interrupt's entry held at the time limit where its
+ *      stalled pushes and vector reads would not fit (REDESIGN 23.18, irq-entry-past),
+ *      cut at every T-state and run on, on every executor.
  *   6. Refusals; a bus-timed hart without the placement; z80-test's bus option.
  *
  * The accepted exceptions: none. The table and the lifter agree on every access, T-state,
@@ -68,7 +69,9 @@
 #include "uam/boards.h"
 #include "uam/bus.h"
 #include "uam/clock.h"
+#include "uam/isa/riscv.h"
 #include "uam/isa/z80.h"
+#include "uam/link.h"
 #include "uam/loader.h"
 #include "uam/snapshot.h"
 #include "uam/stepped.h"
@@ -125,6 +128,7 @@ static int accept(const uam_stepped_diff *d)
 #define MAX_DIFF  256
 
 static uint64_t g_stall, case_steal_k, case_steal_n;
+static bool g_stall_hi;   /* the stalls in `hi` alone (the stack and IM 2's vector): an allowance of 1 */
 static bool g_dma;
 
 typedef struct rig {
@@ -140,6 +144,12 @@ typedef struct rig {
 } rig;
 
 static rig *cur_rig[N_EX];
+/* test_irq_entry_held's world: called before sealing (NULL: nothing); with g_grant_check
+ * the interrupt hook counts the entries that left the machine past its time limit (a
+ * world's grant inside a turn). */
+static void (*g_before_seal)(rig *g);
+static bool g_grant_check;
+static uint64_t n_grant_checks, n_grant_past;
 static void diff_to_cur(void *ctx, const uam_stepped_diff *d)
 {
     rig *g = cur_rig[(uintptr_t)ctx];
@@ -153,6 +163,11 @@ static uam_hook_action irq_to_cur(void *ctx, uam_cpu *cpu, const uam_interrupt *
     rig *g = cur_rig[(uintptr_t)ctx];
     if (!g->n_irq++)
         g->irq_icount = uam_hart_icount(g->h);
+    const uint64_t limit = g_grant_check ? uam_machine_max_time(g->m) : 0;
+    if (limit) {   /* the entry made: the machine's time (the hart's) at or before its limit */
+        n_grant_checks++;
+        n_grant_past += uam_clock_now(uam_machine_clock(g->m)) > limit;
+    }
     return UAM_HOOK_CONTINUE;
 }
 
@@ -207,11 +222,15 @@ static void rig_make_bus(rig *g, model_id md, exec_id ex, unsigned slot, bool bu
           && uam_wire_named(g->m, "io:irq", "hart0:nmi") == UAM_OK, "the devices");
     test_busram_set_line_at(g->lo, LINE_AT);
     test_busram_set_line_at(g->io, (uint32_t)UAM_Z80_IO_BASE + NMI_PORT);
-    if (g_stall)
+    if (g_stall && g_stall_hi)
+        CHECK(test_busram_set_stall(g->hi, g_stall) == UAM_OK, "the stalls");
+    else if (g_stall)
         CHECK(test_busram_set_stall(g->lo, g_stall) == UAM_OK && test_busram_set_stall(g->hi, g_stall) == UAM_OK
               && test_busram_set_stall(g->io, g_stall) == UAM_OK, "the stalls");
     if (g_dma)
         CHECK(test_busram_set_dma(g->lo, g->h, DMA_AT, 7) == UAM_OK, "the DMA");
+    if (g_before_seal)
+        g_before_seal(g);
     tm_seal_at(g->m, 0x0100);
     if (ex == EX_J)
         CHECK(uam_machine_set_jit(g->m, true), "the JIT");
@@ -942,7 +961,6 @@ static void seq_setup(rig *g)
         test_busram_dma_every(g->lo, uam_hart_cycles(g->h) + seq_first / 2 + 3, 17, 2);
 }
 
-static uint64_t n_entry_past;   /* cuts past the limit by an interrupt entry's stalls */
 static uint64_t seqs_run, seq_cuts, seq_selfmod, seq_insns, seq_irqs;
 
 static bool code_intact(rig *g)
@@ -1019,14 +1037,11 @@ static void test_sequences(uint64_t seed, unsigned per_model, uint64_t run_cycle
                     const uint64_t t0 = uam_hart_cycles(a.h);
                     uam_machine_set_max_time(a.m, t0 + k);
                     uam_machine_run(a.m, 0);
-                    /* (past it only by an interrupt entry's stalls: its pushes, IM 2's vector
-                     * reads, to stalling devices: irq-entry-past, below) */
+                    /* (an interrupt's entry too: held where its pushes and vector reads, to
+                     * stalling devices, would not fit, test_irq_entry_held) */
                     const uint64_t at = uam_hart_cycles(a.h) - t0, hpc = uam_hart_pc(a.h);
-                    const bool entry_past = at > k && at - k <= 4 * g_stall && (hpc == INT_AT || hpc == NMI_AT);
-                    n_entry_past += entry_past;
-                    CHECK(at <= k || entry_past, "sequence %u on %s%s: cut at %llu on %c: the hart not past it (%llu, "
-                          "at %04llx)", q, model_name[md], g_dma ? " with the DMA" : "", ULL(k), exec_letter[from],
-                          ULL(at), ULL(hpc));
+                    CHECK(at <= k, "sequence %u on %s%s: cut at %llu on %c: the hart not past it (%llu, at %04llx)", q,
+                          model_name[md], g_dma ? " with the DMA" : "", ULL(k), exec_letter[from], ULL(at), ULL(hpc));
                     uam_snapshot *snap = NULL;
                     CHECK(uam_snapshot_take(a.m, &snap) == UAM_OK, "a snapshot at the cut");
                     const uint64_t irqs = a.n_irq;
@@ -1182,33 +1197,183 @@ static void test_steal_by_hand(void)
         }
 }
 
-/* irq-entry-past (REDESIGN 23.18, found in T6): the time limit's rule foresees an
- * instruction's accesses (the declared stalls, uam_device_max_stall) but not those the ISA
- * makes taking an interrupt (irq_take: the Z80's pushes of the pc, IM 2's vector reads). With
- * the stack in a device that stalls every access a T-state, /INT raised before NOPs, the
- * limit a T-state after the first NOP's end (4; the second NOP does not fit): the interrupt
- * is taken at that boundary, its two pushes stall, and the hart stands at 6, a T-state past
- * the limit, at 0x0038, on every executor.
- * Pinned as it is: a fix makes this check fail and says so. */
-static void test_irq_entry_past(void)
+/* An interrupt's entry and the time limit (REDESIGN 23.18, irq-entry-past, found in T6 and
+ * closed): the limit's rule foresees the accesses an interrupt's entry makes (the ISA's
+ * irq_entry_accesses: the Z80's two pushes of the pc and IM 2's two vector reads, 4), each
+ * with the machine's declared stall allowance (here the stack's and the vector's device
+ * alone stalling, a T-state each: 1, so that the entry's need is exactly its 4 T-states of
+ * stalls and an ISA that declared one access fewer is caught; HALT's case with all three
+ * devices stalling, the blanket sum 3), as it does an instruction's: an interrupt whose entry would not fit before the limit
+ * is held, the hart at the boundary with the interrupt pending, and taken at that boundary
+ * when the run goes on. With the stack and the vector in devices that stall every access a
+ * T-state, NOPs from 0x0400 and the line raised at the start: /INT in IM 1 and IM 2 and
+ * /NMI, and HALT woken by /INT raised at T-state 10 (the wake, then the entry). By hand,
+ * the limit a T-state after the first NOP's end (5): the hart at 4, at 0x0401, nothing
+ * taken, the line pending; then the whole run's end and the interrupt at the same
+ * instruction. And every limit from 1 to 59: the hart never past it, and the run going on
+ * from there ends as the run that was not cut (cycles, count, state digest, every
+ * device access and its T-state, the interrupt's instruction), on every executor, and on
+ * I and J without the brick (the cost table and the stalls alone hold it as well). */
+static uint64_t n_entry_held, n_entry_cuts;
+
+/* One run of test_irq_entry_held's case c on executor e, from a fresh rig: cut at c0 + k
+ * (0: not cut), then on to c0 + w. */
+typedef struct entry_run {
+    uint64_t at, ic, irqs, pc, irq_at;   /* at the cut: T-states, instructions, interrupts, pc */
+    bool     pending, waiting;
+    seq_end  end;
+    uint64_t end_irq_at;
+} entry_run;
+
+enum { EC_IM1, EC_IM2, EC_NMI, EC_HALT, N_EC };
+
+static bool g_nobus;   /* the hart without the brick: its cost table and the stalls alone */
+static bool g_blanket; /* the stalls in every device (the allowance 3, the entry's 12), as the world's case */
+
+static void entry_run_one(int e, int c, uint64_t k, uint64_t w, entry_run *o)
 {
-    for (int e = 0; e < N_EX; e++) {
-        g_stall = 1;
-        rig g;
-        rig_make(&g, MD_NMOS, (exec_id)e, 0);
-        state s = { .af = 0x1200, .sp = 0xC000, .pc = 0x0400, .im = 1, .iff = true };
-        set_state(&g, &s);
-        const uint64_t c0 = uam_hart_cycles(g.h);
-        test_busram_raise_at(g.lo, c0);
-        uam_machine_set_max_time(g.m, c0 + 5);
+    g_stall = 1;
+    g_stall_hi = c != EC_HALT && !g_blanket;   /* (HALT's with the allowance of 3: the blanket sum) */
+    rig g;
+    rig_make_bus(&g, MD_NMOS, (exec_id)e, 0, !g_nobus);
+    g_stall_hi = false;
+    state s = { .af = 0x1200, .sp = 0xC000, .pc = 0x0400, .im = c == EC_IM2 ? 2 : 1, .i = IM2_I, .iff = true };
+    if (c == EC_HALT)
+        s.code[0] = 0x76;
+    set_state(&g, &s);
+    const uint64_t c0 = uam_hart_cycles(g.h), i0 = uam_hart_icount(g.h);
+    test_busram_raise_at(c == EC_NMI ? g.io : g.lo, c0 + (c == EC_HALT ? 10 : 0));
+    *o = (entry_run){ 0 };
+    if (k) {
+        uam_machine_set_max_time(g.m, c0 + k);
         uam_machine_run(g.m, 0);
-        CHECK(uam_hart_cycles(g.h) - c0 == 6 && uam_hart_pc(g.h) == INT_AT && g.n_irq == 1,
-              "irq-entry-past (%c): an interrupt taken before the limit (5), its pushes stalled: %llu T-states (4 + 2), at "
-              "%04llx", exec_letter[e], ULL(uam_hart_cycles(g.h) - c0), ULL(uam_hart_pc(g.h)));
-        n_entry_past++;
-        rig_free(&g);
-        g_stall = 0;
+        uam_cpu *cpu = uam_hart_cpu(g.h);
+        o->at = uam_hart_cycles(g.h) - c0;
+        o->ic = uam_hart_icount(g.h) - i0;
+        o->irqs = g.n_irq;
+        o->pc = uam_hart_pc(g.h);
+        o->pending = c == EC_NMI ? z80_st(cpu)->nmi_pending : test_busram_line(g.lo);
+        o->waiting = cpu->waiting;
     }
+    uam_machine_set_max_time(g.m, c0 + w);
+    uam_machine_run(g.m, 0);
+    o->end = end_of(&g);
+    o->end_irq_at = g.irq_icount - i0;
+    rig_free(&g);
+    g_stall = 0;
+}
+
+static void test_irq_entry_held(void)
+{
+    static const char *const cname[N_EC] = { "/INT in IM 1", "/INT in IM 2", "/NMI", "HALT, /INT in IM 1" };
+    const uint64_t W = 60;
+    /* (then I and J on a hart without the brick, the cost table and the stalls alone) */
+    for (int ex = 0; ex < N_EX + 2; ex++)
+        for (int c = 0; c < N_EC; c++) {
+            const int e = ex < N_EX ? ex : ex - N_EX, nb = ex >= N_EX;
+            g_nobus = nb;
+            entry_run whole;
+            entry_run_one(e, c, 0, W, &whole);
+            CHECK(whole.end.irqs >= 1, "%s (%c): the run not cut takes the interrupt (%llu)", cname[c], exec_letter[e],
+                  ULL(whole.end.irqs));
+            for (uint64_t k = 1; k < W; k++) {
+                entry_run r;
+                entry_run_one(e, c, k, W, &r);
+                CHECK(r.at <= k, "%s (%c): cut at %llu: the hart not past it (%llu, at %04llx)", cname[c],
+                      exec_letter[e], ULL(k), ULL(r.at), ULL(r.pc));
+                const bool held = !r.irqs && r.ic == whole.end_irq_at && r.at < k;
+                n_entry_held += held;
+                if (k == 5 && c != EC_HALT && !nb)
+                    CHECK(r.at == 4 && r.ic == 1 && r.pc == 0x0401 && held && r.pending,
+                          "%s (%c): the limit at 5, the entry not fitting: the hart at 4 (%llu), at 0401 (%04llx), "
+                          "nothing taken (%llu), the interrupt pending (%d)", cname[c], exec_letter[e], ULL(r.at),
+                          ULL(r.pc), ULL(r.irqs), r.pending);
+                if (k == 11 && c == EC_HALT && !nb)
+                    CHECK(r.at == 10 && held && r.waiting && r.pending,
+                          "%s (%c): the limit at 11: the hart waiting at 10 (%llu), nothing taken (%llu), the line "
+                          "pending (%d)", cname[c], exec_letter[e], ULL(r.at), ULL(r.irqs), r.pending);
+                CHECK(seq_same(&r.end, &whole.end) && r.end_irq_at == whole.end_irq_at && r.end.irqs == whole.end.irqs,
+                      "%s (%c): cut at %llu and run on: the whole run's end (cycles %llu/%llu, the interrupt at "
+                      "instruction %llu/%llu)", cname[c], exec_letter[e], ULL(k), ULL(r.end.cycles),
+                      ULL(whole.end.cycles), ULL(r.end_irq_at), ULL(whole.end_irq_at));
+                n_entry_cuts++;
+            }
+            g_nobus = false;
+        }
+    CHECK(n_entry_held >= N_EX * N_EC, "interrupts held at a limit: %llu", ULL(n_entry_held));
+}
+
+/* The same in a world (REDESIGN 23.18): the rig's machine and a second one (a hart that
+ * spins) joined by a link of 1 us both ways on exact time, so that the rig runs to grants
+ * 4 T-states ahead of the other machine, shorter than an interrupt's entry with its
+ * allowance (12): the entry is held at every grant short of it, the machine made to move
+ * (the forced turn) to where it fits, never past it (the interrupt hook: the machine's time
+ * at or before its turn's limit, every entry), on the turn runner and the threaded runner,
+ * every executor and case, and the rig ends as the run without a world (cycles, count,
+ * every device access and its T-state, the interrupt's instruction). */
+static bool g_threaded;
+
+static void entry_world_before(rig *g)
+{
+    uam_world *w = uam_machine_world(g->m);
+    CHECK(uam_link_hub_set_config(uam_world_link_hub(w), &(uam_link_hub_config){ .sync = UAM_LINK_EXACT })
+              == UAM_OK, "the hub keeps exact time");
+    CHECK(uam_machine_add_link_port(g->m, "net", "wire", 1000000) != NULL, "the rig's port");
+    uam_machine *b = uam_machine_new(w, "b");
+    CHECK(b && uam_machine_add_hart(b, "hart0", &uam_isa_rv32)
+              && uam_space_map_ram(uam_machine_space(b), "ram", 0, 0x2000) == UAM_OK
+              && uam_machine_add_link_port(b, "net", "wire", 1000000) != NULL
+              && uam_clock_set_hz(uam_machine_clock(b), 1000000000u) == UAM_OK, "machine b");
+    uam_space_write(uam_machine_space(b), 0x1000, 4, UAM_ACC_LE, 0x6F);   /* j . */
+    uam_machine_set_reset_pc(b, 0x1000);
+    if (g_threaded)
+        CHECK(uam_world_add_threaded_runner(w, "threads", &(uam_threaded_runner_config){ .threads = 2 }) != NULL,
+              "the threaded runner");
+}
+
+static void test_irq_entry_world(void)
+{
+    static const char *const cname[N_EC] = { "/INT in IM 1", "/INT in IM 2", "/NMI", "HALT, /INT in IM 1" };
+    const uint64_t W = 120;
+    for (int th = 0; th < 2; th++)
+        for (int e = 0; e < N_EX; e++)
+            for (int c = 0; c < N_EC; c++) {
+                entry_run whole;
+                g_blanket = true;
+                entry_run_one(e, c, 0, W, &whole);
+                g_blanket = false;
+                g_threaded = th;
+                g_before_seal = entry_world_before;
+                g_stall = 1;
+                rig g;
+                rig_make(&g, MD_NMOS, (exec_id)e, 0);
+                g_before_seal = NULL;
+                state s = { .af = 0x1200, .sp = 0xC000, .pc = 0x0400, .im = c == EC_IM2 ? 2 : 1, .i = IM2_I,
+                            .iff = true };
+                if (c == EC_HALT)
+                    s.code[0] = 0x76;
+                set_state(&g, &s);
+                const uint64_t c0 = uam_hart_cycles(g.h), i0 = uam_hart_icount(g.h);
+                test_busram_raise_at(c == EC_NMI ? g.io : g.lo, c0 + (c == EC_HALT ? 10 : 0));
+                const uint64_t checks0 = n_grant_checks, past0 = n_grant_past;
+                g_grant_check = true;
+                uam_world *w = uam_machine_world(g.m);
+                const bool bounded = !uam_world_run(w, uam_machine_world_span(g.m, c0 + W));
+                g_grant_check = false;
+                seq_end end = end_of(&g);
+                end.digest = whole.end.digest;   /* (the world's machine has a port: another digest) */
+                CHECK(bounded && n_grant_checks > checks0 && n_grant_past == past0,
+                      "%s (%c, %s runner): every entry inside its grant (%llu entries, %llu past)", cname[c],
+                      exec_letter[e], th ? "threaded" : "turn", ULL(n_grant_checks - checks0),
+                      ULL(n_grant_past - past0));
+                CHECK(seq_same(&end, &whole.end) && g.irq_icount - i0 == whole.end_irq_at && g.n_irq == whole.end.irqs,
+                      "%s (%c, %s runner): the world's run ends as the run alone (cycles %llu/%llu, %llu/%llu "
+                      "interrupts)", cname[c], exec_letter[e], th ? "threaded" : "turn", ULL(end.cycles),
+                      ULL(whole.end.cycles), ULL(g.n_irq), ULL(whole.end.irqs));
+                rig_free(&g);
+                g_stall = 0;
+                g_threaded = false;
+            }
 }
 
 static void test_dma_sequences(uint64_t seed, unsigned per_model, uint64_t run_cycles)
@@ -1693,7 +1858,8 @@ int main(int argc, char **argv)
     const uint64_t seqs0 = seqs_run;
     test_stalls_steals(seed);
     test_steal_by_hand();
-    test_irq_entry_past();
+    test_irq_entry_held();
+    test_irq_entry_world();
     test_dma_sequences(seed, long_mode ? 24 : 3, long_mode ? 12000 : 4000);
     printf("test_bus_z80: %.1f s on probes and single instructions, %.1f s on sequences, %.1f s on stalls and steals\n",
            t1 - t0, t2 - t1, now_s() - t2);
@@ -1703,8 +1869,8 @@ int main(int argc, char **argv)
            ULL(probes_run), ULL(cases_run), ULL(sample_runs), ULL(seqs_run), ULL(seq_selfmod), ULL(seq_insns),
            ULL(seq_irqs), ULL(seq_cuts), ULL(n_faults));
     printf("test_bus_z80: %llu stall and steal states, %llu sample-point sweeps with a steal, %llu sequences with the DMA, "
-           "%llu runs past the limit by an interrupt entry's stalls (irq-entry-past)\n",
-           ULL(t5_cases), ULL(t5_samples), ULL(seqs_run - seqs0), ULL(n_entry_past));
+           "%llu cuts of an interrupt's entry (%llu holding it at the limit)\n",
+           ULL(t5_cases), ULL(t5_samples), ULL(seqs_run - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
     CHECK(seq_irqs > 5 * seqs_run, "the sequences took %llu interrupts", ULL(seq_irqs));
     printf("unaccepted disagreements by kind: table-only %llu, unmade-write %llu, ir-only %llu, offset %llu, cycles %llu, "
            "sample %llu\n", ULL(diff_kinds[0]), ULL(diff_kinds[1]), ULL(diff_kinds[2]), ULL(diff_kinds[3]),

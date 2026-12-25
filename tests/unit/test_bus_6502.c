@@ -56,7 +56,9 @@
  *      read-modify-write's dummy cycle and write (the NMOS and the R65C02 halting on read
  *      cycles only, the W65C02S on any) and on an indexed read's dummy read; generated
  *      sequences with stalls and the memory's DMA (its timer, and a write of the handler's)
- *      as in part 3, cut and restored.
+ *      as in part 3, cut and restored; an interrupt's entry (IRQ, NMI, WAI woken) held at the
+ *      time limit where its stalled pushes and vector reads would not fit (REDESIGN 23.18,
+ *      irq-entry-past), cut at every cycle and run on, on every executor and model.
  * `test_bus_6502 --long` runs many more states and sequences; `--bench` reports the
  * stepped interpreter's speed against the bus-timed interpreter's; `--seed N` another
  * seed; `--image FILE [--model M] [--insns N]` runs a firmware image on 6502-test (bus=1)
@@ -162,6 +164,7 @@ static int accept(model_id md, uint8_t op, const uam_stepped_diff *d)
  * cycle case_steal_k of the instruction (uam_hart_steal), as a device would. */
 static uint64_t g_stall, case_steal_k, case_steal_n;
 static bool g_dma;
+static bool g_nmi;   /* the high device's line on NMI too (test_irq_entry_held) */
 
 typedef struct rig {
     uam_machine *m;
@@ -229,6 +232,8 @@ static void rig_make(rig *g, model_id md, exec_id ex, unsigned slot)
           && uam_device_set_clock(g->lo, hc) == UAM_OK && uam_device_set_clock(g->hi, hc) == UAM_OK
           && uam_wire_named(g->m, "lo:irq", "hart0:irq1") == UAM_OK, "the memory devices");
     test_busram_set_line_at(g->lo, LINE_AT);
+    if (g_nmi)
+        CHECK(uam_wire_named(g->m, "hi:irq", "hart0:nmi") == UAM_OK, "the NMI");
     if (g_stall)
         CHECK(test_busram_set_stall(g->lo, g_stall) == UAM_OK && test_busram_set_stall(g->hi, g_stall) == UAM_OK,
               "the stalls");
@@ -1026,6 +1031,104 @@ static void test_dma_sequences(uint64_t seed, unsigned per_model, uint64_t run_c
     g_stall = 0;
 }
 
+/* An interrupt's entry and the time limit (REDESIGN 23.18, irq-entry-past, closed): the
+ * limit's rule foresees the accesses an interrupt's entry makes (the ISA's
+ * irq_entry_accesses: three pushes and two vector reads, 5), each with the machine's
+ * declared stall allowance (two devices stalling a cycle each, 2), as it does an
+ * instruction's: an interrupt whose entry would not fit before the limit is held, the hart
+ * at the boundary with the interrupt pending, and taken at that boundary when the run goes
+ * on. The stack (page 1) and the vectors in devices that stall every access a cycle, NOPs
+ * from 0x1400, the line raised at the start: IRQ and NMI on every model, and the W65C02S's
+ * WAI woken by IRQ raised at cycle 10 (the wake, then the entry). By hand, the limit a cycle
+ * after the first NOP's end (3): the hart at 2, at 0x1401, nothing taken, the line
+ * pending. And every limit from 1 to 39: the hart never past it, and the run going on from
+ * there ends as the run that was not cut (cycles, count, state digest, every device access
+ * and its cycle, the interrupt's instruction), on every executor. BRK is an instruction:
+ * its pushes and vector reads are its IR's accesses, foreseen as every instruction's. */
+typedef struct entry_run {
+    uint64_t at, ic, irqs, pc;
+    bool     pending, waiting;
+    seq_end  end;
+    uint64_t end_irq_at;
+} entry_run;
+
+enum { EC_IRQ, EC_NMI, EC_WAI, N_EC };
+static uint64_t n_entry_held, n_entry_cuts;
+
+static void entry_run_one(model_id md, int e, int c, uint64_t k, uint64_t w, entry_run *o)
+{
+    g_stall = 1;
+    g_nmi = c == EC_NMI;
+    rig g;
+    rig_make(&g, md, (exec_id)e, 0);
+    state s = { .a = 0x12, .s = 0xF0, .p = 0x20, .pc = 0x1400 };
+    s.code[0] = c == EC_WAI ? 0xCB : 0xEA;
+    s.code[1] = s.code[2] = 0xEA;
+    set_state(&g, &s);
+    const uint64_t c0 = uam_hart_cycles(g.h), i0 = uam_hart_icount(g.h);
+    test_busram_raise_at(c == EC_NMI ? g.hi : g.lo, c0 + (c == EC_WAI ? 10 : 0));
+    *o = (entry_run){ 0 };
+    if (k) {
+        uam_machine_set_max_time(g.m, c0 + k);
+        uam_machine_run(g.m, 0);
+        uam_cpu *cpu = uam_hart_cpu(g.h);
+        o->at = uam_hart_cycles(g.h) - c0;
+        o->ic = uam_hart_icount(g.h) - i0;
+        o->irqs = g.n_irq;
+        o->pc = uam_hart_pc(g.h);
+        o->pending = c == EC_NMI ? m6502_st(cpu)->nmi_pending : test_busram_line(g.lo);
+        o->waiting = cpu->waiting;
+    }
+    uam_machine_set_max_time(g.m, c0 + w);
+    uam_machine_run(g.m, 0);
+    o->end = end_of(&g);
+    o->end_irq_at = g.irq_icount - i0;
+    rig_free(&g);
+    g_stall = 0;
+    g_nmi = false;
+}
+
+static void test_irq_entry_held(void)
+{
+    static const char *const cname[N_EC] = { "IRQ", "NMI", "WAI, IRQ" };
+    const uint64_t W = 40;
+    for (unsigned md = 0; md < N_MODELS; md++)
+        for (int e = 0; e < N_EX; e++)
+            for (int c = 0; c < N_EC; c++) {
+                if (c == EC_WAI && md != MD_W65)
+                    continue;
+                entry_run whole;
+                entry_run_one((model_id)md, e, c, 0, W, &whole);
+                CHECK(whole.end.irqs >= 1, "%s on %s (%c): the run not cut takes the interrupt (%llu)", cname[c],
+                      model_name[md], exec_letter[e], ULL(whole.end.irqs));
+                for (uint64_t k = 1; k < W; k++) {
+                    entry_run r;
+                    entry_run_one((model_id)md, e, c, k, W, &r);
+                    CHECK(r.at <= k, "%s on %s (%c): cut at %llu: the hart not past it (%llu, at %04llx)", cname[c],
+                          model_name[md], exec_letter[e], ULL(k), ULL(r.at), ULL(r.pc));
+                    const bool held = !r.irqs && r.ic == whole.end_irq_at && r.at < k;
+                    n_entry_held += held;
+                    if (k == 3 && c != EC_WAI)
+                        CHECK(r.at == 2 && r.ic == 1 && r.pc == 0x1401 && held && r.pending,
+                              "%s on %s (%c): the limit at 3, the entry not fitting: the hart at 2 (%llu), at 1401 "
+                              "(%04llx), nothing taken (%llu), the interrupt pending (%d)", cname[c], model_name[md],
+                              exec_letter[e], ULL(r.at), ULL(r.pc), ULL(r.irqs), r.pending);
+                    if (k == 11 && c == EC_WAI)
+                        CHECK(r.at == 10 && held && r.waiting && r.pending,
+                              "%s on %s (%c): the limit at 11: the hart waiting at 10 (%llu), nothing taken (%llu), "
+                              "the line pending (%d)", cname[c], model_name[md], exec_letter[e], ULL(r.at),
+                              ULL(r.irqs), r.pending);
+                    CHECK(seq_same(&r.end, &whole.end) && r.end_irq_at == whole.end_irq_at
+                              && r.end.irqs == whole.end.irqs,
+                          "%s on %s (%c): cut at %llu and run on: the whole run's end (cycles %llu/%llu, the interrupt "
+                          "at instruction %llu/%llu)", cname[c], model_name[md], exec_letter[e], ULL(k),
+                          ULL(r.end.cycles), ULL(whole.end.cycles), ULL(r.end_irq_at), ULL(whole.end_irq_at));
+                    n_entry_cuts++;
+                }
+            }
+    CHECK(n_entry_held >= N_MODELS * N_EX * 2, "interrupts held at a limit: %llu", ULL(n_entry_held));
+}
+
 /* ---- refusals ------------------------------------------------------------------------ */
 
 static void test_refusals(void)
@@ -1273,11 +1376,13 @@ int main(int argc, char **argv)
     const uint64_t seqs0 = seqs_run;
     test_stalls_steals(seed);
     test_steal_kinds();
+    test_irq_entry_held();
     test_dma_sequences(seed, long_mode ? 32 : 4, long_mode ? 6000 : 2500);
     printf("test_bus_6502: %.1f s on single instructions, %.1f s on sequences, %.1f s on stalls and steals\n",
            t1 - t0, t2 - t1, now_s() - t2);
     printf("test_bus_6502: %llu stall and steal states, %llu sample-point sweeps with a steal, %llu sequences "
-           "with the DMA\n", ULL(t5_cases), ULL(t5_samples), ULL(seqs_run - seqs0));
+           "with the DMA, %llu cuts of an interrupt's entry (%llu holding it at the limit)\n", ULL(t5_cases),
+           ULL(t5_samples), ULL(seqs_run - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
     printf("test_bus_6502: %llu single-instruction states, %llu sample-point runs, %llu sequences (%llu "
            "writing over their code), %llu instructions and %llu interrupts in I's runs, %llu cut runs\n",
            ULL(cases_run), ULL(sample_runs), ULL(seqs_run), ULL(seq_selfmod), ULL(seq_insns), ULL(seq_irqs),

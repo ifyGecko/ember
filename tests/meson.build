@@ -204,11 +204,16 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
              'world', 'seal', 'clock', 'space', 'wire', 'cross_wire', 'remote', 'world_snapshot', 'port',
              'instrument',
              'backends', 'name',
-             'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80', 'cycles_avr',
+             'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80',
              'cycles_6502', 'cycles_pic', 'record', 'video', 'bus_offsets', 'code_pages']
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
+# The AVR's instruction timing on a cycle clock (unit/test_cycles_avr.c), and an interrupt's
+# entry held at the time limit with its stack in a logging device that stalls (boards/busram.c).
+test('cycles_avr', executable('test_cycles_avr', 'unit/test_cycles_avr.c', 'boards/busram.c',
+    include_directories: include_directories('boards'), dependencies: core_dep),
+  suite: 'unit', kwargs: std)
 # The 6502's bus schedules (unit/test_bus_probe_6502.c, REDESIGN 23.19 T3): the probes of every
 # addressing mode and class on the four models against cycle-stamping test devices
 # (boards/stamp.c), the timer read, the sample point with the 6502's own latency, cuts and
