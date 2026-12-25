@@ -94,8 +94,12 @@ uam_block_result uam_interp_block_stepped(uam_cpu *cpu, const uam_block *blk,
  * scheduler's order. RAM and ROM fire nothing, nor does an access whose translation
  * fails (it faults, reaching nothing). uam_bus_run_due: the run loop's firing of
  * due timers on a hart that samples early (bt.sample), noting each timer's deadline.
- * uam_bus_irq_stamp: a line of the hart rose (uam_cpu_irq_sink). uam_bus_irq_held: at an
- * interrupt boundary, whether a change is held (an exit then requested). The snapshot's
+ * uam_bus_irq_stamp: a line of the hart rose (uam_cpu_irq_sink). uam_bus_irq_boundary: at
+ * an interrupt boundary of a hart with bt.boundary, `T` the run's time limit (root ticks;
+ * UAM_SCHED_TIME_MAX or more: none): 1 a change is held for one more instruction (the
+ * sample point; an exit then requested), -1 an interrupt pending whose entry would not fit
+ * before the limit (x->hold set, nothing taken: the run stops there), 0 irq_take is asked
+ * as on every other hart. The snapshot's
  * record "bus/HART": uam_bus_saves whether there is one, uam_bus_save and uam_bus_restore
  * write and read it, uam_bus_clear drops what a hart holds (a restore without the record,
  * a reset). */
@@ -106,7 +110,7 @@ void     uam_bus_due_at(uam_cpu *cpu, uint64_t addr, unsigned flags, unsigned si
                         uam_xlate_kind kind);
 unsigned uam_bus_run_due(struct uam_exec *x);
 void     uam_bus_irq_stamp(struct uam_exec *x);
-bool     uam_bus_irq_held(struct uam_exec *x);
+int      uam_bus_irq_boundary(struct uam_exec *x, uint64_t T);
 bool     uam_bus_saves(const struct uam_exec *x);
 void     uam_bus_save(const struct uam_exec *x, struct uam_state_writer *w);
 void     uam_bus_restore(struct uam_exec *x, struct uam_state_reader *r);
@@ -300,7 +304,7 @@ struct uam_run;
  *     the end, and then nothing below is kept). A line that rises is stamped with the time
  *     of the change in the hart's cycles (`stamp`, the latest since the last interrupt
  *     boundary: an access's time, or the first cycle at which the timer that made it was
- *     due); at the boundary (uam_bus_irq_held) a stamp past the end less the sample point
+ *     due); at the boundary (uam_bus_irq_boundary) a stamp past the end less the sample point
  *     holds the change for one more instruction (`held`, until the hart's count passes
  *     `held_icount`): the interrupt is not taken there and an exit is requested, so that
  *     the next block runs one instruction. A pending stamp and a hold are state of the
@@ -315,7 +319,14 @@ struct uam_run;
  *     and steals of the instruction that just ended landed (`land`, of the instruction
  *     `land_icount`), which move its poll when they land at or before it. A steal not
  *     taken and the landings of an instruction whose boundary is not passed are state of
- *     the hart, in the same record.
+ *     the hart, in the same record;
+ *   - an interrupt's entry (irq-entry-past, closed): `entry`, the most cycles the accesses
+ *     an interrupt's entry makes can add (the ISA's count, isa.h irq_entry_accesses, times
+ *     `allow`, read at sealing; on a cost table only); at the boundary
+ *     (uam_bus_irq_boundary) an interrupt whose entry would not fit before the time limit
+ *     is held there, the run stopping short of the limit (x->hold), as a steal's is.
+ *     `boundary`: sample or entry, so that a hart with neither tests one byte at its
+ *     interrupt boundary.
  */
 #define UAM_BUS_STEALS 8u    /* steals a hart holds at once (uam_hart_steal) */
 #define UAM_BUS_LANDS  16u   /* landings an instruction notes (more: merged into the last) */
@@ -323,6 +334,7 @@ typedef struct uam_bus_span { uint64_t at, cycles; } uam_bus_span;
 typedef struct uam_bus_hart {
     uint32_t sample;
     bool     firing, stamped, held;
+    bool     boundary;   /* sample or entry: the run loop's interrupt boundary asks here */
     uint64_t firing_when, stamp, held_icount;
     /* T5: stalls and steals (all 0 on a machine that declares and steals nothing) */
     uint64_t allow;
@@ -331,6 +343,10 @@ typedef struct uam_bus_hart {
     uint64_t steal_total, land_icount;
     uam_bus_span steal[UAM_BUS_STEALS];
     uam_bus_span land[UAM_BUS_LANDS];
+    /* irq-entry-past (REDESIGN 23.18): the most cycles an interrupt's entry can add to a
+     * hart on a cost table, its ISA's accesses (isa.h, irq_entry_accesses) each with
+     * `allow` (0 elsewhere, and where the machine declares nothing) */
+    uint64_t entry;
 } uam_bus_hart;
 
 /*

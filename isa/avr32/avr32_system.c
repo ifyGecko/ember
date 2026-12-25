@@ -330,6 +330,15 @@ static uint64_t avr32_irq_lines(uam_cpu *cpu)
     return 0;
 }
 
+/* An interrupt's entry (isa.h, irq_entry_accesses; REDESIGN 23.18): on AVR32A the pushes to
+ * the system stack, R8-R12, LR, the return address and SR for an interrupt (an NMI two of
+ * them), each one bus access (the translation is the TLB's, in registers): 8; AVR32B
+ * saves to RSR and RAR, no access. */
+static uint32_t avr32_irq_entry_accesses(const uam_cpu *cpu)
+{
+    return is_b(cpu->isa_state) ? 0 : 8;
+}
+
 static bool avr32_irq_wakeup(uam_cpu *cpu)
 {
     avr32_state *s = a32_st(cpu);
@@ -1145,6 +1154,7 @@ const uam_isa uam_isa_avr32 = {
     .take_exception = avr32_take_exception,
     .irq_take       = avr32_irq_take,
     .irq_wakeup     = avr32_irq_wakeup,
+    .irq_entry_accesses = avr32_irq_entry_accesses,
     .irq_input      = avr32_irq_input,
     .sysreg_read    = avr32_sysreg_read,
     .sysreg_write   = avr32_sysreg_write,

@@ -360,6 +360,14 @@ void uam_machine_clocks_seal(uam_machine *m)
                 .allow = stall_allowance(m),
                 .halts = (uint8_t)(hart->bus_timing && isa->steal_halts
                                    ? isa->steal_halts(hart->cpu) & UAM_STEAL_ANY : UAM_STEAL_ANY) };
+            /* and, on a cost table, what an interrupt's entry can add (isa.h,
+             * irq_entry_accesses: each of its accesses the allowance; REDESIGN 23.18) */
+            uam_bus_hart *bt = &hart->exec->bt;
+            if (hart->exec->b.costs && bt->allow && isa->irq_entry_accesses) {
+                const uint64_t n = isa->irq_entry_accesses(hart->cpu);
+                bt->entry = n && bt->allow > UINT64_MAX / n ? UINT64_MAX : n * bt->allow;
+            }
+            bt->boundary = bt->sample != 0 || bt->entry != 0;
             m->cycle = cc;
             if (m->nharts > 1) {
                 cc->shared = true;

@@ -145,12 +145,18 @@
 
         /* 2. Interrupts: only ever taken between blocks. (A bus-timed hart whose model
          * samples its lines before an instruction's end holds a line that rose past its
-         * sample point for one more instruction: bus_timing.c.) */
+         * sample point for one more instruction; a hart on a cost table whose machine
+         * declares stalls holds an interrupt whose entry would not fit before the time
+         * limit, the run stopping short of it, as at a steal above: bus_timing.c.) */
         const uint64_t from_pc = cpu->pc;
 #if UAM_RUN_CYCLES
-        if (__builtin_expect(x->bt.sample != 0, 0) && uam_bus_irq_held(x))
-            ;   /* held: not asked, an exit requested */
-        else
+        int ib;
+        if (__builtin_expect(x->bt.boundary != 0, 0)
+            && (ib = uam_bus_irq_boundary(x, smp ? time_limit(c) : tlimit)) != 0) {
+            if (ib < 0)
+                return UAM_STOP_TIME_LIMIT;
+            /* held: not asked, an exit requested */
+        } else
 #endif
         if (isa->irq_take(cpu) && !irq_taken(x, from_pc))
             return UAM_STOP_IRQ_HOOK;
@@ -225,9 +231,10 @@
             /* the most instructions a block of this hart has (the bound by blocks, 7) */
             if (blk->n_guest > x->max_guest)
                 x->max_guest = blk->n_guest;
-            /* and its longest instruction, where it has a cost table (limit_rule) */
+            /* and its longest instruction, where it has a cost table (limit_rule), with what
+             * an interrupt's entry can add */
             if (x->b.costs) {
-                const uint64_t w = block_worst(blk, x->bt.allow);
+                const uint64_t w = block_worst(blk, x->bt.allow, x->bt.entry);
                 if (w > x->max_cost)
                     x->max_cost = w;
             }

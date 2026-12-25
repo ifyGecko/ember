@@ -1340,9 +1340,11 @@ static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t allow, uin
     return i;
 }
 
-/* The worst of blk's instruction groups (x->max_cost is the most over the blocks the hart
- * translated). */
-static uint64_t block_worst(const uam_block *blk, uint64_t allow)
+/* The worst of blk's instruction groups, and `entry` (bt.entry: what an interrupt's entry
+ * can add, 0 without declared stalls) on top, so that a hart far from its limit by this is
+ * also far enough for an interrupt's entry (limit_rule). x->max_cost is the most over the
+ * blocks the hart translated. */
+static uint64_t block_worst(const uam_block *blk, uint64_t allow, uint64_t entry)
 {
     uint64_t most = 1;
     for (uint32_t i = 0; i < blk->n_insn;) {
@@ -1352,7 +1354,7 @@ static uint64_t block_worst(const uam_block *blk, uint64_t allow)
             most = w;
         i = next > i ? next : i + 1;
     }
-    return most;
+    return most > UINT64_MAX - entry ? UINT64_MAX : most + entry;
 }
 
 #define LIMIT_HELD UINT64_MAX   /* limit_rule: the next instruction does not fit */
@@ -1368,7 +1370,14 @@ static uint64_t block_worst(const uam_block *blk, uint64_t allow)
  * then the root tick it would end at, and the run stops at the time limit short of T. On
  * a bus-timed hart the steals armed and not yet taken (bt.steal_total) may land in any of
  * the instructions: they are foreseen once, before the first (a hart without bus timing
- * takes them at a boundary, which holds them itself: bus_timing.c). */
+ * takes them at a boundary, which holds them itself: bus_timing.c).
+ * An interrupt's entry (bt.entry, where the machine declares stalls; REDESIGN 23.18) is
+ * held at a boundary where it would not fit (bus_timing.c, uam_bus_irq_boundary), and
+ * whether it is held must not depend on where blocks happen to end: so blk stops at the
+ * first boundary after its first group from which an entry might not fit (its worst
+ * arrival plus bt.entry past `end`), and the loop comes round there. Every boundary at which
+ * an entry would not fit is then a boundary of the loop, however the run is cut (the worst
+ * arrival is never before the true one; max_cost holds bt.entry too, block_worst). */
 static uint64_t limit_rule(uam_exec *x, uam_cycle_node *cc, const uam_block *blk, uint64_t T,
                            bool *tail)
 {
@@ -1381,13 +1390,14 @@ static uint64_t limit_rule(uam_exec *x, uam_cycle_node *cc, const uam_block *blk
         return end - (most - 1);
     const uint64_t from = steal > UINT64_MAX - at ? UINT64_MAX : at + steal;
     uint64_t worst_at = from, st_at = at;
+    const uint64_t entry = x->bt.entry;
     unsigned k = 0;
     for (uint32_t i = 0; i < blk->n_insn;) {
         uint64_t st, w;
         const uint32_t next = group_cost(blk, i, x->bt.allow, &st, &w);
         if (next == i)
             break;
-        if (worst_at > end || w > end - worst_at) {
+        if (worst_at > end || w > end - worst_at || (k && entry && end - worst_at < entry)) {
             if (!k) {
                 const uint64_t e = w > UINT64_MAX - from ? UINT64_MAX : from + w;
                 const uint64_t h = uam_cycle_tick(cc, e);

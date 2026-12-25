@@ -697,6 +697,21 @@ static bool x86_irq_wakeup(uam_cpu *cpu)
            (s->nmi_pending && !s->nmi_blocked) || intr_ready(cpu);
 }
 
+/* An interrupt's entry (isa.h, irq_entry_accesses; REDESIGN 23.18), a bound read from the
+ * code, not a tight one: an SMI's state save writes 82 fields to SMRAM (either map); an NMI
+ * or INTR is delivered in at most four attempts (the event, a contributory fault or a #PF
+ * delivering it, a #PF after a contributory one, the #DF; a fault delivering the #DF shuts
+ * down), each at most some 60 linear accesses (the gate, a task switch's TSS read and
+ * written, its descriptors, busy bits and six segment loads, or the gate, the stack's
+ * descriptors and up to ten pushes), and a linear access at most 18 bus accesses (a walk
+ * of four reads on each of two pages, its bytes in up to ten aligned pieces): 4320; with a
+ * margin, 4608. */
+static uint32_t x86_irq_entry_accesses(const uam_cpu *cpu)
+{
+    (void)cpu;
+    return 4608;
+}
+
 static bool x86_irq_take(uam_cpu *cpu)
 {
     x86_state *s = x86_st(cpu);
@@ -1211,6 +1226,7 @@ const uam_isa uam_isa_x86_64 = {
     .take_exception = x86_take_exception,
     .irq_take       = x86_irq_take,
     .irq_wakeup     = x86_irq_wakeup,
+    .irq_entry_accesses = x86_irq_entry_accesses,
     .irq_input      = x86_irq_input,
     .sysreg_read    = x86_sysreg_read,
     .sysreg_write   = x86_sysreg_write,

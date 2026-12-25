@@ -259,6 +259,15 @@ static uint32_t m6502_steal_halts(const uam_cpu *cpu)
     return ((const m6502_state *)cpu->isa_state)->cfg.rdy_writes ? UAM_STEAL_ANY : UAM_STEAL_READ | UAM_STEAL_OTHER;
 }
 
+/* An interrupt's entry (isa.h, irq_entry_accesses; REDESIGN 23.18): the three pushes (the
+ * pc's two bytes, P) and the vector's two reads, IRQ and NMI alike: 5. (BRK is an
+ * instruction: its accesses are its IR's.) */
+static uint32_t m6502_irq_entry_accesses(const uam_cpu *cpu)
+{
+    (void)cpu;
+    return 5;
+}
+
 /* ---- decimal arithmetic ------------------------------------------------------------ */
 
 static unsigned pack(unsigned r, bool c, bool z, bool n, bool v)
@@ -541,4 +550,5 @@ const uam_isa uam_isa_m6502 = {
     .irq_sample     = m6502_irq_sample,
     .irq_held       = m6502_irq_held,
     .steal_halts    = m6502_steal_halts,
+    .irq_entry_accesses = m6502_irq_entry_accesses,
 };

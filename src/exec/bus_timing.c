@@ -28,12 +28,20 @@
  *     sink) with the time it is made, in the hart's cycles: the access's (cpu->cycles,
  *     which the executors set to it), or, from a timer's callback the core fires (here or
  *     at the run loop's boundary, uam_bus_run_due), the first cycle at which that timer was
- *     due, not the later time it fires at. At the boundary (uam_bus_irq_held, the run loop
- *     before isa->irq_take) a stamp past the instruction's end less the sample point holds
- *     the interrupt for one more instruction: irq_take is not asked, an exit is requested,
- *     and the next block runs one instruction (the mechanism the 6502's own latency uses).
- *     A falling line is not held (the hart sees the line as it is at the boundary). A hart
- *     that waits samples all the time: nothing is held for it.
+ *     due, not the later time it fires at. At the boundary (uam_bus_irq_boundary, the run
+ *     loop before isa->irq_take) a stamp past the instruction's end less the sample point
+ *     holds the interrupt for one more instruction: irq_take is not asked, an exit is
+ *     requested, and the next block runs one instruction (the mechanism the 6502's own
+ *     latency uses). A falling line is not held (the hart sees the line as it is at the
+ *     boundary). A hart that waits samples all the time: nothing is held for it.
+ *
+ *   - An interrupt's entry (REDESIGN 23.18, irq-entry-past). On a hart on a cost table
+ *     whose machine declares stalls, the accesses irq_take makes (its ISA's count, isa.h
+ *     irq_entry_accesses) may each stall by the machine's allowance, as an instruction's
+ *     may: at the same boundary, after the sample point, an interrupt pending whose entry
+ *     would end past the time limit is held there (uam_bus_irq_boundary -1, x->hold the
+ *     tick it would end at), as a steal is (uam_bus_steal_boundary), so that no entry
+ *     carries the hart past a limit or a grant. A hart waiting wakes there, then enters.
  *
  *   - Stalls and steals (T5). A stall (uam_device_stall) adds to the hart at its access's
  *     time and moves the rest of the instruction. A steal (uam_hart_steal) is held here
@@ -241,7 +249,7 @@ void uam_bus_irq_stamp(uam_exec *x)
     }
 }
 
-bool uam_bus_irq_held(uam_exec *x)
+static bool irq_held(uam_exec *x)
 {
     uam_bus_hart *bt = &x->bt;
     uam_cpu *cpu = x->cpu;
@@ -263,6 +271,34 @@ bool uam_bus_irq_held(uam_exec *x)
         bt->held = false;
     }
     return false;
+}
+
+/* An interrupt's entry and the time limit T (irq-entry-past): pending (irq_wakeup: what
+ * irq_take takes wakes, isa.h) and its accesses, each with the stall allowance, ending past
+ * the last cycle whose tick is at or before T, it is held: x->hold the root tick it would
+ * end at, as a steal's at a boundary (uam_bus_steal_boundary). Nothing changes: the run
+ * that goes on comes round to this boundary and takes it there. */
+static bool entry_held(uam_exec *x, uint64_t T)
+{
+    uam_cpu *cpu = x->cpu;
+    if (T >= UAM_SCHED_TIME_MAX)
+        return false;
+    uam_cycle_node *cc = uam_cycle_of(cpu->clock);
+    const uint64_t e = sat_add(cpu->cycles, x->bt.entry);
+    if (e <= uam_cycle_first(cc, T + 1) - 1)
+        return false;
+    if (cpu->isa->irq_wakeup && !cpu->isa->irq_wakeup(cpu))
+        return false;
+    const uint64_t h = uam_cycle_tick(cc, e);
+    x->hold = h ? h : 1;
+    return true;
+}
+
+int uam_bus_irq_boundary(uam_exec *x, uint64_t T)
+{
+    if (x->bt.sample && irq_held(x))
+        return 1;
+    return x->bt.entry && entry_held(x, T) ? -1 : 0;
 }
 
 /* What can still hold something at the next boundary (where the hart stands now: nothing
