@@ -7,8 +7,9 @@
  * T-states against an expectation derived by hand from the Z80 CPU user manual (part 5).
  *
  * The rig: one hart on a cycle clock (ratio 1), a code RAM at 0x0000-0x0FFF (one whole
- * page: a translation's page generation is read at its page's base; REDESIGN 23.19 T4;
- * the interrupt entries 0x0038 and 0x0066 in it), two logging memory devices
+ * page, laid out so in T4 when code in a region that did not hold its page's base missed
+ * its own writes, which it no longer does: unit/test_code_pages.c; the interrupt entries
+ * 0x0038 and 0x0066 in it), two logging memory devices
  * (tests/boards/busram.h: every data access logged with its T-state, address, value,
  * kind) at 0x1000-0x1FFF and 0x2000-0xFFFF, and a third over the whole I/O space
  * (UAM_Z80_IO_BASE, the port address decoded whole). The low device's line (a write of

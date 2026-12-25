@@ -7,9 +7,9 @@
  *
  * The rig: one hart on a cycle clock (ratio 1), its memory two logging memory devices
  * (tests/boards/busram.h: every data access logged with its cycle, address, value, kind)
- * around a code RAM at 0x1000-0x1FFF (one whole page: a translation's page generation is
- * read at its page's base, so code in a region that does not hold its page's base would
- * not see its own writes; REDESIGN 23.19 T4); the low device's line (a write of bit 0 at
+ * around a code RAM at 0x1000-0x1FFF (one whole page, laid out so in T4 when code in a
+ * region that did not hold its page's base missed its own writes; it no longer does,
+ * unit/test_code_pages.c, REDESIGN 23.18); the low device's line (a write of bit 0 at
  * 0x02FF, or its timer) on IRQ 1; the IRQ vector at 0x1700. Four executors: the bus-timed
  * interpreter (I), the bus-timed JIT (J), the stepped interpreter in its reference mode
  * (R: the table decides) and in its check mode (C: the IR decides where they disagree).
