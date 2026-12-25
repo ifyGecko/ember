@@ -1419,8 +1419,8 @@ int main(int argc, char **argv)
     printf("test_bus_6502: %.1f s on single instructions, %.1f s on sequences, %.1f s on stalls and steals\n",
            t1 - t0, t2 - t1, now_s() - t2);
     printf("test_bus_6502: %llu stall and steal states, %llu sample-point sweeps with a steal, %llu sequences "
-           "with the DMA, %llu cuts of an interrupt's entry (%llu holding it at the limit)\n", ULL(t5_cases),
-           ULL(t5_samples), ULL(seqs_run - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
+           "with the DMA, %llu cuts of an entry, an interrupt's or a reset's (%llu holding it at the limit)\n",
+           ULL(t5_cases), ULL(t5_samples), ULL(seqs_run - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
     printf("test_bus_6502: %llu single-instruction states, %llu sample-point runs, %llu sequences (%llu "
            "writing over their code), %llu instructions and %llu interrupts in I's runs, %llu cut runs\n",
            ULL(cases_run), ULL(sample_runs), ULL(seqs_run), ULL(seq_selfmod), ULL(seq_insns), ULL(seq_irqs),
