@@ -124,9 +124,13 @@
                     continue;
                 }
                 /* A timer asked for a stop: seen here, at its tick, before the hart runs,
-                 * waits or skips a spin's passes. */
+                 * waits or skips a spin's passes. A reset it requested is taken at this
+                 * boundary (0), not after the next block, whose end depends on where the
+                 * run was cut. */
                 if (uam_run_stop_asked(c))
                     return UAM_STOP_REQUEST;
+                if (c->reset_request)
+                    continue;
             }
         }
         if (c->host.poll && ++c->blocks_since_poll >= c->host.poll_interval) {
@@ -134,11 +138,9 @@
             c->host.poll(c->host.ctx);
             if (uam_run_stop_asked(c))   /* a host event asked for a stop: seen at its tick */
                 return UAM_STOP_REQUEST;
+            if (c->reset_request)   /* and a reset, as a timer's above */
+                continue;
         }
-        /* A reset a timer or a host event requested here: taken at this boundary (0), not
-         * after the next block, whose end depends on where the run was cut. */
-        if (__builtin_expect(c->reset_request, 0))
-            continue;
         cpu->exit_request = false;
 #if UAM_RUN_CYCLES
         /* 1b. Steals due (bus_timing.c): taken here, before the interrupts, unless they would
