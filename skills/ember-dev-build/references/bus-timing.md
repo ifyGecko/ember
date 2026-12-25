@@ -154,14 +154,13 @@ hart holds (an interrupt held by the sample point, a steal not yet taken) is its
 `bus/HART`. `--fuzz-replay` and campaigns take a bus-timed hart (`ember-fuzz`); a recording
 replays the same, an entry due inside an instruction entering at the device access. The
 monitor's and gdb's step is an instruction. Two things a fuzz run notices: the declared
-stalls make a time budget stop instructions earlier, and while a steal is pending the hart
-runs on the interpreter, not the JIT.
+stalls make a time budget stop instructions earlier (an interrupt whose entry would not
+fit is held at the boundary, pending, and taken by the next run), and while a steal is
+pending the hart runs on the interpreter, not the JIT.
 
 ## Known limits
 
-`docs/clock.md` "Known limits": an interrupt's entry (its pushes and vector reads) is not
-foreseen by the time limit, so a stack in a device that stalls can carry the hart past a
-limit by those stalls; the 6502's stack read in the cycle S moves is not made and a taken
-branch in its page does not delay an interrupt; a Z80 steal lands at its own T-state, not at
-the end of the machine cycle, and the interrupt acknowledge's T-states are not modelled. A
-board whose firmware depends on one of these says so in its journal.
+`docs/clock.md` "Known limits": the 6502's stack read in the cycle S moves is not made and a
+taken branch in its page does not delay an interrupt; a Z80 steal lands at its own T-state,
+not at the end of the machine cycle, and the interrupt acknowledge's T-states are not
+modelled. A board whose firmware depends on one of these says so in its journal.

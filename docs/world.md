@@ -139,13 +139,15 @@ its hart stops before an instruction that would end past it, and the machine is 
 again only on a grant that reaches that instruction's end. Where instructions are longer
 than the latencies between machines, every machine may be held so at once, each waiting
 for another; then the machine furthest behind (ties to the first created) runs one turn
-to that end, past its grant by that one instruction, the only place a grant is passed.
+to that end, past its grant by that one instruction (or the interrupt's entry it stands
+before, below), the only place a grant is passed.
 That point depends on the world's state alone, so the result is the same on both runners
 however runs are cut; events due within that instruction arrive late, as many in every
 run (`REDESIGN.md` 22.17, "Decided after step 9"). The stalls and steals a machine's
-devices declare (`uam_device_max_stall`) are foreseen the same way; an interrupt's entry
-into a stack in a device that stalls is not, and can pass a grant by those stalls
-(`docs/clock.md`, bus timing's known limits).
+devices declare (`uam_device_max_stall`) are foreseen the same way, and so is an
+interrupt's entry into a stack in a device that stalls: an entry that would not fit in the
+grant is held at its boundary, the machine short of the grant, runnable on a grant that
+reaches the entry's end, and taken there (`docs/clock.md`, the time limit).
 
 - `uam_world_run` returns true when every machine has stopped or waits for what cannot
   come, or the run was ended; false when every machine that runs reached `until` (world

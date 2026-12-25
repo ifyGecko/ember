@@ -261,8 +261,19 @@ last access at the instruction's end (where `OTHER` halts) or at the boundary. A
 that grants the bus only at the end of a machine cycle (the Z80) is not expressible: the
 core has no mark for a machine cycle's end, and lands the steal at its own cycle. An
 interrupt's entry (`irq_take`) makes its pushes and vector reads at the boundary, at the
-hart's time, charges no cycles and is not foreseen by the time limit's rule (`docs/clock.md`,
-known limits).
+hart's time, and charges no cycles; each may stall like an instruction's access. What the
+ISA declares is how many bus accesses its entry makes at most, with `irq_entry_accesses`
+(read at sealing; none: 0): every read or write `irq_take` makes through the bus, pushes,
+vector and descriptor reads and any table walk on the way (the Z80 4, its two pushes and IM
+2's two vector reads; the 6502 5; the 8-bit AVR 2, or 3 with a 22-bit pc; AVR32A 8, B 0;
+x86-64 a bound from reading, 4608; the 8051's, the PIC's and every other ISA's entry touches
+no bus: none). On a hart on a cost table whose machine declares stalls, the time limit's
+rule holds an interrupt whose entry, each access with the machine's allowance, would not fit
+before the limit: the hart stops at the boundary, the interrupt pending, and takes it there
+when it next runs (`docs/clock.md`, the time limit). To decide that without calling
+`irq_take`, the core asks `irq_wakeup`: an ISA's `irq_take` must take nothing where
+`irq_wakeup` is false (every ISA's does: it is the wake condition, enables and masks aside).
+The bus timing brick is not needed for this: a hart without it stalls the same.
 
 **Writing a schedule.** Behind `uam_lift_bus` the lifter gives each `LD` and `ST` the
 cycle the processor makes it in (`uam_bus_at` before the op), and emits the accesses the
@@ -279,19 +290,21 @@ gives every instruction its accesses' T-states (a memory access in its machine c
 an I/O access in the T3 after the automatic wait state), and the access helpers take them
 in the IR's order.
 
-**Adding bus timing to an ISA, in order.** (1) Set `bus_timing` in the descriptor and
-give each access its cycle behind `uam_lift_bus` (above), with the dummy accesses the
+**Adding bus timing to an ISA, in order.** (1) Set `bus_timing` in the descriptor and give
+each access its cycle behind `uam_lift_bus` (above), with the dummy accesses the
 documentation lists; check that a hart without the brick lifts the same IR as before
 (`tools/identity.sh`). (2) Give `irq_sample` if the processor samples its lines before an
 instruction's end, and `irq_held` if the ISA keeps an interrupt latency of its own in its
-state (a flag a CLI, SEI, PLP or EI sets for the next boundary). (3) Give `steal_halts`.
-(4) Write the bus-cycle table (below) from the cycle-by-cycle listings, by someone who has
-not read the schedule, with what the documents leave open in its head. (5) A test board in
-`tests/boards` with `-o bus=1` and the test devices `stamp` (a read returns the low bits of
-its time) and `busram` (logging memory with a stall, a DMA and a timer line), and a
-differential test on the shape of `test_bus_6502.c` and `test_bus_z80.c`: every opcode of
-every model on the four executors, the sample point at every cycle, stalls and steals at
-every cycle, sequences cut and restored. (6) Measure the bench with the brick against the
+state (a flag a CLI, SEI, PLP or EI sets for the next boundary). (3) Give `steal_halts`, and
+`irq_entry_accesses` if the interrupt's entry makes any bus access (its most, every model
+counted; any ISA on a cost table needs it, bus-timed or not). (4) Write the bus-cycle table
+(below) from the cycle-by-cycle listings, by someone who has not read the schedule, with
+what the documents leave open in its head. (5) A test board in `tests/boards` with `-o
+bus=1` and the test devices `stamp` (a read returns the low bits of its time) and `busram`
+(logging memory with a stall, a DMA and a timer line), and a differential test on the shape
+of `test_bus_6502.c` and `test_bus_z80.c`: every opcode of every model on the four
+executors, the sample point at every cycle, stalls and steals at every cycle, sequences cut
+and restored. (6) Measure the bench with the brick against the
 cycle clock without it.
 
 **Checking a schedule: the bus-cycle table.** A schedule is checked against a second
@@ -759,20 +772,22 @@ part of this specification: they are in [`architecture.md`](architecture.md), se
 and the README's status.
 
 What a module declares besides its lifter is its descriptor, `uam_isa` (`uam/isa.h`), one
-per ISA whatever the byte order: its name, address width, byte order (below, §10a) and
-fetch order, register table and helpers; `init`, `fini` and `reset`; `take_exception`,
-`irq_take`, `irq_wakeup` and `irq_input`; `sysreg_read` and `sysreg_write`; and the
-optional ones: `translate` and `xlate_class` (§10a), `gdb` (`uam_gdb_arch`: the target
-description, register numbering and widths a gdb stub serves for the harts of this ISA in
-one byte order, with `pc_state_bits` where pc bits select an instruction set), `save` and
-`restore` of the ISA's own state, `irq_lines` (what the interrupt observer is told),
-`switch_in` (a multiprocessor machine is about to run this hart after another: state the
-platform keeps once for all processors follows it), `pc_moved` (§10b), `access_state` (§6.1)
-and `reg_spaces` (§7.4). A module reaches the rest of the machine through its hart: `init`
-publishes the hart's line ends and declares its port ends on the hart's brick
-(`uam_cpu_brick`; each input into `uam_cpu_irq_sink`), the module reads time and arms its
-timers on the hart's clock (`cpu->clock`), reads the number its guest sees as the
-processor's own with `uam_cpu_arch_id`, and a CPU model setter refuses after sealing
+per ISA whatever the byte order: its name, address width, byte order (below, §10a) and fetch
+order, register table and helpers; `init`, `fini` and `reset`; `take_exception`, `irq_take`,
+`irq_wakeup` and `irq_input`; `sysreg_read` and `sysreg_write`; and the optional ones:
+`translate` and `xlate_class` (§10a), `gdb` (`uam_gdb_arch`: the target description,
+register numbering and widths a gdb stub serves for the harts of this ISA in one byte order,
+with `pc_state_bits` where pc bits select an instruction set), `save` and `restore` of the
+ISA's own state, `irq_lines` (what the interrupt observer is told), `switch_in` (a
+multiprocessor machine is about to run this hart after another: state the platform keeps
+once for all processors follows it), `pc_moved` (§10b), `access_state` (§6.1), `reg_spaces`
+(§7.4), and bus timing's `bus_timing`, `irq_sample`, `irq_held` and `steal_halts` with
+`irq_entry_accesses`, the most bus accesses an interrupt's entry makes, which the time
+limit's rule foresees on a cost table (§6.2). A module reaches the rest of the machine
+through its hart: `init` publishes the hart's line ends and declares its port ends on the
+hart's brick (`uam_cpu_brick`; each input into `uam_cpu_irq_sink`), the module reads time
+and arms its timers on the hart's clock (`cpu->clock`), reads the number its guest sees as
+the processor's own with `uam_cpu_arch_id`, and a CPU model setter refuses after sealing
 (`uam_cpu_model_check`).
 
 ## 10a. Delay slots and address translation (added for MIPS32)

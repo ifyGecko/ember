@@ -243,9 +243,11 @@ Bus timing (`REDESIGN.md` 23.18 has the detail and the options; `docs/clock.md` 
 timing" is the guide). Nothing here changes a run that places no bus timing, declares no
 stall and arms no steal.
 
-- **An interrupt's entry can carry a hart past the time limit** (irq-entry-past): its pushes
-  and vector reads stall in a device the limit rule does not foresee there; a world's grant
-  is passed by those stalls. Seen on the Z80. *(seen)*
+- **An exception's entry is not foreseen by the time limit** where the ISA delivers one by
+  pushing (`take_exception`: x86-64's faults, AVR32's exceptions): an instruction that
+  faults on a cost table with the stack in a device that stalls can stand its hart past the
+  limit by those stalls, as an interrupt's entry did before `irq_entry_accesses`. No test
+  board meets it. *(read)*
 - **Accepted differences from the processors' documents:** the 6502's stack read at S, its
   taken branch's interrupt delay, BBR/BBS's second read, WAI/STP's cycles on the W65C02S;
   the Z80's steal landing at its own T-state and its unmodelled acknowledge. *(read)*

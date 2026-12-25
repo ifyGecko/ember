@@ -265,10 +265,21 @@ starts past it. Its clock is therefore never past the limit at the end of a run:
 - foreseen too: the stalls and steals the machine's devices declare
   (`uam_device_max_stall`), added for every access of the instruction, and the
   steals armed on the hart before it ([bus timing](#steals));
+- and an interrupt's entry, where the machine declares stalls: its pushes and
+  vector reads (as many as the ISA declares, `irq_entry_accesses`: the Z80 4,
+  the 6502 5, the AVR 2 or 3) each with the same allowance. An interrupt
+  pending at a boundary whose entry would not fit is held there: the run ends
+  with `UAM_STOP_TIME_LIMIT` short of the limit, the hart at that boundary (or
+  waiting there, if the interrupt is what would wake it), the interrupt still
+  pending, and a later run whose limit reaches the entry's end takes it at
+  that same boundary. So that where it is held does not depend on how the run
+  was cut, a hart within that allowance of its limit runs one instruction a
+  block, and stops at any boundary from which an entry might not fit while
+  something is pending (enabled or not: the wake condition, `irq_wakeup`), a
+  few instructions early at most; a machine that declares no stalls pays
+  nothing and stops where it did;
 - not foreseen: a stall or steal a device makes without declaring it, a
-  dynamic cost a lifter computes rather than names (no ISA's table does), and
-  the stalls of the accesses an interrupt's entry makes (a stack in a device
-  that stalls), which take effect as they run and can carry the hart past the limit; and an idle
+  dynamic cost a lifter computes rather than names (no ISA's table does); and an idle
   hart's catch-up at a clock slower than the root, which ends at its first
   cycle at or past the limit (a waiting hart runs no instruction).
 
@@ -277,10 +288,11 @@ instruction costs one cycle, so one that starts before the limit ends by it
 (at a clock slower than the root, at its first cycle at or past the limit).
 
 In a world, a machine short of its grant runs again only on a grant that
-reaches the end of the instruction it stands before. Where instructions are
-longer than the latencies between machines, every machine may be held so at
-once, each waiting for another to move; then the one furthest behind runs that
-one instruction past its grant, the only place a machine passes a grant
+reaches the end of the instruction (or the interrupt's entry, with its
+allowance) it stands before. Where instructions are longer than the latencies
+between machines, every machine may be held so at once, each waiting for
+another to move; then the one furthest behind runs that one instruction (or
+that entry) past its grant, the only place a machine passes a grant
 (`docs/world.md`).
 
 ## Several harts
@@ -557,12 +569,14 @@ access) is in the device's declaration.
 
 A bus-timed machine is a cycle machine to the world runner: every access lies
 inside its instruction, and an instruction is begun only where it ends inside
-the grant, so its accesses, stalls and steals stay inside the grant (except
-an interrupt's entry, below). A remote window's owner is brought up to a
-reader's access by whole instructions, so a write the owner makes inside an
-instruction that straddles the reader's time is not seen. The threaded runner
-has nothing new to do (a machine's accesses, timers and steals are on its own
-thread), but no test runs a bus-timed machine on threads.
+the grant, so its accesses, stalls and steals stay inside the grant; so does
+an interrupt's entry, held where it would not fit (the time limit, above). A
+remote window's owner is brought up to a reader's access by whole
+instructions, so a write the owner makes inside an instruction that straddles
+the reader's time is not seen. The threaded runner has nothing new to do (a
+machine's accesses, timers and steals are on its own thread), and a world of
+two with a bus-timed Z80 runs on it in `test_bus_z80` (an interrupt's entry
+held at each grant).
 
 ### Per ISA
 
@@ -588,7 +602,8 @@ Interrupts are sampled in the cycle before an instruction's last
 one instruction on the processor; ember does not. Steals halt the NMOS, the
 2A03 and the R65C02 on reads and cycles that are no access (not on writes),
 the W65C02S on every cycle (`uam_m6502_config.rdy_writes`). An interrupt's
-entry costs no cycles; its pushes and vector reads are made at the boundary.
+entry costs no cycles; its pushes and vector reads (5) are made at the
+boundary, held there where their stalls would not fit before a limit.
 
 **Z80** (both models; `include/uam/isa/z80.h`). Each memory read or write in its
 machine cycle's T3, each input or output in the T3 after the automatic wait
@@ -603,7 +618,8 @@ processor grants it at the end of the machine cycle: an access in the machine
 cycle the request arrives in is made after the stolen T-states, up to a
 machine cycle early for the grant. The interrupt acknowledge is not modelled:
 no T-states are charged for taking an interrupt (11 to 19 on the processor),
-and its pushes and IM 2's vector reads are made at the boundary.
+and its pushes and IM 2's vector reads (4) are made at the boundary, held
+there where their stalls would not fit before a limit.
 
 ### Checking a schedule
 
@@ -632,13 +648,6 @@ ISA and its table: `docs/uam-isa.md` 6.2.
 
 ### Known limits
 
-- **An interrupt's entry can pass the time limit.** The limit's rule foresees
-  an instruction's accesses, not those the ISA makes taking an interrupt (the
-  Z80's pushes and IM 2's vector reads, the 6502's pushes and vector reads).
-  With the stack in a device that stalls, an interrupt taken just short of the
-  limit stands the hart past it by those stalls (seen on a bus-timed Z80; the
-  6502 is open to it by reading). A cut run still ends as the uncut one, but a world's grant is
-  passed by them.
 - **A steal inside a stall** lands after the stall, by a rule no test pins.
 - **The 6502's taken branch** that crosses no page does not delay an
   interrupt; **its stack read at S** is not made.
@@ -650,6 +659,10 @@ ISA and its table: `docs/uam-isa.md` 6.2.
   of a memory region (a device's stall only); opcode fetches reach no device.
 - **A hold is for every line**: a line raised late holds, for one instruction,
   another that was raised in time.
+- **An exception's entry** is not foreseen by the time limit (an interrupt's
+  is): where the ISA pushes to deliver one (x86-64's faults, AVR32's), a
+  faulting instruction with the stack in a device that stalls can stand the
+  hart past the limit by those stalls.
 
 `REDESIGN.md` 23.18 has the open list, with the options for each.
 
@@ -662,9 +675,9 @@ Exact, on a cycle clock:
 - where a block stops: before the first instruction that starts at or past a
   deadline (an instruction that starts before it runs whole, as a processor
   finishes an instruction before it takes an interrupt);
-- where a run stops at its **time limit** on a cost table (below): never past it
-  (but for an interrupt's entry with the stack in a device that stalls:
-  [known limits](#known-limits));
+- where a run stops at its **time limit** on a cost table (below): never past it,
+  an interrupt's entry into a stack in a device that stalls included (an
+  exception's entry aside: known limits);
 - with bus timing placed, the cycle of each device access inside its
   instruction, as the ISA's schedule gives it;
 - timer firing times, on every clock and across every rate change;

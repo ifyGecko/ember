@@ -9694,8 +9694,9 @@ video, audio or input stream class.
   devices declare nothing stalls nothing past a limit, and pays nothing. *As landed*
   (23.19 T5 departure 1): the allowance is blanket, the sum of the machine's declarations
   for every `LD`, `ST`, `AMO` and `CAS` on every cost-table hart (a block's accesses carry
-  no proof of their region); open in 23.18. Not foreseen: the accesses an interrupt's
-  entry makes (irq-entry-past, 23.18).
+  no proof of their region); open in 23.18. The accesses an interrupt's entry makes are
+  foreseen since irq-entry-past's fix (74ba17b, 23.18): the ISA declares their most
+  (`irq_entry_accesses`), each with the same allowance.
 - **Steals.** A device that takes the bus (a DMA, a video fetch that halts the processor)
   arms a steal: cycles taken from a hart from a time on. A bus-timed hart applies it at its
   first access at or after that time of a kind its model halts on (the NMOS 6502 halts on
@@ -9724,8 +9725,9 @@ video, audio or input stream class.
   an instruction is never begun past the limit, so no access is ever past a limit or a
   grant. With declared stalls, neither is a stall (23.4). `uam_exec.hold`, `uam_turn.need`
   and the forced turn are unchanged. *As landed*, but for an interrupt's entry: its pushes
-  and vector reads in a device that stalls can carry the hart past a limit or a grant
-  (irq-entry-past, found in T6; 23.18).
+  and vector reads in a device that stalls could carry the hart past a limit or a grant
+  (irq-entry-past, found in T6); fixed since in 74ba17b (23.18): an entry that would not fit
+  is held at its boundary, `uam_exec.hold` its end, and a forced turn takes it.
 - **Several harts in rounds.** A shared device reads the monotone timeline, up to a quantum
   ahead of a hart behind it; per-access times are exact only for devices on the hart's own
   clock. Bus timing is refused on a machine of several harts in step 10 (23.16 decision 12;
@@ -10051,7 +10053,8 @@ rule), the identity gate identical at each.
   and the ISA is told a hold began (`irq_held`); the allowance for declared stalls is
   blanket; steals land per the model's halting kinds, inside a stall after it, on the Z80 at
   their own T-state; the stepped interpreter is core-private with two modes; the 6502's
-  stack read at S is not made; the interrupt's entry is not foreseen by the limit rule;
+  stack read at S is not made; the interrupt's entry is not foreseen by the limit rule
+  (foreseen since 74ba17b, 23.18);
   `--trace mmio` prints no access time.
 
 ### 23.16 Decisions, as taken
@@ -10155,23 +10158,21 @@ page's base not invalidated by its own writes (found in T4; fixed in b28f324: a 
 that no one region holds whole, on a page of its own, takes the highest generation of the
 region pages it shows and of the map, the code is marked in every region that holds it,
 and a page that shows two pages of its region keeps no inline store where either holds
-code; `test_code_pages`; `docs/architecture.md`, "Code wherever it is mapped").
+code; `test_code_pages`; `docs/architecture.md`, "Code wherever it is mapped"),
+irq-entry-past, an interrupt's entry carrying a hart past the time limit (found in T6;
+fixed in 74ba17b by option (a): `uam_isa.irq_entry_accesses`, ABI 85, the most bus accesses
+an ISA's entry makes, the Z80 4, the 6502 5, the 8-bit AVR 2 or 3, AVR32A 8, x86-64 a
+bound from reading of 4608, none on the rest; on a cost-table hart whose machine declares
+stalls the entry's need is that many times the allowance, folded into a block's worst
+cost, a hart within it of the limit run an instruction a block, and an interrupt whose
+entry would not fit held at the boundary where the ISA's wake condition holds, the hart's
+`hold` the entry's end, taken there by the next run or a forced turn; cut-independent
+because every boundary where it could hold is a boundary of every timeline;
+`test_bus_z80`, `test_bus_6502`, `test_cycles_avr`, a world case on both runners;
+`docs/clock.md`, the time limit).
 
 **Decisions for the owner.**
 
-- **irq-entry-past: an interrupt's entry can carry a hart past the time limit** (T6). The
-  limit rule foresees an instruction's accesses (the machine's declared stalls for each,
-  `uam_device_max_stall`) but not those the ISA makes taking an interrupt (`irq_take`: the
-  Z80's two pushes and IM 2's two vector reads, the 6502's three pushes and two vector
-  reads). With the stack in a device that stalls, an interrupt taken just short of the
-  limit stands the hart past it by the entry's stalls (seen on the Z80 in `test_bus_z80
-  --long`, pinned by hand as `irq-entry-past`; the 6502 open to it by reading). Affects a
-  world's grant (passed by those cycles) and the "never past the limit" rule; a cut run
-  still ends as the uncut one. Options: (a) the ISA declares the most accesses its entry
-  makes (a descriptor field, an ABI change) and the run loop holds an interrupt that would
-  not fit, as it holds a boundary steal; (b) the entry's accesses made at their cycles as
-  instructions' are, with the acknowledge cycles (below); (c) leave it, documented
-  (`docs/clock.md`, known limits).
 - **WAI and STP on the W65C02S: 3 cycles or 2** (T4). The bus-cycle table gives 3 (the
   opcode matrix), the cost table and `cycles_6502_manual.inc` 2; no document read lists
   them cycle by cycle. Affects a W65C02S's time across a WAI or an STP by one cycle.
@@ -10225,7 +10226,8 @@ code; `test_code_pages`; `docs/architecture.md`, "Code wherever it is mapped").
   part). Affects a board whose device times the acknowledge, and any firmware that counts
   cycles across interrupts, on every cycle-clock hart. Options: keep (the cost table's rule
   since step 6); charge the entry's cycles (a change to the cycle clock on those ISAs, with
-  or without the brick); with irq-entry-past (b), make its accesses at their cycles.
+  or without the brick); make the entry's accesses at their cycles (the hold of
+  irq-entry-past's fix would then take the entry's cycles as well as its stalls).
 - **A hold is for every line** (T2 departure 2, met in T3): on the 6502 a hold after SEI or
   PLP for a line raised late clears the model's own latency, so another line raised in time
   waits with it; an NMI raised late holds a pending IRQ too. Not tested. Affects interrupt
@@ -10269,6 +10271,10 @@ code; `test_code_pages`; `docs/architecture.md`, "Code wherever it is mapped").
 - The 65C02s' unused opcodes make no access (neither transcription establishes the reads
   T3 assumed); the NMOS undocumented opcodes' bus behaviour is their modes'.
 - A bus-timed hart with a steal pending runs on the interpreter until it is taken.
+- An exception's entry is not foreseen by the time limit: where `take_exception` pushes
+  (x86-64's faults, AVR32's exceptions), a faulting instruction with the stack in a device
+  that stalls can stand its hart past the limit by those stalls (by reading; no test board
+  meets it). An interrupt's entry is foreseen (74ba17b).
 - The stepped interpreter: a poll at an instruction's last cycle is not expressible
   (`poll < n`; neither ISA needs it); a table's cycles past the IR's count are reported, not
   walked; it is not placeable outside tests (stepping by cycle in the monitor and gdb is
@@ -10289,6 +10295,10 @@ code; `test_code_pages`; `docs/architecture.md`, "Code wherever it is mapped").
 - How many boards need the multi-master executor (23.6).
 - The AArch64 speed of every figure (cross builds, under user-mode emulation only).
 - That the OS rows above 1.005 in T1's tables are noise and not a fixed cost.
+- x86-64's `irq_entry_accesses` (4608): a bound from reading the delivery code (an SMI's
+  save map, up to four delivery attempts of a page-walked frame), not a count measured; the
+  8-bit AVR's and AVR32's counts are read, not run on a stalling stack (the AVR's is run,
+  `test_cycles_avr`).
 
 **Test gaps.**
 
@@ -10297,8 +10307,9 @@ code; `test_code_pages`; `docs/architecture.md`, "Code wherever it is mapped").
   the two on its instructions); the stepped interpreter's continuation polling as an
   instruction's end (the table's poll and the model's differ nowhere on the Z80).
 - **The threaded runner's widened hold** (T5 departure 8): no test holds a steal on a
-  unit-cost hart on threads; and no test runs a bus-timed machine, or a world of one, on
-  threads.
+  unit-cost hart on threads; and no test runs a world of one bus-timed machine on threads
+  (a world of two, a bus-timed Z80 and a spinning hart, runs on threads in `test_bus_z80`'s
+  interrupt-entry case, 74ba17b).
 - **Steals on several harts in rounds** (harts without bus timing): argued, not run.
 - **One line held, another taken at one boundary**: not tested (above).
 - **Fuzz throughput with the brick placed**: not measured (T7 ran a `--fuzz-replay` on a
@@ -12092,7 +12103,8 @@ models, its bus-cycle table and `test_bus_z80`, with the departures below.
   steal of 2 or 3 at every T-state (every other off the main page), the sample point with
   both (12975 states, 2580 sweeps); by hand, LD A,(nn) twice with a steal of 3 at five
   T-states, with and without wait states; 6 sequences with the DMA and its timer, cut and
-  restored; irq-entry-past pinned (23.18); refusals (the stepped placement without the
+  restored; irq-entry-past pinned (23.18; fixed since in 74ba17b, the pin now a check of the
+  hold); refusals (the stepped placement without the
   brick, bus timing on the instruction clock and on unit cost, a table of another ISA, the
   fuzz harness's needs, `z80-test` `bus=2`). `--long`: 12657291 checks, 418056 states,
   1367393 sample runs, 176 sequences, 3696 cut runs, 217352 stall and steal states, 48 DMA
@@ -12117,7 +12129,7 @@ models, its bus-cycle table and `test_bus_z80`, with the departures below.
   pc hook; a hold after EI arises only there); `steal_halts` without `OTHER` 0, and the
   stepped interpreter's continuation polling as an instruction's end 0 (both 23.18: neither
   can be told apart on the Z80 by the core's rules). Found by running, not by mutation:
-  irq-entry-past (23.18; `--long` only, then pinned by hand).
+  irq-entry-past (23.18; `--long` only, then pinned by hand; fixed since in 74ba17b).
 - **Gates.** The default suite 677 and one expected failure (`bus_z80` the new test; run before
   and after `1c62fbf`, the repeated groups below before it, which touches `z80-test` only); the
   recorder, media, cut and cycle group with `bus_offsets`, `bus_probe_6502`, `bus_6502`,
@@ -12152,7 +12164,8 @@ models, its bus-cycle table and `test_bus_z80`, with the departures below.
   machine cycles (the placement rule, `irq_sample` 2 read as the rising edge of the last
   T-state, EI's latency and `irq_held`), its steal departure, the stepped interpreter's
   continuations and I/O kinds; the skills' device guide can name `z80-test -o bus=1` as a
-  worked board. irq-entry-past (23.18) bears on the limit rule's description.
+  worked board. irq-entry-past (23.18) bears on the limit rule's description (fixed
+  since in 74ba17b; `docs/clock.md`'s limit rule and known limits say so).
 
 **T7** (2026-12-24, no ABI change, no library code; commits: the docs, the skills, this
 section). 23.13's row T7: `docs/clock.md`'s bus timing, the skills, this section made true.
@@ -12186,13 +12199,13 @@ section). 23.13's row T7: `docs/clock.md`'s bus timing, the skills, this section
   device's access happens at the instruction's start plus its static cost"; "Limits: No bus
   timing, interrupt-entry cycles or stepped interpreter"; the time limit's "not foreseen: a
   device's stall" (declared stalls are foreseen since T5); "the 6502's dummy reads (their
-  time is charged, the access is not made)" (so only without the brick); its API map
-  without `uam_device_max_stall`, bus timing or steals. `docs/world.md`: "the only place a
-  grant is passed" (irq-entry-past is another). `docs/architecture.md`: the source layout
-  without `bus_timing.c` and `stepped.c`, the `hart.h`, `isa.h` and `ir.h` rows without
-  bus timing. `TODO.md`: "10b ... has its first two stages ... and no ISA schedule yet".
-  This document: section 12's "10b (bus timing) not started", 5.4's "Bus timing is step
-  10's" and its bricks' rows, 5.6's stall line, 7's fit rows, 19's pointers to step 10,
+  time is charged, the access is not made)" (so only without the brick); its API map without
+  `uam_device_max_stall`, bus timing or steals. `docs/world.md`: "the only place a grant is
+  passed" (irq-entry-past was another, until 74ba17b). `docs/architecture.md`: the source
+  layout without `bus_timing.c` and `stepped.c`, the `hart.h`, `isa.h` and `ir.h` rows
+  without bus timing. `TODO.md`: "10b ... has its first two stages ... and no ISA schedule
+  yet". This document: section 12's "10b (bus timing) not started", 5.4's "Bus timing is
+  step 10's" and its bricks' rows, 5.6's stall line, 7's fit rows, 19's pointers to step 10,
   23.1's "T7 not started"; 23.2 to 23.7 annotated where the stages departed (*As landed*).
 - **Found untrue of the tree.** 23.5's "a trace of device accesses prints the access's time
   on a bus-timed hart": `--trace mmio` prints the pc and the instruction count only (run on
