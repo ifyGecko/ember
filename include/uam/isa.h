@@ -325,20 +325,32 @@ typedef struct uam_isa {
      * fetch, an internal cycle). A steal is taken at the first cycle at or after its time
      * that is of such a kind (REDESIGN 23.4). Read once, at sealing. NULL: every cycle. */
     uint32_t                 (*steal_halts)(const uam_cpu *cpu);
-    /* Optional: the most bus accesses irq_take makes entering an interrupt on a hart of
-     * this ISA, as its model was sealed (its pushes, vector and descriptor reads, any table
-     * walk on the way: each read or write it makes through the bus, wherever it lands).
+    /* Optional: the most bus accesses an entry of `kind` (uam_entry_kind, below) makes on a
+     * hart of this ISA, as its model was sealed: each read or write it makes through the bus
+     * (uam_bus_read, uam_bus_write) as the hart, wherever it lands; a table walk read as a
+     * debugger reads (UAM_ACC_DEBUG) masters nothing and stalls nothing, and is not counted.
      * A hart on a cost table (a cycle clock, not unit cost) whose machine declares stalls
-     * (uam_device_max_stall, device.h) takes an interrupt only where the entry fits before
-     * the time limit with the machine's stall allowance for each of these accesses; else it
-     * stops at the boundary, at or before the limit, the interrupt pending, and takes it
-     * there when it next runs (REDESIGN 23.18, irq-entry-past). The entry charges no cycles
-     * of its own on any ISA. The core asks irq_wakeup first: a hart for which it is false
-     * takes nothing, so irq_take must take only where irq_wakeup is true. Read once, at
-     * sealing. NULL or 0: an entry that makes no bus access (registers only, a stack of the
-     * hart's own). */
-    uint32_t                 (*irq_entry_accesses)(const uam_cpu *cpu);
+     * (uam_device_max_stall, device.h) begins an entry only where it fits before the time
+     * limit with the machine's stall allowance for each of these accesses, so that no entry
+     * carries the hart past a limit or a world's grant (REDESIGN 23.18): an interrupt is held
+     * at its boundary, pending, and taken there when the hart next runs (the core asks
+     * irq_wakeup first: a hart for which it is false takes nothing, so irq_take must take
+     * only where irq_wakeup is true); an instruction that can raise an exception (its IR has
+     * an op that may fault: ir.h, UAM_P_FAULT, a helper with UAM_HELPER_MAY_FAULT) runs only
+     * where it and the exception's entry fit, else the hart stops before it; a fetch fault
+     * and a requested reset are held at their boundary. No entry charges cycles of its own
+     * on any ISA. Read once, at sealing. NULL or 0: an entry of that kind makes no bus access
+     * (registers only, a stack of the hart's own). */
+    uint32_t                 (*entry_accesses)(const uam_cpu *cpu, unsigned kind);
 } uam_isa;
+
+/* The entries uam_isa.entry_accesses counts. UAM_ENTRY_IRQ: irq_take's (its pushes, vector
+ * and descriptor reads, a task switch, whatever it does on the way). UAM_ENTRY_EXC:
+ * take_exception's, for any exception the hart can raise (a fault, a TRAP, a software
+ * interrupt, and whatever a fault while delivering one brings on: a double fault, a task
+ * switch through a gate). UAM_ENTRY_RESET: the ISA's reset's (a vector read), which the core
+ * counts twice for each hart of the machine (a reset may reset a hart twice: machine.c). */
+enum uam_entry_kind { UAM_ENTRY_IRQ = 0, UAM_ENTRY_EXC = 1, UAM_ENTRY_RESET = 2 };
 
 /* The kinds of cycle a steal halts a hart on (uam_isa.steal_halts). */
 #define UAM_STEAL_READ  1u

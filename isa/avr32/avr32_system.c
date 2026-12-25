@@ -330,13 +330,17 @@ static uint64_t avr32_irq_lines(uam_cpu *cpu)
     return 0;
 }
 
-/* An interrupt's entry (isa.h, irq_entry_accesses; REDESIGN 23.18): on AVR32A the pushes to
- * the system stack, R8-R12, LR, the return address and SR for an interrupt (an NMI two of
- * them), each one bus access (the translation is the TLB's, in registers): 8; AVR32B
- * saves to RSR and RAR, no access. */
-static uint32_t avr32_irq_entry_accesses(const uam_cpu *cpu)
+/* An entry's accesses (isa.h, entry_accesses; REDESIGN 23.18), on AVR32A the pushes to the
+ * system stack (enter_event, push_sys), each one bus access (the translation is the MPU's,
+ * in registers): an interrupt's R8-R12, LR, the return address and SR, 8 (an NMI's two of
+ * them); an exception's, and scall's, the return address and SR, 2 (breakpoint saves to
+ * RSR_DBG and RAR_DBG, nothing). AVR32B saves to RSR and RAR: no access. The reset reads
+ * nothing. */
+static uint32_t avr32_entry_accesses(const uam_cpu *cpu, unsigned kind)
 {
-    return is_b(cpu->isa_state) ? 0 : 8;
+    if (is_b(cpu->isa_state))
+        return 0;
+    return kind == UAM_ENTRY_IRQ ? 8 : kind == UAM_ENTRY_EXC ? 2 : 0;
 }
 
 static bool avr32_irq_wakeup(uam_cpu *cpu)
@@ -874,17 +878,21 @@ static uint64_t h_simd(void *env, uint64_t insn, uint64_t x, uint64_t y, uam_sta
     return avr32_simd(a32_st((uam_cpu *)env), (uint32_t)insn, (uint32_t)x, (uint32_t)y);
 }
 
-#define STATE_HELPER(nm, f, nargs, rw)                                                    \
+#define STATE_HELPER(nm, f, nargs, rw, acc)                                               \
     { .name = nm, .n_args = nargs, .arg_width = { 32, 32, 32 }, .result_width = rw,        \
-      .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE | UAM_HELPER_MAY_FAULT, .fn = f }
+      .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE | UAM_HELPER_MAY_FAULT, .fn = f, \
+      .accesses = acc }
+
+/* `acc` (ir.h, accesses): rete's pops from the system stack on AVR32A (pop_sys), SR and the
+ * return address and, from an interrupt, R8-R12 and LR: 8; rets's two. */
 
 const uam_helper_desc avr32_helpers[A32_H__COUNT] = {
-    [A32_H_RETE]       = STATE_HELPER("avr32_rete", h_rete, 0, 32),
-    [A32_H_RETS]       = STATE_HELPER("avr32_rets", h_rets, 0, 32),
-    [A32_H_RETD]       = STATE_HELPER("avr32_retd", h_retd, 0, 32),
-    [A32_H_SETSR]      = STATE_HELPER("avr32_setsr", h_setsr, 2, 0),
-    [A32_H_TLB]        = STATE_HELPER("avr32_tlb", h_tlb, 1, 0),
-    [A32_H_SLEEP]      = STATE_HELPER("avr32_sleep", h_sleep, 1, 0),
+    [A32_H_RETE]       = STATE_HELPER("avr32_rete", h_rete, 0, 32, 8),
+    [A32_H_RETS]       = STATE_HELPER("avr32_rets", h_rets, 0, 32, 2),
+    [A32_H_RETD]       = STATE_HELPER("avr32_retd", h_retd, 0, 32, 0),
+    [A32_H_SETSR]      = STATE_HELPER("avr32_setsr", h_setsr, 2, 0, 0),
+    [A32_H_TLB]        = STATE_HELPER("avr32_tlb", h_tlb, 1, 0, 0),
+    [A32_H_SLEEP]      = STATE_HELPER("avr32_sleep", h_sleep, 1, 0, 0),
     [A32_H_USERREG_RD] = { .name = "avr32_userreg_rd", .n_args = 1, .arg_width = { 32 }, .result_width = 32,
                            .effect = UAM_HELPER_READS_STATE, .fn = h_userreg_rd },
     [A32_H_USERREG_WR] = { .name = "avr32_userreg_wr", .n_args = 2, .arg_width = { 32, 32 }, .result_width = 0,
@@ -1154,7 +1162,7 @@ const uam_isa uam_isa_avr32 = {
     .take_exception = avr32_take_exception,
     .irq_take       = avr32_irq_take,
     .irq_wakeup     = avr32_irq_wakeup,
-    .irq_entry_accesses = avr32_irq_entry_accesses,
+    .entry_accesses = avr32_entry_accesses,
     .irq_input      = avr32_irq_input,
     .sysreg_read    = avr32_sysreg_read,
     .sysreg_write   = avr32_sysreg_write,

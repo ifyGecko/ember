@@ -37,11 +37,13 @@
  *
  *   - An interrupt's entry (REDESIGN 23.18, irq-entry-past). On a hart on a cost table
  *     whose machine declares stalls, the accesses irq_take makes (its ISA's count, isa.h
- *     irq_entry_accesses) may each stall by the machine's allowance, as an instruction's
- *     may: at the same boundary, after the sample point, an interrupt pending whose entry
- *     would end past the time limit is held there (uam_bus_irq_boundary -1, x->hold the
- *     tick it would end at), as a steal is (uam_bus_steal_boundary), so that no entry
- *     carries the hart past a limit or a grant. A hart waiting wakes there, then enters.
+ *     entry_accesses, UAM_ENTRY_IRQ) may each stall by the machine's allowance, as an
+ *     instruction's may: at the same boundary, after the sample point, an interrupt pending
+ *     whose entry would end past the time limit is held there (uam_bus_irq_boundary -1,
+ *     x->hold the tick it would end at), as a steal is (uam_bus_steal_boundary), so that no
+ *     entry carries the hart past a limit or a grant. A hart waiting wakes there, then
+ *     enters. An exception's entry and a reset's are the run loop's (run.c, limit_rule and
+ *     boundary_held).
  *
  *   - Stalls and steals (T5). A stall (uam_device_stall) adds to the hart at its access's
  *     time and moves the rest of the instruction. A steal (uam_hart_steal) is held here

@@ -1033,7 +1033,7 @@ static void test_dma_sequences(uint64_t seed, unsigned per_model, uint64_t run_c
 
 /* An interrupt's entry and the time limit (REDESIGN 23.18, irq-entry-past, closed): the
  * limit's rule foresees the accesses an interrupt's entry makes (the ISA's
- * irq_entry_accesses: three pushes and two vector reads, 5), each with the machine's
+ * entry_accesses: three pushes and two vector reads, 5), each with the machine's
  * declared stall allowance (two devices stalling a cycle each, 2), as it does an
  * instruction's: an interrupt whose entry would not fit before the limit is held, the hart
  * at the boundary with the interrupt pending, and taken at that boundary when the run goes

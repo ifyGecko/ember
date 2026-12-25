@@ -760,6 +760,10 @@ static uint64_t helper_trace(void *env, uint64_t a, uint64_t b, uint64_t c, uam_
 
 #define RW (UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE)
 
+/* `.accesses` (ir.h): lswx and stswx move up to 127 bytes, each one bus access: 127 (the
+ * page table entry's write a translation makes to set a referenced or changed bit is not
+ * counted, as for an LD or ST: REDESIGN 23.18); mfdcr and mtdcr, what the board maps in the
+ * hart's "dcr" register space, a bus of its own: 1. */
 const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT] = {
     [PPC_HELPER_RFI]    = { .name = "ppc_rfi", .n_args = 0, .result_width = 32, .effect = RW,
                             .fn = helper_rfi },
@@ -778,9 +782,9 @@ const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT] = {
     [PPC_HELPER_TLBIA]  = { .name = "ppc_tlbia", .n_args = 0, .result_width = 0, .effect = RW,
                             .fn = helper_tlbia },
     [PPC_HELPER_LSWX]   = { .name = "ppc_lswx", .n_args = 2, .arg_width = { 32, 32 }, .result_width = 0,
-                            .effect = RW | UAM_HELPER_MAY_FAULT, .fn = helper_lswx },
+                            .effect = RW | UAM_HELPER_MAY_FAULT, .fn = helper_lswx, .accesses = 127 },
     [PPC_HELPER_STSWX]  = { .name = "ppc_stswx", .n_args = 2, .arg_width = { 32, 32 }, .result_width = 0,
-                            .effect = RW | UAM_HELPER_MAY_FAULT, .fn = helper_stswx },
+                            .effect = RW | UAM_HELPER_MAY_FAULT, .fn = helper_stswx, .accesses = 127 },
     [PPC_HELPER_TRACE]  = { .name = "ppc_trace", .n_args = 0, .result_width = 0, .effect = RW,
                             .fn = helper_trace },
     [PPC_HELPER_RFCI]   = { .name = "ppc_rfci", .n_args = 0, .result_width = 32, .effect = RW,
@@ -798,9 +802,9 @@ const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT] = {
     [PPC_HELPER_TLBIVAX] = { .name = "ppc_tlbivax", .n_args = 1, .arg_width = { 32 }, .result_width = 0,
                              .effect = RW, .fn = ppc_helper_tlbivax },
     [PPC_HELPER_MFDCR]  = { .name = "ppc_mfdcr", .n_args = 1, .arg_width = { 32 }, .result_width = 32,
-                            .effect = RW | UAM_HELPER_MAY_FAULT, .fn = ppc_helper_mfdcr },
+                            .effect = RW | UAM_HELPER_MAY_FAULT, .fn = ppc_helper_mfdcr, .accesses = 1 },
     [PPC_HELPER_MTDCR]  = { .name = "ppc_mtdcr", .n_args = 2, .arg_width = { 32, 32 }, .result_width = 0,
-                            .effect = RW | UAM_HELPER_MAY_FAULT, .fn = ppc_helper_mtdcr },
+                            .effect = RW | UAM_HELPER_MAY_FAULT, .fn = ppc_helper_mtdcr, .accesses = 1 },
 };
 
 /* ------------------------------------------------------------------------ */

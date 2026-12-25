@@ -454,6 +454,12 @@ typedef struct uam_helper_desc {
     uint8_t       result_width;  /* 0 = no result */
     uint8_t       effect;        /* enum uam_helper_effect */
     uam_helper_fn fn;
+    /* The most bus accesses one call makes as the hart (uam_bus_read, uam_bus_write; a read
+     * as a debugger reads, UAM_ACC_DEBUG, stalls nothing and is not counted), whatever its
+     * arguments: on a hart on a cost table whose machine declares stalls, the time limit's
+     * rule adds the stall allowance for each, as for an LD or ST (REDESIGN 23.18). An
+     * exception the helper raises is its ISA's entry_accesses (isa.h), not counted here. */
+    uint32_t      accesses;
 } uam_helper_desc;
 
 /* A table of helpers; HELPER's aux field indexes into it. */

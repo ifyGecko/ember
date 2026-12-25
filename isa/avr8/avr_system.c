@@ -333,10 +333,13 @@ static bool avr_irq_take(uam_cpu *cpu)
     return true;
 }
 
-/* An interrupt's entry (isa.h, irq_entry_accesses; REDESIGN 23.18): the pushes of the return
- * address into the data space, 3 bytes on a model with a 22-bit pc, else 2. */
-static uint32_t avr_irq_entry_accesses(const uam_cpu *cpu)
+/* An entry's accesses (isa.h, entry_accesses; REDESIGN 23.18): an interrupt's, the pushes of
+ * the return address into the data space, 3 bytes on a model with a 22-bit pc, else 2. An
+ * AVR has no exceptions (avr_take_exception halts the hart) and its reset reads nothing. */
+static uint32_t avr_entry_accesses(const uam_cpu *cpu, unsigned kind)
 {
+    if (kind != UAM_ENTRY_IRQ)
+        return 0;
     return avr_pc22(&((const avr_state *)cpu->isa_state)->cfg) ? 3 : 2;
 }
 
@@ -607,7 +610,7 @@ const uam_isa uam_isa_avr = {
     .take_exception = avr_take_exception,
     .irq_take       = avr_irq_take,
     .irq_wakeup     = avr_irq_wakeup,
-    .irq_entry_accesses = avr_irq_entry_accesses,
+    .entry_accesses = avr_entry_accesses,
     .irq_input      = avr_irq_input,
     .sysreg_read    = avr_sysreg_read,
     .sysreg_write   = avr_sysreg_write,

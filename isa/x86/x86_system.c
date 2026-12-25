@@ -697,19 +697,26 @@ static bool x86_irq_wakeup(uam_cpu *cpu)
            (s->nmi_pending && !s->nmi_blocked) || intr_ready(cpu);
 }
 
-/* An interrupt's entry (isa.h, irq_entry_accesses; REDESIGN 23.18), a bound read from the
- * code, not a tight one: an SMI's state save writes 82 fields to SMRAM (either map); an NMI
- * or INTR is delivered in at most four attempts (the event, a contributory fault or a #PF
+/* An entry's accesses (isa.h, entry_accesses; REDESIGN 23.18), a bound read from the code:
+ * an interrupt's (irq_take) and an exception's (take_exception) are delivered alike
+ * (x86_deliver), in at most four attempts: the event, a contributory fault or a #PF
  * delivering it, a #PF after a contributory one, the #DF; a fault delivering the #DF shuts
- * down), each at most some 60 linear accesses (the gate, a task switch's TSS read and
- * written, its descriptors, busy bits and six segment loads, or the gate, the stack's
- * descriptors and up to ten pushes), and a linear access at most 18 bus accesses (a walk
- * of four reads on each of two pages, its bytes in up to ten aligned pieces): 4320; with a
- * margin, 4608. */
-static uint32_t x86_irq_entry_accesses(const uam_cpu *cpu)
+ * the hart down. A page walk reads as a debugger reads (x86_mmu.c, rd_phys: no master, no
+ * stall) and is not counted; a linear access of 8 bytes or fewer is made in at most 4
+ * aligned pieces, each one bus access (lin_access: at most 4 for 8 bytes, 3 for 4, 2 for 2,
+ * on one page or across two). The largest attempt is an interrupt or exception through a
+ * task gate to a 32-bit TSS (deliver_prot, x86_task_switch): the gate 4, the new TSS's
+ * descriptor 4, its state read (11 dwords and 7 words) 47, the old state written (10 dwords
+ * and 6 words) 42, the back link 2, the busy bit read and written 2, the CS and LDT
+ * descriptors 4 each, the six segments' descriptors 24, the error code 3: 136 (without a task
+ * gate at most 51: the gate, CS, the inner stack and its descriptor, the virtual-8086
+ * segments and up to six pushes). 4 x 136 = 544. An SMI's state save writes 82 fields to
+ * SMRAM, each one bus access (x86_smm.c, put_at). INIT and the startup IPI make none. A
+ * reset reads nothing. */
+static uint32_t x86_entry_accesses(const uam_cpu *cpu, unsigned kind)
 {
     (void)cpu;
-    return 4608;
+    return kind == UAM_ENTRY_IRQ || kind == UAM_ENTRY_EXC ? 544 : 0;
 }
 
 static bool x86_irq_take(uam_cpu *cpu)
@@ -1226,7 +1233,7 @@ const uam_isa uam_isa_x86_64 = {
     .take_exception = x86_take_exception,
     .irq_take       = x86_irq_take,
     .irq_wakeup     = x86_irq_wakeup,
-    .irq_entry_accesses = x86_irq_entry_accesses,
+    .entry_accesses = x86_entry_accesses,
     .irq_input      = x86_irq_input,
     .sysreg_read    = x86_sysreg_read,
     .sysreg_write   = x86_sysreg_write,

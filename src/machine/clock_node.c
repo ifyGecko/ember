@@ -323,6 +323,12 @@ static uint64_t stall_allowance(const uam_machine *m)
     return sum;
 }
 
+/* n accesses each with the allowance `allow`, saturated. */
+static uint64_t allowed(uint64_t n, uint64_t allow)
+{
+    return n && allow > UINT64_MAX / n ? UINT64_MAX : n * allow;
+}
+
 void uam_machine_clocks_seal(uam_machine *m)
 {
     uam_clock_nodes *all = &m->clock_nodes;
@@ -360,12 +366,23 @@ void uam_machine_clocks_seal(uam_machine *m)
                 .allow = stall_allowance(m),
                 .halts = (uint8_t)(hart->bus_timing && isa->steal_halts
                                    ? isa->steal_halts(hart->cpu) & UAM_STEAL_ANY : UAM_STEAL_ANY) };
-            /* and, on a cost table, what an interrupt's entry can add (isa.h,
-             * irq_entry_accesses: each of its accesses the allowance; REDESIGN 23.18) */
+            /* and, on a cost table, what an entry can add (isa.h, entry_accesses: each of
+             * its accesses the allowance; REDESIGN 23.18): an interrupt's, an exception's,
+             * and a reset's, which the running hart masters for every hart it resets */
             uam_bus_hart *bt = &hart->exec->bt;
-            if (hart->exec->b.costs && bt->allow && isa->irq_entry_accesses) {
-                const uint64_t n = isa->irq_entry_accesses(hart->cpu);
-                bt->entry = n && bt->allow > UINT64_MAX / n ? UINT64_MAX : n * bt->allow;
+            if (hart->exec->b.costs && bt->allow && isa->entry_accesses) {
+                bt->entry = allowed(isa->entry_accesses(hart->cpu, UAM_ENTRY_IRQ), bt->allow);
+                bt->exc = allowed(isa->entry_accesses(hart->cpu, UAM_ENTRY_EXC), bt->allow);
+            }
+            if (hart->exec->b.costs && bt->allow) {
+                uint64_t n = 0;
+                for (uint32_t k = 0; k < m->nharts; k++) {
+                    const uam_cpu *ck = m->harts[k]->cpu;
+                    const uint64_t r = ck->isa->entry_accesses
+                                     ? ck->isa->entry_accesses(ck, UAM_ENTRY_RESET) : 0;
+                    n = r > (UINT64_MAX - n) / 2 ? UINT64_MAX : n + 2 * r;   /* twice: machine.c */
+                }
+                bt->reset = allowed(n, bt->allow);
             }
             bt->boundary = bt->sample != 0 || bt->entry != 0;
             m->cycle = cc;

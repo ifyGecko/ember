@@ -1140,9 +1140,38 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit, bool count)
     return UAM_STOP_NONE;
 }
 
+#if UAM_RUN_CYCLES
+/* An entry at a boundary of a hart on a cost table that can add `add` cycles (bt.exc, a
+ * fetch fault's; bt.reset, a requested reset's; REDESIGN 23.18) and the time limit T
+ * (UAM_SCHED_TIME_MAX or more: none): ending past the last cycle whose tick is at or before
+ * T, it is held, x->hold the root tick it would end at, as an interrupt's
+ * (bus_timing.c, entry_held). Nothing changes: the run that goes on comes round to this
+ * boundary and makes the entry there. */
+static __attribute__((noinline, cold)) bool boundary_held(uam_exec *x, uint64_t add, uint64_t T)
+{
+    if (!add || T >= UAM_SCHED_TIME_MAX)
+        return false;
+    uam_cycle_node *cc = uam_cycle_of(x->cpu->clock);
+    const uint64_t at = x->cpu->cycles;
+    const uint64_t e = add > UINT64_MAX - at ? UINT64_MAX : at + add;
+    if (e <= uam_cycle_first(cc, T + 1) - 1)
+        return false;
+    const uint64_t h = uam_cycle_tick(cc, e);
+    x->hold = h ? h : 1;
+    return true;
+}
+#endif
+
 /* No translation of the block at x's pc is cached: translate it. NULL: none could be
- * made, and *why is the stop, or UAM_STOP_NONE when the fetch fault was delivered. */
+ * made, and *why is the stop, or UAM_STOP_NONE when the fetch fault was delivered. In the
+ * cycle form `T` is the run's time limit: a fetch fault whose entry would not fit before it
+ * (bt.exc) is held there, *why UAM_STOP_TIME_LIMIT, nothing delivered. */
+#if UAM_RUN_CYCLES
+static __attribute__((noinline)) uam_block *translate_missing(uam_exec *x, uam_stop_reason *why,
+                                                              uint64_t T)
+#else
 static __attribute__((noinline)) uam_block *translate_missing(uam_exec *x, uam_stop_reason *why)
+#endif
 {
     uam_cpu *cpu = x->cpu;
     uam_status st;
@@ -1156,6 +1185,12 @@ static __attribute__((noinline)) uam_block *translate_missing(uam_exec *x, uam_s
     if (blk)
         return blk;
     if (st == UAM_ERR_FAULT) {
+#if UAM_RUN_CYCLES
+        if (__builtin_expect(x->bt.exc != 0, 0) && boundary_held(x, x->bt.exc, T)) {
+            *why = UAM_STOP_TIME_LIMIT;
+            return NULL;
+        }
+#endif
         /* The same fetch fault again without a single instruction in between: the
          * handler itself is unfetchable and the hart can never make progress. */
         if (x->last_fetch_fault_valid && x->last_fetch_fault_pc == cpu->pc
@@ -1311,14 +1346,17 @@ static __attribute__((noinline)) uint32_t bound_by_blocks(uam_exec *x, const uam
  * whole): its static cost and its worst, every dynamic cost (UAM_OP_COST) of an immediate
  * taken and, for each of its accesses, `allow` (bt.allow: the most a stall, or a steal an
  * access arms, adds to it, as the machine's devices declared, uam_device_max_stall; none
- * proven to reach RAM or ROM). A computed cost (a temp: no lifter of an ISA's cost table
- * emits one) is not foreseen, nor is a stall or steal no device declared. The index past
- * the group. */
-static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t allow, uint64_t *st,
-                           uint64_t *worst)
+ * proven to reach RAM or ROM), a helper's as it declares them (ir.h, uam_helper_desc
+ * accesses, in `ht`). *raises: whether it may raise an exception (an op that may fault, a
+ * helper that may: what the IR verifier counts as faulting), whose entry the caller adds
+ * (bt.exc). A computed cost (a temp: no lifter of an ISA's cost table emits one) is not
+ * foreseen, nor is a stall or steal no device declared. The index past the group. */
+static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t allow,
+                           const uam_helper_table *ht, uint64_t *st, uint64_t *worst,
+                           bool *raises)
 {
     uint64_t s = 0, w = 0;
-    bool seen = false;
+    bool seen = false, r = false;
     for (; i < blk->n_insn; i++) {
         const uam_insn *in = &blk->insn[i];
         if (in->op == UAM_OP_IMARK) {
@@ -1330,31 +1368,46 @@ static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t allow, uin
             const uint64_t c = uam_ref_is_imm(in->a)
                              ? blk->imm[uam_ref_index(in->a)] & uam_mask(in->width) : 0;
             w = c > UINT64_MAX - w ? UINT64_MAX : w + c;
-        } else if (allow && (in->op == UAM_OP_LD || in->op == UAM_OP_ST || in->op == UAM_OP_AMO
-                             || in->op == UAM_OP_CAS)) {
-            w = allow > UINT64_MAX - w ? UINT64_MAX : w + allow;
+        } else if (allow) {
+            if (in->op == UAM_OP_LD || in->op == UAM_OP_ST || in->op == UAM_OP_AMO
+                || in->op == UAM_OP_CAS) {
+                w = allow > UINT64_MAX - w ? UINT64_MAX : w + allow;
+            } else if (in->op == UAM_OP_HELPER && in->aux < ht->count) {
+                const uint64_t n = ht->desc[in->aux].accesses;
+                const uint64_t a = n && allow > UINT64_MAX / n ? UINT64_MAX : n * allow;
+                w = a > UINT64_MAX - w ? UINT64_MAX : w + a;
+            }
+            if (uam_opinfo_table[in->op].props & UAM_P_FAULT
+                || (in->op == UAM_OP_HELPER && in->aux < ht->count
+                    && ht->desc[in->aux].effect & UAM_HELPER_MAY_FAULT))
+                r = true;
         }
     }
     *st = s;
     *worst = w > UINT64_MAX - s ? UINT64_MAX : s + w;
+    *raises = r;
     return i;
 }
 
-/* The worst of blk's instruction groups, and `entry` (bt.entry: what an interrupt's entry
- * can add, 0 without declared stalls) on top, so that a hart far from its limit by this is
- * also far enough for an interrupt's entry (limit_rule). x->max_cost is the most over the
- * blocks the hart translated. */
-static uint64_t block_worst(const uam_block *blk, uint64_t allow, uint64_t entry)
+/* The worst of blk's instruction groups, an exception's entry (bt.exc) on each that may
+ * raise one, and an interrupt's entry (bt.entry) on top, so that a hart far from its limit
+ * by this is also far enough for an interrupt's entry (limit_rule); all 0 without declared
+ * stalls. x->max_cost is the most over the blocks the hart translated. */
+static uint64_t block_worst(const uam_block *blk, const uam_bus_hart *bt,
+                            const uam_helper_table *ht)
 {
     uint64_t most = 1;
     for (uint32_t i = 0; i < blk->n_insn;) {
         uint64_t st, w;
-        const uint32_t next = group_cost(blk, i, allow, &st, &w);
+        bool raises;
+        const uint32_t next = group_cost(blk, i, bt->allow, ht, &st, &w, &raises);
+        if (raises)
+            w = bt->exc > UINT64_MAX - w ? UINT64_MAX : w + bt->exc;
         if (w > most)
             most = w;
         i = next > i ? next : i + 1;
     }
-    return most > UINT64_MAX - entry ? UINT64_MAX : most + entry;
+    return most > UINT64_MAX - bt->entry ? UINT64_MAX : most + bt->entry;
 }
 
 #define LIMIT_HELD UINT64_MAX   /* limit_rule: the next instruction does not fit */
@@ -1377,7 +1430,10 @@ static uint64_t block_worst(const uam_block *blk, uint64_t allow, uint64_t entry
  * first boundary after its first group from which an entry might not fit (its worst
  * arrival plus bt.entry past `end`), and the loop comes round there. Every boundary at which
  * an entry would not fit is then a boundary of the loop, however the run is cut (the worst
- * arrival is never before the true one; max_cost holds bt.entry too, block_worst). */
+ * arrival is never before the true one; max_cost holds bt.entry too, block_worst).
+ * An exception's entry (bt.exc) is foreseen on every group that may raise one: such a
+ * group runs only where it fits with the entry, by its worst (an exception ends the block,
+ * so the groups after it arrive by the group's worst alone). */
 static uint64_t limit_rule(uam_exec *x, uam_cycle_node *cc, const uam_block *blk, uint64_t T,
                            bool *tail)
 {
@@ -1391,15 +1447,19 @@ static uint64_t limit_rule(uam_exec *x, uam_cycle_node *cc, const uam_block *blk
     const uint64_t from = steal > UINT64_MAX - at ? UINT64_MAX : at + steal;
     uint64_t worst_at = from, st_at = at;
     const uint64_t entry = x->bt.entry;
+    const uam_helper_table *ht = &x->cpu->isa->helpers;
     unsigned k = 0;
     for (uint32_t i = 0; i < blk->n_insn;) {
         uint64_t st, w;
-        const uint32_t next = group_cost(blk, i, x->bt.allow, &st, &w);
+        bool raises;
+        const uint32_t next = group_cost(blk, i, x->bt.allow, ht, &st, &w, &raises);
         if (next == i)
             break;
-        if (worst_at > end || w > end - worst_at || (k && entry && end - worst_at < entry)) {
+        const uint64_t we = raises && x->bt.exc ? (x->bt.exc > UINT64_MAX - w ? UINT64_MAX : w + x->bt.exc)
+                                                : w;
+        if (worst_at > end || we > end - worst_at || (k && entry && end - worst_at < entry)) {
             if (!k) {
-                const uint64_t e = w > UINT64_MAX - from ? UINT64_MAX : from + w;
+                const uint64_t e = we > UINT64_MAX - from ? UINT64_MAX : from + we;
                 const uint64_t h = uam_cycle_tick(cc, e);
                 x->hold = h ? h : 1;
                 return LIMIT_HELD;

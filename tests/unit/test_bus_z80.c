@@ -1199,7 +1199,7 @@ static void test_steal_by_hand(void)
 
 /* An interrupt's entry and the time limit (REDESIGN 23.18, irq-entry-past, found in T6 and
  * closed): the limit's rule foresees the accesses an interrupt's entry makes (the ISA's
- * irq_entry_accesses: the Z80's two pushes of the pc and IM 2's two vector reads, 4), each
+ * entry_accesses: the Z80's two pushes of the pc and IM 2's two vector reads, 4), each
  * with the machine's declared stall allowance (here the stack's and the vector's device
  * alone stalling, a T-state each: 1, so that the entry's need is exactly its 4 T-states of
  * stalls and an ISA that declared one access fewer is caught; HALT's case with all three

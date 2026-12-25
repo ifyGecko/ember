@@ -719,10 +719,11 @@ static uint64_t helper_tblwt(void *env, uint64_t a, uint64_t v, uint64_t c, uam_
 
 #define RW (UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE)
 const uam_helper_desc pic_helpers[PIC_HELPER__COUNT] = {
+    /* (accesses, ir.h: an indirect register's target through an FSR, ind_read, ind_write: 1) */
     [PIC_HELPER_CORE_RD] = { .name = "pic_core_rd", .n_args = 2, .arg_width = { 32, 32 },
-                             .result_width = 8, .effect = RW, .fn = helper_core_rd },
+                             .result_width = 8, .effect = RW, .fn = helper_core_rd, .accesses = 1 },
     [PIC_HELPER_CORE_WR] = { .name = "pic_core_wr", .n_args = 2, .arg_width = { 32, 8 },
-                             .result_width = 32, .effect = RW, .fn = helper_core_wr },
+                             .result_width = 32, .effect = RW, .fn = helper_core_wr, .accesses = 1 },
     [PIC_HELPER_PUSH]    = { .name = "pic_push", .n_args = 1, .arg_width = { 32 },
                              .result_width = 32, .effect = RW, .fn = helper_push },
     [PIC_HELPER_POP]     = { .name = "pic_pop", .n_args = 0, .result_width = 32, .effect = RW,

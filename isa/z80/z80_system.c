@@ -269,13 +269,14 @@ static uint32_t z80_steal_halts(const uam_cpu *cpu)
     return UAM_STEAL_ANY;
 }
 
-/* An interrupt's entry (isa.h, irq_entry_accesses; REDESIGN 23.18): the two pushes of the
- * pc and, in IM 2, the two reads of the vector (IM 0's CALL takes its operand from the
- * acknowledge, no access; the acknowledge cycle itself is no access): 4. */
-static uint32_t z80_irq_entry_accesses(const uam_cpu *cpu)
+/* An entry's accesses (isa.h, entry_accesses; REDESIGN 23.18): an interrupt's, the two
+ * pushes of the pc and, in IM 2, the two reads of the vector (IM 0's CALL takes its operand
+ * from the acknowledge, no access; the acknowledge cycle itself is no access): 4. A Z80 has
+ * no exceptions (z80_take_exception halts the hart) and its reset reads nothing. */
+static uint32_t z80_entry_accesses(const uam_cpu *cpu, unsigned kind)
 {
     (void)cpu;
-    return 4;
+    return kind == UAM_ENTRY_IRQ ? 4 : 0;
 }
 
 /* ---- exceptions, translation ------------------------------------------------------ */
@@ -455,5 +456,5 @@ const uam_isa uam_isa_z80 = {
     .irq_sample     = z80_irq_sample,
     .irq_held       = z80_irq_held,
     .steal_halts    = z80_steal_halts,
-    .irq_entry_accesses = z80_irq_entry_accesses,
+    .entry_accesses = z80_entry_accesses,
 };

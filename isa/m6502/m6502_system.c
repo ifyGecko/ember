@@ -259,13 +259,14 @@ static uint32_t m6502_steal_halts(const uam_cpu *cpu)
     return ((const m6502_state *)cpu->isa_state)->cfg.rdy_writes ? UAM_STEAL_ANY : UAM_STEAL_READ | UAM_STEAL_OTHER;
 }
 
-/* An interrupt's entry (isa.h, irq_entry_accesses; REDESIGN 23.18): the three pushes (the
- * pc's two bytes, P) and the vector's two reads, IRQ and NMI alike: 5. (BRK is an
- * instruction: its accesses are its IR's.) */
-static uint32_t m6502_irq_entry_accesses(const uam_cpu *cpu)
+/* An entry's accesses (isa.h, entry_accesses; REDESIGN 23.18): an interrupt's, the three
+ * pushes (the pc's two bytes, P) and the vector's two reads, IRQ and NMI alike: 5 (BRK is
+ * an instruction: its accesses are its IR's); a reset's, the reset vector's two reads
+ * (m6502_reset). A 6502 has no exceptions (m6502_take_exception halts the hart). */
+static uint32_t m6502_entry_accesses(const uam_cpu *cpu, unsigned kind)
 {
     (void)cpu;
-    return 5;
+    return kind == UAM_ENTRY_IRQ ? 5 : kind == UAM_ENTRY_RESET ? 2 : 0;
 }
 
 /* ---- decimal arithmetic ------------------------------------------------------------ */
@@ -550,5 +551,5 @@ const uam_isa uam_isa_m6502 = {
     .irq_sample     = m6502_irq_sample,
     .irq_held       = m6502_irq_held,
     .steal_halts    = m6502_steal_halts,
-    .irq_entry_accesses = m6502_irq_entry_accesses,
+    .entry_accesses = m6502_entry_accesses,
 };

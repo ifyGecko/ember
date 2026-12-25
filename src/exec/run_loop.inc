@@ -47,8 +47,15 @@
         if (c->smp_resync)   /* a snapshot restored mid-slice */
             return STOP_RESYNC;
 
-        /* 0. Reset requested (by a device, between instructions). */
+        /* 0. Reset requested (by a device, between instructions). (A hart on a cost table
+         * whose machine declares stalls holds one whose entry would not fit before the time
+         * limit, the run stopping short of it, as at an interrupt below: run.c.) */
         if (c->reset_request) {
+#if UAM_RUN_CYCLES
+            if (__builtin_expect(x->bt.reset != 0, 0)
+                && boundary_held(x, x->bt.reset, smp ? time_limit(c) : tlimit))
+                return UAM_STOP_TIME_LIMIT;
+#endif
             if (!do_reset(c, x))
                 return UAM_STOP_RESET;
             continue;
@@ -128,6 +135,10 @@
             if (uam_run_stop_asked(c))   /* a host event asked for a stop: seen at its tick */
                 return UAM_STOP_REQUEST;
         }
+        /* A reset a timer or a host event requested here: taken at this boundary (0), not
+         * after the next block, whose end depends on where the run was cut. */
+        if (__builtin_expect(c->reset_request, 0))
+            continue;
         cpu->exit_request = false;
 #if UAM_RUN_CYCLES
         /* 1b. Steals due (bus_timing.c): taken here, before the interrupts, unless they would
@@ -221,7 +232,11 @@
         uam_block *blk = uam_tcache_find(&x->tc, cpu->pc, cpu->priv, cpu->xlate_gen, &spin);
         if (!blk) {
             uam_stop_reason why = UAM_STOP_NONE;
+#if UAM_RUN_CYCLES
+            blk = translate_missing(x, &why, smp ? time_limit(c) : tlimit);
+#else
             blk = translate_missing(x, &why);
+#endif
             if (!blk) {
                 if (why != UAM_STOP_NONE)
                     return why;
@@ -232,9 +247,9 @@
             if (blk->n_guest > x->max_guest)
                 x->max_guest = blk->n_guest;
             /* and its longest instruction, where it has a cost table (limit_rule), with what
-             * an interrupt's entry can add */
+             * an exception's entry and an interrupt's can add */
             if (x->b.costs) {
-                const uint64_t w = block_worst(blk, x->bt.allow, x->bt.entry);
+                const uint64_t w = block_worst(blk, &x->bt, &isa->helpers);
                 if (w > x->max_cost)
                     x->max_cost = w;
             }

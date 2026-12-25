@@ -320,11 +320,14 @@ struct uam_run;
  *     `land_icount`), which move its poll when they land at or before it. A steal not
  *     taken and the landings of an instruction whose boundary is not passed are state of
  *     the hart, in the same record;
- *   - an interrupt's entry (irq-entry-past, closed): `entry`, the most cycles the accesses
- *     an interrupt's entry makes can add (the ISA's count, isa.h irq_entry_accesses, times
- *     `allow`, read at sealing; on a cost table only); at the boundary
- *     (uam_bus_irq_boundary) an interrupt whose entry would not fit before the time limit
- *     is held there, the run stopping short of the limit (x->hold), as a steal's is.
+ *   - the entries (REDESIGN 23.18, closed): `entry`, `exc` and `reset`, the most cycles the
+ *     accesses an interrupt's, an exception's and a requested reset's entry make can add
+ *     (the ISAs' counts, isa.h entry_accesses, times `allow`, read at sealing; on a cost
+ *     table only); at the boundary (uam_bus_irq_boundary) an interrupt whose entry would
+ *     not fit before the time limit is held there, the run stopping short of the limit
+ *     (x->hold), as a steal's is; an instruction that may raise an exception runs only
+ *     where it fits with `exc` (run.c, limit_rule), and a fetch fault and a reset are held
+ *     at their boundary as an interrupt is (run.c, boundary_held).
  *     `boundary`: sample or entry, so that a hart with neither tests one byte at its
  *     interrupt boundary.
  */
@@ -343,10 +346,12 @@ typedef struct uam_bus_hart {
     uint64_t steal_total, land_icount;
     uam_bus_span steal[UAM_BUS_STEALS];
     uam_bus_span land[UAM_BUS_LANDS];
-    /* irq-entry-past (REDESIGN 23.18): the most cycles an interrupt's entry can add to a
-     * hart on a cost table, its ISA's accesses (isa.h, irq_entry_accesses) each with
-     * `allow` (0 elsewhere, and where the machine declares nothing) */
-    uint64_t entry;
+    /* The entries (REDESIGN 23.18): the most cycles an entry can add to a hart on a cost
+     * table, its ISA's accesses (isa.h, entry_accesses) each with `allow` (0 elsewhere, and
+     * where the machine declares nothing): an interrupt's (`entry`), an exception's (`exc`:
+     * the time limit's rule adds it to an instruction that may raise one, run.c), and a
+     * requested reset's (`reset`: every hart of the machine reset twice, run_loop.inc). */
+    uint64_t entry, exc, reset;
 } uam_bus_hart;
 
 /*

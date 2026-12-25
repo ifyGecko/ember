@@ -330,35 +330,58 @@ static uint64_t h_shadow(void *env, uint64_t a, uint64_t b, uint64_t c, uam_stat
 
 #define RW (UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE)
 #define RWF (RW | UAM_HELPER_MAY_FAULT)
-#define H(id, nm, n, res, eff, f) [id] = { nm, n, { 64, 64, 64 }, res, eff, f }
+/* `acc`: the most bus accesses a call makes (ir.h, uam_helper_desc.accesses), read from the
+ * code: a page walk reads as a debugger reads and is not counted (x86_mmu.c, rd_phys); a
+ * linear access of 8 bytes or fewer is at most 4 aligned pieces, each one bus access (3 for
+ * 4 bytes, 2 for 2: lin_access). A descriptor is 4 (8 bytes), 8 wide; a task switch
+ * (x86_task.c) through a 32-bit TSS is the TSS descriptor 4, the new state read 47, the old
+ * written 42, the busy bits 2 each, the CS and LDT descriptors 4 each, the six segments 24.
+ *   load_seg: a descriptor, 4. far_jmp: the selector's descriptor 4 (wide in IA-32e mode
+ *     12), then a task switch 129 (one busy bit cleared, one set): 133.
+ *   far_call: 4, then through a call gate to an inner level, the code descriptor 4, the
+ *     inner stack 5 and its descriptor 4, SS:ESP 6, up to 31 parameters each read and
+ *     pushed 6, CS:EIP 6: 215 (a task switch with its back link: 135).
+ *   retf: four pops 16, the CS and SS descriptors 8: 24. iret: the back link 2 and a task
+ *     switch back 127 (one busy bit): 129 (else at most 28 in IA-32e mode, 27 into
+ *     virtual-8086 mode). lldt: a wide descriptor 8; ltr: 8 and the busy byte 1: 9. lar: 4.
+ *   rsm: the saved state read, 68 fields at most (either map) and the 4 its check reads, one
+ *     bus access each (x86_smm.c, get_at): 72.
+ *   fxsave: 52 qwords, fxrstor: 50, 16-byte aligned (else #GP before any): one piece each.
+ *   sse: a 16-byte operand in two linear reads, 8. x87: FNSAVE's environment (7 dwords) and
+ *     eight 10-byte registers (8 + 2 bytes each): 21 + 48 = 69 (FRSTOR 54).
+ *   io: the TSS's I/O permission bitmap, 2 words: 4; io_port: 4 and the port access: 5.
+ *   rdmsr, wrmsr: what the board maps in the hart's "msr" register space, a bus of its own
+ *     (x86_msr.c): rdmsr at most 2 accesses (MTRRCAP asked there first), wrmsr 1.
+ *   The rest touch no memory. */
+#define H(id, nm, n, res, eff, f, acc) [id] = { nm, n, { 64, 64, 64 }, res, eff, f, acc }
 
 const uam_helper_desc x86_helpers[X86_H__COUNT] = {
-    H(X86_H_LOAD_SEG, "x86_load_seg", 2, 0,  RWF, h_load_seg),
-    H(X86_H_FAR_JMP,  "x86_far_jmp",  3, 64, RWF, h_far_jmp),
-    H(X86_H_FAR_CALL, "x86_far_call", 3, 64, RWF, h_far_call),
-    H(X86_H_RETF,     "x86_retf",     2, 64, RWF, h_retf),
-    H(X86_H_IRET,     "x86_iret",     2, 64, RWF, h_iret),
-    H(X86_H_CPUID,    "x86_cpuid",    0, 0,  RW,  h_cpuid),
-    H(X86_H_RDMSR,    "x86_rdmsr",    0, 0,  RWF, h_rdmsr),
-    H(X86_H_WRMSR,    "x86_wrmsr",    0, 0,  RWF, h_wrmsr),
-    H(X86_H_LLDT,     "x86_lldt",     1, 0,  RWF, h_lldt),
-    H(X86_H_LTR,      "x86_ltr",      1, 0,  RWF, h_ltr),
-    H(X86_H_RSM,      "x86_rsm",      1, 64, RWF, h_rsm),
-    H(X86_H_DIVQ,     "x86_divq",     1, 0,  RWF, h_divq),
-    H(X86_H_IDIVQ,    "x86_idivq",    1, 0,  RWF, h_idivq),
-    H(X86_H_FXSAVE,   "x86_fxsave",   1, 0,  RWF, h_fxsave),
-    H(X86_H_FXRSTOR,  "x86_fxrstor",  1, 0,  RWF, h_fxrstor),
-    H(X86_H_LAR,      "x86_lar",      2, 64, RWF, h_lar),
-    H(X86_H_SYSCALL,  "x86_syscall",  1, 64, RWF, h_syscall),
-    H(X86_H_SYSRET,   "x86_sysret",   1, 64, RWF, h_sysret),
-    H(X86_H_SWAPGS,   "x86_swapgs",   0, 0,  RW,  h_swapgs),
-    H(X86_H_SSE,      "x86_sse",      2, 0,  RWF, x86_h_sse),
-    H(X86_H_X87,      "x86_x87",      2, 0,  RWF, x86_h_x87),
-    H(X86_H_IO,       "x86_io",       3, 0,  RWF, h_io),
-    H(X86_H_IO_PORT,  "x86_io_port",  3, 64, RWF, h_io_port),
-    H(X86_H_SHADOW,   "x86_shadow",   0, 0,  RW,  h_shadow),
-    H(X86_H_STMXCSR,  "x86_stmxcsr",  0, 64, RW,  x86_h_stmxcsr),
-    H(X86_H_LDMXCSR,  "x86_ldmxcsr",  1, 0,  RW,  x86_h_ldmxcsr),
+    H(X86_H_LOAD_SEG, "x86_load_seg", 2, 0,  RWF, h_load_seg, 4),
+    H(X86_H_FAR_JMP,  "x86_far_jmp",  3, 64, RWF, h_far_jmp, 133),
+    H(X86_H_FAR_CALL, "x86_far_call", 3, 64, RWF, h_far_call, 215),
+    H(X86_H_RETF,     "x86_retf",     2, 64, RWF, h_retf, 24),
+    H(X86_H_IRET,     "x86_iret",     2, 64, RWF, h_iret, 129),
+    H(X86_H_CPUID,    "x86_cpuid",    0, 0,  RW,  h_cpuid, 0),
+    H(X86_H_RDMSR,    "x86_rdmsr",    0, 0,  RWF, h_rdmsr, 2),
+    H(X86_H_WRMSR,    "x86_wrmsr",    0, 0,  RWF, h_wrmsr, 1),
+    H(X86_H_LLDT,     "x86_lldt",     1, 0,  RWF, h_lldt, 8),
+    H(X86_H_LTR,      "x86_ltr",      1, 0,  RWF, h_ltr, 9),
+    H(X86_H_RSM,      "x86_rsm",      1, 64, RWF, h_rsm, 72),
+    H(X86_H_DIVQ,     "x86_divq",     1, 0,  RWF, h_divq, 0),
+    H(X86_H_IDIVQ,    "x86_idivq",    1, 0,  RWF, h_idivq, 0),
+    H(X86_H_FXSAVE,   "x86_fxsave",   1, 0,  RWF, h_fxsave, 52),
+    H(X86_H_FXRSTOR,  "x86_fxrstor",  1, 0,  RWF, h_fxrstor, 50),
+    H(X86_H_LAR,      "x86_lar",      2, 64, RWF, h_lar, 4),
+    H(X86_H_SYSCALL,  "x86_syscall",  1, 64, RWF, h_syscall, 0),
+    H(X86_H_SYSRET,   "x86_sysret",   1, 64, RWF, h_sysret, 0),
+    H(X86_H_SWAPGS,   "x86_swapgs",   0, 0,  RW,  h_swapgs, 0),
+    H(X86_H_SSE,      "x86_sse",      2, 0,  RWF, x86_h_sse, 8),
+    H(X86_H_X87,      "x86_x87",      2, 0,  RWF, x86_h_x87, 69),
+    H(X86_H_IO,       "x86_io",       3, 0,  RWF, h_io, 4),
+    H(X86_H_IO_PORT,  "x86_io_port",  3, 64, RWF, h_io_port, 5),
+    H(X86_H_SHADOW,   "x86_shadow",   0, 0,  RW,  h_shadow, 0),
+    H(X86_H_STMXCSR,  "x86_stmxcsr",  0, 64, RW,  x86_h_stmxcsr, 0),
+    H(X86_H_LDMXCSR,  "x86_ldmxcsr",  1, 0,  RW,  x86_h_ldmxcsr, 0),
     H(X86_H_SSE_CHECK, "x86_sse_check", 0, 32, UAM_HELPER_READS_STATE | UAM_HELPER_MAY_FAULT,
-      x86_h_sse_check),
+      x86_h_sse_check, 0),
 };

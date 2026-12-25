@@ -202,10 +202,10 @@ static uint64_t h_writes(void *env, uint64_t a, uint64_t b, uint64_t c, uam_stat
     return 0;
 }
 static const uam_helper_desc helper_desc[] = {
-    { "pure",   2, { 32, 64, 0 }, 64, UAM_HELPER_PURE, h_pure },
-    { "reads",  1, { 64, 0, 0 },  32, UAM_HELPER_READS_STATE, h_reads },
-    { "fault",  1, { 32, 0, 0 },  16, UAM_HELPER_MAY_FAULT | UAM_HELPER_READS_STATE, h_fault },
-    { "writes", 2, { 8, 64, 0 },  0,  UAM_HELPER_WRITES_STATE, h_writes },
+    { "pure",   2, { 32, 64, 0 }, 64, UAM_HELPER_PURE, h_pure, 0 },
+    { "reads",  1, { 64, 0, 0 },  32, UAM_HELPER_READS_STATE, h_reads, 0 },
+    { "fault",  1, { 32, 0, 0 },  16, UAM_HELPER_MAY_FAULT | UAM_HELPER_READS_STATE, h_fault, 0 },
+    { "writes", 2, { 8, 64, 0 },  0,  UAM_HELPER_WRITES_STATE, h_writes, 0 },
 };
 
 static uam_status sys_rd(uam_cpu *c, uint32_t id, uint64_t *v)

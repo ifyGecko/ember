@@ -131,8 +131,8 @@ static uint64_t h_fault(void *env, uint64_t a, uint64_t b, uint64_t c, uam_statu
     return 0;
 }
 static const uam_helper_desc helper_desc[] = {
-    { "host_float", 2, { 64, 64, 0 }, 64, UAM_HELPER_PURE, h_host_float },
-    { "fault", 2, { 64, 64, 0 }, 64, UAM_HELPER_MAY_FAULT, h_fault },
+    { "host_float", 2, { 64, 64, 0 }, 64, UAM_HELPER_PURE, h_host_float, 0 },
+    { "fault", 2, { 64, 64, 0 }, 64, UAM_HELPER_MAY_FAULT, h_fault, 0 },
 };
 
 static const uam_isa f_isa = {
