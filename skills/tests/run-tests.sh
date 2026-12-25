@@ -50,8 +50,13 @@
 #      replayed on; refused with fuzzing), a recorded crash replayed, cut and fuzzed from the
 #      cut; --input through the rv32-test 8042 and the PC template's (refused without a
 #      taker); --audio digest the same in two runs; --video digest the same in two runs, the
-#      state digest the one without it; every SKILL.md description at most 1024
-#      characters, every reference a SKILL.md names present
+#      state digest the one without it
+#   8. bus timing: the 6502 scaffold on fixture/bus's board (a cycle clock, the example DMA
+#      engine references/examples/soc_dma.c behind a wait state): bus-timing.md's program
+#      to its hand-worked cycle counts with the brick (interpreter and JIT) and without, the
+#      engine read busy only without it, a snapshot holding a pending steal, the time limit
+#      never passed, the refusal on the instruction clock; every SKILL.md description at
+#      most 1024 characters, every reference a SKILL.md names present
 #
 # Usage: skills/tests/run-tests.sh [EMBER_GIT_SOURCE]   (default: $EMBER_UPSTREAM or ~/ember)
 # The projects pin EMBER_GIT_SOURCE's HEAD commit: commit ember changes before testing them.
@@ -700,6 +705,64 @@ if [[ -x "$RR" && -x "$WR" && -f "$WF/echotest.elf" && -f "$WF/kbdtest.elf" && -
 else
     echo "skip  recording and media ($RR, $WR or their firmware missing: meson compile -C ${EMBER_BUILD:-$UP/build})"
 fi
+# 8. bus timing (ember-dev-build's references/bus-timing.md): the 6502 scaffold of step 1 on
+# fixture/bus's board, a cycle clock with the example DMA engine (references/examples/
+# soc_dma.c); the program of bus-timing.md, its cycle counts worked out there by hand
+P="$T/m6502"
+cp "$SK"/references/examples/soc_dma.[ch] "$HERE"/fixture/bus/m6502_test_board.c "$P/emulation/"
+list_sources "$P"
+if "$P/scripts/rebuild.sh" > "$T/bus-build.log" 2>&1; then
+    ok "bus timing: the board with soc_dma builds (layering checked)"
+    python3 - "$T/dma.bin" <<'EOF'
+import sys
+img = bytearray(b'\xff' * 0x8000)
+prog = []
+for val, reg in ((0x00, 0), (0x81, 1), (0x00, 2), (0x02, 3), (0x08, 4), (0x01, 5)):
+    prog += [0xA9, val, 0x8D, reg, 0x7F]               # LDA #val ; STA $7F00+reg
+prog += [0xAD, 0x06, 0x7F, 0x29, 0x01, 0xD0, 0xF9]     # poll: LDA STATUS ; AND #1 ; BNE poll
+prog += [0x02]                                         # JAM: the run ends (exit 125)
+img[0:len(prog)] = bytes(prog)
+img[0x100:0x108] = b'bus-time'                         # the 8 bytes copied to 0x0200
+img[0x7FFC:0x7FFE] = b'\x00\x80'
+open(sys.argv[1], 'wb').write(img)
+EOF
+    # one run: its exit, its cycles, its STATUS reads (the values), the 8 bytes at 0x0200
+    brun() { local rc=0; (cd "$P" && IMAGE="$T/dma.bin" ./run.sh -t mmio --dump-mem 0x200+8 "$@" \
+        < /dev/null > /dev/null 2> "$T/bus.log") || rc=$?
+        echo "$rc $(sed -n 's/^stats: hart 0 cycles=\([0-9]*\) .*/\1/p' "$T/bus.log")" \
+            "$(sed -n 's/^mmio: r 1 0x7f06 .* = \(0x[0-9a-f]*\) .*/\1/p' "$T/bus.log" | tr '\n' ' ')" \
+            "$(grep -c '^  0000000000000200  62 75 73 2d 74 69 6d 65 ' "$T/bus.log")"; }
+    for j in "" --jit; do
+        out="$(brun -o bus=1 $j)"
+        [[ "$out" == "125 69 0x00  1" ]] && ok "bus timing: a wait state and the steal, 69 cycles, the copy made (bus=1${j:+ $j})" \
+            || { bad "bus timing: bus=1 $j: $out (expected 125 69 0x00  1)"; tail -3 "$T/bus.log"; }
+    done
+    out="$(brun -o ws=0)"; out1="$(brun -o ws=0 -o bus=1)"
+    [[ "$out" == "125 71 0x01 0x00  1" && "$out1" == "125 62 0x00  1" ]] \
+        && ok "bus timing: without the brick the processor reads the engine busy (71 cycles), with it it is halted (62)" \
+        || bad "bus timing: ws=0 without the brick: $out (expected 125 71 0x01 0x00  1), with it: $out1 (expected 125 62 0x00  1)"
+    # a snapshot after the CTRL write holds the steal not yet taken (the record bus/hart0)
+    rm -f "$T/bus.snap"; (cd "$P" && IMAGE="$T/dma.bin" ./run.sh -o ws=0 -n 12 --save-snapshot "$T/bus.snap" \
+        < /dev/null > /dev/null 2>&1) || true
+    out="$(brun -o ws=0 --jit --load-snapshot "$T/bus.snap")"
+    grep -q 'bus/hart0' "$T/bus.snap" && [[ "$out" == "125 71 0x01 0x00  1" ]] \
+        && ok "bus timing: a pending steal in a snapshot (bus/hart0), restored on the JIT: the whole run" \
+        || bad "bus timing: the pending steal's snapshot: $out (expected 125 71 0x01 0x00  1)"
+    # the time limit: never passed, the declared stalls make it stop early; run on from there
+    rm -f "$T/bus.snap"; rc=0; (cd "$P" && IMAGE="$T/dma.bin" ./run.sh -o bus=1 --max-ticks 80 \
+        --save-snapshot "$T/bus.snap" < /dev/null > /dev/null 2> "$T/bus-cut.log") || rc=$?
+    c="$(sed -n 's/^stats: hart 0 cycles=\([0-9]*\) .*/\1/p' "$T/bus-cut.log")"
+    out="$(brun -o bus=1 --load-snapshot "$T/bus.snap")"
+    [[ "$rc" -eq 124 && "$c" -le 80 && "$out" == "125 69 0x00  1" ]] \
+        && ok "bus timing: --max-ticks 80 stops at cycle $c (never past it), the rest from its snapshot: 69" \
+        || bad "bus timing: the time limit: exit $rc at cycle $c, then $out"
+    rc=0; (cd "$P" && IMAGE="$T/dma.bin" ./run.sh -o bus=1 -o clock=insn < /dev/null > /dev/null 2> "$T/bus.log") || rc=$?
+    [[ "$rc" -ne 0 ]] && grep -q 'main/hart0 (m6502): it is bus-timed (uam_hart_set_bus_timing), and counts on the instruction clock' "$T/bus.log" \
+        && ok "bus timing: refused at sealing on the instruction clock, naming the hart" \
+        || bad "bus timing: the refusal on the instruction clock (exit $rc)"
+else
+    bad "bus timing: the board with soc_dma builds"; tail -10 "$T/bus-build.log"
+fi
 for f in "$HERE"/../*/SKILL.md; do
     n="$(python3 -c 'import re,sys; print(len(re.search(r"^description: \"(.*)\"$", open(sys.argv[1]).read(), re.M).group(1)))' "$f")"
     [[ "$n" -le 1024 ]] && ok "description of $(basename "$(dirname "$f")"): $n characters" \
@@ -717,6 +780,8 @@ grep -q 'references/several-machines.md' "$SK/SKILL.md" && ok "SKILL.md links se
     || bad "SKILL.md links several-machines.md"
 grep -q 'references/record-replay.md' "$SK/SKILL.md" && ok "SKILL.md links record-replay.md" \
     || bad "SKILL.md links record-replay.md"
+grep -q 'references/bus-timing.md' "$SK/SKILL.md" && ok "SKILL.md links bus-timing.md" \
+    || bad "SKILL.md links bus-timing.md"
 
 echo "== $pass passed, $fail failed =="
 [[ "$fail" -eq 0 ]]

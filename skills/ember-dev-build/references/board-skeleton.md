@@ -166,7 +166,10 @@ order:
    its own (several processors then take turns in rounds of `--quantum` ticks).
    `uam_board_clock_option(m, cfg)` gives a board `-o clock=insn|unit`. The template's
    `build` has the block, commented; `docs/clock.md` is the guide (clock nodes for a
-   prescaler or PLL the firmware programs, rate changes, what is not cycle-exact).
+   prescaler or PLL the firmware programs, rate changes, what is not cycle-exact). On a
+   6502 or a Z80 whose firmware depends on what a device sees inside an instruction, add
+   `uam_hart_set_bus_timing(h, true)` after the clock: each access at its cycle
+   (`bus-timing.md`).
    A SoC of unlike cores (an application core and a DSP or microcontroller beside it) adds
    each with `uam_machine_add_hart(m, "name", &uam_isa_...)`: they share the bus and take
    turns the same way, each with its own image (`uam_machine_add_image(m, h, ...)`) and

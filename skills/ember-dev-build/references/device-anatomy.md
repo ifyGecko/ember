@@ -12,6 +12,7 @@ compiled and run against ember by `skills/tests/run-tests.sh` (in the ember repo
 | `soc_reset.c/.h` | a reset/clock block in a table: lock bits never stored, self-clearing bits (`sc`), a non-zero reset value, a chip-reset line raised by a write callback; generated `save` |
 | `reg_stride.c/.h` | putting a byte-register device for a word-spaced SoC bus behind an adapter (the stock 16550 has this built in, below); a device reaching another device of its machine |
 | `nor_flash.c/.h` | flash as a ROMD region: XIP reads from the array, commands to the device; the array is memory, so snapshots cover it |
+| `soc_dma.c/.h` | a DMA engine behind wait states: `uam_device_stall` in its own access ops around the table's, `uam_device_max_stall` declared at create, a steal of the processor's cycles through a hook the board gives (`bus-timing.md`, whose worked example runs it on a 6502) |
 
 Copy one into `emulation/`, rename, and change it to the semantics the firmware shows.
 The PC examples (`examples/pc/`, `pc-platform.md`) follow the same shapes: `i801_smbus.c` and
@@ -349,7 +350,9 @@ LED blink), read the **disassembly**.
   a debugger's access); the scheduler does not call it, so its timer callback calls the
   same catch-up first. `uam_device_stall(dev, cycles)` in an access op states a wait state:
   on a cycle clock it adds that many cycles to the accessing hart's time, on the instruction
-  clock it does nothing.
+  clock it does nothing. A device that stalls declares the most it adds an access
+  (`uam_device_max_stall`), so that time limits hold; a device that takes the bus from the
+  processor (a DMA) steals its cycles through the board: `bus-timing.md`.
 - `uam_timer_init` once at create; `uam_clock_arm(clock, &t, absolute_tick)` to (re)arm;
   `uam_clock_cancel` in `reset` and `destroy`; save it in `save`. Never re-initialise an
   armed timer.

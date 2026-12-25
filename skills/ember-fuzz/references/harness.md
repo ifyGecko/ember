@@ -12,6 +12,14 @@ The harness (`uam/fuzz.h`, ember `docs/fuzzing.md`) does three things per campai
 Everything below is configured on the runner's command line, so it works with the
 project's `build/<board>-run` through `run.sh`.
 
+A board whose 6502 or Z80 is bus-timed (each device access at its cycle, wait states and DMA
+steals; ember-dev-build's `bus-timing.md`) fuzzes as any other: the harness takes it, the
+restores are exact and the verdicts the same on the interpreter and `--jit`. Two things
+differ: a time budget (`--max-time`, a world's grant) stops instructions earlier where the
+board's devices declare stalls (`uam_device_max_stall`: their most is assumed for every
+access, so an iteration may end a little short of the budget, never past it), and while a
+DMA's stolen cycles are pending the hart runs on the interpreter, which costs exec rate.
+
 ## A `fuzz.sh` for the project
 
 Keep the configuration in one script next to `run.sh`, committed, so every journal entry

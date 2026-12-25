@@ -172,6 +172,10 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
      *
      *   uam_device_set_clock(timer, hc);
      *
+     * On a 6502 or a Z80 (one processor) whose firmware depends on what a device sees
+     * inside an instruction, uam_hart_set_bus_timing(uam_machine_hart(m, 0), true) after it
+     * makes each access at its cycle (references/bus-timing.md).
+     *
      * With several processors put each on a cycle clock of its own ("hart1.clock", ...),
      * or call uam_board_clock_option(m, cfg) (uam/boards.h) to offer -o clock=insn|unit.
      * A prescaler or PLL the firmware programs is a clock node (uam_clock_node) that its

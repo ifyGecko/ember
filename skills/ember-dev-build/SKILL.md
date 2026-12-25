@@ -1,6 +1,6 @@
 ---
 name: ember-dev-build
-description: "Build an ember (UAM) board for a firmware image and bring it up, iteratively. Use to emulate/boot firmware on ember (uam-run, libuam), write an ember board or device (UART, timer, interrupt controller, flash; PC chipset: LPC, SMI, SPI, SMBus, Super I/O), boot UEFI/BIOS on an x86-64 PC, answer unmodelled registers (--mmio-rule), hook a firmware function, run -o cpus=N, connect emulations (--link, uam-link-hub) or put several machines on one board, make a board snapshot-capable, steer a live run (--monitor, uam-mon), or debug a stalled bring-up (exit 124-132, livelock, triple fault, abi error). ISAs: MIPS32 BE/LE, RV32IMAC, ARMv7-A LE/BE8, x86-64, PowerPC, AVR, AVR32, PIC, PIC32, 8051, 6502, Z80, Xtensa LE/BE. Input: RECON.md (ember-dev-recon). Keeps emulation code out of ember (meson, one file per device); one blocker per iteration, journaled. Triggers: 'emulate this firmware with ember', 'boot this BIOS/UEFI on ember', 'write an ember board/device', 'it hangs in ember'. Fuzzing a working board: ember-fuzz."
+description: "Build an ember (UAM) board for a firmware image and bring it up, iteratively. Use to emulate/boot firmware on ember (uam-run, libuam), write an ember board or device (UART, timer, interrupt controller, flash; PC chipset: LPC, SMI, SPI, SMBus, Super I/O), boot UEFI/BIOS on an x86-64 PC, answer unmodelled registers (--mmio-rule), hook a firmware function, run -o cpus=N, connect emulations (--link, uam-link-hub) or put several machines on one board, make a board snapshot-capable or bus-timed, steer a live run (--monitor, uam-mon), or debug a stalled bring-up (exit 124-132, livelock, triple fault, abi error). ISAs: MIPS32 BE/LE, RV32IMAC, ARMv7-A LE/BE8, x86-64, PowerPC, AVR, AVR32, PIC, PIC32, 8051, 6502, Z80, Xtensa LE/BE. Input: RECON.md (ember-dev-recon). Keeps emulation code out of ember (meson, a file per device); one blocker an iteration. Triggers: 'emulate this firmware with ember', 'boot this BIOS/UEFI on ember', 'write an ember board/device', 'it hangs in ember'. Fuzzing a working board: ember-fuzz."
 ---
 
 # ember-dev-build: iterative firmware bring-up on ember
@@ -36,7 +36,12 @@ refused. **When a run needs input typed live** (a login, a menu, a shell session
 be seen again exactly, or the board has a keyboard, a pointer, sound or a display, read
 `references/record-replay.md`: `--record` / `--replay` of a session, what a replay needs and
 which tools it takes, cutting a replay into a snapshot, scripted keys (`--input`), audio
-sinks (`--audio`) and a VGA's frames (`--video`, the VGA presenter). Once the emulation is functional, fuzzing it
+sinks (`--audio`) and a VGA's frames (`--video`, the VGA presenter). **When 6502 or Z80
+firmware depends on what a device sees inside an instruction** (a timer read a cycle before
+its expiry, a read-modify-write of a device register, a DMA that halts the processor, wait
+states) read `references/bus-timing.md`: bus timing on a cycle clock, a device that stalls
+(`uam_device_stall`, `uam_device_max_stall`) or takes the bus (`uam_hart_steal` through the
+board), with a worked example. Once the emulation is functional, fuzzing it
 is a separate step: the **ember-fuzz** skill.
 
 Script paths are relative to this skill's directory, `skills/ember-dev-build/` in the ember
