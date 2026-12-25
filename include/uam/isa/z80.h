@@ -23,6 +23,17 @@
  * clock runs at the processor's clock. Both models share the table. Taking an interrupt
  * costs no T-states here (the part's acknowledge and call take 11 to 19).
  *
+ * Bus timing (uam_hart_set_bus_timing, on a cycle clock): every memory and I/O access is
+ * made at its T-state from the instruction's start, as the manual's machine cycles place
+ * it - a memory read or write in its machine cycle's T3, an input or output in the T3
+ * after the automatic wait state; opcode fetches, operand reads and refreshes are no
+ * accesses. /INT and /NMI are sampled at the rising edge of an instruction's last T-state:
+ * a line raised in that T-state is seen at the next instruction's end. A bus request (a
+ * steal, uam_hart_steal) halts the hart at any T-state from its time on (the part grants it
+ * at the end of the machine cycle; REDESIGN 23.19 T6). The interrupt acknowledge's own
+ * T-states are not modelled (as above). Without the brick every access is made at the
+ * instruction's end, as before.
+ *
  * Memory. ember puts the two address spaces on the one bus:
  *   memory (64 KiB)         bus 0x00000 + address
  *   I/O ports               UAM_Z80_IO_BASE + port

@@ -53,6 +53,10 @@ typedef struct z80_lifter {
     bool              fset;   /* the instruction wrote F */
     int               qv_prev;  /* QV as the last instruction left it, -1 unknown */
     bool              cont_next;    /* the next instruction is a continuation (EI) */
+    /* bus-timed (uam_lift_bus): the T-states of the instruction's accesses, in IR order */
+    bool              bus;
+    uint8_t           at[4];
+    unsigned          n_at, i_at;
 } z80_lifter;
 
 /* ---- IR shorthands ------------------------------------------------------------- */
@@ -138,10 +142,17 @@ static uam_ref keep(z80_lifter *L, uint8_t m) { return and8(L, f_get(L), m); }
 
 /* ---- memory and ports -------------------------------------------------------------- */
 
+/* A bus-timed block: the next access at its T-state (schedule(), below). */
+static void slot(z80_lifter *L)
+{
+    if (L->bus && L->i_at < L->n_at)
+        uam_bus_at(L->b, L->at[L->i_at++]);
+}
+
 static uam_ref a32(z80_lifter *L, uam_ref a16) { return zext(L, 32, a16); }
-static uam_ref rd8_g(z80_lifter *L, uam_ref a16, uam_ref g) { return uam_ld(L->b, 8, LE, a32(L, a16), g); }
+static uam_ref rd8_g(z80_lifter *L, uam_ref a16, uam_ref g) { slot(L); return uam_ld(L->b, 8, LE, a32(L, a16), g); }
 static uam_ref rd8(z80_lifter *L, uam_ref a16) { return rd8_g(L, a16, NONE); }
-static void wr8_g(z80_lifter *L, uam_ref a16, uam_ref v, uam_ref g) { uam_st(L->b, 8, LE, a32(L, a16), trunc_(L, 8, v), g); }
+static void wr8_g(z80_lifter *L, uam_ref a16, uam_ref v, uam_ref g) { slot(L); uam_st(L->b, 8, LE, a32(L, a16), trunc_(L, 8, v), g); }
 static void wr8(z80_lifter *L, uam_ref a16, uam_ref v) { wr8_g(L, a16, v, NONE); }
 static uam_ref word(z80_lifter *L, uam_ref lo, uam_ref hi)
 {
@@ -168,8 +179,18 @@ static uam_ref io_addr(z80_lifter *L, uam_ref port)
     uam_ref p = L->s->io_mask == 0xFFFF ? port : bin(L, UAM_OP_AND, 16, port, imm(L, L->s->io_mask));
     return bin(L, UAM_OP_ADD, 32, zext(L, 32, p), imm(L, UAM_Z80_IO_BASE));
 }
-static uam_ref in8(z80_lifter *L, uam_ref port) { return uam_ld(L->b, 8, LE, io_addr(L, port), NONE); }
-static void out8(z80_lifter *L, uam_ref port, uam_ref v) { uam_st(L->b, 8, LE, io_addr(L, port), v, NONE); }
+static uam_ref in8(z80_lifter *L, uam_ref port)
+{
+    uam_ref a = io_addr(L, port);
+    slot(L);
+    return uam_ld(L->b, 8, LE, a, NONE);
+}
+static void out8(z80_lifter *L, uam_ref port, uam_ref v)
+{
+    uam_ref a = io_addr(L, port);
+    slot(L);
+    uam_st(L->b, 8, LE, a, v, NONE);
+}
 
 /* The stack: PUSH writes the high byte first, at SP - 1. */
 static void push16_g(z80_lifter *L, uam_ref v, uam_ref g)
@@ -530,6 +551,103 @@ static unsigned z80_tstates(const z80_lifter *L)
     return z80_t_main[op] + 4u;
 }
 
+/* ---- the bus schedule ------------------------------------------------------------ */
+
+/* Bus timing (a bus-timed hart only, uam_lift_bus; REDESIGN 23.3). Each data access of an
+ * instruction is placed at a T-state counted from the instruction's first (T-state 0, T1
+ * of its first opcode fetch), from the machine cycles of the Z80 CPU user manual's
+ * instruction descriptions (M1 4 T-states, or 5 or 6 with internal states; a memory read
+ * or write 3, or 4 or 5 with internal states after it; an I/O cycle 4, its wait state
+ * automatic). The one rule of placement: an access is at its machine cycle's T3, the
+ * T-state in which a read's data is sampled and a write's strobe ends: the cycle's third
+ * T-state (offset 2) for a memory read or write, its fourth (offset 3, after the automatic
+ * wait state TW) for an I/O read or write. A device's WAIT (a stall, uam_device_stall)
+ * adds its states after the access's time, moving the rest. Fetches (opcodes,
+ * displacements, operands, the DDCB opcode byte) and the refresh are not accesses; the Z80
+ * makes no dummy access. A taken conditional branch's and a repeating iteration's extra
+ * T-states (their COSTs) come after every access. Not modelled: the T-states of taking an
+ * interrupt (the acknowledge, the pushes and IM 2's vector reads are made at the boundary,
+ * on every hart, as before). The offsets go to at[], in the order the IR makes the
+ * accesses; `p` is the M1 of a DD or FD prefix (4) where the opcode does not use (IX+d). */
+static void schedule(z80_lifter *L)
+{
+    unsigned n = 0;
+    uint8_t *t = L->at;
+#define AT(...) do { const uint8_t v_[] = { __VA_ARGS__ }; for (unsigned i_ = 0; i_ < sizeof v_; i_++) t[n++] = v_[i_]; } while (0)
+    if (L->prefix_nop)
+        goto done;
+    const uint8_t op = L->op;
+    const unsigned x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = L->idx ? 4 : 0;
+    if (L->page == 0xCB) {
+        const bool bitop = x == 1;
+        if (L->idx) {                     /* DD CB d op: (4,4,3,5,4,3), BIT (4,4,3,5,4) */
+            if (bitop) AT(18); else AT(18, 22);
+        } else if (z == 6) {              /* (HL): (4,4,4,3), BIT (4,4,4) */
+            if (bitop) AT(10); else AT(10, 14);
+        }
+        goto done;
+    }
+    if (L->page == 0xED) {
+        if (x == 1) {
+            switch (z) {
+            case 0: case 1: AT(11); break;               /* IN r,(C) / OUT (C),r (4,4,4) */
+            case 3: AT(16, 19); break;                   /* LD (nn),rp / rp,(nn) (4,4,3,3,3,3) */
+            case 5: AT(10, 13); break;                   /* RETN / RETI (4,4,3,3) */
+            case 7: if (y == 4 || y == 5) AT(10, 17); break;   /* RRD / RLD (4,4,3,4,3) */
+            default: break;
+            }
+        } else if (x == 2 && z <= 3 && y >= 4) {
+            switch (z) {
+            case 0: AT(10, 13); break;   /* LDI: (HL) read, (DE) write (4,4,3,5) */
+            case 1: AT(10); break;       /* CPI (4,4,3,5) */
+            case 2: AT(12, 15); break;   /* INI: the port, then (HL) (4,5,4,3) */
+            default: AT(11, 15); break;  /* OUTI: (HL), then the port (4,5,3,4) */
+            }
+        }
+        goto done;
+    }
+    const bool ixd = L->idx && op != 0x76
+                     && ((x == 0 && y == 6 && (z == 4 || z == 5 || z == 6)) || (x == 1 && (y == 6 || z == 6))
+                         || (x == 2 && z == 6));
+    if (x == 1 || x == 2) {                              /* LD r,(HL) / (HL),r, ALU (HL) */
+        if (op != 0x76 && (z == 6 || (x == 1 && y == 6))) {   /* (4,3); (IX+d) (4,4,3,5,3) */
+            if (ixd) AT(18); else AT(6);
+        }
+        goto done;
+    }
+    if (x == 0) {
+        if (z == 2) {
+            if (y <= 3) AT(6 + p);                       /* LD (BC/DE),A / A,(BC/DE) (4,3) */
+            else if (y <= 5) AT(12 + p, 15 + p);         /* LD (nn),HL / HL,(nn) (4,3,3,3,3) */
+            else AT(12 + p);                             /* LD (nn),A / A,(nn) (4,3,3,3) */
+        } else if ((z == 4 || z == 5) && y == 6) {
+            if (ixd) AT(18, 22); else AT(6, 10);   /* INC/DEC (HL) (4,4,3); (IX+d) (4,4,3,5,4,3) */
+        } else if (z == 6 && y == 6) {
+            if (ixd) AT(18); else AT(9);           /* LD (HL),n (4,3,3); (IX+d),n (4,4,3,5,3) */
+        }
+        goto done;
+    }
+    switch (z) {                                         /* x == 3 */
+    case 0: AT(7 + p, 10 + p); break;                    /* RET cc, taken (5,3,3) */
+    case 1: if (!(y & 1) || y == 1) AT(6 + p, 9 + p); break;   /* POP, RET (4,3,3) */
+    case 3:
+        if (y == 2 || y == 3) AT(10 + p);                /* OUT (n),A / IN A,(n) (4,3,4) */
+        else if (y == 4) AT(6 + p, 9 + p, 13 + p, 16 + p);   /* EX (SP),HL (4,3,4,3,5): SP,
+                                                          * SP+1 read, SP+1, SP written */
+        break;
+    case 4: AT(13 + p, 16 + p); break;                   /* CALL cc, taken (4,3,4,3,3) */
+    case 5: if (y & 1) { if (y == 1) AT(13 + p, 16 + p); }   /* CALL nn */
+            else AT(7 + p, 10 + p);                      /* PUSH (5,3,3) */
+            break;
+    case 7: AT(7 + p, 10 + p); break;                    /* RST (5,3,3) */
+    default: break;
+    }
+done:
+#undef AT
+    L->n_at = n;
+    L->i_at = 0;
+}
+
 /* A dynamic cost: `t` more T-states when c holds (a block that charges costs only). */
 static void cost_if(z80_lifter *L, uam_ref c, unsigned t)
 {
@@ -738,7 +856,12 @@ static lift_result lift_main(z80_lifter *L)
         case 4: {                                                       /* EX (SP),HL */
             uam_ref sp = get16(L, Z80_SP), hl = get16(L, hl_off(L));
             uam_ref v = rd16(L, sp);
-            wr16(L, sp, hl);
+            if (L->bus) {   /* the processor writes the high byte first (schedule()) */
+                wr8(L, add16(L, sp, 1), hi8(L, hl));
+                wr8(L, sp, lo8(L, hl));
+            } else {
+                wr16(L, sp, hl);
+            }
             qput(L, 16, hl_off(L), v);
             qput(L, 16, Z80_WZ, v);
             return LIFT_CONTINUE;
@@ -1034,8 +1157,10 @@ uam_status z80_lift(uam_lift_ctx *lc)
             uam_exit(lc->b, NONE, uam_imm(lc->b, pc), UAM_EXIT_JUMP);
             return UAM_OK;
         }
-        z80_lifter L = { .lc = lc, .b = lc->b, .s = s, .pc = pc, .qv_prev = qv };
+        z80_lifter L = { .lc = lc, .b = lc->b, .s = s, .pc = pc, .qv_prev = qv, .bus = uam_lift_bus(lc->b) };
         decode(&L);
+        if (L.bus)
+            schedule(&L);
         if (L.fault) {
             if (n == 0)
                 return UAM_ERR_FAULT;

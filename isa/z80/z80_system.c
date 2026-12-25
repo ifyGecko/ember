@@ -5,8 +5,10 @@
  * and NMI entry (with the acknowledge port for IM 0 and IM 2), the debugger view
  * and snapshots.
  *
- * Instruction timing is modelled on a cycle clock (T-states, z80_lift.c); on the
- * instruction clock every instruction is one tick. Not modelled: the T-states of taking
+ * Instruction timing is modelled on a cycle clock (T-states, z80_lift.c), and with bus
+ * timing each access at its T-state (z80_lift.c's schedule), interrupts sampled at the
+ * start of an instruction's last T-state (irq_sample, irq_held) and steals taken on any
+ * cycle (steal_halts); on the instruction clock every instruction is one tick. Not modelled: the T-states of taking
  * an interrupt, R counting while HALT waits, IM 0 with an instruction other than RST p
  * or CALL nn on the data bus, and the NMOS core losing IFF2 in LD A,I/R when an
  * interrupt is accepted during it.
@@ -234,6 +236,39 @@ static uint64_t z80_irq_lines(uam_cpu *cpu)
     return UINT64_C(1) << z80_st(cpu)->last_line;
 }
 
+/* Bus timing (REDESIGN 23.4; the schedule: z80_lift.c). The Z80 samples /INT, and its
+ * latched /NMI, with the rising edge of the last clock of an instruction: the start of its
+ * last T-state. A line changed in that T-state (an access there, or a timer due at its
+ * start) misses the edge and is seen after the next instruction; one changed in any
+ * earlier T-state is seen. In the core's terms the hart last samples 2 cycles before the
+ * end (a change stamped later than end - 2 is held), as on the 6502. Every instruction
+ * alike, EI and the repeating iterations of the block instructions included. */
+static uint32_t z80_irq_sample(const uam_cpu *cpu)
+{
+    (void)cpu;
+    return 2;
+}
+
+/* A held boundary's sample saw nothing of the late change: EI's latency (no interrupt
+ * before the instruction after it has run) belongs to the boundary right after EI, where
+ * irq_take would decline and spend it; held there, the one instruction the hold runs is
+ * that instruction, so the latency is spent with it, and the two add up only where both
+ * apply. (Where the instruction after EI is in EI's block it clears the shadow itself, and
+ * a hold after it finds none.) */
+static void z80_irq_held(uam_cpu *cpu)
+{
+    z80_st(cpu)->ei_shadow = false;
+}
+
+/* Steals (REDESIGN 23.4): the Z80 grants the bus (BUSREQ) at the end of any machine cycle,
+ * whatever it does. The core lands a steal at its own T-state where a model halts on
+ * cycles that are no access, which is the nearest it can express (REDESIGN 23.19 T6). */
+static uint32_t z80_steal_halts(const uam_cpu *cpu)
+{
+    (void)cpu;
+    return UAM_STEAL_ANY;
+}
+
 /* ---- exceptions, translation ------------------------------------------------------ */
 
 /* A Z80 has no exceptions: an access nothing answers (with the board's unmapped policy at
@@ -407,4 +442,8 @@ const uam_isa uam_isa_z80 = {
     .save           = z80_save,
     .restore        = z80_restore,
     .irq_lines      = z80_irq_lines,
+    .bus_timing     = true,   /* the schedule: z80_lift.c */
+    .irq_sample     = z80_irq_sample,
+    .irq_held       = z80_irq_held,
+    .steal_halts    = z80_steal_halts,
 };
