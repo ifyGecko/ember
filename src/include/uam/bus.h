@@ -70,7 +70,7 @@ typedef struct uam_store_map {
 typedef struct uam_store {
     uint8_t        *host;
     uint64_t        size;
-    uint32_t       *page_gen;     /* per-page generation */
+    uint64_t       *page_gen;     /* per-page generation */
     uint8_t        *code_page;    /* 1 if the page holds translated code */
     uint64_t       *code_lines;   /* per page, bit n = 64-byte line n does */
     uint64_t        n_code_pages; /* number of code_page entries set */
@@ -96,7 +96,7 @@ typedef struct uam_region {
     /* RAM/ROM/ROMD: the store, and its per-page state as the access paths read it (the
      * store's own, mirrored in every region that maps it: kept in step with it). */
     uam_store         *store;
-    uint32_t          *page_gen;     /* per-page generation */
+    uint64_t          *page_gen;     /* per-page generation */
     uint8_t           *code_page;    /* 1 if the page holds translated code */
     uint64_t          *code_lines;   /* per page, bit n = 64-byte line n does */
     uint64_t           n_code_pages; /* number of code_page entries set */
@@ -160,11 +160,11 @@ typedef struct uam_bus {
     uint32_t           code_gen;           /* bumped when the generation of a page holding code,
                                             * or the map, may have changed: while it holds,
                                             * translations need not recheck their pages */
-    uint32_t           gen_seq;            /* source of page generations */
-    uint32_t          *seq;                /* the counter page generations are drawn from:
+    uint64_t           gen_seq;            /* source of page generations */
+    uint64_t          *seq;                /* the counter page generations are drawn from:
                                             * gen_seq, or the one every bus of a machine
                                             * shares (unique across the buses a store is
-                                            * mapped in) */
+                                            * mapped in, and never repeating) */
     /* Who makes the access a device is serving when a processor makes it (the access
      * record, uam_device_access): the processor running now, as a brick, and its state
      * bits (UAM_ACC_USER, UAM_ACC_SECURE). Asked on the way to a device only; NULL: no
@@ -189,6 +189,8 @@ typedef struct uam_bus {
     uam_subs           dma_obs;            /* uam_bus_add_dma_observer: uam_dma_access_fn */
     struct uam_machine *machine;           /* the machine whose space it is; NULL: a bus
                                             * outside any machine (a core test's) */
+    uint64_t           map_gen;            /* drawn from *seq when what regions decode
+                                            * changes (uam_bus_page_gen) */
 } uam_bus;
 
 void       uam_bus_init(uam_bus *bus);
@@ -410,7 +412,18 @@ void       uam_bus_mark_code(uam_bus *bus, uint64_t addr);
  * marks the whole page.
  */
 void       uam_bus_mark_code_range(uam_bus *bus, uint64_t addr, uint64_t len);
-uint32_t   uam_bus_page_gen(uam_bus *bus, uint64_t addr);
+/*
+ * The generation of the bus page at page (its base): a translation keeps it for each page
+ * its bytes lie on, and is stale once it differs. It changes with every write to the code
+ * bytes the page shows, whichever regions hold them, and with every change of what the
+ * page maps. A page that one region holds whole, on a page of its own: that region page's
+ * generation. Any other page with memory in it (beside devices or other memory, or of a
+ * region that does not start on a page): UAM_PAGE_GEN_SPLIT with the highest generation
+ * among its region pages' and the map's (a change of the map then drops translations
+ * from such pages, all of them). Devices only: 0.
+ */
+#define UAM_PAGE_GEN_SPLIT (UINT64_C(1) << 63)
+uint64_t   uam_bus_page_gen(uam_bus *bus, uint64_t page);
 
 /* The region an access to addr goes to (an alias is returned as itself). */
 const uam_region *uam_bus_find(const uam_bus *bus, uint64_t addr);

@@ -151,6 +151,15 @@ static void map_changed(uam_bus *bus, uint64_t page)
     code_changed(bus, page);
 }
 
+/* What regions decode changed (one added, enabled, disabled, moved or removed): besides
+ * map_changed, a new map generation, which every page no one region holds whole has in
+ * its generation (uam_bus_page_gen). */
+static void regions_changed(uam_bus *bus, uint64_t page)
+{
+    bus->map_gen = ++*bus->seq;
+    map_changed(bus, page);
+}
+
 static uam_status add_region(uam_bus *bus, const uam_region *proto, uam_region **out)
 {
     if (proto->size == 0 || proto->base + proto->size - 1 < proto->base)
@@ -185,7 +194,7 @@ static uam_status add_region(uam_bus *bus, const uam_region *proto, uam_region *
     memmove(&bus->regions[pos + 1], &bus->regions[pos], sizeof(*bus->regions) * (bus->n_regions - pos));
     bus->regions[pos] = r;
     bus->n_regions++;
-    map_changed(bus, r->base & UAM_PAGE_MASK);
+    regions_changed(bus, r->base & UAM_PAGE_MASK);
     if (out)
         *out = r;
     return UAM_OK;
@@ -219,7 +228,7 @@ static uam_status map_backed(uam_bus *bus, const uam_region *proto, const void *
     }
     s->host = host;
     s->size = r.size;
-    s->page_gen = calloc(npages, sizeof(uint32_t));
+    s->page_gen = calloc(npages, sizeof(uint64_t));
     s->code_page = calloc(npages, 1);
     s->code_lines = calloc(npages, sizeof(uint64_t));
     s->dirty = calloc((npages + 63) / 64, sizeof(uint64_t));
@@ -229,11 +238,11 @@ static uam_status map_backed(uam_bus *bus, const uam_region *proto, const void *
     }
     if (data && len)
         memcpy(s->host, data, len < r.size ? len : r.size);
-    /* A generation of its own: a page that comes to resolve to another region
-     * (a remap) never matches code translated from this one. */
-    uint32_t g = ++*bus->seq;
+    /* Generations of their own, one per page: a page that comes to resolve to another
+     * region, or to another page of this one (a remap), never matches code translated
+     * from what it showed before. */
     for (uint64_t i = 0; i < npages; i++)
-        s->page_gen[i] = g;
+        s->page_gen[i] = ++*bus->seq;
     region_over(&r, s);
 
     uam_region *nr;
@@ -525,6 +534,36 @@ static bool shadowed(const uam_bus *bus, uint32_t upto, uint64_t base, uint64_t 
         if (!bus->regions[i]->disabled && overlaps(base, size, bus->regions[i]->base, bus->regions[i]->size))
             return true;
     return false;
+}
+
+/*
+ * The run of bytes from addr, at most `limit` (> 0), that one region serves: the region
+ * decoded at addr, up to its end or to the first higher-priority region after addr.
+ * *r: the region the bytes are in (an alias's target), NULL where nothing is mapped at
+ * addr (the run then ends where the next region begins); *off: addr's offset in it.
+ */
+static uint64_t segment(const uam_bus *bus, uint64_t addr, uint64_t limit, uam_region **r,
+                        uint64_t *off)
+{
+    uint32_t idx = 0;
+    uam_region *w = winner(bus, addr, &idx);
+    uint64_t n = limit;
+    if (!w)
+        idx = bus->n_regions;
+    else if (w->size - (addr - w->base) < n)
+        n = w->size - (addr - w->base);
+    for (uint32_t i = 0; i < idx; i++) {
+        const uam_region *o = bus->regions[i];
+        if (!o->disabled && o->base > addr && o->base - addr < n)
+            n = o->base - addr;
+    }
+    *r = NULL;
+    *off = 0;
+    if (w) {
+        *r = w->kind == UAM_REGION_ALIAS ? w->target : w;
+        *off = addr - w->base + (w->kind == UAM_REGION_ALIAS ? w->target_off : 0);
+    }
+    return n;
 }
 
 /*
@@ -1293,7 +1332,7 @@ uam_status uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on)
     if (o)
         return refuse_overlap(r, o);
     r->disabled = !on;
-    map_changed(bus, r->base & UAM_PAGE_MASK);
+    regions_changed(bus, r->base & UAM_PAGE_MASK);
     return UAM_OK;
 }
 
@@ -1307,7 +1346,7 @@ uam_status uam_bus_region_move(uam_bus *bus, uam_region *r, uint64_t base)
     if (o)
         return refuse_overlap(r, o);
     r->base = base;
-    map_changed(bus, base & UAM_PAGE_MASK);
+    regions_changed(bus, base & UAM_PAGE_MASK);
     return UAM_OK;
 }
 
@@ -1324,7 +1363,7 @@ void uam_bus_unmap_mmio(uam_bus *bus, uam_region *r)
         memmove(&bus->regions[i], &bus->regions[i + 1],
                 sizeof(*bus->regions) * (bus->n_regions - i - 1));
         bus->n_regions--;
-        map_changed(bus, r->base & UAM_PAGE_MASK);
+        regions_changed(bus, r->base & UAM_PAGE_MASK);
         free(r);
         return;
     }
@@ -1579,15 +1618,21 @@ void uam_bus_region_store(uam_bus *bus, uam_region *r, uint64_t off, const void 
 
 /* ---- code pages -------------------------------------------------------- */
 
+/* The bytes are marked in whichever regions hold them (several in one bus page: devices,
+ * other memory, a region that does not start on a page), each in its own pages. */
 void uam_bus_mark_code_range(uam_bus *bus, uint64_t addr, uint64_t len)
 {
     while (len) {
         uint64_t room = UAM_PAGE_SIZE - (addr & (UAM_PAGE_SIZE - 1));
         uint64_t n = room < len ? room : len;
         hit h;
-        if (resolve(bus, addr, 1, &h) == RES_ONE && has_backing(h.r)) {
+        if (resolve(bus, addr, (unsigned)n, &h) != RES_ONE)
+            n = segment(bus, addr, n, &h.r, &h.off);
+        if (h.r && has_backing(h.r)) {
             uint64_t p = h.off >> UAM_PAGE_SHIFT;
             uam_store *s = h.r->store;
+            if (n > UAM_PAGE_SIZE - (h.off & (UAM_PAGE_SIZE - 1)))
+                n = UAM_PAGE_SIZE - (h.off & (UAM_PAGE_SIZE - 1));   /* to the region's page end */
             s->code_lines[p] |= line_mask(h.off, n);
             if (!s->code_page[p]) {
                 s->code_page[p] = 1;
@@ -1608,6 +1653,22 @@ void uam_bus_mark_code(uam_bus *bus, uint64_t addr)
     uam_bus_mark_code_range(bus, addr & UAM_PAGE_MASK, UAM_PAGE_SIZE);
 }
 
+/* A page of RAM region r that shows two of its pages (from off, not on a page: the region
+ * does not start on one): the second must allow the access as page_host asks of the
+ * first, and writes are not cached where either holds code (one code-line mask cannot
+ * answer for both: stores go the slow way, past the code they may hit). */
+static __attribute__((noinline)) bool straddle_ok(const uam_bus *bus, const uam_region *r,
+                                                  uint64_t off, bool write)
+{
+    const uint64_t p = off >> UAM_PAGE_SHIFT;
+    if (r->kind != UAM_REGION_RAM)
+        return true;
+    if (r->lazy && lazy_page(r, p + 1))
+        return false;
+    return !write || ((!bus->track_dirty || uam_region_page_dirty(r, p + 1))
+                      && !r->code_page[p] && !r->code_page[p + 1]);
+}
+
 UAM_HOT("60_bus")
 static uint8_t *page_host(uam_bus *bus, uint64_t paddr, bool write, const uint64_t **lines)
 {
@@ -1625,6 +1686,8 @@ static uint8_t *page_host(uam_bus *bus, uint64_t paddr, bool write, const uint64
         r = w->target;
         off += w->target_off;
     }
+    if (__builtin_expect((off & (UAM_PAGE_SIZE - 1)) != 0, 0) && !straddle_ok(bus, r, off, write))
+        return NULL;
     switch (r->kind) {
     case UAM_REGION_RAM:
         if (r->lazy && lazy_page(r, off >> UAM_PAGE_SHIFT))
@@ -1664,12 +1727,37 @@ uint8_t *uam_bus_page_host_code(uam_bus *bus, uint64_t paddr, const uint64_t **l
     return page_host(bus, paddr, true, lines);
 }
 
-uint32_t uam_bus_page_gen(uam_bus *bus, uint64_t addr)
+/*
+ * A page one region holds whole, on a page of its own: that page's generation. Any other
+ * page with memory in it (devices or other memory beside it, a region that does not
+ * start on a page): the highest of the generations of the region pages it shows and of
+ * the map generation, with UAM_PAGE_GEN_SPLIT set. Generations are drawn from one
+ * counter and never repeat, so a write to any byte the page shows, or a change of the
+ * map, gives a higher one; and the two kinds never meet. A page of devices only: 0.
+ */
+uint64_t uam_bus_page_gen(uam_bus *bus, uint64_t page)
 {
     hit h;
-    if (resolve(bus, addr, 1, &h) != RES_ONE || !has_backing(h.r))
+    page &= UAM_PAGE_MASK;
+    if (resolve(bus, page, UAM_PAGE_SIZE, &h) == RES_ONE && !(h.off & (UAM_PAGE_SIZE - 1)))
+        return has_backing(h.r) ? h.r->page_gen[h.off >> UAM_PAGE_SHIFT] : 0;
+    uint64_t g = 0;
+    bool mem = false;
+    for (uint64_t a = page, left = UAM_PAGE_SIZE; left;) {
+        uam_region *r;
+        uint64_t off, n = segment(bus, a, left, &r, &off);
+        if (r && has_backing(r)) {
+            mem = true;
+            for (uint64_t p = off >> UAM_PAGE_SHIFT; p <= (off + n - 1) >> UAM_PAGE_SHIFT; p++)
+                if (r->page_gen[p] > g)
+                    g = r->page_gen[p];
+        }
+        a += n;
+        left -= n;
+    }
+    if (!mem)
         return 0;
-    return h.r->page_gen[h.off >> UAM_PAGE_SHIFT];
+    return UAM_PAGE_GEN_SPLIT | (bus->map_gen > g ? bus->map_gen : g);
 }
 
 void uam_bus_dump_map(const uam_bus *bus, FILE *out)
