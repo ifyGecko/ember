@@ -90,7 +90,10 @@ with nothing to run spins about 50 us, then sleeps until a machine it depends on
   grants fall (which depends on how far the other workers have got) changes nothing
   (`docs/clock.md`, "Several harts"; the `turn-cut-world` test); and so does a message due
   at the bound itself, which a worker may take in before or after its run to the bound
-  (the time limit is tested before the barrier: the `turn-cut-armed` test).
+  (the time limit is tested before the barrier: the `turn-cut-armed` test). A hart held at
+  a boundary by the time limit (a steal that would end past it, `docs/clock.md` "Bus
+  timing") stays held on threads on every cycle clock, unit cost included; no test runs a
+  bus-timed machine or a held steal on threads.
 - **A run ended by a machine's stop under `UAM_WORLD_END_FIRST`** (what `uam-run` uses: the
   first machine to stop in world time ends the run): the stop that ends the run is the turn
   runner's, and the stopped machine and every machine at or behind its world time are the

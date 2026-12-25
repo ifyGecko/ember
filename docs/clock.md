@@ -18,7 +18,7 @@ Contents: [quick start](#quick-start) · [which clock](#which-clock) ·
 [devices](#devices-on-a-clock) · [rate changes](#rate-changes) ·
 [cost tables](#cost-tables) · [several harts](#several-harts) ·
 [what is exact](#what-is-and-is-not-cycle-exact) ·
-[snapshots](#snapshots) · [diagnostics](#diagnostics) ·
+[bus timing](#bus-timing) · [snapshots](#snapshots) · [diagnostics](#diagnostics) ·
 [cost](#what-it-costs) · [limits](#limits) · [API](#api-map)
 
 ## Quick start
@@ -159,7 +159,9 @@ changes, place it on a node of its own rate and leave that node's ratio alone.
 cycles of the accessing hart's clock to that hart's time (a wait state); the
 rest of the instruction and the next deadline see them. On the instruction
 clock it does nothing. A stall from a debugger's access or from a device's DMA
-does nothing.
+does nothing. A device that stalls declares the most it adds an access
+(`uam_device_max_stall`), so that the time limit foresees it
+([bus timing](#stalls-what-a-device-declares)).
 
 ## Rate changes
 
@@ -260,9 +262,13 @@ starts past it. Its clock is therefore never past the limit at the end of a run:
   on to the limit ([several harts](#several-harts));
 - the other deadlines are unchanged: a timer, a round's end and `-n` still
   stop a hart before an instruction that starts at or past them;
-- not foreseen: a device's stall (`uam_device_stall`) and a dynamic cost a
-  lifter computes rather than names (no ISA's table does), which take effect
-  as the instruction runs and can carry the hart past the limit; and an idle
+- foreseen too: the stalls and steals the machine's devices declare
+  (`uam_device_max_stall`), added for every access of the instruction, and the
+  steals armed on the hart before it ([bus timing](#steals));
+- not foreseen: a stall or steal a device makes without declaring it, a
+  dynamic cost a lifter computes rather than names (no ISA's table does), and
+  the stalls of the accesses an interrupt's entry makes (a stack in a device
+  that stalls), which take effect as they run and can carry the hart past the limit; and an idle
   hart's catch-up at a clock slower than the root, which ends at its first
   cycle at or past the limit (a waiting hart runs no instruction).
 
@@ -374,6 +380,279 @@ run loop fires timers and computes a block's deadline (not in the rounds' turn
 loop), and in the idle's skip. With one placed, a block ends at each of its
 ticks; the rest is the callback's own work.
 
+## Bus timing
+
+On a cycle clock a hart's device access is made at the end of its
+instruction, as far as the instruction's cost is known: a 6-cycle
+read-modify-write reads, writes back and writes at one time, and a timer that
+expires inside the instruction is not seen until the next one. **Bus timing**
+makes each access at the cycle inside its instruction at which the processor
+makes it (its **offset**), as the ISA's **schedule** gives it. It is a brick of
+a hart, opt-in, and only the 6502 (every model) and the Z80 have schedules.
+
+### When a board needs it
+
+Place it when the firmware depends on what a device sees inside an
+instruction:
+
+- a loop counted in cycles against a timer, where the read that sees the
+  timer expire is a cycle or two from the instruction's end;
+- a read-modify-write of a device register (INC, ASL, a Z80 `RLC (HL)`), whose
+  reads and writes the device must see at their own cycles, or a dummy access
+  a device counts (an NMOS 6502's write-back, an indexed read of the wrong page);
+- a DMA or a video fetch that halts the processor for some cycles (a steal);
+- wait states on a device that the firmware's timing counts;
+- interrupt latency to the cycle: a line raised in an instruction's last cycle
+  taken an instruction later, as the processor's sample point has it.
+
+Firmware that only needs instructions to cost their cycles is served by the
+cycle clock alone. Bus timing needs:
+
+- a hart of an ISA with schedules (`uam_isa.bus_timing`: `uam_isa_m6502`,
+  `uam_isa_z80`);
+- a cycle clock and the model's cost table (not unit cost);
+- a machine of one hart.
+
+### Placing it
+
+One call, before sealing, after the hart's cycle clock:
+
+```c
+#include "uam/hart.h"
+
+uam_hart_set_clock(h, hc);                 /* a cycle clock, as above */
+uam_hart_set_bus_timing(h, true);          /* UAM_ERR_SEALED after sealing */
+```
+
+`uam_hart_bus_timing(h)` reads it back. It is a parameter of the hart, like its
+clock, and not in a snapshot. Sealing refuses it, naming the hart, in these
+words:
+
+```
+[error] fit: main/hart0 (m6502): it is bus-timed (uam_hart_set_bus_timing), and counts on the instruction clock: bus timing is of a cycle clock (uam_hart_set_clock)
+```
+
+and likewise "... and on unit cost (uam_hart_set_unit_cost): bus timing is of
+its model's costs", "... and its machine has N harts: bus timing is of a
+machine of one hart", and "... and ISA gives its accesses no offsets (isa.h,
+bus_timing)". `uam-run`'s reference boards do not offer it; ember's test
+boards `6502-test` and `z80-test` (in `tests/boards`, registered by
+`build/tests/uam-test-run` only) place it with `-o bus=1`:
+
+```sh
+build/tests/uam-test-run -b z80-test -o clock=cycle -o bus=1 -t mmio fw.bin
+```
+
+There, `IN A,(40h)` (11 T-states) reads the cycle-stamping device at port 0x40
+at T-state 10 and `LD A,(E040h)` (13) its memory twin at T-state 12 of its own;
+without `-o bus=1` both read at their instructions' ends. ember-dev-build's
+`references/bus-timing.md` has a board of a user's with a worked example.
+
+### What changes for devices
+
+- **An access arrives at its cycle.** `uam_device_now(dev)` in a device's
+  access op is the access's own time, and the device's `sync` op is called with
+  it, as before. Nothing in a device has to change.
+- **Due timers fire first.** Before a device access (an I/O region, a ROMD in
+  device mode, the unmapped device, any byte of an access that spans regions)
+  the timers due by its time fire, in the scheduler's order. A timer that
+  expires inside an instruction is seen by a later access of that instruction,
+  not by an earlier one. RAM and ROM accesses fire nothing.
+- **A callback acts as it does at a boundary.** A line it drives, a timer it
+  arms or cancels, a message it sends in a world (with the access's time), a
+  `uam_machine_stop` (the instruction completes, the run returns at its end).
+  In a callback `uam_device_now` is the time it runs at (the access's), not the
+  time the timer was due: a device that must name the due time (a steal from a
+  timer, below) keeps it itself.
+- **A callback's interrupt** is stamped with the time its timer was due, so the
+  sample point (below) judges it as if it rose then.
+
+### The sample point and held interrupts
+
+A model may sample its interrupt lines a few cycles before an instruction's
+end (`uam_isa.irq_sample`; 2 on the 6502 and the Z80). A line raised later than
+the instruction's end less that many cycles (by a device access at its time, or
+by a timer due then) is **held**: the interrupt is not taken at that boundary,
+and the hart runs one more instruction first. A falling line is not held, and a
+hart that waits is never held. A hold is for every line at that boundary. An
+ISA whose own interrupt latency is kept in its state (the 6502's after CLI, SEI
+and PLP, the Z80's after EI) clears it when a hold begins (`uam_isa.irq_held`),
+so that the two delays add up only where both apply (`docs/uam-isa.md` 6.2).
+
+### Stalls: what a device declares
+
+A device's stall (`uam_device_stall`, a wait state) is added at the access's
+time on a bus-timed hart: every later access of the instruction and its end
+move by it. A device that stalls, or arms steals on the hart that accesses it,
+declares the most one access to it adds, before sealing:
+
+```c
+uam_device_max_stall(dev, wait_states + longest_steal);   /* device.h */
+```
+
+The time limit's rule (below) adds the sum of the machine's declarations for
+every `LD` and `ST` of an instruction (and `AMO` and `CAS`), on every hart that
+charges a cost table, bus-timed or not, so a stall never carries a hart past a
+limit or a world's grant. The allowance is blanket: it is added for RAM
+accesses too, since a block does not record where each access goes, so a
+machine that declares stalls stops some instructions earlier at a limit than
+it needs to (never later). Declare the least true bound. A device that
+declares nothing must stall and steal nothing inside an instruction, or a
+limit may be passed by what it adds; a machine whose devices declare nothing
+pays nothing.
+
+### Steals
+
+A **steal** is cycles a device takes from a hart that makes no access of its
+own: a DMA or a video fetch that holds the bus. A device arms one on the hart
+(the board gives it the hart, or a hook that calls this):
+
+```c
+uam_hart_steal(h, when, cycles);   /* hart.h: `cycles` of the hart's clock from root tick `when` on */
+```
+
+Who takes it where:
+
+- **a bus-timed hart**, at its first cycle at or after `when` of a kind its
+  model halts on (`uam_isa.steal_halts`: read, write, or a cycle that is no
+  access, such as a fetch or an internal cycle; below per ISA), within an
+  instruction or at its end if no such cycle follows: every later access of
+  the instruction and its end move by `cycles`;
+- **a hart without bus timing**, at its first instruction boundary at or after
+  `when`: its next instruction starts that much later;
+- **a hart that waits**, when it wakes, as much of it as is left (none once
+  `when + cycles` has passed); one due inside the instruction that began the
+  wait is taken before it waits.
+
+The timers due in the cycles taken fire before that boundary's interrupts. A
+steal that falls inside a stall lands after the stall's last cycle plus one.
+At most 8 (`UAM_HART_STEALS`) are pending at once; past that the call returns
+`UAM_ERR_INVALID` and takes nothing. `uam_hart_steal_pending(h)` gives the
+cycles not yet taken. A steal from a timer's callback names the time the timer
+was due. On the instruction clock it is ignored (`UAM_OK`); a world not sealed
+refuses it. While one is pending a bus-timed hart runs on the interpreter (the
+JIT is entered again once it is taken), and a hart's block stops at its time.
+
+The time limit holds with steals: one armed before an instruction is foreseen
+by the limit's rule; one taken at a boundary that would end past the limit
+stops the run before it; one that an access arms (or a timer fired at the
+access) is in the device's declaration.
+
+### Snapshots, recording, fuzzing and tools
+
+- **Snapshots** stay between instructions. A hart that holds an interrupt, a
+  stamp that can still hold at the next boundary, or a steal not yet taken
+  saves the record `bus/HART`; a machine that holds none of them saves what it
+  saved without the brick. Format 6.
+- **Record and replay**: the recorder's and the replayer's timers are timers
+  like any other, so an entry due inside an instruction enters at its device
+  access, in the recording and in the replay alike.
+- **Fuzzing** takes a bus-timed hart: it is deterministic and snapshot-exact.
+  So do the monitor and gdb; their step is an instruction.
+- **Traces**: `--trace mmio` prints an access's pc and instruction count, not
+  its time. A device's own log (`uam_device_now` in its access op) shows the
+  cycle.
+
+### Worlds and threads
+
+A bus-timed machine is a cycle machine to the world runner: every access lies
+inside its instruction, and an instruction is begun only where it ends inside
+the grant, so its accesses, stalls and steals stay inside the grant (except
+an interrupt's entry, below). A remote window's owner is brought up to a
+reader's access by whole instructions, so a write the owner makes inside an
+instruction that straddles the reader's time is not seen. The threaded runner
+has nothing new to do (a machine's accesses, timers and steals are on its own
+thread), but no test runs a bus-timed machine on threads.
+
+### Per ISA
+
+**6502** (every model; `include/uam/isa/m6502.h`). Each data access at its
+cycle (cycle 0 the opcode fetch), as each model's addressing-mode summaries
+give it. Made too, as accesses: on the NMOS cores (6502, 2A03) the read of a
+zero-page or (zp,X) base before X or Y is added, the read in the base's page of
+an indexed access (for a read only when a page is crossed; for a store or a
+read-modify-write always), and the write of the unmodified byte of a
+read-modify-write (made with or without the brick); on the 65C02s (W65C02S,
+R65C02) a read-modify-write's second read of its address. Not made:
+
+- the read of the stack in the cycle S moves (PLA, PLP, PLX, PLY, RTS, RTI,
+  and JSR's): a device in page 1 sees one access fewer;
+- the 65C02s' unused opcodes make no access;
+- BBR and BBS read the zero page once (the test's table, from the data sheet's
+  cycle count, reads it twice; neither is established);
+- WAI and STP on the W65C02S cost 2 cycles (the table, from the opcode matrix,
+  gives 3; undecided).
+
+Interrupts are sampled in the cycle before an instruction's last
+(`irq_sample` 2). A taken branch that crosses no page delays an interrupt by
+one instruction on the processor; ember does not. Steals halt the NMOS, the
+2A03 and the R65C02 on reads and cycles that are no access (not on writes),
+the W65C02S on every cycle (`uam_m6502_config.rdy_writes`). An interrupt's
+entry costs no cycles; its pushes and vector reads are made at the boundary.
+
+**Z80** (both models; `include/uam/isa/z80.h`). Each memory read or write in its
+machine cycle's T3, each input or output in the T3 after the automatic wait
+state; a longer machine cycle's extra T-states after T3. Opcode fetches,
+operand reads and refreshes are no accesses. A repeating block instruction is
+one iteration an instruction. `EX (SP),HL` writes the high byte first under the
+brick. /INT and /NMI are sampled at the rising edge of an instruction's last
+T-state (`irq_sample` 2): a change in that T-state is seen an instruction
+later. A device's stall is a WAIT at the access's T-state. A bus request (a
+steal) halts the hart at any T-state, and lands at its own T-state, where the
+processor grants it at the end of the machine cycle: an access in the machine
+cycle the request arrives in is made after the stolen T-states, up to a
+machine cycle early for the grant. The interrupt acknowledge is not modelled:
+no T-states are charged for taking an interrupt (11 to 19 on the processor),
+and its pushes and IM 2's vector reads are made at the boundary.
+
+### Checking a schedule
+
+A schedule is checked against a second transcription of the processor's
+documents, a bus-cycle table run by the **stepped interpreter**, a test-only
+executor of ember's (`src/include/uam/stepped.h`, core-private; no tool takes a
+hart placed with it). `tests/unit/test_bus_6502.c` and `test_bus_z80.c` run
+every opcode of every model on the bus-timed interpreter, the JIT and the
+stepped interpreter and compare every access. Writing a schedule for another
+ISA and its table: `docs/uam-isa.md` 6.2.
+
+### What it costs
+
+- **Not placed:** nothing; a hart without it runs the same IR and code as
+  before.
+- **The 6502** (the bench on `6502-test`, JIT): 1.025 to 1.031 of the cycle
+  clock's time without the brick; its interpreter about 1.07. The IR lifted is
+  up to about 4 % larger (the dummy accesses).
+- **The Z80** (the bench on `z80-test`, JIT): 1.001; its interpreter 1.10.
+- **A device access:** 0.4 to 0.9 ns more on the JIT, 1.0 to 2.3 ns on the
+  interpreter (the due-timer check).
+- **A pending steal:** the hart on the interpreter until it is taken.
+- **Declared stalls:** earlier stops at a time limit, above.
+- **The stepped interpreter:** about 200 ns an instruction on the 6502, 310 to
+  370 on the Z80; tests only.
+
+### Known limits
+
+- **An interrupt's entry can pass the time limit.** The limit's rule foresees
+  an instruction's accesses, not those the ISA makes taking an interrupt (the
+  Z80's pushes and IM 2's vector reads, the 6502's pushes and vector reads).
+  With the stack in a device that stalls, an interrupt taken just short of the
+  limit stands the hart past it by those stalls (seen on a bus-timed Z80; the
+  6502 is open to it by reading). A cut run still ends as the uncut one, but a world's grant is
+  passed by them.
+- **A steal inside a stall** lands after the stall, by a rule no test pins.
+- **The 6502's taken branch** that crosses no page does not delay an
+  interrupt; **its stack read at S** is not made.
+- **The 65C02s' halting kinds** (which cycles a steal halts) are not
+  established from a cycle-by-cycle listing.
+- **Z80**: steals land at their own T-state, not at a machine cycle's end; the
+  acknowledge's T-states are not modelled.
+- **One hart**; no schedules for the 8051, AVR or PIC; no data wait states
+  of a memory region (a device's stall only); opcode fetches reach no device.
+- **A hold is for every line**: a line raised late holds, for one instruction,
+  another that was raised in time.
+
+`REDESIGN.md` 23.18 has the open list, with the options for each.
+
 ## What is and is not cycle-exact
 
 Exact, on a cycle clock:
@@ -383,23 +662,29 @@ Exact, on a cycle clock:
 - where a block stops: before the first instruction that starts at or past a
   deadline (an instruction that starts before it runs whole, as a processor
   finishes an instruction before it takes an interrupt);
-- where a run stops at its **time limit** on a cost table (below): never past it;
+- where a run stops at its **time limit** on a cost table (below): never past it
+  (but for an interrupt's entry with the stack in a device that stalls:
+  [known limits](#known-limits));
+- with bus timing placed, the cycle of each device access inside its
+  instruction, as the ISA's schedule gives it;
 - timer firing times, on every clock and across every rate change;
 - the same on the interpreter and both JITs, on x86-64 and AArch64 hosts, and
   however a run is cut (instruction limits, time limits, snapshots, pc hooks).
 
 Not modelled:
 
-- **bus timing**: the cycle of each access inside an instruction, interrupts
-  sampled at a cycle before the instruction's end, wait states of a memory
-  region, a DMA that steals a hart's cycles. A device's access happens at the
-  instruction's start plus its static cost;
+- **bus timing**, unless placed ([bus timing](#bus-timing), the 6502 and the
+  Z80 only): without it a device's access happens at the instruction's start
+  plus its static cost and the dynamic costs before it, interrupts are sampled
+  at the instruction's end, and a steal is taken at the next boundary. With it
+  or without: no wait states of a memory region (a device's stall only);
 - **the clocks of taking an interrupt**, on every ISA (interrupt entry costs
   no cycles);
 - per ISA: the CIP-51's clock-control register (its timers stay at a twelfth
   of the system clock) and its interrupt latency; the AVRxt's extra clocks for
-  data reads from NVM-mapped space; the 6502's dummy reads (their time is
-  charged, the access is not made); the 8051 serial port's baud timing;
+  data reads from NVM-mapped space; the 6502's dummy reads without bus timing
+  (their time is charged, the access is not made; with it they are made, but
+  for those [listed](#per-isa)); the 8051 serial port's baud timing;
 - **spin skipping of Z80 loops**: every Z80 instruction advances R, so a `JR $`
   runs pass by pass, on any clock. Bound such a run with `-n` or `--max-ticks`.
 
@@ -445,7 +730,9 @@ hot path.
 ## Limits
 
 - No cycle tables for the 32-bit ISAs or x86-64 (`clock=unit` only).
-- No bus timing, interrupt-entry cycles or stepped interpreter (above).
+- Bus timing on the 6502 and the Z80 only, on a machine of one hart; no
+  interrupt-entry cycles on any ISA ([bus timing](#known-limits)). The
+  stepped interpreter is a test executor, not placeable from `uam-run`.
 - A gate may not close above a hart's clock: a core's sleep is its wait
   instruction.
 - No power domains; PLLs are only what a multiplier, a divider and a gate say.
@@ -470,7 +757,11 @@ hot path.
 | `uam_hart_set_clock`, `uam_hart_set_unit_cost` | `hart.h` | put a hart on a clock, before sealing |
 | `uam_hart_clock`, `uam_hart_cycles`, `uam_hart_idle_cycles` | `hart.h` | a hart's clock and time |
 | `uam_device_set_clock`, `uam_device_clock`, `uam_device_now`, `uam_device_stall` | `machine.h`, `device.h` | a device's clock, the time of an access, wait states |
+| `uam_device_max_stall` | `device.h` | the most one access adds (stalls, steals), before sealing |
+| `uam_hart_set_bus_timing`, `uam_hart_bus_timing` | `hart.h` | bus timing on a hart, before sealing |
+| `uam_hart_steal`, `uam_hart_steal_pending` | `hart.h` | cycles a device takes from a hart |
 | `uam_machine_set_quantum` | `machine.h` | a round's length on several harts |
 | `uam_board_clock_option` | `boards.h` | `-o clock=insn\|unit` for a board |
 | `uam_lift_cycles`, `uam_cost`, `uam_cost_dyn` | `ir.h` | an ISA's cost table |
+| `uam_lift_bus`, `uam_bus_at`; `bus_timing`, `irq_sample`, `irq_held`, `steal_halts` | `ir.h`; `isa.h` | an ISA's schedule (`docs/uam-isa.md` 6.2) |
 | `uam_mcs51_osc_per_cycle`, `uam_m6502_timing` | `isa/mcs51.h`, `isa/m6502.h` | the 8051's divider, the 6502's columns |

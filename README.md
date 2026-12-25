@@ -11,7 +11,7 @@ with one module per concern.
 - [docs/threads.md](docs/threads.md): threads: the threaded runner (the machines of one world on several host threads, `uam-run --threads`, the determinism tester) and the thread rules (what the process shares, the thread sanitizer)
 - [docs/link.md](docs/link.md): links between emulations (`--link`, `uam-link-hub`, free, loose and exact time)
 - [docs/world.md](docs/world.md): boards of several machines (one process, exact time, link buses, cross wires, remote windows; `uam-run`, snapshots, the monitor, gdb and fuzzing on them; on one host thread or several)
-- [docs/clock.md](docs/clock.md): clocks: the instruction clock, cycle clocks with cost tables (`-o clock=cycle|unit`), clock nodes and rate changes
+- [docs/clock.md](docs/clock.md): clocks: the instruction clock, cycle clocks with cost tables (`-o clock=cycle|unit`), clock nodes and rate changes, and bus timing on the 6502 and the Z80 (each device access at its cycle, wait states, DMA steals)
 - [docs/record.md](docs/record.md): recording a run's live input and replaying it (`--record`, `--replay`), and the media streams: video (`--video`, the VGA presenter), audio (`--audio`) and scripted input (`--input`)
 - [docs/fuzzing.md](docs/fuzzing.md): coverage and the fuzz harness, its oracles, the brain
 - [docs/fuzz-formats.md](docs/fuzz-formats.md): the site list, boundary file, coverage region and fuzz protocol
@@ -358,7 +358,9 @@ each hart time of its own at one cycle per instruction, and several harts then t
 `--quantum` ticks). `mcs51-ref`, `z80-ref`, `avr-ref`, `6502-ref` and `pic-ref` also take `-o clock=cycle`
 (each instruction costs what the model's manual says: machine cycles, T-states, clocks or instruction
 cycles; the board's timers count them) and `-o osc=HZ` (the oscillator, with any clock); `--stats` prints
-each hart's cycles. See [`docs/clock.md`](docs/clock.md).
+each hart's cycles. A board on a 6502 or a Z80 may also place bus timing on its hart
+(`uam_hart_set_bus_timing`: each device access at its cycle inside the instruction, wait
+states and DMA steals); the reference boards do not. See [`docs/clock.md`](docs/clock.md).
 `xtensa-ref` (little-endian) and `xtensaeb-ref` (big-endian) take `-o model=lx106|lx6|lx7`
 (default `lx6`; the cores of the ESP8266, ESP32 and ESP32-S3, with their options, interrupt
 tables and vectors) and `-o cpus=N` (1-4; PRID 0xCDCD, 0xABAB, ...): RAM at 0x40000000, where

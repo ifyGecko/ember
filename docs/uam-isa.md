@@ -244,24 +244,25 @@ poll is the one that saw the late line, so the latency of the poll before it is 
 the hook clears it, or the two would add up (the 6502's clears its CLI, SEI and PLP
 deferrals).
 
-**Stalls and steals** (REDESIGN 23.4). A device's stall (`uam_device_stall`) is added at
-the access's time and moves every later access of the instruction and its end; a steal
-(`uam_hart_steal`: a device that holds the bus takes cycles from a time on) is taken at the
-first cycle at or after its time of a kind the model halts on, and moves what follows the
-same way. An ISA with `bus_timing` says which kinds those are with `steal_halts` (read at
-sealing; none: every cycle): `UAM_STEAL_READ` for a read, `UAM_STEAL_WRITE` for a write,
-`UAM_STEAL_OTHER` for a cycle that is no access of the IR (a fetch, an internal cycle; and
-the wait cycles of a stall, which the core cannot tell by kind). The 6502's is read and
-other on the NMOS, the 2A03 and the R65C02 (a write cycle does not halt) and every cycle on
-the W65C02S (`rdy_writes` in its configuration). The core sees a steal at the accesses: one
-due before an access is taken at its own cycle where the model halts on cycles that are no
-access, else at the access if its kind halts, else it waits for the next; one due after the
-instruction's last access at the instruction's end (where `OTHER` halts) or at the boundary.
-The time limit's rule foresees both: a steal armed before an instruction by its cycles, one
-or a stall an access brings by what the machine's devices declare they add an access at
-most (`uam_device_max_stall`, device.h), for every access of the instruction. A hart
-without bus timing takes a steal at its first boundary at or after its time; a hart that
-waits, what is left of it when it wakes.
+**Stalls and steals** (REDESIGN 23.4; for a board and a device author, `docs/clock.md`
+"Bus timing"). A device's stall (`uam_device_stall`) is added at the access's time and moves
+every later access of the instruction and its end; a steal (`uam_hart_steal`: a device that
+holds the bus takes cycles from a time on) is taken at the first cycle at or after its time
+of a kind the model halts on, and moves what follows the same way. What the ISA declares is
+which kinds those are, with `steal_halts` (read at sealing; none: every cycle):
+`UAM_STEAL_READ` for a read, `UAM_STEAL_WRITE` for a write, `UAM_STEAL_OTHER` for a cycle
+that is no access of the IR (a fetch, an internal cycle; and the wait cycles of a stall,
+which the core cannot tell by kind). The 6502's is read and other on the NMOS, the 2A03 and
+the R65C02 (a write cycle does not halt) and every cycle on the W65C02S (`rdy_writes` in its
+configuration); the Z80's every cycle. The core sees a steal at the accesses: one due before
+an access is taken at its own cycle where the model halts on cycles that are no access, else
+at the access if its kind halts, else it waits for the next; one due after the instruction's
+last access at the instruction's end (where `OTHER` halts) or at the boundary. A processor
+that grants the bus only at the end of a machine cycle (the Z80) is not expressible: the
+core has no mark for a machine cycle's end, and lands the steal at its own cycle. An
+interrupt's entry (`irq_take`) makes its pushes and vector reads at the boundary, at the
+hart's time, charges no cycles and is not foreseen by the time limit's rule (`docs/clock.md`,
+known limits).
 
 **Writing a schedule.** Behind `uam_lift_bus` the lifter gives each `LD` and `ST` the
 cycle the processor makes it in (`uam_bus_at` before the op), and emits the accesses the
@@ -277,6 +278,21 @@ access its cycle in one function (`ea`), every model's differences there. The Z8
 gives every instruction its accesses' T-states (a memory access in its machine cycle's T3,
 an I/O access in the T3 after the automatic wait state), and the access helpers take them
 in the IR's order.
+
+**Adding bus timing to an ISA, in order.** (1) Set `bus_timing` in the descriptor and
+give each access its cycle behind `uam_lift_bus` (above), with the dummy accesses the
+documentation lists; check that a hart without the brick lifts the same IR as before
+(`tools/identity.sh`). (2) Give `irq_sample` if the processor samples its lines before an
+instruction's end, and `irq_held` if the ISA keeps an interrupt latency of its own in its
+state (a flag a CLI, SEI, PLP or EI sets for the next boundary). (3) Give `steal_halts`.
+(4) Write the bus-cycle table (below) from the cycle-by-cycle listings, by someone who has
+not read the schedule, with what the documents leave open in its head. (5) A test board in
+`tests/boards` with `-o bus=1` and the test devices `stamp` (a read returns the low bits of
+its time) and `busram` (logging memory with a stall, a DMA and a timer line), and a
+differential test on the shape of `test_bus_6502.c` and `test_bus_z80.c`: every opcode of
+every model on the four executors, the sample point at every cycle, stalls and steals at
+every cycle, sequences cut and restored. (6) Measure the bench with the brick against the
+cycle clock without it.
 
 **Checking a schedule: the bus-cycle table.** A schedule is checked against a second
 transcription of the same documents, made without reading the lifter: a bus-cycle table
@@ -1125,7 +1141,9 @@ The 6502 needed no new IR; these are conventions of its lifter (`isa/m6502`).
   lifter ends the block after those instructions; the `SYSWR` records the old I, and at the
   boundary `irq_take` either lets the pending IRQ in as if I were still clear, or declines it
   and requests an exit, which the executor honours after the next instruction. RTI's `SYSWR`
-  takes effect at once.
+  takes effect at once. On a bus-timed hart (6.2) the poll is also the sample point
+  (`irq_sample` 2), and `irq_held` clears the CLI, SEI and PLP deferrals when a hold
+  begins.
 - **Read-modify-write on NMOS.** An NMOS INC, DEC, shift or combined instruction on memory is
   `LD`, `ST` of the byte read, `ST` of the result: a device register sees both stores.
 - **WAI, STP, JAM.** WAI is `WAIT` (the ISA wakes on any request, masked or not); STP and the
@@ -1162,6 +1180,10 @@ The Z80 needed no new IR; these are conventions of its lifter (`isa/z80`).
   instruction run. RETN/RETI (IFF1 from IFF2), IM and LD A,I/R's IFF2 are system registers too.
 - **Repeating block instructions** do one iteration and `EXIT` to themselves while they repeat,
   so each iteration is an instruction and an interrupt can come between them.
+- **Bus timing** (6.2): the schedule (`schedule` in `z80_lift.c`) places each memory access
+  at T3 of its machine cycle and each port access at the T3 after the automatic wait state;
+  `irq_sample` 2 (the rising edge of the last T-state), `irq_held` clears EI's shadow flag,
+  `steal_halts` every kind.
 
 ## 10j. A configurable core, register windows and zero-overhead loops (Xtensa)
 

@@ -68,7 +68,10 @@ own test firmware (`build/tests/firmware/`); every output shown is a real run's.
   input under a recorder enters a tick later than without one, which only a live run can
   see. The replay enters each entry from the same kind of timer at the same time, so the
   machine meets the same input at the same point of its run on one hart, on several harts
-  in rounds and on a world of several machines.
+  in rounds and on a world of several machines. On a bus-timed hart (`docs/clock.md`, "Bus
+  timing") that timer, like every other, fires at the first device access at or past its
+  time, so an entry due inside an instruction enters there, in the recording and in the
+  replay alike.
 - **What it guarantees.** A replay of the log, on the same board with the same options and
   image (or the same snapshot), ends in the state the recording ended in: the log's closing
   record has every machine's state digest (and the world's), and the replay compares them.
