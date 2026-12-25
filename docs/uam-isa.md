@@ -272,7 +272,11 @@ instruction's start alone. Fetches (opcode and operand bytes, the reads of the n
 an implied instruction) are not accesses. Without `uam_lift_bus` the lifter emits what it
 emitted before, so a hart without the brick is unchanged byte for byte (the identity gate).
 The 6502's (`isa/m6502/m6502_lift.c`) is a worked example: the addressing modes give each
-access its cycle in one function (`ea`), every model's differences there.
+access its cycle in one function (`ea`), every model's differences there. The Z80's
+(`isa/z80/z80_lift.c`, `schedule`) is another, of T-states and machine cycles: one function
+gives every instruction its accesses' T-states (a memory access in its machine cycle's T3,
+an I/O access in the T3 after the automatic wait state), and the access helpers take them
+in the IR's order.
 
 **Checking a schedule: the bus-cycle table.** A schedule is checked against a second
 transcription of the same documents, made without reading the lifter: a bus-cycle table
@@ -281,21 +285,31 @@ stepped interpreter (`uam_hart_set_stepped`). For each instruction the table's `
 what it needs from the hart at the instruction's start (pc, registers, the code bytes
 through `uam_stepped_peek`), and `plan` lists the instruction's bus cycles from cycle 0, each
 one `INTERNAL`, `FETCH` (opcode, operands, any read of the code stream: not an access, as
-above), `READ` or `WRITE` with its address and a `dummy` mark, and `poll`, the last cycle
+above), `REFRESH` (a memory refresh: not an access either), `READ` or `WRITE` with its
+address and a `dummy` mark, or `IO_READ` or `IO_WRITE` (an access of an I/O space, at its
+bus address: the Z80's at `UAM_Z80_IO_BASE` plus the port; a steal takes an I/O read for a
+read), and `poll`, the last cycle
 whose line changes the instruction's interrupt poll sees. A cycle whose address depends on
 a value read earlier in the instruction (a pointer, a pulled return address, a bit BBR
 tests) is given from `val[]`, which holds the reads made so far; the executor plans again
 after every read. The stepped interpreter makes each IR access at the table's cycle for it
 and reports every difference: an access only one side makes, another cycle, another count
-of cycles, another poll. The table is the test's (`tests/unit/bus_table_6502.c` for the
-6502, with what the documents leave open listed in its head); the differential test
-(`tests/unit/test_bus_6502.c`) runs every opcode of every model on the bus-timed
+of cycles, another poll. An instruction is what an `IMARK` begins, a continuation's too
+(the Z80's instruction after EI, an ignored DD or FD prefix): each has its own plan and its
+own cycles, and a continuation's end decides no poll (the interrupt is not taken there). The
+table is the test's (`tests/unit/bus_table_6502.c` for the 6502,
+`tests/unit/bus_table_z80.c` for the Z80, with what the documents leave open listed in each
+head); the differential tests (`tests/unit/test_bus_6502.c`, `tests/unit/test_bus_z80.c`)
+run every opcode of every model on the bus-timed
 interpreter, the JIT and the stepped interpreter against logging memory devices
-(`tests/boards/busram.h`) and accepts by name only the differences the ISA's notes justify.
+(`tests/boards/busram.h`) and accept by name only the differences the ISA's notes justify.
 Two things a table writer needs to know: the sample point stays the ISA's one constant
 (`irq_sample`); a table whose poll differs for some instructions (the 6502's taken branch
 in its page) shows as a reported difference, which the test names. And a poll at an
-instruction's last cycle (`poll == n`) is not expressible: `poll < n`.
+instruction's last cycle (`poll == n`) is not expressible: `poll < n`. The Z80 needs none:
+it samples its lines at the rising edge of an instruction's last T-state, so a change in
+that T-state is seen only at the next boundary (`irq_sample` 2; poll `n - 2`, the last
+T-state whose change the sample sees).
 
 ### 6.3 Exclusive access
 

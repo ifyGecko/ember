@@ -9491,7 +9491,10 @@ T2 landed (2026-12-24, ABI 82: due timers before a device access, the sample poi
 `bus/HART` record; 23.19); T3 landed (2026-12-24, ABI 83: the 6502's schedules on every
 model, its sample point and `irq_held`, the cycle-stamping test device and `6502-test`;
 23.19); T4 landed (2026-12-24, no ABI change: the stepped interpreter, the 6502's bus-cycle
-table, `test_bus_6502`, and a restore's interrupt stamp fixed; 23.19); T5 to T7 not started.
+table, `test_bus_6502`, and a restore's interrupt stamp fixed; 23.19); T5 landed (2026-12-24,
+ABI 84: declared stalls in the limit rule, steals; 23.19); T6 landed (2026-12-24, no ABI
+change: the Z80's schedule, its bus-cycle table, `test_bus_z80`, `z80-test`; 23.19); T7 not
+started.
 Two steps of unequal size and unrelated
 code: bus timing (the IR, both executors, the lifters, the scheduler's bridge) and the
 backends (the stream contract, a log, timers, sinks). 23.13 proposes them as 10a and 10b
@@ -9918,8 +9921,8 @@ Step 10b, bus timing:
 | T2 | the bus-timed bridges firing due timers; the sample point; `bus/HART` records | the timer-read and sample-point cases; device-access bar. **Landed** 2026-12-24, ABI 82 (23.19) |
 | T3 | the 6502 schedules (every model, dummy accesses), the cycle-stamping test device | probe images; bench bar. **Landed** 2026-12-24, ABI 83 (23.19) |
 | T4 | the stepped interpreter and the 6502 bus-cycle table; the differential test | `test_bus_6502`. **Landed** 2026-12-24, no ABI change (23.19) |
-| T5 | declared stalls in the limit rule; steals | stall and steal cases; limit never passed |
-| T6 | the Z80 schedule, table and differential test | `test_bus_z80` |
+| T5 | declared stalls in the limit rule; steals | stall and steal cases; limit never passed. **Landed** 2026-12-24, ABI 84 (23.19) |
+| T6 | the Z80 schedule, table and differential test | `test_bus_z80`. **Landed** 2026-12-24, no ABI change (23.19) |
 | T7 | docs/clock.md's bus timing, skills, this section made true | review |
 
 Each stage one ABI version or none, landed on main and pushed before the next (the owner's
@@ -10196,6 +10199,54 @@ pause state at a timer on the limit decided and fixed: the limit tested before t
 - **Steals and the JIT**: a bus-timed hart with a steal pending runs on the interpreter's
   bus form until it is taken (the JIT is not entered while one pends), so the JIT is
   judged on stalls, and on steals only in the time before and after one.
+
+**From T6** (23.19 T6).
+
+- **irq-entry-past: an interrupt's entry can carry a hart past the time limit** (found in
+  T6, for the owner; T5's bar). The limit rule foresees an instruction's accesses (the
+  machine's declared stalls for each, `uam_device_max_stall`) but not those the ISA makes
+  taking an interrupt (`irq_take`: the Z80's two pushes of the pc and IM 2's two vector
+  reads, the 6502's three pushes and two vector reads). With the stack in a device that
+  stalls, an interrupt taken at a boundary short of the limit stands the hart past it by
+  the entry's stalls: on the Z80, one T-state a push with a device that stalls one (seen
+  in `test_bus_z80 --long`'s DMA sequences, 18 cut runs, every executor alike; pinned by
+  hand as `irq-entry-past`). The 6502 is open to the same by reading (`test_bus_6502` keeps
+  its stack in a stalling device; not seen there). A cut run still ends as the uncut one
+  (the hart's time is the same on every executor and restores), but a world's grant is
+  passed by those T-states. Ways: the ISA declares the most accesses its entry makes (a
+  descriptor field, an ABI change) and the run loop holds an interrupt that would not fit,
+  as it holds a boundary steal; or the entry's accesses are made at their T-states as
+  instructions' are (with the acknowledge cycles, below).
+- **Where a Z80 bus request lands** (T6's departure 3, for the owner if a board needs it):
+  the processor grants BUSREQ at the end of the machine cycle in which it samples it; the
+  core lands a steal at its own T-state (`land_at`), so an access in the machine cycle in
+  which the request arrives is made after the stolen T-states where the processor makes it
+  before them, and with a request in the instruction's last machine cycle a line change in
+  the stolen T-states is seen by the instruction's poll, where the processor, granting after
+  the instruction, would see it an instruction later. Expressing the grant needs
+  the machine cycles' ends in the IR (a mark beside `uam_bus_at`) or in the ISA (a hook
+  from an offset to the next cycle end), on the bus executor's steal path only.
+- **The Z80's interrupt acknowledge** is not modelled: no T-states charged for taking an
+  interrupt (11 to 19 on the processor), its pushes and IM 2's vector reads made at the
+  boundary, at the hart's time, its acknowledge cycle no access. As before T6 (the cost
+  table's rule); a board whose device times the acknowledge, or counts T-states across
+  interrupts, sees the difference.
+- **The Z80 table's open points** (`tests/unit/bus_table_z80.c`, its head): where a long
+  machine cycle's extra T-states go (after T3: the accesses at T3); INI's machine cycles
+  (the manual's list (4, 5, 3, 4) against its text, input before the write: the text
+  followed, by the table and the lifter); the byte order of two-byte stack and memory
+  accesses (high first on a push, low first on a pop and a 16-bit load or store, EX
+  (SP),HL high then low on its writes); the refresh address; the DD CB forms' fourth byte
+  as a code read; the undocumented ED and DD/FD forms' cycles; a repeating iteration's 5
+  T-states as internal; CPIR's repeat from the byte read; the poll for EI, HALT and a lone
+  prefix. The lifter's transcription made the same choices from the same manual, so the
+  test cannot judge them; a cycle-by-cycle listing of the processor would.
+- **Mutations not caught** (23.19 T6): `steal_halts` without `OTHER` on the Z80 (a steal
+  that waits for the next data cycle or the boundary moves the same accesses by the same
+  T-states as one that lands at its own T-state, and the poll counts it late by the same:
+  the core's rules cannot tell the two on the Z80's instructions); the stepped
+  interpreter's continuation polling as an instruction's end (it applies only where the
+  table's poll and the model's differ, which they do nowhere on the Z80).
 
 ### 23.19 As landed
 
@@ -11867,3 +11918,177 @@ with the departures below.
   timer). T7: docs/clock.md's bus-timing chapter (stalls declared, steals, which hart takes
   them where, the blanket allowance), and the skills' device guide (`uam_device_max_stall`
   for a device that stalls, `uam_hart_steal` for a DMA).
+
+**T6** (2026-12-24, no ABI change; commits `0f3cd4b` the stepped interpreter's I/O and refresh
+kinds and continuations, `14404c4` the Z80's schedule, `41d43e9` and `1c62fbf` `z80-test`,
+`b0ba5f1` the table and the test, this section's commit the text). No public type or call
+changed (the descriptor's `irq_held` and `steal_halts` were there; `stepped.h` is
+core-private), so no ABI version; snapshot format 6 unchanged. 23.7's Z80 row: the schedule on both
+models, its bus-cycle table and `test_bus_z80`, with the departures below.
+
+- **What landed.** `isa/z80/z80_lift.c`: behind `uam_lift_bus` every memory and I/O access
+  at its T-state from the instruction's start, given in one function (`schedule`) for every
+  page (main, CB, ED, DD, FD, DD CB, FD CB) and taken by the access helpers in the IR's
+  order. The placement rule, stated there once: a memory read or write in its machine
+  cycle's T3 (offset 2 in the cycle), an input or output in the T3 after the automatic wait
+  state TW (offset 3), the extra T-states of a longer machine cycle (INC (HL)'s 4-T-state
+  read, LDI's 5-T-state write, the (IX+d) forms' 5 internal T-states) after T3; opcode
+  fetches, operand reads and refreshes are no accesses. A block instruction is one
+  iteration (its repeat's 5 T-states a dynamic cost after the last access). Under the brick
+  EX (SP),HL/IX/IY writes the high byte (SP+1) before the low (SP), as the processor does;
+  without it the one 16-bit store as before. `isa/z80/z80_system.c`: `bus_timing`;
+  `irq_sample` 2; `irq_held` clears EI's latency (`ei_shadow`); `steal_halts` every kind.
+  `include/uam/isa/z80.h` describes them. The stepped interpreter (`stepped.h`,
+  `stepped.c`): kinds `REFRESH` (no access), `IO_READ` and `IO_WRITE` (an I/O space's
+  access at its bus address, matched by address as `READ` and `WRITE`, a read or a write
+  for a steal); a continuation (`UAM_IMARK_CONT`: the instruction after EI, an ignored
+  prefix) is stepped as an instruction of its own, its own plan and cycles, its end
+  deciding no poll, and the hart's pc is the continuation's when the table's `begin` reads
+  it (only the stepped form of the interpreter changes). `tests/boards/z80_test.c`:
+  `z80-test`, z80-ref with its RAM cut short of the top page and a cycle-stamping device
+  (`stamp`) and a logging memory device (`busram`) in that page and in the I/O space (the
+  memory stamp's line to /INT, the I/O one's to /NMI), `-o bus=1` placing the brick (off by
+  default). `tests/unit/bus_table_z80.c` (written by its own agent from the Z80 CPU user
+  manual without reading the lifter, its twelve open points in its head) and
+  `tests/unit/test_bus_z80.c` (meson test `bus_z80`). `docs/uam-isa.md`: the new kinds, the
+  continuation rule, the Z80's sample point, its schedule as a second worked example.
+- **The sample point** (T4's note). The Z80 samples /INT (and /NMI) at the rising edge of an
+  instruction's last T-state: a change in that T-state is seen an instruction later, one in
+  any earlier T-state at this end. In the core's rule (`stamp + sample > end` holds) that is
+  `irq_sample` 2, and in a table's `poll`, `n - 2`: `poll < n` needs no widening, and T4's
+  note ("`poll == n`") came from taking the sample's T-state for the poll's. Every
+  instruction's poll is `n - 2` (EI, HALT, a lone prefix, a repeating iteration too).
+- **EI's latency and the hold.** The core runs the instruction after EI as a continuation of
+  EI's block, clearing EI's flag (`ei_shadow`) as it starts; a block that ends at EI (a pc
+  hook on the next instruction, the instruction bound) leaves the flag for `irq_take` to
+  spend at the next boundary. A hold at that boundary (a line raised in EI's last T-state)
+  would leave the flag unspent, and the interrupt would come an instruction late; but the
+  hold and EI's latency both put the interrupt after the one instruction after EI, so they
+  must not add up there (they add up nowhere else: no other Z80 instruction delays one).
+  `irq_held` clears the flag. Only a
+  case that ends the block at EI shows it (the hand case's pc hook); NMI is not delayed by
+  EI and needs nothing.
+- **Steals and WAIT** (T5's note). The Z80 grants a bus request at the end of the machine
+  cycle in which it is sampled, whatever the cycle does: `steal_halts` is every kind. The
+  core cannot say "the end of a machine cycle": it lands a steal at its own T-state (`land_at`)
+  where other cycles halt, so an access in the machine cycle in which the request arrives is
+  made after the stolen T-states, where the processor makes it before (departure 3). With
+  every access at its machine cycle's T3, a WAIT (a stall, at the access's T-state) ends the
+  stalled machine cycle, and `land_at`'s rule for a steal inside a stall (after the stall's
+  last T-state plus one) is the end of that machine cycle on the Z80: the two meet as the
+  processor has them there. The stepped interpreter lands a steal at the plan's data cycles,
+  which are the T3s: no plan mark is needed.
+- **Departures.** (1) `irq_sample` 2 with `poll < n` kept, not `poll == n` (above). (2) The
+  interrupt acknowledge's T-states are not modelled: `irq_take` pushes the pc and reads IM
+  2's vector at the boundary, at the hart's time, and charges nothing (the cost table's rule
+  before T6; the 6502's entry is the same): a board's device sees those accesses at the
+  boundary, and the 11 to 19 T-states of the acknowledge and the call are not in the
+  hart's time (23.18). (3) A steal lands at its own T-state, not at the end of its machine cycle
+  (above): an access in the same machine cycle moves by the stolen T-states, and with a
+  request in the last machine cycle a line change in the stolen T-states is seen by this
+  instruction's poll, where the processor's is already past. The grant is up to a machine
+  cycle early: the nearest the core expresses without the machine cycles' ends, shared by
+  every executor; for the owner if a board needs the exact grant (23.18). (4) Continuations stepped as
+  instructions: before, the stepped interpreter checked a continuation's accesses against
+  the plan of the instruction it continued, which a table of instructions cannot give. (5)
+  EX (SP),HL's two writes in the processor's order under the brick only (the hart without it
+  keeps its one store: the identity gate). (6) No I/O device of its own: `busram` sits at
+  `UAM_Z80_IO_BASE` as any region (its base is 32 bits); the table takes a board's port
+  decode through its `ctx` (a `uint16_t` mask, NULL: 0xFFFF), as `uam_z80_set_io_decode`
+  gives it to the core (`--image` on `z80-test`: 0x00FF). (7) `z80-test` keeps z80-ref's
+  RAM below 0xE000, its devices in the page at 0xE000 and RAM (`ram-top`) in the last page:
+  the devices first sat in the last page above the RAM, where z80-ref's start code puts the
+  stack (0xFF00), and a page shared with a device is never in the JIT's data TLB (the bench
+  ran 12 times slower; fixed in `1c62fbf`). (8) The test's default run is about 20 s, not a
+  few: the Z80's 1792 opcodes on two models against the 6502's 256 on four; the sweeps (sample point, a steal at each
+  T-state) run on every main and ED opcode, CB's (HL) forms, DD and FD where the prefix
+  changes the instruction and an eighth of DD CB and FD CB; `--long` on all.
+- **Every disagreement between the table and the schedule.** None: on the first run the
+  stepped interpreter reported none of the six kinds on any opcode, state, sweep or
+  sequence, and none since; no exception accepted. The disagreements met were the test's
+  and the stepped interpreter's: the continuation's pc (the table read the pc of the
+  instruction before; fixed in `stepped.c`), a latched /NMI left pending at the end of a
+  short run on one executor and taken on another (the sweeps run 8 instructions), the
+  register outcome read through names the ISA does not export (read from the register
+  file). Both transcriptions read the same manual, so where it is silent they chose alike
+  and nothing judged the choice (the table's open points, 23.18).
+- **Tests and what each catches.** `test_bus_z80` (916640 checks, about 20 s alone, 22 s in
+  the suite): probes of 45 instructions of each machine-cycle pattern against T-states
+  derived by hand from the manual (the reasoning beside each), both models, I and J, with
+  the brick and without (every access at the instruction's static end); EI's latency by
+  hand (13 cases, IM 1 and 2, uncut, cut by the limit at 4 and 8, a pc hook ending the block
+  at EI; every executor); every opcode of every page on both models from 7 states (flags all
+  set or clear: conditions taken and not; BC and B at 1, 0 and not: block instructions
+  ending, repeating, 65536; A equal to the byte CPIR reads; displacements 0, 7F, 80, FF, 01;
+  the stack across a region's edge and wrapping) on I, J, R and C: I = J = C exactly in log
+  (T-state, address, kind, value, memory and I/O), cycles, registers, interrupt state and
+  code RAM, R = I, every disagreement accepted (40755 states, 16 opcodes checked to show
+  both counts); the sample point at every T-state (/INT in IM 0, 1 and 2, /NMI on the main
+  page, EI before six instructions in every mode: 122272 runs); 30 sequences of 200 to 600
+  bytes with a periodic /INT in IM 0, 1 and 2, cut at three points and restored on a fresh
+  machine of the same executor and another (seven pairs, 630 cut runs, the whole run's end
+  each time; 495 interrupts); stalls (every access 1 T-state, and 2 with a steal inside), a
+  steal of 2 or 3 at every T-state (every other off the main page), the sample point with
+  both (12975 states, 2580 sweeps); by hand, LD A,(nn) twice with a steal of 3 at five
+  T-states, with and without wait states; 6 sequences with the DMA and its timer, cut and
+  restored; irq-entry-past pinned (23.18); refusals (the stepped placement without the
+  brick, bus timing on the instruction clock and on unit cost, a table of another ISA, the
+  fuzz harness's needs, `z80-test` `bus=2`). `--long`: 12657291 checks, 418056 states,
+  1367393 sample runs, 176 sequences, 3696 cut runs, 217352 stall and steal states, 48 DMA
+  sequences, none failed (3 min 37 s). `--image` on the bench image (3 million
+  instructions): the four executors' digests equal, no disagreement.
+- **Each rule broken on purpose** (failing checks of 915933 in the default run, before the
+  EI hand case was added; in brackets the disagreements the stepped interpreter reported,
+  by kind):
+  the table's memory read at T2 (its cycle's length kept) 404148 (offset 569964); its memory
+  write at T2 395604 (offset 458436); its input a T-state short (no TW) 11706 (offset 7535,
+  cycles 4980, sample 213); its output in TW 24927 (offset 9358); its poll at `n - 1` 17725
+  (sample 9816). The lifter: CB's (HL) write a T-state early 7277 (offset 2507); BIT b,(HL)'s
+  read late 2118 (736); DD CB's write early 82220 (28733); LDI's write late 5864 (3793);
+  INI's input without TW 4852 (2556); IN r,(C) and OUT (C),r without the wait state 10127
+  (3495); RETN's second read early 354713 (121562: every /NMI handler returns by it); (IX+d)
+  read early 27731 (9609); the main page's (HL) access early 24732 (9639); PUSH's first write
+  early 358563 (123559: every handler pushes); RET cc's reads as if its M1 were 4 6388
+  (2128); IN A,(n) and OUT (n),A without TW 16877 (5764); EX (SP),HL writing the low byte
+  first 3480 (unmade-write, IR-only and offset 1201 each); RRD's write early 2318 (776). The
+  ISA: `irq_sample` 1 17725 (sample 9816), 3 19916 (sample 10621); `irq_held` not clearing
+  EI's flag 0 at first, 8 of 916607 once the hand case of a block ended at EI was added (the
+  pc hook; a hold after EI arises only there); `steal_halts` without `OTHER` 0, and the
+  stepped interpreter's continuation polling as an instruction's end 0 (both 23.18: neither
+  can be told apart on the Z80 by the core's rules). Found by running, not by mutation:
+  irq-entry-past (23.18; `--long` only, then pinned by hand).
+- **Gates.** The default suite 677 and one expected failure (`bus_z80` the new test; run before
+  and after `1c62fbf`, the repeated groups below before it, which touches `z80-test` only); the
+  recorder, media, cut and cycle group with `bus_offsets`, `bus_probe_6502`, `bus_6502`,
+  `bus_z80`, `jit` and `jitdiff` at `--repeat 20` (300), the threaded group at `--repeat 20`
+  (160), `--suite world` ten times (80), `--suite cut` (109), `--suite threads-long` (15),
+  none failed; `test_record 1000` (99165 checks); `test_bus_6502 --long` (1901632 checks);
+  the skills tests (190). `tools/identity.sh code 3cb9d5c`: identical (176 files); `base
+  3cb9d5c`: the state digest line of the five `*-unit` SMP rows only (10 files), as at T2 to
+  T5. The hot group at `1a4d14c`'s addresses and sizes (38 symbols). AArch64 (cross build,
+  user-mode emulation): `test_bus_z80` 916640, `test_bus_6502` 653445, `test_bus_probe_6502`
+  227159, `test_bus_offsets` 277132, `test_jit` 1164, `test_jitdiff` 80170 checks, none
+  failed; no mutation or `--long` run there. The address and undefined-behaviour sanitizers on
+  `test_bus_z80`: nothing reported (916640 checks). Each commit builds; `test_bus_6502` at
+  `0f3cd4b` (the stepped interpreter's change alone) 653445 checks, none failed.
+- **Speed.** The bar (quiet host, pinned, medians of seven interleaved runs, the JIT): `z80-test`
+  on the cycle clock, z80-ref's bench at 8 rounds (1.1 billion instructions, about 1.8 s),
+  bus-timed 1792 ms against 1791, **1.001** (bar 1.05); `6502-test`, 6502-ref's bench at 16
+  rounds, 2332 against 2270, **1.027** (T5 1.025 and 1.027). The interpreter on the Z80
+  bench (2 rounds, 274 million instructions): 70.7 ns an instruction without the brick, 77.5
+  with it (1.10). The stepped interpreter: 313 to 316 ns an instruction on a generated
+  sequence (`test_bus_z80 --bench`, the bus-timed interpreter 28.9 on it), 369 on the bench
+  image's first 3 million (`--image`; the bus-timed interpreter 55, the JIT 1.8). Nothing
+  placed, against `1a4d14c` / `3cb9d5c`: fuzz (execs/s) 0.9997, 0.9982, 1.0006 (three runs);
+  `ab9.py` OS rows (time) `os-x86` 1.003, `-h4` 1.013, `-kpti` 0.995, `os-ppc` 0.994, `-h4`
+  0.995, `-h8` 1.004, `os-mips` 0.974, `-h4` 0.989, `-h8p` 0.999 (one run; rows swing 1.5 %;
+  `os-mips` faster, as at T5's 0.980). Nothing of T6 is on those paths (the stepped form,
+  the Z80's lifter and test code), so no cause was looked for.
+- **Not established:** the table's twelve open points (23.18); the acknowledge cycles; where
+  a bus request lands inside a machine cycle on silicon; the CMOS part's differences in
+  timing (the manual gives one table; both models share it); the AArch64 speed.
+- **For T7.** docs/clock.md's bus-timing chapter has a second ISA: the Z80's T-states and
+  machine cycles (the placement rule, `irq_sample` 2 read as the rising edge of the last
+  T-state, EI's latency and `irq_held`), its steal departure, the stepped interpreter's
+  continuations and I/O kinds; the skills' device guide can name `z80-test -o bus=1` as a
+  worked board. irq-entry-past (23.18) bears on the limit rule's description.
