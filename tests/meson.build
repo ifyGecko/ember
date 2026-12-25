@@ -224,6 +224,15 @@ test('bus_probe_6502', executable('test_bus_probe_6502', 'unit/test_bus_probe_65
 test('bus_6502', executable('test_bus_6502', 'unit/test_bus_6502.c', 'unit/bus_table_6502.c',
     'boards/busram.c', 'boards/stamp.c', 'boards/m6502_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
+# The Z80's differential bus-timing test (unit/test_bus_z80.c, REDESIGN 23.19 T6): the bus-timed
+# interpreter, the JIT and the stepped interpreter's two modes driven by an independent bus-cycle
+# table (unit/bus_table_z80.c) on every opcode of every page and both models, the sample point
+# with EI's latency and /NMI, generated sequences cut and restored, stalls and steals, probes of
+# the schedule derived by hand, against logging memory and I/O devices (boards/busram.c), and
+# z80-test's bus option (boards/z80_test.c); with --long many more.
+test('bus_z80', executable('test_bus_z80', 'unit/test_bus_z80.c', 'unit/bus_table_z80.c',
+    'boards/busram.c', 'boards/stamp.c', 'boards/z80_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
+  suite: 'unit', kwargs: std)
 # Audio streams (unit/test_audio.c, REDESIGN 23.9, stage B4): the chunk digest, the digest, WAV
 # and pipe sinks, and the sample-generating test device (boards/tone.c) presenting on a
 # machine, a snapshot and a world of two; `test_audio --bench` reports a digest sink's cost.
