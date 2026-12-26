@@ -702,7 +702,8 @@ ISA and its table: `docs/uam-isa.md` 6.2.
   another that was raised in time (measured on both, every model and executor:
   on the 6502 IRQ raised at cycle 0 of a NOP and NMI at cycle 1 take NMI after
   the second instruction and no IRQ after the first; the Z80 alike with /NMI or
-  /INT at T-state 3). A hold per line is not built (`REDESIGN.md` 23.18).
+  /INT at T-state 3). A hold per line is deferred until a board
+  depends on it (`REDESIGN.md` 23.17).
 - **Deferred until a board depends on them** (`REDESIGN.md` 23.17): the
   W65C02S's WAI and STP at 2 cycles, the 6502's branch delay, BBR/BBS's second
   read, the stack read at S, the 65C02s' halting kinds, where a Z80 bus

@@ -10176,6 +10176,21 @@ Deferred by the owner's ruling of 2026-12-25, each when a board that depends on 
   of the machine cycle).
 - **The Z80's interrupt acknowledge** (no T-states charged; its pushes at the boundary).
 
+Deferred by the owner's ruling of 2026-12-26, when a board that depends on it is built:
+
+- **A hold per line** (`a3f71ba`). The boundary hold stays: a line that rises after the
+  poll holds the boundary for every line, one raised in time too (deterministic and
+  cut-independent). Measured and pinned on every model and executor
+  (`test_hold_every_line` in `test_bus_6502` and `test_bus_z80`): on the 6502, IRQ at cycle
+  0 and NMI at 1 of a NOP take NMI after instruction 2 and no IRQ before it (a hold per
+  line would take IRQ after 1), NMI at 0 and IRQ at 1 take NMI after 2 (per line after 1);
+  on the Z80 the same with /NMI or /INT at T-state 3 of a NOP. A hold per line needs what
+  the core cannot do alone (the lines' levels and the NMI edge latches are the ISA's,
+  `irq_input`): a new optional `uam_isa` op giving each bus-timed ISA's interrupt entry a
+  mask of held lines, honoured by the 6502's and the Z80's entries, and the late lines as
+  state in the `bus/HART` record (a field after a new flag bit; snapshots without the bit
+  read as before).
+
 ### 23.18 Open
 
 Step 10's open list, as T7 left it (2026-12-24): what 10a (B1 to B6, the turn cuts) and
@@ -10254,8 +10269,9 @@ fetch's walk, MFSPR; the 6502's merged store and IRQ, the Z80's merged store on 
 executor; a reset hook's accesses; a reset the host poll requests).
 
 **Decisions for the owner.** None open: the owner ruled on every item listed here on
-2026-12-25 (accept what serves a generic framework, snapshots, replay, debugging and
-fuzzing; note and defer what serves one processor or board). Where each went:
+2026-12-25, and on the hold per line on 2026-12-26 (accept what serves a generic framework,
+snapshots, replay, debugging and fuzzing; note and defer what serves one processor or
+board). Where each went:
 
 **Decided 2026-12-25, and done.**
 
@@ -10289,19 +10305,9 @@ fuzzing; note and defer what serves one processor or board). Where each went:
   hand cut at every limit. A landing at the steal's own cycle is caught; one at the stall's
   last cycle instead of the cycle after it is not separable on the 6502 (its poll is two
   cycles before the end).
-- **A hold is for every line: measured, the mechanism kept** (`a3f71ba`). A line that rises
-  after the poll holds the boundary for every line: on the 6502, IRQ at cycle 0 and NMI at
-  1 of a NOP take NMI after instruction 2 and no IRQ before it (a hold per line would take
-  IRQ after 1), NMI at 0 and IRQ at 1 take NMI after 2 (per line after 1); on the Z80 the
-  same with /NMI or /INT at T-state 3 of a NOP. Pinned on every model and executor
-  (`test_hold_every_line` in both). A hold per line is not made: the core cannot hold one
-  line alone (the lines' levels and the NMI edge latches are the ISA's, `irq_input`), so
-  each bus-timed ISA's interrupt entry would take a mask of held lines (a new optional
-  `uam_isa` op, the 6502's and the Z80's entries honouring it), and the late lines would be
-  state in the `bus/HART` record (a field after a new flag bit). Options for the owner:
-  (a) keep the boundary hold, documented (`docs/clock.md`); (b) the hold per line as just
-  described (ISA code on both bus-timed ISAs, the record's layout grown; snapshots without
-  the bit read as before).
+- **A hold is for every line: measured, the boundary hold kept** (`a3f71ba`), pinned by
+  `test_hold_every_line` on both bus-timed ISAs and documented (`docs/clock.md`); a hold
+  per line was deferred on 2026-12-26 (23.17 has the measured case and what it needs).
 
 **Decided 2026-12-25, kept as they are** (stated as properties in `docs/record.md`,
 `docs/clock.md`).
@@ -10336,7 +10342,8 @@ second read of the zero page; the read of the stack in the cycle S moves; which 
   T3 assumed); the NMOS undocumented opcodes' bus behaviour is their modes'.
 - A bus-timed hart with a steal pending runs on the interpreter until it is taken.
 - A hold is for every line: a line raised after the poll holds the boundary for every line,
-  one raised in time too (measured, `test_hold_every_line`; options above).
+  one raised in time too (measured, `test_hold_every_line`; a hold per line deferred
+  2026-12-26, 23.17).
 - Hit counts of `--on` and `--log-pc` are machine state; the stall allowance is blanket; a
   replay cut before the log's first entry is refused; frames on several harts in rounds are
   up to a quantum late (all four decided 2026-12-25, above).
