@@ -39,7 +39,9 @@
  *   4. Stalls and steals (REDESIGN 23.4, T5's cases): every opcode with every access
  *      stalling a T-state (a device's WAIT), with a steal of 2 or 3 T-states armed at each
  *      T-state of the instruction (uam_hart_steal: a bus request), the sample point with
- *      both; by hand, where a steal lands; sequences with the DMA, cut and restored.
+ *      both; by hand, where a steal lands (each cut at every limit); sequences with the
+ *      DMA, cut and restored; a hold for one line holding another at that boundary (/INT
+ *      and /NMI, one late), as it stands.
  *   5. Probes: an instruction of each machine-cycle pattern against T-states derived by
  *      hand from the manual (the reasoning beside each), on I and J with the brick, and on
  *      a hart without it (every access at the instruction's static end, as before step 10);
@@ -156,11 +158,18 @@ static void diff_to_cur(void *ctx, const uam_stepped_diff *d)
     if (g->n_diff < MAX_DIFF)
         g->diff[g->n_diff++] = *d;
 }
+/* The interrupts taken, in order (test_hold_every_line): their lines and instruction. */
+static uint64_t g_took_lines[8], g_took_ic[8];
+static unsigned g_took_n;
+
 static uam_hook_action irq_to_cur(void *ctx, uam_cpu *cpu, const uam_interrupt *irq)
 {
     (void)cpu;
-    (void)irq;
     rig *g = cur_rig[(uintptr_t)ctx];
+    if (g_took_n < 8) {
+        g_took_lines[g_took_n] = irq ? irq->lines : 0;
+        g_took_ic[g_took_n++] = uam_hart_icount(g->h);
+    }
     if (!g->n_irq++)
         g->irq_icount = uam_hart_icount(g->h);
     const uint64_t limit = g_grant_check ? uam_machine_max_time(g->m) : 0;
@@ -1159,6 +1168,52 @@ static void test_stalls_steals(uint64_t seed)
  * instruction's end) is taken at the boundary, the read unmoved; with every access waiting
  * 2 T-states, one due inside the read's wait states lands after them (the end of that
  * machine cycle) and the read is not moved. */
+/* A hold is for every line (REDESIGN 23.18, ruled 2026-12-25; measured, the mechanism kept):
+ * a line that rises after an instruction's poll holds that instruction's boundary, and every
+ * other line waits with it, also one raised in time. NOPs (four T-states, IM 1, IFF set),
+ * /INT from the low device and /NMI from the I/O device, each raised at a T-state: the
+ * interrupts taken in order, by their line and the instruction after which each is taken.
+ * The two cases where the hold for one line holds another (/INT in time with /NMI late at
+ * T-state 3, /NMI in time with /INT late) are pinned as they stand, /NMI after instruction
+ * 2 and no /INT before it: a hold per line would take /INT after instruction 1 (then
+ * /NMI), or /NMI after instruction 1. Two controls: both in time (/NMI after 1), and /NMI
+ * raised in the next instruction (/INT after 1, /NMI after 2). Every model and executor. */
+static void test_hold_every_line(void)
+{
+    enum { INT_L = 0x1, NMI_L = 0x2 };
+    static const struct {
+        unsigned int_at, nmi_at, n;
+        uint64_t lines[2], ic[2];
+        const char *what;
+    } c[] = {
+        { 0, 3, 1, { NMI_L }, { 2 }, "/INT in time, /NMI late: /INT waits with /NMI's hold" },
+        { 3, 0, 1, { NMI_L }, { 2 }, "/NMI in time, /INT late: /NMI waits with /INT's hold" },
+        { 0, 0, 1, { NMI_L }, { 1 }, "both in time: /NMI first" },
+        { 0, 5, 2, { INT_L, NMI_L }, { 1, 2 }, "/INT in time, /NMI in the next instruction" },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(c); i++)
+        for (unsigned md = 0; md < N_MODELS; md++)
+            for (int e = 0; e < N_EX; e++) {
+                rig g;
+                rig_make(&g, (model_id)md, (exec_id)e, 0);
+                const state s = { .af = 0x1200, .sp = 0xC000, .pc = 0x0400, .im = 1, .iff = true };
+                set_state(&g, &s);
+                const uint64_t c0 = uam_hart_cycles(g.h), i0 = uam_hart_icount(g.h);
+                g_took_n = 0;
+                test_busram_raise_at(g.lo, c0 + c[i].int_at);
+                test_busram_raise_at(g.io, c0 + c[i].nmi_at);
+                uam_machine_set_max_time(g.m, c0 + 30);
+                uam_machine_run(g.m, 0);
+                bool ok = g_took_n >= c[i].n;
+                for (unsigned k = 0; ok && k < c[i].n; k++)
+                    ok = g_took_lines[k] == c[i].lines[k] && g_took_ic[k] - i0 == c[i].ic[k];
+                CHECK(ok, "%s on %s (%c): the first taken %s after instruction %llu (want %s after %llu)", c[i].what,
+                      model_name[md], exec_letter[e], g_took_n ? (g_took_lines[0] == NMI_L ? "/NMI" : "/INT") : "none",
+                      ULL(g_took_n ? g_took_ic[0] - i0 : 0), c[i].lines[0] == NMI_L ? "/NMI" : "/INT", ULL(c[i].ic[0]));
+                rig_free(&g);
+            }
+}
+
 enum { SBH_W = 40 };   /* (the two reads by 33; then the random code's first T-states) */
 static uint64_t n_sbh_cuts;
 
@@ -1898,6 +1953,7 @@ int main(int argc, char **argv)
     const uint64_t seqs0 = seqs_run;
     test_stalls_steals(seed);
     test_steal_by_hand();
+    test_hold_every_line();
     test_irq_entry_held();
     test_irq_entry_world();
     test_dma_sequences(seed, long_mode ? 24 : 3, long_mode ? 12000 : 4000);

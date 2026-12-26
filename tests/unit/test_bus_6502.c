@@ -61,7 +61,8 @@
  *      irq-entry-past), cut at every cycle and run on, on every executor and model; a
  *      steal inside a stall (LDA, INC and STA abs from a stalling device): where the line
  *      is still seen at the boundary and where the accesses after it fall, pinned, and cut
- *      at every cycle (NMOS and W65C02S; every model with --long).
+ *      at every cycle (NMOS and W65C02S; every model with --long); a hold for one line
+ *      holding another at that boundary (IRQ and NMI, one late), as it stands.
  * `test_bus_6502 --long` runs many more states and sequences; `--bench` reports the
  * stepped interpreter's speed against the bus-timed interpreter's; `--seed N` another
  * seed; `--image FILE [--model M] [--insns N]` runs a firmware image on 6502-test (bus=1)
@@ -191,9 +192,16 @@ static void on_diff(rig *g, const uam_stepped_diff *d)
         g->diff[g->n_diff++] = *d;
 }
 
+/* The interrupts taken, in order (test_hold_every_line): their lines and instruction. */
+static uint64_t g_took_lines[8], g_took_ic[8];
+static unsigned g_took_n;
+
 static uam_hook_action on_irq(rig *g, const uam_interrupt *irq)
 {
-    (void)irq;
+    if (g_took_n < 8) {
+        g_took_lines[g_took_n] = irq ? irq->lines : 0;
+        g_took_ic[g_took_n++] = uam_hart_icount(g->h);
+    }
     if (!g->n_irq++)
         g->irq_icount = uam_hart_icount(g->h);
     return UAM_HOOK_CONTINUE;
@@ -1295,6 +1303,57 @@ static void test_steal_in_stall(void)
                 }
 }
 
+/* A hold is for every line (REDESIGN 23.18, ruled 2026-12-25; measured, the mechanism kept):
+ * a line that rises after an instruction's poll holds that instruction's boundary, and every
+ * other line waits with it, also one raised in time. NOPs (two cycles, the poll at the
+ * first), IRQ from the low device and NMI from the high one, each raised at a cycle: the
+ * interrupts taken in order, by their line and the instruction after which each is taken.
+ * The two cases where the hold for one line holds another (IRQ in time with NMI late, NMI
+ * in time with IRQ late) are pinned as they stand, NMI after instruction 2 and no IRQ
+ * before it: a hold per line would take IRQ after instruction 1 (then NMI), or NMI after
+ * instruction 1. Two controls: both in time (NMI after 1, its priority), and NMI raised in
+ * the next instruction (IRQ after 1, NMI after 3, a hold of the IRQ handler's first
+ * instruction). Every model and executor. */
+static void test_hold_every_line(void)
+{
+    enum { IRQ_L = 0x2, NMI_L = 0x40000000 };
+    static const struct {
+        unsigned irq_at, nmi_at, n;
+        uint64_t lines[2], ic[2];
+        const char *what;
+    } c[] = {
+        { 0, 1, 1, { NMI_L }, { 2 }, "IRQ in time, NMI late: the IRQ waits with the NMI's hold" },
+        { 1, 0, 1, { NMI_L }, { 2 }, "NMI in time, IRQ late: the NMI waits with the IRQ's hold" },
+        { 0, 0, 1, { NMI_L }, { 1 }, "both in time: the NMI first" },
+        { 0, 3, 2, { IRQ_L, NMI_L }, { 1, 3 }, "IRQ in time, NMI in the next instruction" },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(c); i++)
+        for (unsigned md = 0; md < N_MODELS; md++)
+            for (int e = 0; e < N_EX; e++) {
+                g_nmi = true;
+                rig g;
+                rig_make(&g, (model_id)md, (exec_id)e, 0);
+                g_nmi = false;
+                const state s = { .a = 0x12, .s = 0xF0, .p = 0x20, .pc = 0x1500, .code = { 0xEA, 0xEA, 0xEA } };
+                set_state(&g, &s);
+                static const uint8_t h[] = { 0xA9, 0x00, 0x8D, LINE_AT & 0xFF, LINE_AT >> 8, 0x40 };
+                load_code(&g, HANDLER, h, sizeof h);
+                const uint64_t c0 = uam_hart_cycles(g.h), i0 = uam_hart_icount(g.h);
+                g_took_n = 0;
+                test_busram_raise_at(g.lo, c0 + c[i].irq_at);
+                test_busram_raise_at(g.hi, c0 + c[i].nmi_at);
+                uam_machine_set_max_time(g.m, c0 + 30);
+                uam_machine_run(g.m, 0);
+                bool ok = g_took_n >= c[i].n;
+                for (unsigned k = 0; ok && k < c[i].n; k++)
+                    ok = g_took_lines[k] == c[i].lines[k] && g_took_ic[k] - i0 == c[i].ic[k];
+                CHECK(ok, "%s on %s (%c): the first taken %s after instruction %llu (want %s after %llu)", c[i].what,
+                      model_name[md], exec_letter[e], g_took_n ? (g_took_lines[0] == NMI_L ? "NMI" : "IRQ") : "none",
+                      ULL(g_took_n ? g_took_ic[0] - i0 : 0), c[i].lines[0] == NMI_L ? "NMI" : "IRQ", ULL(c[i].ic[0]));
+                rig_free(&g);
+            }
+}
+
 /* ---- refusals ------------------------------------------------------------------------ */
 
 static void test_refusals(void)
@@ -1544,6 +1603,7 @@ int main(int argc, char **argv)
     test_steal_kinds();
     test_irq_entry_held();
     test_steal_in_stall();
+    test_hold_every_line();
     test_dma_sequences(seed, long_mode ? 32 : 4, long_mode ? 6000 : 2500);
     printf("test_bus_6502: %.1f s on single instructions, %.1f s on sequences, %.1f s on stalls and steals\n",
            t1 - t0, t2 - t1, now_s() - t2);
