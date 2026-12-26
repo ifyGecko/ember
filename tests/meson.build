@@ -945,6 +945,12 @@ if have_rv
   # a time bound, at a --break) and replayed on from its snapshot, SIGINT while recording;
   # harts in rounds on cycle clocks (smptest): SIGINT while recording, replays cut at time
   # bounds; the refusals.
+  # a fuzz run of one machine refuses live input (fuzz/fuzz-live.sh): consoles on stdio or
+  # a pty and a --nic to a host socket refused, scripted and output-only ones taken, the
+  # default console output only (stdin not read), --fuzz-snapshot refusing it too.
+  test('fuzz-live', sh,
+    args: [files('fuzz/fuzz-live.sh'), uam_test_run, fw_rv['fuzztarget']],
+    suite: 'fuzz', kwargs: std)
   test('record-run', sh,
     args: [files('runner/record-run.sh'), uam_test_run, fw_rv['echotest'],
            fw_rv['consoletest'], fw_rv['smptest']],

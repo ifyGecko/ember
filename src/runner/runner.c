@@ -944,7 +944,10 @@ static void usage(FILE *out)
         "                          boundaries are that hart's alone (one hart for every\n"
         "                          --fuzz-begin and --fuzz-end), and it is the fuzz target:\n"
         "                          the input is written through it, its ISA is the one\n"
-        "                          reported; default: any hart's arrival, the first hart\n"
+        "                          reported; default: any hart's arrival, the first hart.\n"
+        "                          A fuzz run takes no live input: its default console is\n"
+        "                          output only; --console stdio, pty or a socket and --nic\n"
+        "                          to the host are refused (scripted input is taken)\n"
         "      --fuzz-end PC[,hart=NAME]  an iteration ends at PC (repeatable: any of them;\n"
         "                          default: when a --fuzz-begin PC is reached again)\n"
         "      --fuzz-begin-skip N boot passes the begin PC N times and snapshots at the next\n"
@@ -4344,6 +4347,10 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
         uam_host_add_link(host, link_nodes[k]);
     }
+    /* A fuzz run's default console writes and reads nothing: live input would reach the
+     * machine outside the fuzz input and the snapshot (refused after sealing, below). */
+    if ((fuzzing || fuzz_replay || fuzz_snapshot) && !console_plain && !uart_input_spec)
+        console_spec = "stdout";
     if (host && !strncmp(console_spec, "link:", 5)) {
         uam_link_port *lp = find_link(links, cfg.n_links, console_spec + 5);
         if (!lp) {
@@ -5201,6 +5208,19 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
     }
     uam_chardev_hold(console, false);   /* the machine is set up: input may flow */
+    /* Fuzzing takes no live input on one machine as on a board of several (fuzz_world_setup):
+     * a stream a device took that the host feeds as the run goes (a console on stdio, a pty
+     * or a socket, a --nic) would reach the machine outside the fuzz input and the snapshot.
+     * Scripted input (string:, script:, file:,in=, --input FILE) is part of the run. Checked
+     * once the console is no longer held (a held stream is not live). */
+    if (!monitor_failed && (fuzzing || fuzz_replay || fuzz_snapshot)
+        && uam_world_require(w, UAM_NEED_DETERMINISTIC, "fuzzing") != UAM_OK) {
+        fprintf(stderr, "uam-run: %s: live input is refused (the fit: line above names the "
+                "stream): a fuzz run's input is the fuzz input and what is scripted (--console "
+                "null, stdout, file:PATH, string:..., script:FILE; --input FILE)\n",
+                fuzzing || fuzz_replay ? "fuzzing" : "--fuzz-snapshot");
+        monitor_failed = true;
+    }
     if (!monitor_failed)
         uam_input_hold(input, false);   /* the script begins */
     struct timespec run_t0, run_t1;

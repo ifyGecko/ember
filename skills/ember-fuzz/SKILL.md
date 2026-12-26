@@ -14,7 +14,9 @@ Ember's harness boots once to a **begin pc**, snapshots there, and runs every in
 snapshot through a named **route**, classifying each run as ok, crash (fault, oracle or
 guard), hang, timeout or rejected. Runs are deterministic: the same input from the same
 snapshot gives the same verdict and the same coverage map, on the interpreter and the JIT.
-It works the same on every ISA ember has; what differs per core is which crash oracles
+So a fuzz run takes no live input: its default console is output only, and a console on
+`stdio`, a pty or a socket, or a `--nic` to the host, is refused (exit 2, `fuzzing: live
+input is refused`); scripted input (`string:`, `script:`, `--input FILE`) is taken. It works the same on every ISA ember has; what differs per core is which crash oracles
 exist. Inputs come from a frontend: saved inputs (`--fuzz-replay`), ember's coverage-guided
 brain (`fuzz/tools/fuzz_brain.py` over `--fuzz-net`), or your own program on `uam/fuzz.h`.
 **Coverage is ember's own by default**: fuzzing counts the blocks ember runs (N-gram edges,

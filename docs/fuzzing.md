@@ -233,6 +233,18 @@ hub, because the emulation at the other end does not go back to the snapshot wit
 input; `uam-run` refuses it (exit 2). Fuzzing two live emulations together is not built
 (`TODO.md`).
 
+**No live input.** A fuzz run (`--fuzz-begin`, `--fuzz-replay`, `--fuzz-snapshot`), on a
+board of one machine as on a board of several, takes no stream that the host feeds as the
+run goes: what it sends would reach the machine outside the input and the snapshot. Its
+default console is output only (`stdout`: stdin is not read); a console on `stdio`, a `pty`
+or a socket, and a `--nic` to a host interface or socket, are refused (exit 2) with a `fit:`
+line naming the stream (`/console (chardev-stdio) and fuzzing: is live ...`) and `uam-run:
+fuzzing: live input is refused`. Scripted input is part of the run and taken: `--console
+string:...`, `script:FILE`, `file:PATH,in=FILE`, `--input FILE`; so are `null`, `stdout`,
+`file:PATH` and `--nic NAME=null`. The check is `uam_world_require(w,
+UAM_NEED_DETERMINISTIC, "fuzzing")` once the run is set up, so a program of its own that
+fuzzes makes the same one.
+
 The harness never names a device: boards publish inputs, the harness picks one by name.
 A route that cannot deliver a particular input (too long for its buffer, not in the shape
 it needs) returns `UAM_ERR_REJECTED`: that input's verdict is *rejected*, nothing runs, and
@@ -658,7 +670,8 @@ uam-run: fuzz: 1 crash (peer); machines restored 10, left as they stood 6
   checks that shape again.
 - **Refused** on a fuzz run of a board of several machines: a console that takes input from
   the host (`--console MACHINE/SPEC` other than `null`, `stdout` or `file:PATH` without
-  `in=`), `--nic` (a host network port), and, as on a board of one, `--gdb`, the monitor and
+  `in=`), `--nic` (a host network port), and, as on a board of one, live input (above,
+  *No live input*), `--gdb`, the monitor and
   `--save-snapshot`; the runner's own `--link` ports, `--max-ticks`, `--raw-base`,
   `--entry`, `--ram`, `--uart-input`, `--realtime` and `--snapshot-at`, which no board of
   several machines takes.

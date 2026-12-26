@@ -121,8 +121,10 @@ cut replay keeps exit 127 and compares no digests; its snapshot replays on), and
 first entry has entered. The
 fuzz run is given the snapshot (`--load-snapshot`) and the image only for its symbols; it
 passes over the snapshot's replay place. `--realtime` in `fuzz.sh` is harmless: pacing only
-sleeps; live input (a console on `stdio`, a socket) is what makes a campaign
-unrepeatable, so a fuzz run's console is `null`, `file:`, `string:` or `script:`.
+sleeps; live input (a console on `stdio`, a pty, a socket, a `--nic` to the host) would make
+a campaign unrepeatable, so a fuzz run refuses it (exit 2, `fuzzing: live input is
+refused`, the `fit:` line above it naming the stream): its default console is output only,
+and the console given is `null`, `stdout`, `file:`, `string:` or `script:`.
 
 ## Boundaries
 

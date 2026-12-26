@@ -424,7 +424,10 @@ recording's instead.
   without a replayer.
 - **Scripted input is taken by fuzzing**: a console script, and `--input FILE` (keys for a
   board that needs them to reach the code under test). Each input starts from the
-  snapshot at the begin pc, the script's place with it.
+  snapshot at the begin pc, the script's place with it. Live input is refused by fuzzing,
+  on a board of one machine as on one of several (a console on `stdio`, a pty or a socket,
+  a `--nic` to the host: exit 2, `fuzzing: live input is refused`); a fuzz run's default
+  console is output only ([`fuzzing.md`](fuzzing.md), *No live input*).
 - **Pacing is no concern of the fuzz harness**: `--realtime` only sleeps, and a run
   without live input paced in real time is the run paced virtually (`REDESIGN.md` 23.9,
   decision 11).
