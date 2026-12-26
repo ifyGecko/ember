@@ -200,10 +200,12 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
     if (debug)
         return UAM_OK;
 
-    /* Referenced, and changed on a store. */
+    /* Referenced, and changed on a store: the walk's write (UAM_ACC_WALK, access.h: it
+     * stalls nothing, as a fetch's translation and the spin detector's ask it too, outside
+     * any instruction; REDESIGN 23.18). */
     uint32_t nw1 = w1 | 0x100 | (store ? 0x80 : 0);
     if (nw1 != w1)
-        uam_bus_write(cpu->bus, pte_pa + 4, 4, UAM_ACC_BE | UAM_ACC_PHYS, nw1);
+        uam_bus_write(cpu->bus, pte_pa + 4, 4, UAM_ACC_BE | UAM_ACC_PHYS | UAM_ACC_WALK, nw1);
     *te = (ppc_tlb_entry){ .vpage = ea >> 12, .ppage = w1 >> 12, .read_ok = true,
                            .write_ok = acc == 2 && (nw1 & 0x80),
                            .key = (uint8_t)PPC_TLB_KEY(pr, 0) };

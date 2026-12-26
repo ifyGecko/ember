@@ -1344,19 +1344,22 @@ static __attribute__((noinline)) uint32_t bound_by_blocks(uam_exec *x, const uam
 
 /* An instruction group of blk at insn index i (an IMARK and its continuations, which run
  * whole): its static cost and its worst, every dynamic cost (UAM_OP_COST) of an immediate
- * taken and, for each of its accesses, `allow` (bt.allow: the most a stall, or a steal an
- * access arms, adds to it, as the machine's devices declared, uam_device_max_stall; none
- * proven to reach RAM or ROM), a helper's as it declares them (ir.h, uam_helper_desc
- * accesses, in `ht`). *raises: whether it may raise an exception (an op that may fault, a
- * helper that may: what the IR verifier counts as faulting), whose entry the caller adds
- * (bt.exc). A computed cost (a temp: no lifter of an ISA's cost table emits one) is not
- * foreseen, nor is a stall or steal no device declared. The index past the group. */
-static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t allow,
-                           const uam_helper_table *ht, uint64_t *st, uint64_t *worst,
-                           bool *raises)
+ * taken and, for each of its accesses, what a stall, or a steal an access arms, adds to it
+ * as the machine's devices declared (uam_device_max_stall; none proven to reach RAM or
+ * ROM): an LD's, an ST's, an AMO's or a CAS's by its width and kind (bt.acc: `allow` and
+ * the further calls into devices of an access the bus serves in pieces), a helper's as it
+ * declares them (ir.h, uam_helper_desc.accesses) and a system register op's as its ISA
+ * does (isa.h, sysreg_accesses), each an access of up to the ISA's widest (bt.any).
+ * *raises: whether it may raise an exception (an op that may fault, a helper that may: what
+ * the IR verifier counts as faulting), whose entry the caller adds (bt.exc). A computed
+ * cost (a temp: no lifter of an ISA's cost table emits one) is not foreseen, nor is a stall
+ * or steal no device declared. The index past the group. */
+static uint32_t group_cost(const uam_block *blk, uint32_t i, const uam_bus_hart *bt,
+                           const uam_cpu *cpu, uint64_t *st, uint64_t *worst, bool *raises)
 {
     uint64_t s = 0, w = 0;
     bool seen = false, r = false;
+    const uam_helper_table *ht = &cpu->isa->helpers;
     for (; i < blk->n_insn; i++) {
         const uam_insn *in = &blk->insn[i];
         if (in->op == UAM_OP_IMARK) {
@@ -1368,15 +1371,22 @@ static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t allow,
             const uint64_t c = uam_ref_is_imm(in->a)
                              ? blk->imm[uam_ref_index(in->a)] & uam_mask(in->width) : 0;
             w = c > UINT64_MAX - w ? UINT64_MAX : w + c;
-        } else if (allow) {
+        } else if (bt->allow) {
+            uint64_t a = 0, n = 0;
             if (in->op == UAM_OP_LD || in->op == UAM_OP_ST || in->op == UAM_OP_AMO
                 || in->op == UAM_OP_CAS) {
-                w = allow > UINT64_MAX - w ? UINT64_MAX : w + allow;
+                const unsigned b = in->width / 8;
+                const unsigned wi = b >= 8 ? 3 : b >= 4 ? 2 : b >= 2 ? 1 : 0;
+                a = bt->acc[in->op == UAM_OP_LD ? UAM_BUS_CALLS_READ
+                            : in->op == UAM_OP_ST ? UAM_BUS_CALLS_WRITE : UAM_BUS_CALLS_RMW][wi];
             } else if (in->op == UAM_OP_HELPER && in->aux < ht->count) {
-                const uint64_t n = ht->desc[in->aux].accesses;
-                const uint64_t a = n && allow > UINT64_MAX / n ? UINT64_MAX : n * allow;
-                w = a > UINT64_MAX - w ? UINT64_MAX : w + a;
+                n = ht->desc[in->aux].accesses;
+            } else if ((in->op == UAM_OP_SYSRD || in->op == UAM_OP_SYSWR) && cpu->isa->sysreg_accesses) {
+                n = cpu->isa->sysreg_accesses(cpu, in->aux, in->op == UAM_OP_SYSWR);
             }
+            if (n)
+                a = bt->any > UINT64_MAX / n ? UINT64_MAX : n * bt->any;
+            w = a > UINT64_MAX - w ? UINT64_MAX : w + a;
             if (uam_opinfo_table[in->op].props & UAM_P_FAULT
                 || (in->op == UAM_OP_HELPER && in->aux < ht->count
                     && ht->desc[in->aux].effect & UAM_HELPER_MAY_FAULT))
@@ -1389,25 +1399,26 @@ static uint32_t group_cost(const uam_block *blk, uint32_t i, uint64_t allow,
     return i;
 }
 
-/* The worst of blk's instruction groups, an exception's entry (bt.exc) on each that may
- * raise one, and an interrupt's entry (bt.entry) on top, so that a hart far from its limit
- * by this is also far enough for an interrupt's entry (limit_rule); all 0 without declared
- * stalls. x->max_cost is the most over the blocks the hart translated. */
-static uint64_t block_worst(const uam_block *blk, const uam_bus_hart *bt,
-                            const uam_helper_table *ht)
+/* The worst of blk's instruction groups and, on top, the larger of an interrupt's entry
+ * (bt.entry) and an exception's (bt.exc), so that a hart far from its limit by this is also
+ * far enough for either entry after any of its instructions (limit_rule); all 0 without
+ * declared stalls. (On every ISA an interrupt's entry is at least its exception's, so the
+ * larger is bt.entry; the larger keeps the bound for an ISA whose exception's is more, and
+ * a group that cannot raise one needs nothing of it.) x->max_cost is the most over the
+ * blocks the hart translated. */
+static uint64_t block_worst(const uam_block *blk, const uam_bus_hart *bt, const uam_cpu *cpu)
 {
     uint64_t most = 1;
     for (uint32_t i = 0; i < blk->n_insn;) {
         uint64_t st, w;
         bool raises;
-        const uint32_t next = group_cost(blk, i, bt->allow, ht, &st, &w, &raises);
-        if (raises)
-            w = bt->exc > UINT64_MAX - w ? UINT64_MAX : w + bt->exc;
+        const uint32_t next = group_cost(blk, i, bt, cpu, &st, &w, &raises);
         if (w > most)
             most = w;
         i = next > i ? next : i + 1;
     }
-    return most > UINT64_MAX - bt->entry ? UINT64_MAX : most + bt->entry;
+    const uint64_t e = bt->entry > bt->exc ? bt->entry : bt->exc;
+    return most > UINT64_MAX - e ? UINT64_MAX : most + e;
 }
 
 #define LIMIT_HELD UINT64_MAX   /* limit_rule: the next instruction does not fit */
@@ -1447,12 +1458,11 @@ static uint64_t limit_rule(uam_exec *x, uam_cycle_node *cc, const uam_block *blk
     const uint64_t from = steal > UINT64_MAX - at ? UINT64_MAX : at + steal;
     uint64_t worst_at = from, st_at = at;
     const uint64_t entry = x->bt.entry;
-    const uam_helper_table *ht = &x->cpu->isa->helpers;
     unsigned k = 0;
     for (uint32_t i = 0; i < blk->n_insn;) {
         uint64_t st, w;
         bool raises;
-        const uint32_t next = group_cost(blk, i, x->bt.allow, ht, &st, &w, &raises);
+        const uint32_t next = group_cost(blk, i, &x->bt, x->cpu, &st, &w, &raises);
         if (next == i)
             break;
         const uint64_t we = raises && x->bt.exc ? (x->bt.exc > UINT64_MAX - w ? UINT64_MAX : w + x->bt.exc)

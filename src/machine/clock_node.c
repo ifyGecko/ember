@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/bus.h"
 #include "uam/machine_core.h"
 
 static const char *why_text(uam_clock_why w)
@@ -329,6 +330,53 @@ static uint64_t allowed(uint64_t n, uint64_t allow)
     return n && allow > UINT64_MAX / n ? UINT64_MAX : n * allow;
 }
 
+static uint64_t sat_add(uint64_t a, uint64_t b) { return a > UINT64_MAX - b ? UINT64_MAX : a + b; }
+
+/*
+ * The most cycles one access of 2^i bytes of kind k (bus.h, UAM_BUS_CALLS_*) can add to a
+ * hart of m (exec.h, bt.acc; REDESIGN 23.18). Each call into a device's op is one of its
+ * accesses (uam_device_max_stall: its declaration bounds what one adds, the device's
+ * timers' steals at the access among it), and every device's declaration once is
+ * `allow`. An access whose calls are c_d into each declaring device d adds at most
+ * allow + sum over the d it reaches of (c_d - 1) decl_d. One region serves it whole (c_d
+ * at most uam_bus_dev_calls(d, 2^i, k)), or it is made a byte at a time (an access across
+ * regions, a page-crossing one whose pages are apart: execops.h), each byte at most
+ * uam_bus_dev_calls(d, 1, k) calls into one device; either way the sum is at most the
+ * larger of max_d c_d(2^i) decl_d and 2^i max_d c_d(1) decl_d, less the smallest
+ * declaration (one device is reached, its first call in `allow`). 0 where allow is.
+ */
+static void piece_allowances(const uam_machine *m, uint64_t allow, uint64_t acc[3][4])
+{
+    for (unsigned k = 0; k < 3; k++)
+        for (unsigned i = 0; i < 4; i++) {
+            const unsigned size = 1u << i;
+            uint64_t whole = 0, byte = 0, dmin = UINT64_MAX;
+            for (uint32_t j = 0; allow && j < m->n_stall_decl; j++) {
+                const uint64_t d = m->stall_decl[j].cycles;
+                if (!d)
+                    continue;
+                const uam_device_ops *o = uam_device_ops_of(m->stall_decl[j].dev);
+                const uint64_t w = allowed(uam_bus_dev_calls(o, size, k), d);
+                const uint64_t b = allowed(uam_bus_dev_calls(o, 1, k), d);
+                whole = w > whole ? w : whole;
+                byte = b > byte ? b : byte;
+                dmin = d < dmin ? d : dmin;
+            }
+            const uint64_t most = allowed(size, byte) > whole ? allowed(size, byte) : whole;
+            acc[k][i] = dmin == UINT64_MAX ? 0 : sat_add(allow, most - dmin);
+        }
+}
+
+/* The most a read's or a write's acc of up to `widest` bytes (isa.h, widest_access; 0: 8). */
+static uint64_t any_access(const uint64_t acc[3][4], unsigned widest)
+{
+    uint64_t most = 0;
+    for (unsigned i = 0; i < 4 && (!widest || (1u << i) <= widest); i++)
+        for (unsigned k = UAM_BUS_CALLS_READ; k <= UAM_BUS_CALLS_WRITE; k++)
+            most = acc[k][i] > most ? acc[k][i] : most;
+    return most;
+}
+
 void uam_machine_clocks_seal(uam_machine *m)
 {
     uam_clock_nodes *all = &m->clock_nodes;
@@ -366,23 +414,30 @@ void uam_machine_clocks_seal(uam_machine *m)
                 .allow = stall_allowance(m),
                 .halts = (uint8_t)(hart->bus_timing && isa->steal_halts
                                    ? isa->steal_halts(hart->cpu) & UAM_STEAL_ANY : UAM_STEAL_ANY) };
-            /* and, on a cost table, what an entry can add (isa.h, entry_accesses: each of
-             * its accesses the allowance; REDESIGN 23.18): an interrupt's, an exception's,
-             * and a reset's, which the running hart masters for every hart it resets */
+            /* on a cost table, what an access the bus serves in pieces can add (each further
+             * call into a declaring device its declaration; REDESIGN 23.18), and what an
+             * entry can add (isa.h, entry_accesses: each of its accesses an access's of up to
+             * the ISA's widest): an interrupt's, an exception's, and a reset's, which the
+             * running hart masters for every hart it resets */
             uam_bus_hart *bt = &hart->exec->bt;
+            if (hart->exec->b.costs && bt->allow) {
+                piece_allowances(m, bt->allow, bt->acc);
+                bt->any = any_access(bt->acc, isa->widest_access);
+            }
             if (hart->exec->b.costs && bt->allow && isa->entry_accesses) {
-                bt->entry = allowed(isa->entry_accesses(hart->cpu, UAM_ENTRY_IRQ), bt->allow);
-                bt->exc = allowed(isa->entry_accesses(hart->cpu, UAM_ENTRY_EXC), bt->allow);
+                bt->entry = allowed(isa->entry_accesses(hart->cpu, UAM_ENTRY_IRQ), bt->any);
+                bt->exc = allowed(isa->entry_accesses(hart->cpu, UAM_ENTRY_EXC), bt->any);
             }
             if (hart->exec->b.costs && bt->allow) {
-                uint64_t n = 0;
+                uint64_t r = 0;
                 for (uint32_t k = 0; k < m->nharts; k++) {
                     const uam_cpu *ck = m->harts[k]->cpu;
-                    const uint64_t r = ck->isa->entry_accesses
+                    const uint64_t n = ck->isa->entry_accesses
                                      ? ck->isa->entry_accesses(ck, UAM_ENTRY_RESET) : 0;
-                    n = r > (UINT64_MAX - n) / 2 ? UINT64_MAX : n + 2 * r;   /* twice: machine.c */
+                    /* twice (machine.c), each an access of up to that hart's widest */
+                    r = sat_add(r, allowed(2 * n, any_access(bt->acc, ck->isa->widest_access)));
                 }
-                bt->reset = allowed(n, bt->allow);
+                bt->reset = r;
             }
             bt->boundary = bt->sample != 0 || bt->entry != 0;
             m->cycle = cc;

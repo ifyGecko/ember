@@ -552,4 +552,5 @@ const uam_isa uam_isa_m6502 = {
     .irq_held       = m6502_irq_held,
     .steal_halts    = m6502_steal_halts,
     .entry_accesses = m6502_entry_accesses,
+    .widest_access  = 1,   /* a byte at a time (isa.h) */
 };

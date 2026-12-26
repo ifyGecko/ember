@@ -152,8 +152,10 @@ static inline bool uam_lift_hooked(uam_lift_ctx *lc, uint64_t pc)
  * Xtensa's external registers): the hart's own address space, placed when a board first
  * asks for it (uam_hart_reg_space, hart.h), holding the device regions the board maps
  * there. Register n is at address n * width and is accessed `width` bytes wide,
- * little-endian. The module reaches it with uam_cpu_reg_space_read / _write (cpu.h),
- * passing the index of the space in its table.
+ * little-endian. The module reaches it with uam_cpu_reg_space_read / _write (the core's
+ * uam/bus.h, for ISA modules only: an access the hart masters, made from the module's own
+ * helpers and system register ops, which count it: ir.h uam_helper_desc.accesses and
+ * sysreg_accesses below), passing the index of the space in its table.
  */
 typedef struct uam_isa_reg_space {
     const char *name;         /* "msr": the space is named "<hart>.msr" */
@@ -327,8 +329,10 @@ typedef struct uam_isa {
     uint32_t                 (*steal_halts)(const uam_cpu *cpu);
     /* Optional: the most bus accesses an entry of `kind` (uam_entry_kind, below) makes on a
      * hart of this ISA, as its model was sealed: each read or write it makes through the bus
-     * (uam_bus_read, uam_bus_write) as the hart, wherever it lands; a table walk read as a
-     * debugger reads (UAM_ACC_DEBUG) masters nothing and stalls nothing, and is not counted.
+     * (uam_bus_read, uam_bus_write) as the hart, wherever it lands, however the bus splits
+     * it (the allowance for each is an access's of up to widest_access bytes, below); a
+     * table walk's accesses are not counted: a read as a debugger reads (UAM_ACC_DEBUG)
+     * masters nothing, a write marked UAM_ACC_WALK (access.h) stalls nothing.
      * A hart on a cost table (a cycle clock, not unit cost) whose machine declares stalls
      * (uam_device_max_stall, device.h) begins an entry only where it fits before the time
      * limit with the machine's stall allowance for each of these accesses, so that no entry
@@ -342,6 +346,21 @@ typedef struct uam_isa {
      * on any ISA. Read once, at sealing. NULL or 0: an entry of that kind makes no bus access
      * (registers only, a stack of the hart's own). */
     uint32_t                 (*entry_accesses)(const uam_cpu *cpu, unsigned kind);
+    /* Optional: the most bus accesses one system register op (ir.h, SYSRD and SYSWR) on
+     * register `id` makes as the hart through sysreg_read or sysreg_write: what the board
+     * serves in one of the hart's register spaces (uam_isa_reg_space above; PowerPC's
+     * implementation SPRs, "spr"), counted as entry_accesses counts. The time limit's rule
+     * adds the stall allowance for each, as for a helper's (ir.h, uam_helper_desc
+     * accesses). Asked when a block is translated, and before a block run near the time
+     * limit, on a hart on a cost table whose machine declares stalls only. NULL or 0: none
+     * (registers of the hart's own). */
+    uint32_t                 (*sysreg_accesses)(const uam_cpu *cpu, uint32_t id, bool write);
+    /* The widest bus access, in bytes (1, 2, 4 or 8; 0: 8), that the accesses counted by
+     * entry_accesses, sysreg_accesses and the helpers (ir.h, uam_helper_desc.accesses)
+     * make: the allowance for each is that of an access of at most this width (an access
+     * the bus serves in pieces, REDESIGN 23.18). An ISA whose entries and helpers move a
+     * byte at a time sets 1. */
+    uint8_t                  widest_access;
 } uam_isa;
 
 /* The entries uam_isa.entry_accesses counts. UAM_ENTRY_IRQ: irq_take's (its pushes, vector

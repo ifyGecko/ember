@@ -457,4 +457,5 @@ const uam_isa uam_isa_z80 = {
     .irq_held       = z80_irq_held,
     .steal_halts    = z80_steal_halts,
     .entry_accesses = z80_entry_accesses,
+    .widest_access  = 1,   /* a byte at a time (isa.h) */
 };

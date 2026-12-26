@@ -29,6 +29,8 @@ typedef struct busram {
     /* the steal timer: state while a DMA hart is set */
     uam_timer         dma_timer;
     uint64_t          dma_next, dma_period, dma_cycles, dmas;
+    void            (*observe)(void *ctx, uam_device *dev);   /* test_busram_set_observer */
+    void             *observe_ctx;
     test_busram_entry log[TEST_BUSRAM_LOG];
 } busram;
 
@@ -47,6 +49,8 @@ static void note(busram *b, uint64_t off, uint8_t v, bool write)
                                                 .addr = b->base + (uint32_t)off, .value = v,
                                                 .write = write };
     b->total++;
+    if (b->observe)
+        b->observe(b->observe_ctx, &b->dev);
 }
 
 /* A steal of `cycles` (at most dma_max) on the DMA hart from `when`. */
@@ -207,12 +211,29 @@ static const uam_device_ops busram_ops = {
     .read = br_read, .peek = br_peek, .write = br_write, .sync = br_sync,
 };
 
-uam_device *test_busram_create(uam_machine *m, const char *name, uint32_t base, uint32_t size)
+/* The same device served in register units of one byte, and of four bytes only (a write
+ * of fewer read first to merge: no write_masked): test_busram_create_units. */
+static const uam_device_ops busram_ops_byte = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,busram", .reset = br_reset,
+               .save = br_save, .restore = br_restore, .destroy = br_destroy },
+    .impl_min = 1, .impl_max = 1,
+    .read = br_read, .peek = br_peek, .write = br_write, .sync = br_sync,
+};
+static const uam_device_ops busram_ops_word = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,busram", .reset = br_reset,
+               .save = br_save, .restore = br_restore, .destroy = br_destroy },
+    .impl_min = 4, .impl_max = 4,
+    .read = br_read, .peek = br_peek, .write = br_write, .sync = br_sync,
+};
+
+uam_device *test_busram_create_units(uam_machine *m, const char *name, uint32_t base, uint32_t size,
+                                     unsigned unit)
 {
+    const uam_device_ops *ops = unit == 1 ? &busram_ops_byte : unit == 4 ? &busram_ops_word : &busram_ops;
     uint8_t *mem = calloc(size ? size : 1, 1);
     if (!mem)
         return NULL;
-    busram *b = uam_device_new(m, name, sizeof(busram), &busram_ops);
+    busram *b = uam_device_new(m, name, sizeof(busram), ops);
     if (!b) {
         free(mem);
         return NULL;
@@ -227,6 +248,11 @@ uam_device *test_busram_create(uam_machine *m, const char *name, uint32_t base, 
     uam_timer_init(&b->dma_timer, br_dma_fire, b);
     uam_line_out(&b->dev.brick, "irq", &b->irq);
     return &b->dev;
+}
+
+uam_device *test_busram_create(uam_machine *m, const char *name, uint32_t base, uint32_t size)
+{
+    return test_busram_create_units(m, name, base, size, 0);
 }
 
 uint8_t *test_busram_bytes(uam_device *dev) { return to_br(dev)->mem; }
@@ -244,6 +270,12 @@ const test_busram_entry *test_busram_log(const uam_device *dev, size_t *n, uint6
 void test_busram_clear(uam_device *dev) { to_br(dev)->total = 0; }
 
 void test_busram_set_line_at(uam_device *dev, uint32_t addr) { to_br(dev)->line_at = addr; }
+
+void test_busram_set_observer(uam_device *dev, void (*fn)(void *ctx, uam_device *dev), void *ctx)
+{
+    to_br(dev)->observe = fn;
+    to_br(dev)->observe_ctx = ctx;
+}
 
 void test_busram_raise_at(uam_device *dev, uint64_t when)
 {

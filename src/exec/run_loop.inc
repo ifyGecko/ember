@@ -251,7 +251,7 @@
             /* and its longest instruction, where it has a cost table (limit_rule), with what
              * an exception's entry and an interrupt's can add */
             if (x->b.costs) {
-                const uint64_t w = block_worst(blk, &x->bt, &isa->helpers);
+                const uint64_t w = block_worst(blk, &x->bt, cpu);
                 if (w > x->max_cost)
                     x->max_cost = w;
             }

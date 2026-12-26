@@ -44,6 +44,9 @@
 #include "uam/common.h"
 #include "uam/space.h"
 
+struct uam_cpu;
+struct uam_device_ops;
+
 #define UAM_PAGE_MASK  (~(UAM_PAGE_SIZE - 1))
 #define UAM_BUS_TLB_SIZE 64u
 #define UAM_BUS_SUB_SIZE 64u   /* cache of regions smaller than a page (I/O ports, registers) */
@@ -278,6 +281,18 @@ uam_status uam_bus_tool_read(uam_bus *bus, uint64_t addr, unsigned size, unsigne
                              uint64_t *val);
 uam_status uam_bus_tool_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
                               uint64_t val);
+/* The most calls one access of `size` bytes (1, 2, 4 or 8) that one region of a device
+ * with ops `o` serves whole makes to its read and write ops, at any offset: the register
+ * units it is served in (uam_device_ops impl_min, impl_max) and, for a write, the read of
+ * each unit it fills in part on a device without write_masked. kind UAM_BUS_CALLS_READ,
+ * _WRITE, or _RMW (a read and then a write of the same bytes: AMO, CAS). Each call is one
+ * access of the device's, which may stall (uam_device_max_stall): the time limit's rule
+ * counts them (clock_node.c, REDESIGN 23.18). An access that spans regions, or a
+ * page-crossing one whose pages are not contiguous, is made a byte at a time, each byte
+ * such an access of one byte. */
+enum { UAM_BUS_CALLS_READ = 0, UAM_BUS_CALLS_WRITE = 1, UAM_BUS_CALLS_RMW = 2 };
+unsigned uam_bus_dev_calls(const struct uam_device_ops *o, unsigned size, unsigned kind);
+
 /* The record of the access bus has dev serving now (uam_device_access), worked out when
  * asked, in bus->acc: valid until the access ends or the bus serves another. NULL when bus
  * is not serving dev. */
@@ -434,5 +449,24 @@ const uam_region *uam_bus_find(const uam_bus *bus, uint64_t addr);
 uam_status uam_bus_region_peek(uam_bus *bus, const uam_region *r, uint64_t off, unsigned size,
                                uint64_t *val);
 void       uam_bus_dump_map(const uam_bus *bus, FILE *out);
+
+/*
+ * Register n of the hart's register space `which` (an index into isa->reg_spaces, isa.h),
+ * read or written through that space as an access the hart makes (the device serving it
+ * sees the hart as master, with its state): `width` bytes at n * width, little-endian.
+ *   UAM_OK           a device served it;
+ *   UAM_ERR_INVALID  nothing is there: the board placed no such space, mapped nothing at
+ *                    that register, or the device declined it (returned UAM_ERR_INVALID).
+ *                    The module's own policy for a register nobody implements applies;
+ *   another status   the device refused the access: the module treats the register as
+ *                    missing (x86: #GP, PowerPC: an illegal instruction).
+ * For an ISA module's helpers and system register ops only, which count the access (ir.h
+ * uam_helper_desc.accesses, isa.h sysreg_accesses): the hart masters it, and a device's
+ * stall moves the hart, so that a call from anywhere else (a board's hook, between
+ * instructions) would carry the hart past the time limit's rule (REDESIGN 23.18). Never on
+ * the inline memory path. (Not in the public headers: no board can make it.)
+ */
+uam_status uam_cpu_reg_space_read(struct uam_cpu *cpu, unsigned which, uint64_t n, uint64_t *val);
+uam_status uam_cpu_reg_space_write(struct uam_cpu *cpu, unsigned which, uint64_t n, uint64_t val);
 
 #endif /* UAM_BUS_H */

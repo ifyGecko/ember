@@ -611,6 +611,7 @@ const uam_isa uam_isa_avr = {
     .irq_take       = avr_irq_take,
     .irq_wakeup     = avr_irq_wakeup,
     .entry_accesses = avr_entry_accesses,
+    .widest_access  = 1,   /* a byte at a time (isa.h) */
     .irq_input      = avr_irq_input,
     .sysreg_read    = avr_sysreg_read,
     .sysreg_write   = avr_sysreg_write,

@@ -884,6 +884,31 @@ static uam_status dev_write_units(const uam_region *r, uam_device *d, uint64_t o
     return UAM_OK;
 }
 
+/* The calls dev_read_with and dev_write_units make for an access of `size` bytes (bus.h,
+ * uam_bus_dev_calls): the same units, over every offset modulo 8 (a unit and the alignment
+ * impl_min asks are at most 8 bytes, so the pattern repeats). */
+unsigned uam_bus_dev_calls(const uam_device_ops *o, unsigned size, unsigned kind)
+{
+    const unsigned u = unit_size(o, size);
+    unsigned most = 0;
+    for (uint64_t off = 0; off < 8; off++) {
+        unsigned r = 0, w = 0;
+        if (u == size && (!o->impl_min || (off & (o->impl_min - 1)) == 0)) {
+            r = w = 1;
+        } else {
+            for (uint64_t ub = off & ~(uint64_t)(u - 1); ub < off + size; ub += u) {
+                const bool full = ub >= off && ub + u <= off + size;
+                r++;
+                w += !full && !o->write_masked ? 2 : 1;   /* read-merge-write */
+            }
+        }
+        const unsigned n = kind == UAM_BUS_CALLS_READ ? r : kind == UAM_BUS_CALLS_WRITE ? w : r + w;
+        if (n > most)
+            most = n;
+    }
+    return most;
+}
+
 /* ---- accesses ---------------------------------------------------------- */
 
 /* The 64-byte lines of one page that [off, off+len) touches (within the page). */

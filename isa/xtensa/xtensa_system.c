@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/bus.h"
 #include "xtensa.h"
 #include "xtensa_opc.h"
 #include "uam/fp.h"
@@ -1132,4 +1133,5 @@ const uam_isa uam_isa_xtensa = {
     .save = xt_save, .restore = xt_restore, .irq_lines = xt_irq_lines,
     .reg_spaces = xt_reg_spaces, .n_reg_spaces = UAM_ARRAY_LEN(xt_reg_spaces),
     .profiles = UAM_PROFILE_F, .fp_arch = &uam_fp_xtensa, .fp_fold = xt_fp_fold,
+    .widest_access = 4,   /* rer and wer: a register of "eri" (isa.h) */
 };

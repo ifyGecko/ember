@@ -41,6 +41,12 @@ typedef struct test_busram_entry {
 /* The device, placed in m as `name`, its window `size` bytes for bus address `base`
  * (not mapped: the caller maps it there). NULL, logged. */
 uam_device *test_busram_create(uam_machine *m, const char *name, uint32_t base, uint32_t size);
+/* The same, served in register units of `unit` bytes (uam_device_ops impl_min and impl_max:
+ * 1, a byte at a time; 4, four bytes only, a write of fewer read first to merge; anything
+ * else as test_busram_create, any width of 1 to 8): each unit is one call into the device,
+ * one access of its, which stalls (REDESIGN 23.18, an access the bus serves in pieces). */
+uam_device *test_busram_create_units(uam_machine *m, const char *name, uint32_t base, uint32_t size,
+                                     unsigned unit);
 
 /* Its memory (size bytes), to fill or read without logging. */
 uint8_t *test_busram_bytes(uam_device *dev);
@@ -48,6 +54,8 @@ uint8_t *test_busram_bytes(uam_device *dev);
  * how many were made in all. */
 const test_busram_entry *test_busram_log(const uam_device *dev, size_t *n, uint64_t *total);
 void test_busram_clear(uam_device *dev);
+/* Called at each byte logged (after it is), to see the run's state at the access (NULL: none). */
+void test_busram_set_observer(uam_device *dev, void (*fn)(void *ctx, uam_device *dev), void *ctx);
 
 /* The line: the address whose writes drive it (outside the window: none); a raise at the
  * device's clock count `when` (one timer: replaces a pending raise and stops a period); a

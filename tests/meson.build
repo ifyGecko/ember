@@ -214,10 +214,13 @@ endforeach
 test('cycles_avr', executable('test_cycles_avr', 'unit/test_cycles_avr.c', 'boards/busram.c',
     include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
-# Entries and the time limit (unit/test_entry_held.c, REDESIGN 23.18): x86, AVR32A and Xtensa
-# harts on a cost table, an exception's, an interrupt's and a helper's accesses into a logging
-# device that stalls (boards/busram.c), cut at every limit and in a world.
-test('entry_held', executable('test_entry_held', 'unit/test_entry_held.c', 'boards/busram.c',
+# Entries, accesses and the time limit (unit/test_entry_held.c, REDESIGN 23.18): harts on a
+# cost table, an exception's, an interrupt's and a helper's accesses, accesses the bus serves in
+# pieces (x86, AVR32A, RISC-V, 6502 and Z80 on every executor), PowerPC's table walk and SPRs,
+# into a logging device that stalls (boards/busram.c), cut at every limit and in a world; a reset
+# hook's accesses and a reset the host poll requests.
+test('entry_held', executable('test_entry_held', 'unit/test_entry_held.c', 'unit/bus_table_6502.c',
+    'unit/bus_table_z80.c', 'boards/busram.c',
     include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
 # The 6502's bus schedules (unit/test_bus_probe_6502.c, REDESIGN 23.19 T3): the probes of every

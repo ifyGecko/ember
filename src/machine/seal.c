@@ -947,14 +947,14 @@ uint64_t uam_device_now(const uam_device *dev)
 
 /* The instruction clock counts instructions, not cycles: a stall has nothing to lengthen.
  * A hart on a cycle clock is `cycles` of its clock later when it masters the access; a
- * tool's access or a device's DMA is not. */
+ * tool's access, a device's DMA and a table walk's write (UAM_ACC_WALK) are not. */
 void uam_device_stall(uam_device *dev, uint64_t cycles)
 {
     uam_machine *m = dev ? dev->brick.machine : NULL;
     if (!m || !m->cycle)
         return;
     const uam_access *a = uam_device_access(dev);
-    if (!a || !a->master)
+    if (!a || !a->master || (a->attrs & UAM_ACC_WALK))
         return;
     for (uint32_t h = 0; h < m->nharts; h++) {
         if (a->master != &m->harts[h]->brick)

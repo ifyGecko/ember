@@ -309,10 +309,11 @@ struct uam_run;
  *     `held_icount`): the interrupt is not taken there and an exit is requested, so that
  *     the next block runs one instruction. A pending stamp and a hold are state of the
  *     hart, saved as the record "bus/HART" only when there is one (snapshot.c);
- *   - stalls and steals (T5): `allow`, the most cycles one access can add to the hart
- *     inside an instruction, the sum of what the machine's devices declared
+ *   - stalls and steals (T5): `allow`, the most cycles one call into a device can add to
+ *     the hart inside an instruction, the sum of what the machine's devices declared
  *     (uam_device_max_stall; the time limit's rule adds it for each access of an
- *     instruction, run.c, limit_rule); `halts`, the kinds of cycle a steal halts the hart
+ *     instruction, with what the further calls of an access the bus serves in pieces add,
+ *     `acc`, run.c, limit_rule); `halts`, the kinds of cycle a steal halts the hart
  *     on (isa.h, steal_halts, read at sealing); the steals armed and not yet taken
  *     (uam_hart_steal: `steal`, in the order armed, each from a cycle of the hart, and
  *     `steal_total`, their cycles); and, on a hart that samples early, where the stalls
@@ -322,7 +323,7 @@ struct uam_run;
  *     the hart, in the same record;
  *   - the entries (REDESIGN 23.18, closed): `entry`, `exc` and `reset`, the most cycles the
  *     accesses an interrupt's, an exception's and a requested reset's entry make can add
- *     (the ISAs' counts, isa.h entry_accesses, times `allow`, read at sealing; on a cost
+ *     (the ISAs' counts, isa.h entry_accesses, times `any`, read at sealing; on a cost
  *     table only); at the boundary (uam_bus_irq_boundary) an interrupt whose entry would
  *     not fit before the time limit is held there, the run stopping short of the limit
  *     (x->hold), as a steal's is; an instruction that may raise an exception runs only
@@ -347,11 +348,19 @@ typedef struct uam_bus_hart {
     uam_bus_span steal[UAM_BUS_STEALS];
     uam_bus_span land[UAM_BUS_LANDS];
     /* The entries (REDESIGN 23.18): the most cycles an entry can add to a hart on a cost
-     * table, its ISA's accesses (isa.h, entry_accesses) each with `allow` (0 elsewhere, and
+     * table, its ISA's accesses (isa.h, entry_accesses) each with `any` (0 elsewhere, and
      * where the machine declares nothing): an interrupt's (`entry`), an exception's (`exc`:
      * the time limit's rule adds it to an instruction that may raise one, run.c), and a
      * requested reset's (`reset`: every hart of the machine reset twice, run_loop.inc). */
     uint64_t entry, exc, reset;
+    /* Accesses the bus serves in pieces (REDESIGN 23.18): the most cycles one access of
+     * 2^i bytes adds to a hart on a cost table, `acc[k][i]`, k a read, a write, or a read
+     * and a write (an AMO's, a CAS's; bus.h UAM_BUS_CALLS_*): `allow` for its first call
+     * into a device and, for each further call into a declaring device, that device's
+     * declaration (clock_node.c, at sealing); `any`, the most of a read's or a write's up to
+     * its ISA's widest access (isa.h, widest_access): an entry's, a helper's or a system
+     * register op's access. All 0 where `allow` is. */
+    uint64_t acc[3][4], any;
 } uam_bus_hart;
 
 /*

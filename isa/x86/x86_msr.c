@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/bus.h"
 #include "x86.h"
 
 void x86_cpuid_defaults(uam_x86_cpuid_info *info)

@@ -947,6 +947,7 @@ const uam_isa uam_isa_pic = {
     .regs           = pic_regs,
     .n_regs         = UAM_ARRAY_LEN(pic_regs),
     .helpers        = { pic_helpers, PIC_HELPER__COUNT },
+    .widest_access  = 1,   /* a byte at a time (isa.h) */
     .init           = pic_init,
     .fini           = pic_fini,
     .reset          = pic_reset,

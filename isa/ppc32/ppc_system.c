@@ -28,6 +28,7 @@
 #include "uam/fp.h"
 
 #include "ppc.h"
+#include "uam/bus.h"
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
@@ -761,9 +762,9 @@ static uint64_t helper_trace(void *env, uint64_t a, uint64_t b, uint64_t c, uam_
 #define RW (UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE)
 
 /* `.accesses` (ir.h): lswx and stswx move up to 127 bytes, each one bus access: 127 (the
- * page table entry's write a translation makes to set a referenced or changed bit is not
- * counted, as for an LD or ST: REDESIGN 23.18); mfdcr and mtdcr, what the board maps in the
- * hart's "dcr" register space, a bus of its own: 1. */
+ * page table entry's write a translation makes to set a referenced or changed bit is the
+ * walk's, UAM_ACC_WALK, which stalls nothing: ppc_mmu.c); mfdcr and mtdcr, what the board
+ * maps in the hart's "dcr" register space, a bus of its own: 1. */
 const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT] = {
     [PPC_HELPER_RFI]    = { .name = "ppc_rfi", .n_args = 0, .result_width = 32, .effect = RW,
                             .fn = helper_rfi },
@@ -1115,6 +1116,18 @@ static const uam_isa_reg_space ppc_reg_spaces[] = {
     [PPC_REG_SPACE_DCR] = { "dcr", 4 },
 };
 
+/* A system register op's accesses (isa.h, sysreg_accesses; REDESIGN 23.18): an SPR (an id
+ * below 1024: MSR's and the segment registers' are above) that neither model serves itself
+ * is read or written in the hart's "spr" space (ppc_impl_read, ppc_impl_write), one access;
+ * every SPR is counted so, the architected ones too: a bound, kept with the models' tables
+ * rather than beside them. */
+static uint32_t ppc_sysreg_accesses(const uam_cpu *cpu, uint32_t id, bool write)
+{
+    (void)cpu;
+    (void)write;
+    return id < 1024 ? 1 : 0;
+}
+
 /* Problem state (MSR[PR]) is the user state. */
 static unsigned ppc_access_state(const uam_cpu *cpu)
 {
@@ -1154,4 +1167,6 @@ const uam_isa uam_isa_ppc32 = {
     .profiles       = UAM_PROFILE_F,
     .fp_arch        = &uam_fp_ppc,
     .fp_fold        = ppc_fp_fold,
+    .sysreg_accesses = ppc_sysreg_accesses,
+    .widest_access  = 4,   /* an SPR's or a DCR's register (isa.h) */
 };

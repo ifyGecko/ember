@@ -1163,6 +1163,7 @@ const uam_isa uam_isa_avr32 = {
     .irq_take       = avr32_irq_take,
     .irq_wakeup     = avr32_irq_wakeup,
     .entry_accesses = avr32_entry_accesses,
+    .widest_access  = 4,   /* the system stack's words (isa.h) */
     .irq_input      = avr32_irq_input,
     .sysreg_read    = avr32_sysreg_read,
     .sysreg_write   = avr32_sysreg_write,

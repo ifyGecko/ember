@@ -9,7 +9,7 @@
  * asks for it with uam_device_access (device.h), a DMA observer is handed it (space.h).
  * The flags travel as an unsigned: bits 0 to 7 are what a lifter may put on an IR memory
  * op, 8 and 9 the core's own, 10 to 15 the master's state, set on the way to a device
- * only (never on the inline memory path, which reaches no device).
+ * only (never on the inline memory path, which reaches no device), 16 a table walk's.
  */
 #ifndef UAM_ACCESS_H
 #define UAM_ACCESS_H
@@ -39,6 +39,14 @@ enum uam_access_attr {
 #define UAM_ACC_BOARD   (0xFu << 12) /* four bits the board defines, for its own masters
                                       * (uam_device_set_access_bits, machine.h) */
 #define UAM_ACC_STATE   (UAM_ACC_USER | UAM_ACC_SECURE | UAM_ACC_BOARD)
+
+/* A write a hart's table walk makes, not one of its instructions' (PowerPC's referenced
+ * and changed bits in a page table entry): set by an ISA module, never on an IR op. Its
+ * master is the hart, as a device sees it, but it stalls nothing (uam_device_stall adds
+ * nothing to the hart) and a device must arm no steal from it: a walk is made where a
+ * translation is asked, which may be outside any instruction (a block's translation, the
+ * spin detector's), where no rule could foresee what it adds (REDESIGN 23.18). */
+#define UAM_ACC_WALK    (1u << 16)
 
 typedef struct uam_brick uam_brick;
 
