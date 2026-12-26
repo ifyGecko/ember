@@ -12,7 +12,8 @@
 # script is refused. Two harts (-o cpus=2); a board of two machines on the turn runner,
 # replayed on it and on threads (--threads); a replay cut short by a time bound saved to a
 # snapshot and replayed on from it (--load-snapshot), a recording begun from that snapshot
-# (which holds places) replayed from it, and a replay cut at a --break replayed on; a
+# (which holds places) replayed from it, and a replay cut at a --break replayed on; media
+# digests compared by the replay (--replay-media), also cut and replayed on; a
 # recording stopped by SIGINT, on one machine and on two (closed where the run went on to,
 # exit 130), replaying to the same digests. With SMPTEST.ELF, harts in rounds on cycle clocks
 # (-o cpus=N -o clock=unit, busy harts): a recording stopped by SIGINT replays to its digests,
@@ -152,6 +153,42 @@ rep cut -b rv32-test --load-snapshot "$tmp/brk.snap"
 cat "$tmp/brk1.out" "$tmp/cut.p.out" >"$tmp/brk.both"
 if cmp -s "$tmp/brk.both" "$tmp/cut.r.out"; then ok "break: the two parts print the recording's"
 else fail "break: the two parts' console differs"; fi
+
+# --replay-media: a recording with a digest sink (rv32-test's VGA, presented every 10 ticks),
+# replayed comparing the sink's digest with the log's: agrees; with another frame rate (the
+# guest the same) disagrees, naming the stream (exit 133); cut by a time bound and replayed on
+# from the snapshot, the chain in the snapshot: agrees; without a sink: refused (exit 2).
+media="-b rv32-test -o vga=1 --video digest"
+{ sleep 0.2; printf 'ab'; sleep 0.3; printf 'q'; } |
+    "$run" $media -o vga-hz=10000000 --record "$tmp/media.log" "$elf" >/dev/null 2>"$tmp/err"
+rc=$?
+want 0 "recorded 2 entries" "media: a recording with a digest sink"
+mline=$(grep '^uam-run: video: ' "$tmp/err")
+"$run" $media -o vga-hz=10000000 --replay "$tmp/media.log" --replay-media "$elf" </dev/null \
+    >/dev/null 2>"$tmp/err"
+rc=$?
+want 0 "state digest agrees, and every media digest" "media: --replay-media agrees"
+"$run" $media -o vga-hz=5000000 --replay "$tmp/media.log" --replay-media "$elf" </dev/null \
+    >/dev/null 2>"$tmp/err"
+rc=$?
+want 133 "disagrees: the video stream /video's digest" "media: other frames disagree (133)"
+"$run" $media -o vga-hz=10000000 --replay "$tmp/media.log" --replay-media --max-ticks 400 \
+    --save-snapshot "$tmp/media.snap" "$elf" </dev/null >/dev/null 2>"$tmp/err"
+rc=$?
+want 124 "stopped short of the log's end" "media: a replay cut short"
+"$run" $media -o vga-hz=10000000 --replay "$tmp/media.log" --replay-media \
+    --load-snapshot "$tmp/media.snap" "$elf" </dev/null >/dev/null 2>"$tmp/err"
+rc=$?
+want 0 "and every media digest" "media: replayed on from the cut, agrees"
+if [ "$(grep '^uam-run: video: ' "$tmp/err")" = "$mline" ]; then
+    ok "media: the run on from the cut ends with the recording's line ($mline)"
+else
+    fail "media: the run on from the cut: '$(grep '^uam-run: video: ' "$tmp/err")', want '$mline'"
+fi
+"$run" -b rv32-test -o vga=1 --replay "$tmp/media.log" --replay-media "$elf" </dev/null \
+    >/dev/null 2>"$tmp/err"
+rc=$?
+want 2 "this run has no digest sink /video" "media: --replay-media without the sink: refused"
 
 # SIGINT while recording (the pipe stays open): the input stops, the run goes on to a bound and
 # the log closes there; exit 130; the replay agrees

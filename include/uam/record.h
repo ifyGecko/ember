@@ -51,8 +51,8 @@
  *     uam_machine_run(m, 0);                     (stops at the log's end time)
  *     uam_replayer_result(p, &res);              (res.agree: every digest equal)
  *
- * The log, format 2 (integers little-endian; str = u16 length + bytes, no NUL):
- *     "UAMRLOG\0", u32 format (2), u32 flags (0), str ember's version ("ABI N")
+ * The log, format 3 (integers little-endian; str = u16 length + bytes, no NUL):
+ *     "UAMRLOG\0", u32 format (3), u32 flags (0), str ember's version ("ABI N")
  *     u32 machine count, then per machine in the order created: str name, u32 brick count,
  *         per brick: u8 kind, str type, str name; u32 altering instrument count, per
  *         instrument: str type, str name (the brick list as snapshots write it, format 5 on)
@@ -73,9 +73,13 @@
  *            its turns), u64 the world's time (world.h), u64 the time bound of the world's
  *            last uam_world_run when that run ended there (UAM_LINK_NEVER: it did not);
  *            then per machine: u32 pending count, u64 each pending time (ascending), u8
- *            waits (below, "End")
+ *            waits (below, "End"); then u32 the world's digest sinks (video.h, audio.h:
+ *            an output stream whose ops give a chain, backend.h), in the order opened, per
+ *            sink: u8 class, str name, u64 its frames or chunks, u64 an audio sink's sample
+ *            frames (0 for video), u64 its running digest (0 sinks without one)
  *     and nothing after the closing record.
- * Format 1 (stage B1) is read too: no places at the start (0, 0), no world digest, no bound.
+ * Formats 1 (stage B1) and 2 are read too: format 1 has no places at the start (0, 0), no
+ * world digest, no bound; neither has digest sinks (a replay comparing them refuses it).
  * A replay refuses (at uam_world_add_replayer) a file that is not a log, of a format it
  * does not read, truncated, or without its closing record; and (at uam_replayer_begin) a
  * world whose machines or brick lists differ from the log's, whose start differs (the kind,
@@ -117,6 +121,13 @@
  * unbounded when the recording ended at a stop. A replay on threads that ends at a
  * machine's stop with machines ahead of it compares no digests (REDESIGN 22.6): the result
  * says so (`ahead`).
+ *
+ * Media digests. A replay may compare the digest sinks' chains too (uam_replayer_compare_media,
+ * before begin; off by default): begin then refuses a log of format 1 or 2, one recorded
+ * with no digest sink, and a world whose digest sinks are not the log's one for one (by name
+ * and class), and the result's agreement asks, once every machine's state digest agrees,
+ * that every sink's chain equal the log's (media_differs, the first in why). Off, the log's
+ * digests are read and passed over: a replay with or without sinks runs as before.
  *
  * End and agreement. A replay stops at the closing record as a time limit does: begin sets
  * a world of one machine's time limit (uam_machine_set_max_time) to the log's end time
@@ -162,7 +173,7 @@
 typedef struct uam_recorder uam_recorder;
 typedef struct uam_replayer uam_replayer;
 
-#define UAM_RECORD_FORMAT 2u
+#define UAM_RECORD_FORMAT 3u
 
 /* How the recorded run began: from power-on (sealing, an image loaded, a reset), or from a
  * snapshot restored. Written in the log with the state's digest; a replay is begun the same
@@ -227,6 +238,9 @@ uam_status    uam_replayer_begin(uam_replayer *p, uam_record_start start, char *
  * there: a world of several machines replays to it. UAM_LINK_NEVER: that run ended
  * otherwise (a machine's stop, every machine waiting), or the log is of format 1. */
 uint64_t      uam_replayer_until(const uam_replayer *p);
+/* Compare the media digests too (Media digests, above). Before begin; UAM_ERR_INVALID after
+ * it or for NULL. */
+uam_status    uam_replayer_compare_media(uam_replayer *p, bool on);
 
 typedef struct uam_replay_result {
     bool     reached_end;   /* every machine stands at the log's end time */
@@ -235,8 +249,11 @@ typedef struct uam_replay_result {
     bool     ahead;         /* on threads, the run ended at a stop with machines ahead of it:
                              * those are left out of reached_end, no digest compared */
     bool     world_differs; /* the machines' digests agree, the world's (format 2) not */
+    bool     media_compared;/* uam_replayer_compare_media, and every state digest agreed */
+    bool     media_differs; /* of those, a digest sink's chain differs from the log's */
     bool     agree;         /* reached_end, not diverged, every entry entered, not ahead, and
-                             * every digest equal when have_digests (without them, unchecked) */
+                             * every digest equal when have_digests (without them, unchecked),
+                             * and with media digests compared every sink's chain */
     uint64_t end_time;      /* the log's (machine 0's root ticks) */
     uint64_t now;           /* where machine 0 stands */
     uint64_t entries, entered;

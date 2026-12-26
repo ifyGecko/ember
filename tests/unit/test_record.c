@@ -1159,10 +1159,10 @@ static void test_refusals(void)
     /* The file: another format, not a log, truncated. */
     uint8_t *c = malloc(len);
     memcpy(c, data, len);
-    c[8] = 3;
+    c[8] = 4;
     write_all(bad, c, len);
     r.log = bad;
-    CHECK(rig_make(&g, &r) && !g_rep, "a log of format 3 refused");
+    CHECK(rig_make(&g, &r) && !g_rep, "a log of format 4 refused");
     rig_free(&g);
     memcpy(c, data, len);
     c[0] = 'X';

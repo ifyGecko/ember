@@ -174,5 +174,13 @@ refused (`board '...' offers no video stream (no presenter of it takes /video)`)
 with fuzzing. One presenter a stream. A device of the project's own may also present from
 its own events (`uam_video_frame` at a register write).
 
+**Comparing media across cuts and replays.** A `digest` sink's chain (its count and running
+digest) is kept in snapshots, outside the state digest: a run cut by `--save-snapshot` and
+run on with `--load-snapshot`, a `digest` sink in both parts, ends with the uncut run's
+`video:`/`audio:` line. A recording with a `digest` sink writes the sink's chain in the log;
+`--replay FILE --replay-media` (the same sinks given) compares it with the replay's at the
+end: `... every machine's state digest agrees, and every media digest`, or exit 133 naming
+the stream that differs. Without the switch the replay compares the machines alone.
+
 All three are documented byte by byte in `docs/record.md` (input grammar, pipe headers,
 the digests).

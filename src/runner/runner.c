@@ -900,6 +900,10 @@ static void usage(FILE *out)
         "                          write ended the replay as diverged). With --threads: a run\n"
         "                          that ends by a machine's stop with others ahead of it gives\n"
         "                          no digests (keep its exit status); not with fuzzing\n"
+        "      --replay-media      with --replay: also compare the digest sinks' (--video\n"
+        "                          digest, --audio digest) running digests with the log's,\n"
+        "                          which a recording with the same sinks wrote (exit 133:\n"
+        "                          one differs; refused: the log or the run has none)\n"
         "      --map[=space=NAME]  print the maps of the address spaces the board built (or of\n"
         "                          that one)\n"
         "      --no-verify         skip IR verification of translated blocks\n"
@@ -1956,6 +1960,7 @@ typedef struct world_opts {
     const opt_mach         *map_mach;
     const char             *load_snap, *save_snap;
     const char             *record_path, *replay_path;   /* --record, --replay (record.h) */
+    bool                    replay_media;                /* --replay-media */
     uam_input              *input;                     /* --input FILE (input.h; held) */
     const char             *input_path;
 
@@ -2447,9 +2452,10 @@ static int record_report(uam_recorder *recorder, uam_replayer *replayer, const c
         uam_replayer_result(replayer, &res);
         if (res.agree)
             fprintf(stderr, "uam-run: replay of %s: %llu entries entered, the log's end %s "
-                    "reached, every machine's state digest agrees\n", replay_path,
+                    "reached, every machine's state digest agrees%s\n", replay_path,
                     (unsigned long long)res.entered,
-                    uam_world_nmachines(w) == 1 ? "time" : "on every machine");
+                    uam_world_nmachines(w) == 1 ? "time" : "on every machine",
+                    res.media_compared ? ", and every media digest" : "");
         else if (res.ahead && !res.diverged)
             fprintf(stderr, "uam-run: replay of %s: %llu of %llu entries entered; %s\n",
                     replay_path, (unsigned long long)res.entered,
@@ -2558,6 +2564,8 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         fprintf(stderr, "uam-run: --replay %s: cannot read the log\n", o->replay_path);
         return 2;
     }
+    if (replayer && o->replay_media)
+        uam_replayer_compare_media(replayer, true);
     if (o->threads && !threads_place(o, w))
         return 2;
     if ((st = uam_world_seal(w)) != UAM_OK) {
@@ -3190,7 +3198,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
            OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
            OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_MAX_TIME, OPT_THREADS, OPT_THREADS_GROUP,
-           OPT_RECORD, OPT_REPLAY, OPT_AUDIO, OPT_VIDEO, OPT_INPUT,
+           OPT_RECORD, OPT_REPLAY, OPT_REPLAY_MEDIA, OPT_AUDIO, OPT_VIDEO, OPT_INPUT,
            OPT_EXT_BASE = 1000 };
     static const struct option opts[] = {
         { "board", required_argument, NULL, 'b' },
@@ -3205,6 +3213,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "threads-group", required_argument, NULL, OPT_THREADS_GROUP },
         { "record", required_argument, NULL, OPT_RECORD },
         { "replay", required_argument, NULL, OPT_REPLAY },
+        { "replay-media", no_argument, NULL, OPT_REPLAY_MEDIA },
         { "audio", required_argument, NULL, OPT_AUDIO },
         { "video", required_argument, NULL, OPT_VIDEO },
         { "input", required_argument, NULL, OPT_INPUT },
@@ -3301,6 +3310,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     bool monitor_wait = false, monitor_hold = false;
     const char *load_snap = NULL, *save_snap = NULL, *mmio_input_path = NULL;
     const char *record_path = NULL, *replay_path = NULL;   /* --record, --replay (record.h) */
+    bool replay_media = false;                              /* --replay-media */
     const char *audio_spec = NULL;   /* --audio SINK (audio.h) */
     uam_audio *audio = NULL;
     const char *video_spec = NULL;   /* --video SINK (video.h) */
@@ -3860,6 +3870,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         case OPT_LOAD_SNAP: load_snap = optarg; break;
         case OPT_RECORD: record_path = optarg; break;
         case OPT_REPLAY: replay_path = optarg; break;
+        case OPT_REPLAY_MEDIA: replay_media = true; break;
         case OPT_AUDIO: audio_spec = optarg; break;
         case OPT_VIDEO: video_spec = optarg; break;
         case OPT_INPUT: input_path = optarg; break;
@@ -4196,6 +4207,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 ? "--fuzz-snapshot" : "fuzzing");
         return 2;
     }
+    if (replay_media && !replay_path) {
+        fprintf(stderr, "uam-run: --replay-media: compares a replay's media digests; give "
+                "--replay FILE\n");
+        return 2;
+    }
     /* --record, --replay: not a fuzz run (a fuzz input leaves the log's run: logs as fuzz
      * seeds are REDESIGN 23.17's); --record not on threads (REDESIGN 23.16, decision 9). */
     if (record_path || replay_path) {
@@ -4526,6 +4542,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         wo.save_snap = save_snap;
         wo.record_path = record_path;
         wo.replay_path = replay_path;
+        wo.replay_media = replay_media;
         wo.input = input;
         wo.input_path = input_path;
         wo.monitor_specs = monitor_specs;
@@ -4605,6 +4622,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fprintf(stderr, "uam-run: --replay %s: cannot read the log\n", replay_path);
         goto out_world;
     }
+    if (replayer && replay_media)
+        uam_replayer_compare_media(replayer, true);
     /* Sealing joins what the board and the runner placed (the board's link ports join the
      * world's hub) and performs the machine's first reset; the image is loaded after it. */
     if ((st = uam_world_seal(w)) != UAM_OK) {

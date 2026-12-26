@@ -282,7 +282,7 @@ uam-run: state digest 11beb36f58f563ec
 
 The format is written out in `uam/record.h`; in short, integers little-endian:
 
-- a header: the magic `UAMRLOG\0`, the format (2), ember's version (`ABI N`, shown, not
+- a header: the magic `UAMRLOG\0`, the format (3), ember's version (`ABI N`, shown, not
   compared), every machine's brick list as a snapshot writes it, how the run began
   (power-on or a restored snapshot) with the world's state digest then, the streams (class,
   name, taking machine, their place at the log's start), the scripted streams (name, spec,
@@ -290,17 +290,20 @@ The format is written out in `uam/record.h`; in short, integers little-endian:
 - the entries: time, stream, length, bytes (a console's bytes, a network frame, an input
   stream's encoded events);
 - a closing record: the end time, every machine's time and state digest, the world's
-  digest, time and last bound, and what was armed and not yet entered.
+  digest, time and last bound, what was armed and not yet entered, and every digest sink's
+  chain (its name, class, count and running digest; none without a digest sink).
 
 ```
 $ xxd session.log | head -3
-00000000: 5541 4d52 4c4f 4700 0200 0000 0000 0000  UAMRLOG.........
-00000010: 0600 4142 4920 3832 0100 0000 0400 6d61  ..ABI 82......ma
+00000000: 5541 4d52 4c4f 4700 0300 0000 0000 0000  UAMRLOG.........
+00000010: 0600 4142 4920 3838 0100 0000 0400 6d61  ..ABI 88......ma
 00000020: 696e 0800 0000 0108 0072 7633 3269 6d61  in.......rv32ima
 ```
 
 A log is tied to a board: a changed board, image or option refuses an old log (the
-redesign owes logs no compatibility). Format 1 logs are still read.
+redesign owes logs no compatibility). Logs of formats 1 and 2 are still read and replay as
+before; they hold no digest sink's chain, so `--replay-media` refuses them (`the log (format
+2) holds none`).
 
 ## Refusals and exit codes
 
@@ -316,6 +319,8 @@ redesign owes logs no compatibility). Format 1 logs are still read.
 | a tool's write during a replay | at the write; **exit 133** | `replay of session.log diverged: write: a memory write by the monitor` | none: the run is not the recording's from there on |
 | a digest that differs, or a stop short of the log's end | at the end; **exit 133** | `replay of x.log disagrees: machine main's state digest 0x... differs from the log's 0x...`; `... stands at time 234, short of the log's end at 902` | the replay ran with something the recording did not have: an `--on` rule or a `--log-pc` (their counts are state), a `--break` that stopped it |
 | a bound of the replay's own | at the bound; **exit 124** kept | `stopped short of the log's end (...): no digests compared` | none: `--save-snapshot` there replays on |
+| `--replay-media` and a media digest that differs | at the end; **exit 133** | `replay of x.log disagrees: the video stream /video's digest 0x... (49 frames) differs from the log's 0x... (99)` | the replay presented other frames or samples than the recording (another `-o vga-hz`, another device) |
+| `--replay-media` with a log or a run without the other's digest sinks | before the run (exit 2) | `media digests: the log holds the digest of the video stream /video; this run has no digest sink /video of that class` | the recording's `--video digest` / `--audio digest`; a log of format 1 or 2 holds none |
 | SIGINT or SIGTERM while recording | **exit 130** | `recorded N entries to FILE, closed at time T` | none: the log is whole and replays |
 
 A replay that agrees keeps the run's own exit status (0, 3 for a guest that ended with status
@@ -476,7 +481,8 @@ uam_host_destroy(host);
   `uam_replayer_until(p)`, the recording's last bound, or unbounded when it ended at a stop.
 - **The result** (`uam_replay_result`): `agree`, `diverged`, `reached_end`, `ahead` (on
   threads, ended at a stop with machines ahead), `world_differs`, `differs` (the first
-  machine whose digest differs), `entries`, `entered`, `why`.
+  machine whose digest differs), `media_compared` and `media_differs` (with
+  `uam_replayer_compare_media(p, true)` before begin), `entries`, `entered`, `why`.
 - **A signal:** `uam_recorder_stop_input`, run on to a bound of the caller's choosing, then
   `uam_recorder_end`.
 - **Tools of a program's own** that write to a machine call `uam_record_tool_write` first.
@@ -744,14 +750,36 @@ mouse reports while the mouse reports; the wheel and axes left).
 - **The machine:** `--state-digest` in both runs; a replay compares every machine's digest
   with the log's itself.
 - **Sound:** `--audio digest` in both; the line (`audio: N chunks, M sample frames, digest
-  0x...`) is the same when the same samples were presented at the same times. A replay does
-  not compare it: run the recording and the replay with `--audio digest` and compare the
-  lines. `wav:` files compare byte for byte.
+  0x...`) is the same when the same samples were presented at the same times. A replay
+  compares it itself with `--replay-media` (below). `wav:` files compare byte for byte.
 - **Frames:** `--video digest` in both (the line `video: N frames, digest 0x...`); in a
   program a digest sink (`uam_video_digest_get` for the running digest,
   `uam_video_digest_marks` for each frame's time and digest); `file:` PPMs compare byte for
   byte.
 - **Input:** a scripted file's digest is in the log, and a replay refuses another.
+- **In a replay, `--replay-media`:** a recording with a digest sink (`--video digest`,
+  `--audio digest`) writes each sink's chain in the log's closing record (always, at no cost
+  to the run); a replay given `--replay-media` with the same sinks compares them once every
+  machine's state digest agrees, and says so (`every machine's state digest agrees, and every
+  media digest`); one that differs is a disagreement, exit 133, naming the stream. Without
+  the switch the log's chains are passed over. A replay cut by a snapshot and replayed on
+  compares too: the snapshot holds the sink's chain (above).
+
+  ```
+  $ { sleep 0.2; printf 'ab'; sleep 0.3; printf 'q'; } | build/tests/uam-test-run -b rv32-test \
+      -o vga=1 -o vga-hz=10000000 --video digest --record media.log build/tests/firmware/echotest.elf
+  ...
+  uam-run: recorded 2 entries to media.log, closed at time 632
+  uam-run: video: 63 frames, digest 0xd8ef998c0e65221e
+  $ build/tests/uam-test-run -b rv32-test -o vga=1 -o vga-hz=10000000 --video digest \
+      --replay media.log --replay-media build/tests/firmware/echotest.elf </dev/null
+  ...
+  uam-run: replay of media.log: 2 entries entered, the log's end time reached, every machine's state digest agrees, and every media digest
+  $ build/tests/uam-test-run -b rv32-test -o vga=1 -o vga-hz=5000000 --video digest \
+      --replay media.log --replay-media build/tests/firmware/echotest.elf </dev/null
+  ...
+  uam-run: replay of media.log disagrees: the video stream /video's digest 0x... (31 frames) differs from the log's 0xd8ef998c0e65221e (63) (every machine's state digest agrees)
+  ```
 
 **A digest sink's chain is state** of the machine whose presenter or device took the stream:
 a snapshot holds its count and running digest (the record `backend/NAME`, once a frame or a
@@ -792,7 +820,6 @@ the restore follow it.
 - **Per-machine `--audio`, `--video` and `--input`** (`--audio MACHINE/SINK`): one stream
   each, the world's (one presenter on `/video`); no board of several machines in the tree
   has sound or a keyboard.
-- **A replay that compares media digests itself:** the log has no place for them.
 - **Recording on threads, tool writes in a log, logs as fuzz seeds:** deferred
   (`REDESIGN.md` 23.17).
 - **Input devices beyond the 8042** (a USB keyboard, a matrix keypad): a board's, through
@@ -803,7 +830,7 @@ the restore follow it.
 
 | Header | What |
 |---|---|
-| `uam/record.h` | `uam_world_add_recorder`, `uam_recorder_watch`, `_watch_all`, `_script_spec`, `_begin`, `_end`, `_entries`, `_log`, `_stop_input`; `uam_world_add_replayer`, `uam_replayer_begin`, `_until`, `_result`, `uam_replay_result`; `uam_record_tool_write`; the log's format |
+| `uam/record.h` | `uam_world_add_recorder`, `uam_recorder_watch`, `_watch_all`, `_script_spec`, `_begin`, `_end`, `_entries`, `_log`, `_stop_input`; `uam_world_add_replayer`, `uam_replayer_begin`, `_until`, `_compare_media`, `_result`, `uam_replay_result`; `uam_record_tool_write`; the log's format |
 | `uam/video.h` | `uam_video_frame`, `uam_video_frames`, `_dropped`, `uam_video_frame_digest`, `uam_video_open` and the sinks' constructors, `uam_video_digest_get`, `_marks`, `uam_video_new` for a sink of one's own |
 | `uam/dev/vga.h` | `uam_vga_presenter_create`, `uam_vga_presenter_skipped`: the VGA presenter |
 | `uam/clock.h` | `uam_clock_arm_passive`, `uam_clock_cancel_passive`, `uam_machine_settled`: a presenter's timer |

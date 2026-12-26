@@ -129,6 +129,22 @@ static const char *class_name(uint8_t cls)
            : cls == UAM_BACKEND_INPUT ? "input stream" : "?";
 }
 
+/* A digest sink of w (an output stream whose ops give a chain: video.h, audio.h): its chain
+ * into c. false: b is none. */
+static bool media_chain(uam_brick *b, uint64_t c[3])
+{
+    const uam_backend *be = uam_brick_backend(b);
+    if (!be || (be->cls != UAM_BACKEND_VIDEO && be->cls != UAM_BACKEND_AUDIO))
+        return false;
+    const uam_backend_ops *ops = (const uam_backend_ops *)(const void *)be->brick.type;
+    return ops->chain && ops->chain(be, c);
+}
+
+static const char *media_name(uint8_t cls)
+{
+    return cls == UAM_BACKEND_VIDEO ? "video stream" : "audio stream";
+}
+
 static unsigned machine_index(const uam_world *w, const uam_machine *m)
 {
     for (unsigned i = 0; i < w->n; i++)
@@ -723,6 +739,21 @@ static uam_status rec_close(uam_recorder *r)
             put_le(r, t[k], 8);
         put_le(r, waits[i], 1);
     }
+    /* Every digest sink's chain (format 3), in the order opened: what a replay with
+     * uam_replayer_compare_media compares. */
+    uint32_t nmedia = 0;
+    uint64_t c[3];
+    for (uam_brick *b = w->own; b; b = b->next)
+        nmedia += media_chain(b, c);
+    put_le(r, nmedia, 4);
+    for (uam_brick *b = w->own; b; b = b->next) {
+        if (!media_chain(b, c))
+            continue;
+        put_le(r, uam_brick_backend(b)->cls, 1);
+        put_str(r, b->name);
+        for (int k = 0; k < 3; k++)
+            put_le(r, c[k], 8);
+    }
     free(pend);
     free(waits);
     flush_out(r);
@@ -858,6 +889,13 @@ typedef struct log_script {
     uint64_t digest;
 } log_script;
 
+/* A digest sink's chain at the log's close (format 3). */
+typedef struct log_media {
+    uint8_t  cls;
+    char    *name;
+    uint64_t c[3];
+} log_media;
+
 /* A taking machine's part of the replay: its entries (indices into the log's), its next,
  * its timer. Touched only by the thread that runs the machine. */
 typedef struct rep_mach {
@@ -894,6 +932,9 @@ struct uam_replayer {
     bool         has_world;     /* the closing record's world digest (format 2) */
     uint64_t     world_digest, world_time, until;
     rep_mach    *rm;            /* by machine of the log, made at begin */
+    uint32_t     nmedia;        /* the closing record's digest sinks (format 3) */
+    log_media   *media;
+    bool         cmp_media;     /* uam_replayer_compare_media */
 };
 
 static const uam_brick_type replayer_type = {
@@ -954,8 +995,8 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
     }
     get_le(&r, 8);
     const uint32_t format = (uint32_t)get_le(&r, 4);
-    if (format != UAM_RECORD_FORMAT && format != 1) {
-        snprintf(why, nwhy, "a log of format %u, which this ember (formats 1 and %u) does not "
+    if (format < 1 || format > UAM_RECORD_FORMAT) {
+        snprintf(why, nwhy, "a log of format %u, which this ember (formats 1 to %u) does not "
                  "read", format, UAM_RECORD_FORMAT);
         return false;
     }
@@ -1131,6 +1172,23 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
                     p->ms[i].waits = get_le(&r, 1) != 0;
                 }
             }
+            if (format >= 3) {
+                const uint32_t nm = (uint32_t)get_le(&r, 4);
+                if (!r.bad && nm <= r.left / 27
+                    && (!nm || (p->media = calloc(nm, sizeof(*p->media))))) {
+                    for (uint32_t i = 0; i < nm && !r.bad; i++, p->nmedia++) {
+                        log_media *lm = &p->media[i];
+                        lm->cls = (uint8_t)get_le(&r, 1);
+                        lm->name = get_str(&r);
+                        for (int k = 0; k < 3; k++)
+                            lm->c[k] = get_le(&r, 8);
+                        if (lm->cls != UAM_BACKEND_VIDEO && lm->cls != UAM_BACKEND_AUDIO)
+                            r.bad = true;
+                    }
+                } else {
+                    r.bad = true;
+                }
+            }
             if (r.bad || r.left) {
                 snprintf(why, nwhy, r.bad ? "truncated closing record"
                                           : "bytes after the closing record");
@@ -1189,6 +1247,14 @@ uam_replayer *uam_world_add_replayer(uam_world *w, const char *name, const char 
 }
 
 uam_brick *uam_replayer_brick(uam_replayer *p) { return p ? &p->head.brick : NULL; }
+
+uam_status uam_replayer_compare_media(uam_replayer *p, bool on)
+{
+    if (!p || p->head.begun)
+        return UAM_ERR_INVALID;
+    p->cmp_media = on;
+    return UAM_OK;
+}
 
 uint64_t uam_replayer_until(const uam_replayer *p) { return p ? p->until : UAM_LINK_NEVER; }
 
@@ -1448,6 +1514,39 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
                      *sc->spec ? sc->spec : "spec not named",
                      (unsigned long long)ops->digest(be), (unsigned long long)sc->digest);
     }
+    /* The media digests to compare (uam_replayer_compare_media): the log's digest sinks and
+     * the world's, one for one by name and class. */
+    if (!why[0] && p->cmp_media) {
+        if (p->format < 3)
+            snprintf(why, n, "media digests: the log (format %u) holds none (a log of format 3 "
+                     "on does, of a recording with a digest sink)", (unsigned)p->format);
+        else if (!p->nmedia)
+            snprintf(why, n, "media digests: the log holds none (the recording had no digest "
+                     "sink: --video digest, --audio digest)");
+    }
+    for (uint32_t i = 0; !why[0] && p->cmp_media && i < p->nmedia; i++) {
+        const log_media *lm = &p->media[i];
+        char path[UAM_NAME_MAX + 2];
+        snprintf(path, sizeof(path), "/%s", lm->name);
+        uam_brick *b = uam_world_find(w, path);
+        const uam_backend *be = uam_brick_backend(b);
+        uint64_t c[3];
+        if (!be || be->cls != lm->cls || !media_chain(b, c))
+            snprintf(why, n, "media digests: the log holds the digest of the %s /%s; this run "
+                     "has no digest sink /%s of that class", media_name(lm->cls), lm->name,
+                     lm->name);
+    }
+    for (uam_brick *b = w->own; !why[0] && p->cmp_media && b; b = b->next) {
+        uint64_t c[3];
+        if (!media_chain(b, c))
+            continue;
+        bool in_log = false;
+        for (uint32_t i = 0; i < p->nmedia && !in_log; i++)
+            in_log = !strcmp(p->media[i].name, b->name);
+        if (!in_log)
+            snprintf(why, n, "media digests: this run's digest sink /%s (%s) has no digest in "
+                     "the log", b->name, media_name((uint8_t)uam_brick_backend(b)->cls));
+    }
     /* Each machine's entries; where the world stands in the log (the streams' places, which
      * a snapshot restored before begin set). */
     if (!why[0] && !(p->rm = calloc(p->nm, sizeof(*p->rm))))
@@ -1581,6 +1680,18 @@ void uam_replayer_result(uam_replayer *p, uam_replay_result *out)
         if (each[i] != p->ms[i].digest)
             out->differs = (int)i;
     out->world_differs = have && p->has_world && out->differs < 0 && all != p->world_digest;
+    /* The media digests (uam_replayer_compare_media), once every machine's agrees. */
+    const log_media *mdiff = NULL;
+    uint64_t mc[3] = { 0, 0, 0 };
+    out->media_compared = p->cmp_media && have && out->reached_end && !out->diverged
+                          && out->differs < 0 && !out->world_differs;
+    for (uint32_t i = 0; out->media_compared && i < p->nmedia && !mdiff; i++) {
+        char path[UAM_NAME_MAX + 2];
+        snprintf(path, sizeof(path), "/%s", p->media[i].name);
+        if (!media_chain(uam_world_find(w, path), mc) || memcmp(mc, p->media[i].c, sizeof(mc)))
+            mdiff = &p->media[i];
+    }
+    out->media_differs = mdiff != NULL;
     if (dv)
         snprintf(out->why, sizeof(out->why), "%s", dv->why);
     else if (!out->reached_end) {
@@ -1605,12 +1716,21 @@ void uam_replayer_result(uam_replayer *p, uam_replay_result *out)
         snprintf(out->why, sizeof(out->why), "the world's state digest 0x%016llx differs from "
                  "the log's 0x%016llx (the machines' agree: the world's turns differ)",
                  (unsigned long long)all, (unsigned long long)p->world_digest);
+    else if (mdiff)
+        snprintf(out->why, sizeof(out->why), "the %s /%s's digest 0x%016llx (%llu %s) differs "
+                 "from the log's 0x%016llx (%llu) (every machine's state digest agrees)",
+                 media_name(mdiff->cls), mdiff->name, (unsigned long long)mc[2],
+                 (unsigned long long)mc[0], mdiff->cls == UAM_BACKEND_VIDEO ? "frames" : "chunks",
+                 (unsigned long long)mdiff->c[2], (unsigned long long)mdiff->c[0]);
     free(each);
     out->agree = !out->why[0];
 }
 
 static void replayer_free(uam_replayer *p)
 {
+    for (uint32_t i = 0; p->media && i < p->nmedia; i++)
+        free(p->media[i].name);
+    free(p->media);
     for (uint32_t i = 0; p->rm && i < p->nm; i++) {
         rep_release(&p->rm[i]);
         free(p->rm[i].e);

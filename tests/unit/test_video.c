@@ -693,6 +693,108 @@ static void test_presenting(bool jit)
     free(marks[1]);
 }
 
+/* A replay that compares media digests (record.h, uam_replayer_compare_media): the recorder
+ * writes every digest sink's chain at the close; the replay with the comparison agrees, a
+ * replay whose frames differ disagrees naming the stream, and begin refuses a log or a world
+ * without the other's sinks. */
+static void test_replay_media(void)
+{
+    where = "a replay comparing media digests";
+    enum { RUN = 20000 };
+    char log[300], nolog[300];
+    snprintf(log, sizeof(log), "%s/media.log", tmpdir);
+    snprintf(nolog, sizeof(nolog), "%s/nomedia.log", tmpdir);
+    for (int with_sink = 1; with_sink >= 0; with_sink--) {
+        uam_world *w = uam_world_new();
+        uam_video *v = with_sink ? uam_video_digest_create(w, "video") : NULL;
+        uam_machine *m = fb_machine(w, "main", v, false);
+        uam_recorder *rec = uam_world_add_recorder(w, "rec", with_sink ? log : nolog);
+        CHECK(m && rec && uam_world_seal(w) == UAM_OK
+              && uam_recorder_begin(rec, UAM_RECORD_POWER_ON) == UAM_OK, "recording");
+        uam_machine_run(m, RUN);
+        CHECK(uam_recorder_end(rec) == UAM_OK, "the log closed");
+        uam_world_free(w);
+    }
+    /* kind 0: the same frames; 1: the device presents none (the guest's state the same);
+     * 3: compare off with no sink (as before); 4: the log without sinks; 5: a run without a
+     * sink. (A replay cut by a snapshot: tests/runner/record-run.sh, whose log has entries.) */
+    for (int kind = 0; kind <= 5; kind++) {
+        if (kind == 2)
+            continue;
+        uam_world *w = uam_world_new();
+        uam_video *v = kind == 5 || kind == 3 ? NULL : uam_video_digest_create(w, "video");
+        uam_machine *m = fb_machine(w, "main", kind == 1 ? NULL : v, false);
+        uam_replayer *p = uam_world_add_replayer(w, "rep", kind == 4 ? nolog : log);
+        CHECK(m && p && uam_world_seal(w) == UAM_OK, "sealed (%d)", kind);
+        if (!m || !p)
+            return;
+        CHECK(uam_replayer_compare_media(p, kind != 3) == UAM_OK, "compare set");
+        char why[300] = "";
+        const uam_status st = uam_replayer_begin(p, UAM_RECORD_POWER_ON, why, sizeof(why));
+        if (kind >= 4) {
+            CHECK(st != UAM_OK && strstr(why, "media digests"), "refused (%d): %s", kind, why);
+            uam_world_free(w);
+            continue;
+        }
+        CHECK(st == UAM_OK, "begun (%d): %s", kind, why);
+        uam_machine_run(m, 0);
+        uam_replay_result res;
+        uam_replayer_result(p, &res);
+        if (kind == 1)
+            CHECK(!res.agree && res.media_compared && res.media_differs && res.differs < 0
+                  && strstr(res.why, "/video"), "other frames: disagrees, naming /video (%s)",
+                  res.why);
+        else
+            CHECK(res.agree && res.media_compared == (kind != 3) && !res.media_differs,
+                  "agrees (%d): %s", kind, res.why);
+        uam_world_free(w);
+    }
+    /* A log of format 2 (the one without sinks, its format set to 2 and its closing record
+     * without the sinks' count): replayed as before, refused with the comparison. */
+    FILE *f = fopen(nolog, "rb");
+    uint8_t *buf = malloc(1 << 20);
+    size_t len = f && buf ? fread(buf, 1, 1 << 20, f) : 0;
+    if (f)
+        fclose(f);
+    CHECK(len > 16 && buf[8] == 3 && !memcmp(buf + len - 4, "\0\0\0\0", 4), "a format 3 log, no sinks");
+    char old2[300];
+    snprintf(old2, sizeof(old2), "%s/format2.log", tmpdir);
+    if (len > 16) {
+        buf[8] = 2;
+        f = fopen(old2, "wb");
+        CHECK(f && fwrite(buf, 1, len - 4, f) == len - 4, "the format 2 log written");
+        if (f)
+            fclose(f);
+    }
+    free(buf);
+    for (int cmp = 0; cmp < 2; cmp++) {
+        uam_world *w = uam_world_new();
+        uam_video *v = uam_video_digest_create(w, "video");
+        uam_machine *m = fb_machine(w, "main", v, false);
+        uam_replayer *p = uam_world_add_replayer(w, "rep", old2);
+        CHECK(m && p && uam_world_seal(w) == UAM_OK, "a format 2 log read");
+        if (!m || !p)
+            break;
+        uam_replayer_compare_media(p, cmp);
+        char why[300] = "";
+        const uam_status st = uam_replayer_begin(p, UAM_RECORD_POWER_ON, why, sizeof(why));
+        if (cmp) {
+            CHECK(st != UAM_OK && strstr(why, "format 2"), "format 2, comparing: refused (%s)", why);
+        } else {
+            CHECK(st == UAM_OK, "format 2: begun (%s)", why);
+            uam_machine_run(m, 0);
+            uam_replay_result res;
+            uam_replayer_result(p, &res);
+            CHECK(res.agree && !res.media_compared, "format 2: agrees, no media compared (%s)",
+                  res.why);
+        }
+        uam_world_free(w);
+    }
+    unlink(old2);
+    unlink(log);
+    unlink(nolog);
+}
+
 /* Two machines presenting, each to its sink, on the turn runner and on the threaded runner:
  * the same frames. */
 static void test_world(void)
@@ -1014,6 +1116,7 @@ int main(int argc, char **argv)
     test_presenting(false);
     test_presenting(true);
     test_world();
+    test_replay_media();
     test_vga_presenter();
     rmdir(tmpdir);
     printf("test_video: %d/%d checks passed\n", n_checks - n_failed, n_checks);
