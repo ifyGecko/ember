@@ -1159,6 +1159,9 @@ static void test_stalls_steals(uint64_t seed)
  * instruction's end) is taken at the boundary, the read unmoved; with every access waiting
  * 2 T-states, one due inside the read's wait states lands after them (the end of that
  * machine cycle) and the read is not moved. */
+enum { SBH_W = 40 };   /* (the two reads by 33; then the random code's first T-states) */
+static uint64_t n_sbh_cuts;
+
 static void test_steal_by_hand(void)
 {
     static const struct { unsigned k; uint64_t stall, read1, read2, end; } c[] = {
@@ -1194,6 +1197,43 @@ static void test_steal_by_hand(void)
                   ULL(start2 + 13 + c[i].stall));
             rig_free(&g);
             g_stall = 0;
+            /* cut at every limit and run on (REDESIGN 23.18, the steal inside a stall decided
+             * 2026-12-25): the uncut run's end, the reads at their T-states */
+            seq_end whole_end = { 0 };
+            uint64_t whole_r[2] = { 0, 0 };
+            for (uint64_t k = 0; k < SBH_W; k++) {
+                g_stall = c[i].stall;
+                rig_make(&g, MD_NMOS, (exec_id)e, 0);
+                set_state(&g, &s);
+                const uint64_t t0 = uam_hart_cycles(g.h);
+                CHECK(uam_hart_steal(g.h, t0 + c[i].k, 3) == UAM_OK, "the steal");
+                if (k) {
+                    uam_machine_set_max_time(g.m, t0 + k);
+                    uam_machine_run(g.m, 0);
+                }
+                uam_machine_set_max_time(g.m, t0 + SBH_W);
+                uam_machine_run(g.m, 0);
+                const seq_end end = end_of(&g);
+                const size_t m = gather(&g, log, 8, t0);
+                const uint64_t r[2] = { m > 0 ? log[0].t : 0, m > 1 ? log[1].t : 0 };
+                if (!k) {
+                    whole_end = end;
+                    whole_r[0] = r[0];
+                    whole_r[1] = r[1];
+                    CHECK(r[0] == want1 && r[1] == want2, "LD A,(nn) twice (%c), a steal at %u, waits %llu, run to "
+                          "%u: the reads at %llu, %llu (want %llu, %llu)", exec_letter[e], c[i].k, ULL(c[i].stall),
+                          SBH_W, ULL(r[0]), ULL(r[1]), ULL(want1), ULL(want2));
+                } else {
+                    CHECK(seq_same(&end, &whole_end) && r[0] == whole_r[0] && r[1] == whole_r[1],
+                          "LD A,(nn) twice (%c), a steal at %u, waits %llu, cut at %llu: the uncut run's end "
+                          "(T-states %llu/%llu, the reads at %llu, %llu / %llu, %llu)", exec_letter[e], c[i].k,
+                          ULL(c[i].stall), ULL(k), ULL(end.cycles), ULL(whole_end.cycles), ULL(r[0]), ULL(r[1]),
+                          ULL(whole_r[0]), ULL(whole_r[1]));
+                    n_sbh_cuts++;
+                }
+                rig_free(&g);
+                g_stall = 0;
+            }
         }
 }
 
@@ -1871,6 +1911,7 @@ int main(int argc, char **argv)
     printf("test_bus_z80: %llu stall and steal states, %llu sample-point sweeps with a steal, %llu sequences with the DMA, "
            "%llu cuts of an interrupt's entry (%llu holding it at the limit)\n",
            ULL(t5_cases), ULL(t5_samples), ULL(seqs_run - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
+    printf("test_bus_z80: %llu cut runs of a steal by hand (one inside a stall)\n", ULL(n_sbh_cuts));
     CHECK(seq_irqs > 5 * seqs_run, "the sequences took %llu interrupts", ULL(seq_irqs));
     printf("unaccepted disagreements by kind: table-only %llu, unmade-write %llu, ir-only %llu, offset %llu, cycles %llu, "
            "sample %llu\n", ULL(diff_kinds[0]), ULL(diff_kinds[1]), ULL(diff_kinds[2]), ULL(diff_kinds[3]),

@@ -246,7 +246,7 @@ stall and arms no steal.
 - **Accepted differences from the processors' documents:** the 6502's stack read at S, its
   taken branch's interrupt delay, BBR/BBS's second read, WAI/STP's cycles on the W65C02S;
   the Z80's steal landing at its own T-state and its unmodelled acknowledge. *(read)*
-- **Rules no test pins:** a steal inside a stall; `steal_halts` without `OTHER` on the Z80;
+- **Rules no test pins:** `steal_halts` without `OTHER` on the Z80;
   the threaded runner's hold of a boundary steal on a unit-cost hart. *(read)*
 - **The allowance for declared stalls is blanket** (every access, RAM too, at its width's
   most calls into a declaring device): earlier stops at a limit; x86-64's entries are

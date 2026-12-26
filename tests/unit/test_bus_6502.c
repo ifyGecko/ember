@@ -58,7 +58,10 @@
  *      sequences with stalls and the memory's DMA (its timer, and a write of the handler's)
  *      as in part 3, cut and restored; an interrupt's entry (IRQ, NMI, WAI woken) held at the
  *      time limit where its stalled pushes and vector reads would not fit (REDESIGN 23.18,
- *      irq-entry-past), cut at every cycle and run on, on every executor and model.
+ *      irq-entry-past), cut at every cycle and run on, on every executor and model; a
+ *      steal inside a stall (LDA, INC and STA abs from a stalling device): where the line
+ *      is still seen at the boundary and where the accesses after it fall, pinned, and cut
+ *      at every cycle (NMOS and W65C02S; every model with --long).
  * `test_bus_6502 --long` runs many more states and sequences; `--bench` reports the
  * stepped interpreter's speed against the bus-timed interpreter's; `--seed N` another
  * seed; `--image FILE [--model M] [--insns N]` runs a firmware image on 6502-test (bus=1)
@@ -1167,6 +1170,131 @@ static void test_irq_entry_held(void)
     CHECK(n_entry_held >= 2 * N_MODELS * N_EX * 3, "entries held at a limit: %llu", ULL(n_entry_held));
 }
 
+/* A steal that falls inside a stall (REDESIGN 23.18, decided 2026-12-25: kept): it lands
+ * after the stall's last cycle plus one, so that it moves what comes after the stalled
+ * access (and a poll that follows the stall) as one due at the access's own cycle does, the
+ * access itself unmoved, and moves no poll that comes before the stall. From the low
+ * device stalling every access `stall` cycles: LDA abs (its read at 3, the wait cycles 4 to
+ * 3 + stall, the poll before them, at 2), INC abs (the read at 3, the dummy write and the
+ * write each stalled: the poll after the read's stall) and STA abs (the write at 3), then
+ * LDA abs of 0x0301 and NOPs; a steal of 3 due at cycle f; the line raised at cycle L. P is
+ * the last L whose interrupt is taken at the first instruction's boundary. Pinned: without
+ * a steal LDA and STA P0 = 2, INC P0 = 4 + 2 * stall, the second read at 7 + stall (LDA,
+ * STA) or 9 + 3 * stall (INC); with the steal due at the access (f = 3) or inside its wait
+ * cycles (4 <= f <= 3 + stall) the second read 3 later, P = P0 for LDA and STA (a landing
+ * inside the wait cycles would move their poll) and P0 + 3 for INC; at f = 3 the read
+ * moved by 3, inside the stall not. On every model and executor (I, J, the stepped
+ * reference and the check), each case with a steal inside the stall and the line at P and
+ * P + 1 cut at every limit and run on: the uncut run's end. */
+enum { SIS_N = 3, SIS_W = 64 };
+static uint64_t n_sis_cases, n_sis_cuts;
+
+typedef struct sis_out {
+    uint64_t irq_at, read1, read2;
+    seq_end  end;
+} sis_out;
+
+static void sis_run(uint8_t op, model_id md, int e, uint64_t stall, int f, unsigned line, uint64_t cut,
+                    sis_out *o)
+{
+    g_stall = stall;
+    rig g;
+    rig_make(&g, md, (exec_id)e, 0);
+    const state s = { .a = 0x12, .s = 0xF0, .p = 0x20, .pc = 0x1500, .code = { op, 0x00, 0x03 } };
+    set_state(&g, &s);
+    load_code(&g, 0x1503, (const uint8_t[]){ 0xAD, 0x01, 0x03 }, 3);   /* then the code RAM's NOPs */
+    static const uint8_t h[] = { 0xA9, 0x00, 0x8D, LINE_AT & 0xFF, LINE_AT >> 8, 0x40 };
+    load_code(&g, HANDLER, h, sizeof h);
+    const uint64_t c0 = uam_hart_cycles(g.h), i0 = uam_hart_icount(g.h);
+    if (line != UINT32_MAX)
+        test_busram_raise_at(g.lo, c0 + line);
+    if (f >= 0)
+        CHECK(uam_hart_steal(g.h, c0 + (unsigned)f, SIS_N) == UAM_OK, "the steal");
+    if (cut) {
+        uam_machine_set_max_time(g.m, c0 + cut);
+        uam_machine_run(g.m, 0);
+    }
+    uam_machine_set_max_time(g.m, c0 + SIS_W);
+    uam_machine_run(g.m, 0);
+    o->end = end_of(&g);
+    o->irq_at = g.irq_icount == UINT64_MAX ? UINT64_MAX : g.irq_icount - i0;
+    ent log[64];
+    const size_t n = gather(&g, log, 64, c0);
+    o->read1 = o->read2 = UINT64_MAX;
+    for (size_t j = 0; j < n; j++) {
+        if (!log[j].w && log[j].addr == 0x0300 && o->read1 == UINT64_MAX)
+            o->read1 = log[j].t;
+        if (!log[j].w && log[j].addr == 0x0301 && o->read2 == UINT64_MAX)
+            o->read2 = log[j].t;
+    }
+    rig_free(&g);
+    g_stall = 0;
+}
+
+/* P (above), or UINT32_MAX: none */
+static unsigned sis_poll(uint8_t op, model_id md, int e, uint64_t stall, int f)
+{
+    unsigned last = UINT32_MAX;
+    for (unsigned L = 0; L < 24; L++) {
+        sis_out o;
+        sis_run(op, md, e, stall, f, L, 0, &o);
+        n_sis_cases++;
+        if (o.irq_at == 1)
+            last = L;
+    }
+    return last;
+}
+
+static void test_steal_in_stall(void)
+{
+    static const uint8_t ops[] = { 0xAD, 0xEE, 0x8D };
+    for (size_t oi = 0; oi < UAM_ARRAY_LEN(ops); oi++)
+        for (unsigned md = 0; md < N_MODELS; md++)
+            for (int e = 0; e < N_EX; e++)
+                for (uint64_t stall = 1; stall <= 3; stall++) {
+                    const uint8_t op = ops[oi];
+                    const bool inc = op == 0xEE, reads = op != 0x8D;
+                    sis_out base;
+                    sis_run(op, (model_id)md, e, stall, -1, UINT32_MAX, 0, &base);
+                    const unsigned p0 = sis_poll(op, (model_id)md, e, stall, -1);
+                    const uint64_t want_p0 = inc ? 4 + 2 * stall : 2;
+                    const uint64_t want_r2 = inc ? 9 + 3 * stall : 7 + stall;
+                    CHECK(p0 == want_p0 && base.read2 == want_r2 && base.read1 == (reads ? 3 : UINT64_MAX),
+                          "op %02x on %s (%c), stalls of %llu, no steal: P0 %u (want %llu), the reads at %llu, "
+                          "%llu (want %llu)", op, model_name[md], exec_letter[e], ULL(stall), p0, ULL(want_p0),
+                          ULL(base.read1), ULL(base.read2), ULL(want_r2));
+                    for (int f = 3; f <= 3 + (int)stall; f++) {
+                        sis_out o;
+                        sis_run(op, (model_id)md, e, stall, f, UINT32_MAX, 0, &o);
+                        const unsigned p = sis_poll(op, (model_id)md, e, stall, f);
+                        const uint64_t want_p = want_p0 + (inc ? SIS_N : 0);
+                        const uint64_t want_r1 = !reads ? UINT64_MAX : f == 3 ? 3 + SIS_N : 3;
+                        CHECK(p == want_p && o.read2 == want_r2 + SIS_N && o.read1 == want_r1,
+                              "op %02x on %s (%c), stalls of %llu, a steal of %d at %d (%s): P %u (want %llu), the "
+                              "reads at %llu, %llu (want %llu, %llu)", op, model_name[md], exec_letter[e], ULL(stall),
+                              SIS_N, f, f == 3 ? "at the access" : "inside its stall", p, ULL(want_p), ULL(o.read1),
+                              ULL(o.read2), ULL(want_r1), ULL(want_r2 + SIS_N));
+                        if (f == 3 || (!long_mode_g && md != MD_NMOS && md != MD_W65))
+                            continue;
+                        for (unsigned L = (unsigned)want_p; L <= want_p + 1; L++) {
+                            sis_out whole;
+                            sis_run(op, (model_id)md, e, stall, f, L, 0, &whole);
+                            for (uint64_t k = 1; k < SIS_W; k++) {
+                                sis_out r;
+                                sis_run(op, (model_id)md, e, stall, f, L, k, &r);
+                                CHECK(seq_same(&r.end, &whole.end) && r.irq_at == whole.irq_at
+                                          && r.read1 == whole.read1 && r.read2 == whole.read2,
+                                      "op %02x on %s (%c), stalls of %llu, a steal at %d, the line at %u, cut at "
+                                      "%llu: the uncut run's end (cycles %llu/%llu, the interrupt after %llu/%llu)",
+                                      op, model_name[md], exec_letter[e], ULL(stall), f, L, ULL(k), ULL(r.end.cycles),
+                                      ULL(whole.end.cycles), ULL(r.irq_at), ULL(whole.irq_at));
+                                n_sis_cuts++;
+                            }
+                        }
+                    }
+                }
+}
+
 /* ---- refusals ------------------------------------------------------------------------ */
 
 static void test_refusals(void)
@@ -1415,12 +1543,15 @@ int main(int argc, char **argv)
     test_stalls_steals(seed);
     test_steal_kinds();
     test_irq_entry_held();
+    test_steal_in_stall();
     test_dma_sequences(seed, long_mode ? 32 : 4, long_mode ? 6000 : 2500);
     printf("test_bus_6502: %.1f s on single instructions, %.1f s on sequences, %.1f s on stalls and steals\n",
            t1 - t0, t2 - t1, now_s() - t2);
     printf("test_bus_6502: %llu stall and steal states, %llu sample-point sweeps with a steal, %llu sequences "
            "with the DMA, %llu cuts of an entry, an interrupt's or a reset's (%llu holding it at the limit)\n",
            ULL(t5_cases), ULL(t5_samples), ULL(seqs_run - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
+    printf("test_bus_6502: a steal inside a stall: %llu runs sweeping the line, %llu cut runs\n", ULL(n_sis_cases),
+           ULL(n_sis_cuts));
     printf("test_bus_6502: %llu single-instruction states, %llu sample-point runs, %llu sequences (%llu "
            "writing over their code), %llu instructions and %llu interrupts in I's runs, %llu cut runs\n",
            ULL(cases_run), ULL(sample_runs), ULL(seqs_run), ULL(seq_selfmod), ULL(seq_insns), ULL(seq_irqs),

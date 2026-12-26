@@ -565,7 +565,12 @@ Who takes it where:
   wait is taken before it waits.
 
 The timers due in the cycles taken fire before that boundary's interrupts. A
-steal that falls inside a stall lands after the stall's last cycle plus one.
+steal that falls inside a stall lands after the stall's last cycle plus one: it
+moves what follows the stalled access as one due at the access's own cycle does,
+the access itself unmoved, and moves no poll that comes before the stall (on the
+6502, LDA abs from a device stalling 2 cycles with a steal of 3 due at cycle 4: the
+line seen up to cycle 2, as without the steal; a landing inside the stall would
+make it 7). On the Z80 it lands at the end of the stalled machine cycle.
 At most 8 (`UAM_HART_STEALS`) are pending at once; past that the call returns
 `UAM_ERR_INVALID` and takes nothing. `uam_hart_steal_pending(h)` gives the
 cycles not yet taken. A steal from a timer's callback names the time the timer
@@ -685,7 +690,6 @@ ISA and its table: `docs/uam-isa.md` 6.2.
 
 ### Known limits
 
-- **A steal inside a stall** lands after the stall, by a rule no test pins.
 - **The 6502's taken branch** that crosses no page does not delay an
   interrupt; **its stack read at S** is not made.
 - **The 65C02s' halting kinds** (which cycles a steal halts) are not
