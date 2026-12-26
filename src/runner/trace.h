@@ -112,6 +112,12 @@ typedef struct rtrace {
     bool              line_origin_ok;
     uam_origin        line_origin;
     uam_instrument   *inst;               /* "run-trace" while placed (NULL: not) */
+    /* RT_MMIO on a bus-timed hart (uam_hart_set_bus_timing): its accesses are made at a
+     * cycle inside the instruction, which each line gives (" cycle=N"); NULL: no hart of the
+     * machine is (the lines as on any hart). The stalls counted when the last device access
+     * was seen (uam_hart_stalled_cycles): an access's own stall is taken off its time. */
+    uam_hart         *timed;
+    uint64_t          timed_stalled;
 } rtrace;
 
 /* A --trace token this module owns: its RT_* bit, or 0. */

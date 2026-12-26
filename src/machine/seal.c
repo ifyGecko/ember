@@ -962,6 +962,7 @@ void uam_device_stall(uam_device *dev, uint64_t cycles)
         uam_cycle_node *cc = uam_cycle_of(m->harts[h]->cpu->clock);
         /* where it lands, for the poll of a hart that samples early (bus_timing.c) */
         uam_bus_land(m->harts[h]->exec, *cc->cycles, cycles, true);
+        m->harts[h]->stalled += cycles;
         *cc->cycles += cycles;
         uam_cycle_moved(cc);
         return;

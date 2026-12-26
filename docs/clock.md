@@ -589,9 +589,18 @@ access) is in the device's declaration.
   access, in the recording and in the replay alike.
 - **Fuzzing** takes a bus-timed hart: it is deterministic and snapshot-exact.
   So do the monitor and gdb; their step is an instruction.
-- **Traces**: `--trace mmio` prints an access's pc and instruction count, not
-  its time. A device's own log (`uam_device_now` in its access op) shows the
-  cycle.
+- **Traces**: `--trace mmio` prints, on a bus-timed hart, each access's cycle
+  after its pc and instruction count (` cycle=N`: the hart's cycle the access
+  was made at, before any stall the device added, which is what
+  `uam_device_now` gives a device on the hart's clock). A hart without bus
+  timing prints its lines as before, with no cycle:
+
+  ```
+  $ build/tests/uam-test-run -b 6502-test -o clock=cycle -o bus=1 --trace mmio --console null \
+      --max-time 2ms build/tests/firmware-6502/selftest-cycles-nmos.bin
+  mmio: r 1 0x7f05 uart0+0x5 = 0x60 reg=LSR pc=0x805f icount=15 cycle=45
+  mmio: w 1 0x7f00 uart0+0x0 = 0x36 reg=THR pc=0x8067 icount=19 cycle=57
+  ```
 
 ### Worlds and threads
 
@@ -799,7 +808,7 @@ hot path.
 | `uam_clock_parent`, `uam_clock_rate` | `clock.h` | a clock's parent and exact rate |
 | `uam_clock_arm_passive`, `uam_clock_cancel_passive`, `uam_machine_settled` | `clock.h` | a timer the guest's run never sees (a presenter's) |
 | `uam_hart_set_clock`, `uam_hart_set_unit_cost` | `hart.h` | put a hart on a clock, before sealing |
-| `uam_hart_clock`, `uam_hart_cycles`, `uam_hart_idle_cycles` | `hart.h` | a hart's clock and time |
+| `uam_hart_clock`, `uam_hart_cycles`, `uam_hart_idle_cycles`, `uam_hart_stalled_cycles` | `hart.h` | a hart's clock and time; the cycles devices stalled it by (a diagnostic) |
 | `uam_device_set_clock`, `uam_device_clock`, `uam_device_now`, `uam_device_stall` | `machine.h`, `device.h` | a device's clock, the time of an access, wait states |
 | `uam_device_max_stall` | `device.h` | the most one access adds (stalls, steals), before sealing |
 | `uam_hart_set_bus_timing`, `uam_hart_bus_timing` | `hart.h` | bus timing on a hart, before sealing |

@@ -57,6 +57,9 @@ struct uam_hart {
     /* uam_hart_set_stepped (stepped.h, stepped.c): the stepped interpreter's placement, a
      * test executor; NULL on every other hart. Last: no offset anything reads moves. */
     struct uam_stepped *stepped;
+    /* The cycles devices stalled the hart by (uam_device_stall), ever: a diagnostic
+     * (uam_hart_stalled_cycles, the runner's --trace mmio), not state. */
+    uint64_t       stalled;
 };
 
 struct uam_space {             /* type "bus"; the machine's first is named "bus" */

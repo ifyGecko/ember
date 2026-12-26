@@ -290,6 +290,14 @@ test('space_tools', executable('test_space_tools', 'unit/test_space_tools.c',
     dependencies: core_dep),
   suite: 'unit', kwargs: std)
 
+# ... and on a bus-timed hart (unit/test_trace_bus.c, REDESIGN 23.18): each access's cycle, a
+# device's stall taken off, against a logging device's times (6502 and Z80, interpreter and JIT);
+# no cycle on a hart without bus timing.
+test('trace_bus', executable('test_trace_bus', 'unit/test_trace_bus.c', '../src/runner/trace.c',
+    'boards/busram.c', include_directories: include_directories('../src/runner', 'boards'),
+    dependencies: core_dep),
+  suite: 'unit', kwargs: std)
+
 # The runner's prefix streams (src/runner/prefix.c): each line onto the target whole, in one
 # call, however many calls wrote it, beside another stream's (REDESIGN 22.9).
 test('prefix', executable('test_prefix', 'unit/test_prefix.c', '../src/runner/prefix.c',

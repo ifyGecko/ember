@@ -54,8 +54,10 @@ the test board of step 8). The refusal, if the clock is wrong:
 Nothing changes in the devices: `uam_device_now` in an access op is the access's own cycle,
 timers due inside an instruction fire before a device access that follows them, and a
 line a device raises in an instruction's last cycle or two waits an instruction, as the
-processor samples it. `--trace mmio` prints an access's pc and instruction count, not its
-cycle; a device that logs `uam_device_now` shows the cycle.
+processor samples it. `--trace mmio` ends each line of a bus-timed hart's access with
+` cycle=N`, the hart's cycle the access was made at (before any stall the device adds:
+`uam_device_now` in the op is the same number on a device on the hart's clock); a hart
+without bus timing prints no cycle.
 
 ## A device that stalls (wait states)
 

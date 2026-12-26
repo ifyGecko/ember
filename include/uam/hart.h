@@ -315,6 +315,11 @@ uint64_t       uam_hart_steal_pending(const uam_hart *h);
  * it waited (an idle skip to a timer, a catch-up with the timeline). */
 uint64_t       uam_hart_cycles(const uam_hart *h);
 uint64_t       uam_hart_idle_cycles(const uam_hart *h);
+/* The cycles the devices the hart accessed stalled it by (uam_device_stall), ever: a
+ * diagnostic, not state (a restore leaves it). Taken before and after an access, the
+ * difference is that access's stall, so its time is the hart's cycles less it (the
+ * runner's --trace mmio on a bus-timed hart). */
+uint64_t       uam_hart_stalled_cycles(const uam_hart *h);
 /* The address space the hart executes in: its fetches, loads and stores go there. The
  * machine's first (uam_machine_space) unless the board sets another of the machine's
  * before sealing (UAM_ERR_SEALED after it; the space is of the hart's machine, which

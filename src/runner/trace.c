@@ -113,6 +113,15 @@ static void on_dev(void *ctx, const uam_region *r, uint64_t addr, unsigned size,
 {
     const rt_space *sp = ctx;
     rtrace *t = sp->t;
+    /* A bus-timed hart's access is seen after the device served it: its time is the hart's
+     * cycles less what the access stalled it by (taken here for every access, so that the
+     * next one's is its own). */
+    uint64_t stall = 0;
+    if (t->timed) {
+        const uint64_t s = uam_hart_stalled_cycles(t->timed);
+        stall = s - t->timed_stalled;
+        t->timed_stalled = s;
+    }
     if (t->mmio_hi && (addr < t->mmio_lo || addr >= t->mmio_hi))
         return;
     uam_origin o;
@@ -141,6 +150,8 @@ static void on_dev(void *ctx, const uam_region *r, uint64_t addr, unsigned size,
         put_reg_name(t->out, dev, off, is_write);
     put_space(t, sp);
     put_origin(t->out, ok, &o);
+    if (ok && t->timed && uam_machine_hart(t->m, o.cpu) == t->timed)
+        fprintf(t->out, " cycle=%llu", (unsigned long long)(uam_hart_cycles(t->timed) - stall));
     fputc('\n', t->out);
 }
 
@@ -428,6 +439,11 @@ static void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE 
     t->out = out ? out : stderr;
     t->obs_id = -1;
     t->console = console;
+    t->timed = NULL;
+    for (unsigned i = 0; (t->flags & RT_MMIO) && i < uam_machine_nharts(m) && !t->timed; i++)
+        if (uam_hart_bus_timing(uam_machine_hart(m, i)))
+            t->timed = uam_machine_hart(m, i);
+    t->timed_stalled = t->timed ? uam_hart_stalled_cycles(t->timed) : 0;
     /* Every space of the machine, its harts' register spaces included. */
     t->n_spaces = 0;
     t->spaces = calloc(uam_machine_nspaces(m) ? uam_machine_nspaces(m) : 1, sizeof(*t->spaces));

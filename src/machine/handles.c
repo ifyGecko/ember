@@ -157,6 +157,11 @@ uint64_t uam_hart_cycles(const uam_hart *h)
     return uam_clock_is_cycle(h->cpu->clock) ? h->cpu->cycles : 0;
 }
 
+uint64_t uam_hart_stalled_cycles(const uam_hart *h)
+{
+    return h->stalled;
+}
+
 uint64_t uam_hart_idle_cycles(const uam_hart *h)
 {
     return uam_clock_is_cycle(h->cpu->clock) ? uam_cycle_of(h->cpu->clock)->idle : 0;
