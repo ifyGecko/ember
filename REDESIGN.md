@@ -9763,8 +9763,10 @@ video, audio or input stream class.
 - **The monitor and gdb.** Step stays an instruction. A trace of device accesses prints the
   access's time on a bus-timed hart (it is `uam_device_now`), so a bring-up can read the
   cycle of each access. Stepping by cycle is the stepped interpreter's (23.15). *Not as
-  landed* (found in T7): `--trace mmio` prints an access's pc and instruction count and no
-  time, on any hart; a device that logs `uam_device_now` shows the cycle (23.18).
+  landed* (found in T7): `--trace mmio` printed an access's pc and instruction count and no
+  time, on any hart. *As landed since `9c6b67f`* (2026-12-25, the owner's ruling, 23.18): a
+  bus-timed hart's access carries ` cycle=N`, its own cycle (the hart's time less what the
+  device stalled it); other harts' lines are as before.
 
 ### 23.6 The stepped interpreter
 
@@ -10071,7 +10073,8 @@ rule), the identity gate identical at each.
   (foreseen since 74ba17b, an exception's, a reset's and a helper's accesses since d4a78ef,
   an access in pieces, a table walk's write and an SPR in "spr" since the four paths' fix,
   23.18);
-  `--trace mmio` prints no access time.
+  `--trace mmio` printed no access time (a bus-timed hart's access carries its cycle since
+  `9c6b67f`, 23.5).
 
 ### 23.16 Decisions, as taken
 
@@ -10158,6 +10161,21 @@ chosen from and what it costs, for the record.
   by the same frontend (`uam_input_set_frontend`), when a board has one.
 - **The 8042's mouse wheel:** when a board's guest enables a wheel extension.
 
+Deferred by the owner's ruling of 2026-12-25, each when a board that depends on it is built
+(23.18 has what each affects and the options it was given):
+
+- **WAI and STP on the W65C02S: 3 cycles or 2** (stays 2; accepted by name, `wai-stp`).
+- **The 6502's taken branch that crosses no page** delaying an interrupt by one instruction
+  (accepted by name, `branch-poll`).
+- **BBR and BBS: a second read of the zero page in cycle 3** (accepted by name,
+  `bbr-reread`).
+- **The read of the stack in the cycle S moves** (PLA, PLP, PLX, PLY, RTS, RTI, JSR's;
+  accepted by name, `stack-at-S`).
+- **Which cycles the 65C02s halt on** (the R65C02 the NMOS rule, the W65C02S every cycle).
+- **Where a Z80 bus request lands** (the core at its own T-state; the processor at the end
+  of the machine cycle).
+- **The Z80's interrupt acknowledge** (no T-states charged; its pushes at the boundary).
+
 ### 23.18 Open
 
 Step 10's open list, as T7 left it (2026-12-24): what 10a (B1 to B6, the turn cuts) and
@@ -10235,96 +10253,77 @@ RISC-V a load a byte at a time, across the device's end, an AMO; PowerPC a load'
 fetch's walk, MFSPR; the 6502's merged store and IRQ, the Z80's merged store on every
 executor; a reset hook's accesses; a reset the host poll requests).
 
-**Decisions for the owner.**
+**Decisions for the owner.** None open: the owner ruled on every item listed here on
+2026-12-25 (accept what serves a generic framework, snapshots, replay, debugging and
+fuzzing; note and defer what serves one processor or board). Where each went:
 
-- **WAI and STP on the W65C02S: 3 cycles or 2** (T4). The bus-cycle table gives 3 (the
-  opcode matrix), the cost table and `cycles_6502_manual.inc` 2; no document read lists
-  them cycle by cycle. Affects a W65C02S's time across a WAI or an STP by one cycle.
-  Options: keep 2; change both cost-table transcriptions to 3. Accepted by name
-  (`wai-stp`).
-- **The 6502's taken branch that crosses no page** delays an interrupt by one instruction on
-  the processor; ember takes it after the branch, with the brick or without (T3, T4). The
-  stepped interpreter's reference mode has it; `test_bus_6502` accepts the difference by
-  name (`branch-poll`). Affects interrupt latency after such a branch by one instruction.
-  Options (T3's): (a) leave it; (b) a flag the lifter sets on the branch's `IMARK` when it
-  is taken without crossing, read by the hold rule at the boundary (bus-timed harts only;
-  the bus-timed JIT pays a store a taken branch); (c) an ISA hook `irq_sample_of(cpu)` the
-  hold rule calls instead of the constant (one indirect call a boundary with a stamp,
-  bus-timed harts only).
-- **BBR and BBS: a second read of the zero page in cycle 3** (T4). The table gives it (its
-  reading of the R65C02 sheet's 5 cycles), the lifter one read at 2; the cycle count
-  agrees. Affects a board with a device in the zero page whose read has an effect (one read
-  fewer). Options: keep one read; add the second if a cycle-by-cycle listing shows it.
-  Accepted by name (`bbr-reread`).
-- **The read of the stack in the cycle S moves** (PLA, PLP, PLX, PLY, RTS, RTI, JSR's) is
-  not made (T3 departure 2). Affects a board with a device in page 1 (one access fewer than
-  the processor). Options: keep it out; lift it, at 4 % of a bus-timed hart's JIT time on
-  the bench. Accepted by name (`stack-at-S`).
-- **A steal that falls inside a stall** lands after the stall's last cycle plus one (T5
-  departure 3), the conservative reading, shared by every executor (`land_at`,
-  `bus_timing.c`), so the differential tests cannot judge it and no test pins its value; on
-  the Z80 it is the end of the stalled machine cycle, as the processor has it (T6). Affects
-  where a DMA lands against a wait state on a model that halts on other cycles. Options:
-  keep; another rule where a board needs it.
-- **Which cycles the 65C02s halt on** (T5): the R65C02 is given the NMOS rule (reads and
-  cycles that are no access), the W65C02S every cycle (`rdy_writes`). Neither is
-  established from a cycle-by-cycle listing. Affects where a DMA's steal lands on those two.
-  Settled by a document or by a board that needs it.
-- **The stall allowance is blanket** (T5 departure 1): a machine's declarations are added
-  for every `LD`, `ST`, `AMO` and `CAS` of an instruction on every cost-table hart (since
-  the four paths' fix at the access's width's and kind's most calls into the declaring
-  devices, 23.4), RAM accesses too, since a block's accesses carry no proof of their region (23.16 decision 4
-  said only the accesses a block cannot prove reach RAM or ROM). Affects how early a
-  machine that declares stalls stops at a limit (never later; T7's worked example stops at
-  cycle 58 under a limit of 80). Options: keep; a proof per access (the region the access
-  resolved to at translation) would narrow it.
-- **Where a Z80 bus request lands** (T6 departure 3): the processor grants it at the end of
-  the machine cycle in which it samples it; the core lands it at its own T-state. Affects an
-  access in the machine cycle the request arrives in (made after the stolen T-states, where
-  the processor makes it before) and, with a request in the last machine cycle, which poll
-  sees a line change in the stolen T-states. Options: keep; the machine cycles' ends in the
-  IR (a mark beside `uam_bus_at`) or in the ISA (a hook from an offset to the next cycle
-  end), on the bus executor's steal path only.
-- **The Z80's interrupt acknowledge** is not modelled (T6 departure 2): no T-states charged
-  (11 to 19 on the processor), its pushes and IM 2's vector reads at the boundary at the
-  hart's time, the acknowledge cycle no access; the 6502's entry likewise (7 cycles on the
-  part). Affects a board whose device times the acknowledge, and any firmware that counts
-  cycles across interrupts, on every cycle-clock hart. Options: keep (the cost table's rule
-  since step 6); charge the entry's cycles (a change to the cycle clock on those ISAs, with
-  or without the brick); make the entry's accesses at their cycles (the hold of
-  irq-entry-past's fix would then take the entry's cycles as well as its stalls).
-- **A hold is for every line** (T2 departure 2, met in T3): on the 6502 a hold after SEI or
-  PLP for a line raised late clears the model's own latency, so another line raised in time
-  waits with it; an NMI raised late holds a pending IRQ too. Not tested. Affects interrupt
-  order on a board with two sources at one boundary. Options: keep; a hold per line.
-- **`--trace mmio` prints no access time** (found in T7; 23.5 said it would). Affects a
-  bring-up that wants each access's cycle from the trace; today a device's own log shows
-  it. Options: add the time to the trace's line on a cycle clock (the output changes); leave
-  it, documented (`docs/clock.md`).
-- **Whether a digest sink's chain should survive a restore** (B3, B4; the turn-cuts
-  study's D8): a sink is the host's record of what was presented, untouched by a restore,
-  so a cut run presents the frames and chunks after the restore again (the presenter
-  re-arms from virtual time). Options: keep; the chain as machine state (`backend/NAME`,
-  only when begun), which would let a cut run end with the uncut run's digest line and make
-  a sink part of the guest's state digest.
-- **Whether a replay should compare media digests itself** (B4): the log has no place for
-  them; today `--audio digest` or `--video digest` in both runs.
-- **Frames on several harts in rounds are up to a quantum late** (passive timers): whether
-  ember should offer a finer point (a passive deadline that ends turns without being a
-  barrier), at a test in the rounds' turn loop; today a board lowers its quantum or
-  presents from a guest event.
-- **A replay cut before the log's first entry** is refused (B2's rule): a place written
-  from the recorder's begin would allow it, at a record in every snapshot of a recorded
-  run.
-- **A `--break` during a replay exits 133**, not 127; whether a hook stop should keep 127
-  with "no digests compared", as a time bound keeps 124 (`uam-run`'s to decide;
-  `docs/record.md` documents today's).
-- **Hit counts as state**: an `--on` rule's and a `--log-pc`'s counts are machine state, so a
-  replay with one ends with another digest (exit 133). Whether observing instruments keep
-  their counts out of the digest.
-- **Live input with fuzzing in `uam-run`** (B6): one-machine fuzz runs take a live console
-  although decision 11 says only live input is refused; refusing it would change what
-  `uam-run` takes today.
+**Decided 2026-12-25, and done.**
+
+- **`--trace mmio` gives a bus-timed hart's access its cycle** (`9c6b67f`, ABI 88): ` cycle=N`
+  after the origin on the line of an access a bus-timed hart made, the access's own cycle
+  (the hart's time less the cycles the device stalled it, `uam_hart_stalled_cycles`); a run
+  without the trace pays nothing; a hart on a cycle clock without bus timing, or on the
+  instruction clock, prints the line as before. `test_trace_bus`.
+- **A digest sink's chain survives a restore** (`ae63761`, snapshot format 6 kept): the
+  chain (count, running digest) is a record `backend/NAME` of the machine whose device took
+  the stream, written only once the sink has begun, outside the state digest; a run cut by
+  a snapshot and run on ends with the uncut run's `video:`/`audio:` line. `test_video`,
+  `test_audio`, `video-run.sh`, `audio-run.sh`.
+- **A replay compares media digests itself** (`ac91332`): `--replay-media`
+  (`uam_replayer_compare_media`); the log, now format 3, ends its closing record with every
+  digest sink's chain (always written, free without a sink). A chain that differs is a
+  disagreement (exit 133) naming the stream; the switch is refused for a log of format 1
+  or 2 (which replay as before without it), a log without sinks and a run whose sinks are
+  not the log's. `test_video`, `record-run.sh`.
+- **A stop of the replay's own keeps its exit status** (`003de3e`): a `--break`, an `--on`
+  stop, gdb or the monitor 127, a guard 129, a signal 130, an unmapped stop 131, a bound
+  124, each with "no digests compared"; a stop by the guest short of the log's end, a
+  digest that differs and a tool's write stay 133. `record-run.sh`, the skills test.
+- **Live input with fuzzing in `uam-run` is refused** (`02f7fdf`), on one machine as on a
+  board of several: `uam_world_require(w, UAM_NEED_DETERMINISTIC, "fuzzing")` once the run
+  is set up; a fuzz run's default console is output only; scripted input stays taken.
+  `fuzz-live.sh`.
+- **A steal inside a stall: the rule kept** (lands after the stall's last cycle plus one),
+  now pinned (`d1a665c`): `test_bus_6502` (LDA, INC and STA abs from a stalling device,
+  every model and executor, the line swept, cut at every limit), `test_bus_z80`'s steals by
+  hand cut at every limit. A landing at the steal's own cycle is caught; one at the stall's
+  last cycle instead of the cycle after it is not separable on the 6502 (its poll is two
+  cycles before the end).
+- **A hold is for every line: measured, the mechanism kept** (`a3f71ba`). A line that rises
+  after the poll holds the boundary for every line: on the 6502, IRQ at cycle 0 and NMI at
+  1 of a NOP take NMI after instruction 2 and no IRQ before it (a hold per line would take
+  IRQ after 1), NMI at 0 and IRQ at 1 take NMI after 2 (per line after 1); on the Z80 the
+  same with /NMI or /INT at T-state 3 of a NOP. Pinned on every model and executor
+  (`test_hold_every_line` in both). A hold per line is not made: the core cannot hold one
+  line alone (the lines' levels and the NMI edge latches are the ISA's, `irq_input`), so
+  each bus-timed ISA's interrupt entry would take a mask of held lines (a new optional
+  `uam_isa` op, the 6502's and the Z80's entries honouring it), and the late lines would be
+  state in the `bus/HART` record (a field after a new flag bit). Options for the owner:
+  (a) keep the boundary hold, documented (`docs/clock.md`); (b) the hold per line as just
+  described (ISA code on both bus-timed ISAs, the record's layout grown; snapshots without
+  the bit read as before).
+
+**Decided 2026-12-25, kept as they are** (stated as properties in `docs/record.md`,
+`docs/clock.md`).
+
+- **Hit counts of `--on` and `--log-pc` are machine state**: an instrument a run adds is
+  part of that run, so a replay with one ends in another digest (exit 133); a replay that
+  should agree runs with the recording's instruments.
+- **The stall allowance is blanket**: it only ever stops a machine earlier at a limit,
+  never later; a proof per access (the region resolved at translation) serves no board
+  today.
+- **A replay cut before the log's first entry stays refused**: allowing it would need a
+  record in every snapshot of a recorded run; cut after the first entry or replay from the
+  start.
+- **Frames on several harts in rounds are up to a quantum late**: a board that needs a
+  finer point lowers its quantum or presents from a guest event.
+
+**Deferred 2026-12-25 to 23.17** (processor-specific; each reopens when a board that
+depends on it is built). The tests that accept them by name stay (`wai-stp`,
+`branch-poll`, `bbr-reread`, `stack-at-S`): WAI and STP on the W65C02S (3 cycles or 2,
+stays 2); the 6502's taken branch that crosses no page delaying an interrupt; BBR and BBS's
+second read of the zero page; the read of the stack in the cycle S moves; which cycles the
+65C02s halt on; where a Z80 bus request lands; the Z80's interrupt acknowledge.
 
 **Known limits** (documented in `docs/clock.md` and `docs/record.md`; no decision pending).
 
@@ -10336,6 +10335,11 @@ executor; a reset hook's accesses; a reset the host poll requests).
 - The 65C02s' unused opcodes make no access (neither transcription establishes the reads
   T3 assumed); the NMOS undocumented opcodes' bus behaviour is their modes'.
 - A bus-timed hart with a steal pending runs on the interpreter until it is taken.
+- A hold is for every line: a line raised after the poll holds the boundary for every line,
+  one raised in time too (measured, `test_hold_every_line`; options above).
+- Hit counts of `--on` and `--log-pc` are machine state; the stall allowance is blanket; a
+  replay cut before the log's first entry is refused; frames on several harts in rounds are
+  up to a quantum late (all four decided 2026-12-25, above).
 - x86-64 on a cost table foresees every entry at its bound, 544 accesses, each at the most
   an access of 8 bytes can take (8 calls a byte at a time, 16 where each byte of a device's
   unit is read to merge), so with stalls declared it stops before an instruction that
@@ -10378,8 +10382,9 @@ executor; a reset hook's accesses; a reset the host poll requests).
 
 **Test gaps.**
 
-- **Mutations not caught** (T5, T6): a stall span taken for a steal span (`land_at`, shared
-  by every executor); `steal_halts` without `OTHER` on the Z80 (the core's rules cannot tell
+- **Mutations not caught** (T5, T6): a steal inside a stall landing at the stall's last
+  cycle rather than the cycle after it (a landing at its own cycle is caught since
+  `d1a665c`); `steal_halts` without `OTHER` on the Z80 (the core's rules cannot tell
   the two on its instructions); the stepped interpreter's continuation polling as an
   instruction's end (the table's poll and the model's differ nowhere on the Z80). Since
   d4a78ef: the exception's entry dropped from a block's worst (`block_worst`, now the
@@ -10396,7 +10401,6 @@ executor; a reset hook's accesses; a reset the host poll requests).
   (a world of two, a bus-timed Z80 and a spinning hart, runs on threads in `test_bus_z80`'s
   interrupt-entry case, 74ba17b).
 - **Steals on several harts in rounds** (harts without bus timing): argued, not run.
-- **One line held, another taken at one boundary**: not tested (above).
 - **Fuzz throughput with the brick placed**: not measured (T7 ran a `--fuzz-replay` on a
   bus-timed 6502: taken, verdicts ok).
 - From 10a: a host of big-endian byte order (the audio digest, the input encoding); a WAV

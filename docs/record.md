@@ -211,7 +211,8 @@ A replay cut short by a bound of its own (`--max-time`, `--max-ticks`, `-n`) say
 keeps exit 124, so that its `--save-snapshot` can be replayed on. Not a cut before the
 log's first entry has entered: the replayer takes a snapshot whose streams have entered
 nothing for the start of a run, and refuses it (`the log's run began from power-on, this
-one from a restored snapshot`; `REDESIGN.md` 23.18). Cut after the first entry, or replay
+one from a restored snapshot`; kept so, decided 2026-12-25: a place before the first
+entry would need a record in every snapshot of a recorded run). Cut after the first entry, or replay
 from the start. On several harts in rounds on cycle clocks the cut may fall inside a hart's
 turn: the time limit pauses the running hart there and the next run goes on in that turn
 (`docs/clock.md`, "Several harts"), so a replay cut anywhere and replayed on agrees as on
@@ -370,8 +371,10 @@ history: hart0: the last 4 events before the stop (oldest first):
 ...
 ```
 
-An `--on` rule and a `--log-pc` keep their hit counts in the machine's state, so a replay
-with one runs the same and ends with another digest (exit 133). A `--break` that stops the
+An `--on` rule and a `--log-pc` keep their hit counts in the machine's state (decided
+2026-12-25: an instrument a run adds is part of that run), so a replay with one runs the
+same and ends with another digest (exit 133); replay with the recording's instruments for
+an agreement. A `--break` that stops the
 replay stops it short of the log's end; the replay compares no digests there and the run
 keeps the breakpoint's exit 127, as every stop of the replay's own keeps its status (a
 bound 124, an `--on` stop 127, a guard 129, an unmapped access stopping 131, a signal 130):
@@ -825,7 +828,8 @@ the restore follow it.
   libuam; a live input source is a program's own input stream type.
 - **Frames at their exact tick on several harts on cycle clocks:** a presenter's frame is
   the state at the first point between turns past its tick, up to a round late (lower
-  `--quantum`, at a speed cost, or present from a guest event).
+  `--quantum`, at a speed cost, or present from a guest event). This is the design
+  (decided 2026-12-25), not a gap to be filled.
 - **Per-machine `--audio`, `--video` and `--input`** (`--audio MACHINE/SINK`): one stream
   each, the world's (one presenter on `/video`); no board of several machines in the tree
   has sound or a keyboard.

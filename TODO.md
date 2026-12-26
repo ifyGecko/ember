@@ -222,17 +222,13 @@ replayer or media stream.
 
 - **A presenter's frames on several harts in rounds are up to a quantum late** (the state at
   the first point between turns past their tick; passive timers, 23.19); a run of several
-  harts that stops inside its first round shows none. Documented; a finer point is open.
-  *(seen)*
+  harts that stops inside its first round shows none. Kept (the owner, 2026-12-25): a board
+  lowers its quantum or presents from a guest event. *(seen)*
 - **A replay cannot start from a snapshot cut before the log's first entry** (no place is
-  written until a stream has entered something). *(seen)*
-- **A `--break` during a replay exits 133**, not 127; `--on` and `--log-pc` hit counts change
-  a replay's digest. Documented; whether to change is open. *(seen)*
-- **`uam-run`'s one-machine fuzz runs take a live console** although decision 11 says live
-  input is what fuzzing refuses. *(seen)*
-- **Open for the owner:** a digest sink's chain across a restore (the presenter re-arms from
-  virtual time, so a cut run presents again what followed the cut); a replay comparing media
-  digests itself; per-machine `--audio`, `--video` and `--input`. *(read)*
+  written until a stream has entered something). Kept (2026-12-25). *(seen)*
+- **`--on` and `--log-pc` hit counts are machine state**, so they change a replay's digest.
+  Kept (2026-12-25): an instrument a run adds is part of it. *(seen)*
+- **Open:** per-machine `--audio`, `--video` and `--input` (23.17). *(read)*
 - **Not tested:** a big-endian host; a WAV past 4 GiB; the tone device on two-hart cycle
   clocks; `--input` with `--threads` end to end; `--record` of a host network port through
   `uam-run`. *(read)*
@@ -244,17 +240,21 @@ timing" is the guide). Nothing here changes a run that places no bus timing, dec
 stall and arms no steal.
 
 - **Accepted differences from the processors' documents:** the 6502's stack read at S, its
-  taken branch's interrupt delay, BBR/BBS's second read, WAI/STP's cycles on the W65C02S;
-  the Z80's steal landing at its own T-state and its unmodelled acknowledge. *(read)*
+  taken branch's interrupt delay, BBR/BBS's second read, WAI/STP's cycles on the W65C02S,
+  the 65C02s' halting kinds; the Z80's bus request landing at its own T-state and its
+  unmodelled acknowledge. Deferred by the owner (2026-12-25) until a board that depends on
+  one is built (`REDESIGN.md` 23.17). *(read)*
+- **A hold is for every line:** a line raised after the poll holds the boundary for every
+  line, one raised in time too (measured, `test_hold_every_line`); a hold per line needs
+  the bus-timed ISAs' interrupt entries to leave held lines pending and the late lines in
+  the `bus/HART` record; options with the owner (23.18). *(seen)*
 - **Rules no test pins:** `steal_halts` without `OTHER` on the Z80;
   the threaded runner's hold of a boundary steal on a unit-cost hart. *(read)*
 - **The allowance for declared stalls is blanket** (every access, RAM too, at its width's
   most calls into a declaring device): earlier stops at a limit; x86-64's entries are
   foreseen at a bound of 544 accesses of up to 8 bytes, so a stalling x86-64 hart on a cost
   table stops up to some 545 x 8 allowances early before an instruction that touches
-  memory. *(read)*
-- **`--trace mmio` prints no access time** on a bus-timed hart (23.5 said it would).
-  *(seen)*
+  memory. Kept (the owner, 2026-12-25): it stops a machine earlier, never later. *(read)*
 
 ## Build and tools
 

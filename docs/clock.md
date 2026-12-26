@@ -536,7 +536,7 @@ or `write`, one access of its); a table walk's write (`UAM_ACC_WALK`) stalls
 nothing, and a device must arm no steal from one. The allowance is blanket: it is added for RAM
 accesses too, since a block does not record where each access goes, so a
 machine that declares stalls stops some instructions earlier at a limit than
-it needs to (never later). Declare the least true bound. A device that
+it needs to (never later; kept so, decided 2026-12-25). Declare the least true bound. A device that
 declares nothing must stall and steal nothing inside an instruction, or a
 limit may be passed by what it adds; a machine whose devices declare nothing
 pays nothing.
@@ -699,7 +699,14 @@ ISA and its table: `docs/uam-isa.md` 6.2.
 - **One hart**; no schedules for the 8051, AVR or PIC; no data wait states
   of a memory region (a device's stall only); opcode fetches reach no device.
 - **A hold is for every line**: a line raised late holds, for one instruction,
-  another that was raised in time.
+  another that was raised in time (measured on both, every model and executor:
+  on the 6502 IRQ raised at cycle 0 of a NOP and NMI at cycle 1 take NMI after
+  the second instruction and no IRQ after the first; the Z80 alike with /NMI or
+  /INT at T-state 3). A hold per line is not built (`REDESIGN.md` 23.18).
+- **Deferred until a board depends on them** (`REDESIGN.md` 23.17): the
+  W65C02S's WAI and STP at 2 cycles, the 6502's branch delay, BBR/BBS's second
+  read, the stack read at S, the 65C02s' halting kinds, where a Z80 bus
+  request lands, the Z80's acknowledge.
 - **An x86-64 hart on a cost table** foresees every entry at its bound (544
   accesses: a double fault through task gates, each the most an 8-byte access
   can take), so with stalls declared it stops up to some 545 x 8 allowances
