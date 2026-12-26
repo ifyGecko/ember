@@ -149,7 +149,8 @@ entries into a device that stalls: an interrupt's that would not fit in the gran
 at its boundary, the machine short of the grant, runnable on a grant that reaches the
 entry's end, and taken there; an instruction that may raise an exception runs only where
 it fits with the exception's entry; a fetch fault and a requested reset are held at their
-boundary as an interrupt is (`docs/clock.md`, the time limit).
+boundary as an interrupt is; an access the bus serves in several calls into a device is
+foreseen at its most calls (`docs/clock.md`, the time limit).
 
 - `uam_world_run` returns true when every machine has stopped or waits for what cannot
   come, or the run was ended; false when every machine that runs reached `until` (world

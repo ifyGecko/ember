@@ -350,8 +350,9 @@ LED blink), read the **disassembly**.
   a debugger's access); the scheduler does not call it, so its timer callback calls the
   same catch-up first. `uam_device_stall(dev, cycles)` in an access op states a wait state:
   on a cycle clock it adds that many cycles to the accessing hart's time, on the instruction
-  clock it does nothing. A device that stalls declares the most it adds an access
-  (`uam_device_max_stall`), so that time limits hold; a device that takes the bus from the
+  clock it does nothing. A device that stalls declares the most it adds a call of its
+  `read` or `write` (`uam_device_max_stall`; ember counts the calls a split access makes),
+  so that time limits hold; a device that takes the bus from the
   processor (a DMA) steals its cycles through the board: `bus-timing.md`.
 - `uam_timer_init` once at create; `uam_clock_arm(clock, &t, absolute_tick)` to (re)arm;
   `uam_clock_cancel` in `reset` and `destroy`; save it in `save`. Never re-initialise an

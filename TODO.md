@@ -248,15 +248,11 @@ stall and arms no steal.
   the Z80's steal landing at its own T-state and its unmodelled acknowledge. *(read)*
 - **Rules no test pins:** a steal inside a stall; `steal_halts` without `OTHER` on the Z80;
   the threaded runner's hold of a boundary steal on a unit-cost hart. *(read)*
-- **The allowance for declared stalls is blanket** (every access, RAM too): earlier stops at
-  a limit; x86-64's entries are foreseen at a bound of 544 accesses, so a stalling x86-64
-  hart on a cost table stops up to 545 allowances early before an instruction that touches
+- **The allowance for declared stalls is blanket** (every access, RAM too, at its width's
+  most calls into a declaring device): earlier stops at a limit; x86-64's entries are
+  foreseen at a bound of 544 accesses of up to 8 bytes, so a stalling x86-64 hart on a cost
+  table stops up to some 545 x 8 allowances early before an instruction that touches
   memory. *(read)*
-- **Accesses the limit's rule does not foresee:** an access the bus splits (one spanning
-  regions, or wider than its device serves) stalls per piece and is counted once; a
-  PowerPC page's referenced or changed bit written while an access translates; a PowerPC
-  SPR a board serves in the hart's "spr" space (`mfspr`, `mtspr`, system register ops, not
-  helpers); what a board's reset hook does on the bus. *(read)*
 - **`--trace mmio` prints no access time** on a bus-timed hart (23.5 said it would).
   *(seen)*
 

@@ -69,9 +69,16 @@ passed:
 uam_device_max_stall(dev, wait_states);   /* device.h, before sealing; 0 withdraws it */
 ```
 
-ember adds the machine's declarations for every access of every instruction when it decides
-whether an instruction fits before a limit, so declare the least true bound: a large one
-makes runs stop earlier at a limit (never later), which costs nothing else.
+A stall is per call of the device's `read` or `write`: an access the bus serves in several
+calls (in the device's register units, `impl_min`/`impl_max`, a partial unit written
+without `write_masked` read first, or a byte at a time across regions) can stall in each.
+ember adds the machine's declarations for every access of every instruction, and each
+declaring device's again for every further call an access of that width can make into it,
+when it decides whether an instruction fits before a limit, so declare the least true
+bound: a large one makes runs stop earlier at a limit (never later), which costs nothing
+else. A table walk's write (`UAM_ACC_WALK` in `uam_device_access(dev)->attrs`) stalls
+nothing; arm no steal from one. A board's own accesses (`uam_space_read`/`_write`, a reset
+hook's included) are a tool's: they stall no processor.
 
 ## A device that takes the bus (a steal)
 

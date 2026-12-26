@@ -263,16 +263,23 @@ starts past it. Its clock is therefore never past the limit at the end of a run:
 - the other deadlines are unchanged: a timer, a round's end and `-n` still
   stop a hart before an instruction that starts at or past them;
 - foreseen too: the stalls and steals the machine's devices declare
-  (`uam_device_max_stall`), added for every access of the instruction, and the
-  steals armed on the hart before it ([bus timing](#steals));
+  (`uam_device_max_stall`), added for every access of the instruction (each
+  call the bus makes into a declaring device: an access across regions, made a
+  byte at a time, or in a device's register units, a partial unit read first
+  to merge, is foreseen at its width's most calls; an `AMO` or `CAS` as a read
+  and a write), and the steals armed on the hart before it
+  ([bus timing](#steals));
 - and the entries, where the machine declares stalls: their pushes and vector
   reads (as many as the ISA declares, `entry_accesses`), each with the same
-  allowance. An instruction that can raise an exception (an access that may
+  allowance (each the most an access up to the ISA's widest can take). An
+  instruction that can raise an exception (an access that may
   fault, a trap, a helper that may fault) runs only where it fits with its
   exception's entry (x86-64 544 accesses, AVR32A 2; the 8-bit ISAs halt on an
   exception and declare none); a helper's own accesses count as an access's
   do (each as many as its table declares: x86-64's far calls, task switches
-  and state saves, PowerPC's `lswx`/`stswx`, Xtensa's `rer`/`wer`). A fetch
+  and state saves, PowerPC's `lswx`/`stswx`, Xtensa's `rer`/`wer`), and a
+  system register op's as many as the ISA declares (`sysreg_accesses`: a
+  PowerPC SPR a board serves in the hart's "spr" space, one). A fetch
   fault (at a block's start) and a reset requested by a device (the 6502's
   reset vector, two reads for every hart, counted twice) are held at their
   boundary as an interrupt is. An interrupt's entry: the Z80 4, the 6502 5, the
@@ -287,17 +294,17 @@ starts past it. Its clock is therefore never past the limit at the end of a run:
   something is pending (enabled or not: the wake condition, `irq_wakeup`), a
   few instructions early at most (an x86-64 hart on a cost table, the one
   ISA whose entries are long, stops before an instruction that touches memory
-  up to 545 allowances early); a machine that declares no stalls pays
+  up to some 545 x 8 allowances early); a machine that declares no stalls pays
   nothing and stops where it did;
+- stalling nothing, so nothing to foresee: a table walk's write (a PowerPC
+  page's referenced or changed bit, `UAM_ACC_WALK`: a fetch's translation
+  writes it at a block's translation, whose time depends on where the run was
+  cut), a tool's access (a board's hook, `uam_space_read`/`_write`: a reset
+  hook's included) and a DMA's;
 - not foreseen: a stall or steal a device makes without declaring it, a
-  dynamic cost a lifter computes rather than names (no ISA's table does); an
-  access the bus splits (one that spans regions, or one wider than its device
-  serves: each piece stalls, the access is counted once); a PowerPC page's
-  referenced or changed bit written while an access translates, and a PowerPC
-  SPR a board serves in the hart's "spr" space (`mfspr`, `mtspr`); what a
-  board's reset hook does on the bus; and an idle hart's catch-up at a clock
-  slower than the root, which ends at its first cycle at or past the limit (a
-  waiting hart runs no instruction).
+  dynamic cost a lifter computes rather than names (no ISA's table does); and
+  an idle hart's catch-up at a clock slower than the root, which ends at its
+  first cycle at or past the limit (a waiting hart runs no instruction).
 
 A hart on unit cost, or on the instruction clock, stops as before: every
 instruction costs one cycle, so one that starts before the limit ends by it
@@ -519,9 +526,14 @@ uam_device_max_stall(dev, wait_states + longest_steal);   /* device.h */
 ```
 
 The time limit's rule (below) adds the sum of the machine's declarations for
-every `LD` and `ST` of an instruction (and `AMO` and `CAS`), on every hart that
+every `LD` and `ST` of an instruction (and `AMO` and `CAS`, a read and a
+write), and each declaring device's declaration again for every further call
+the bus can make into it for an access of that width (its register units, a
+read to merge, a byte at a time across regions), on every hart that
 charges a cost table, bus-timed or not, so a stall never carries a hart past a
-limit or a world's grant. The allowance is blanket: it is added for RAM
+limit or a world's grant. A device's stall is per call (one call of its `read`
+or `write`, one access of its); a table walk's write (`UAM_ACC_WALK`) stalls
+nothing, and a device must arm no steal from one. The allowance is blanket: it is added for RAM
 accesses too, since a block does not record where each access goes, so a
 machine that declares stalls stops some instructions earlier at a limit than
 it needs to (never later). Declare the least true bound. A device that
@@ -676,8 +688,9 @@ ISA and its table: `docs/uam-isa.md` 6.2.
 - **A hold is for every line**: a line raised late holds, for one instruction,
   another that was raised in time.
 - **An x86-64 hart on a cost table** foresees every entry at its bound (544
-  accesses: a double fault through task gates), so with stalls declared it
-  stops up to 545 allowances before its limit at an instruction that touches
+  accesses: a double fault through task gates, each the most an 8-byte access
+  can take), so with stalls declared it stops up to some 545 x 8 allowances
+  before its limit at an instruction that touches
   memory, and a world forces its turns there (its cost is a fiction anyway: a
   cycle an instruction).
 

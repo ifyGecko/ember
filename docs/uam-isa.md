@@ -278,7 +278,8 @@ no bus: none. A helper's accesses are its table's, `uam_helper_desc.accesses` (i
 far transfers, task switches and state saves; PowerPC's `lswx`, `stswx`, `mfdcr` and
 `mtdcr`; Xtensa's `rer` and `wer`; the PIC's indirect core registers). On a hart on a cost
 table whose machine declares stalls, the time limit's rule holds an interrupt whose entry,
-each access with the machine's allowance, would not fit before the limit: the hart stops at
+each access with the most an access up to the ISA's widest (`uam_isa.widest_access`, in
+bytes: 1, 2, 4 or 8; 0 means 8) can add, would not fit before the limit: the hart stops at
 the boundary, the interrupt pending, and takes it there when it next runs; it runs an
 instruction that may raise an exception (an op that may fault, a helper with
 `UAM_HELPER_MAY_FAULT`) only where the instruction and the exception's entry fit; and it
@@ -446,7 +447,8 @@ effect ∈ { PURE, READS_STATE, WRITES_STATE, MAY_FAULT }   (a bitmask)
 ```
 
 - `accesses`: the most bus accesses one call makes as the hart, whatever its arguments (0:
-  none), which the time limit's rule foresees on a cost table as it does an `LD`'s (§6.2).
+  none), which the time limit's rule foresees on a cost table, each as an access up to the
+  ISA's widest (`widest_access`, §6.2).
 
 - `PURE` helpers are deterministic functions of their arguments. They do not accept guards,
   and optimisers may move or remove them.
@@ -461,8 +463,15 @@ effect ∈ { PURE, READS_STATE, WRITES_STATE, MAY_FAULT }   (a bitmask)
 A helper for an instruction that reaches registers a board serves (x86 `RDMSR`/`WRMSR`, the
 implementation SPRs and DCRs of PowerPC, Xtensa `RER`/`WER`) reads and writes the hart's
 register space (`uam_isa.reg_spaces`: a name and a register width) with
-`uam_cpu_reg_space_read`/`_write`: register n is at n times the width, the hart is the master,
-`UAM_ERR_INVALID` means nothing serves it there and the module applies its own policy.
+`uam_cpu_reg_space_read`/`_write` (the core's `uam/bus.h`, for ISA modules alone: no board can
+make an access as the hart): register n is at n times the width, the hart is the master,
+`UAM_ERR_INVALID` means nothing serves it there and the module applies its own policy. A
+`SYSRD` or `SYSWR` whose register is served so (the PowerPC's SPRs a board serves in "spr")
+is foreseen by the time limit's rule through `uam_isa.sysreg_accesses(cpu, id, write)`, the
+most bus accesses the op makes (NULL or 0: none; §6.2). A table walk's write of the
+page table (a referenced or changed bit) carries `UAM_ACC_WALK`: it stalls nothing, since a
+translation for a fetch can be made at a block's translation, at a time that depends on
+where a run was cut.
 
 Helpers are the pressure valve for complex semantics (floating point an F op cannot express,
 crypto, `mret`-style mode switches). A floating-point helper can compute on `uam/fp.h`, the
@@ -800,7 +809,9 @@ multiprocessor machine is about to run this hart after another: state the platfo
 once for all processors follows it), `pc_moved` (§10b), `access_state` (§6.1), `reg_spaces`
 (§7.4), and bus timing's `bus_timing`, `irq_sample`, `irq_held` and `steal_halts` with
 `entry_accesses`, the most bus accesses an interrupt's, an exception's and a reset's entry
-make, which the time limit's rule foresees on a cost table (§6.2). A module reaches the rest of the machine
+make, `sysreg_accesses`, the most one system register op makes, and `widest_access`, the
+widest of those and a helper's accesses in bytes, which the time limit's rule foresees on a
+cost table (§6.2). A module reaches the rest of the machine
 through its hart: `init` publishes the hart's line ends and declares its port ends on the
 hart's brick (`uam_cpu_brick`; each input into `uam_cpu_irq_sink`), the module reads time
 and arms its timers on the hart's clock (`cpu->clock`), reads the number its guest sees as

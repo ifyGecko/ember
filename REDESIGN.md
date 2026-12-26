@@ -9697,7 +9697,14 @@ video, audio or input stream class.
   no proof of their region); open in 23.18. The accesses an interrupt's entry makes are
   foreseen since irq-entry-past's fix (74ba17b, 23.18), and an exception's, a reset's and a
   helper's since d4a78ef (23.18): the ISA declares their most (`entry_accesses` by kind,
-  `uam_helper_desc.accesses`), each with the same allowance.
+  `uam_helper_desc.accesses`), each with the same allowance. Since the four paths' fix
+  (23.18): the allowance is per call into a device, not per access, so an access the bus
+  serves in pieces (across regions, a byte at a time, or in a device's register units, a
+  partial unit read to merge) is foreseen at its width's and kind's most calls
+  (`uam_bus_dev_calls`; an `AMO` or `CAS` a read and a write), and an entry's, a helper's
+  and a system register op's accesses each at the most of an access up to the ISA's widest
+  (`widest_access`); a PowerPC SPR served in "spr" is foreseen by the ISA's
+  `sysreg_accesses`; a table walk's write stalls nothing (`UAM_ACC_WALK`).
 - **Steals.** A device that takes the bus (a DMA, a video fetch that halts the processor)
   arms a steal: cycles taken from a hart from a time on. A bus-timed hart applies it at its
   first access at or after that time of a kind its model halts on (the NMOS 6502 halts on
@@ -9732,7 +9739,9 @@ video, audio or input stream class.
   exception's entry, a reset's vector reads and a helper's accesses could too, until
   d4a78ef (23.18): an instruction that may raise an exception runs only where its
   exception's entry fits, a fetch fault and a reset are held at their boundary as an
-  interrupt is.
+  interrupt is. An access the bus serves in pieces, a PowerPC table walk's write and an SPR
+  a board serves could too, until the four paths' fix (23.18); a board's hooks never could
+  (their accesses are a tool's or a DMA's, which stall no hart).
 - **Several harts in rounds.** A shared device reads the monotone timeline, up to a quantum
   ahead of a hart behind it; per-access times are exact only for devices on the hart's own
   clock. Bus timing is refused on a machine of several harts in step 10 (23.16 decision 12;
@@ -10060,6 +10069,7 @@ rule), the identity gate identical at each.
   their own T-state; the stepped interpreter is core-private with two modes; the 6502's
   stack read at S is not made; the interrupt's entry is not foreseen by the limit rule
   (foreseen since 74ba17b, an exception's, a reset's and a helper's accesses since d4a78ef,
+  an access in pieces, a table walk's write and an SPR in "spr" since the four paths' fix,
   23.18);
   `--trace mmio` prints no access time.
 
@@ -10197,7 +10207,33 @@ next block, whose end depends on where the run was cut; the run loop now takes i
 boundary. `test_entry_held` (x86-64 #DE, #DE after an access, INT3, UD2 and an NMI; AVR32A
 an address exception, SCALL, a fetch fault and INT0; Xtensa's RER: interpreter and JIT, cut
 at every limit, and a world on both runners), `test_bus_6502`'s one-device and reset
-cases; `docs/clock.md`, the time limit).
+cases; `docs/clock.md`, the time limit), and the four paths the rule still did not
+foresee (read after d4a78ef; fixed in be39542, ABI 87): (1) an access the bus serves in
+pieces stalls once per call into a device, and was counted once: the allowance is now
+per call, `uam_bus_hart.acc[kind][width]` from each declaring device's most calls
+(`uam_bus_dev_calls`, the bus's own unit rule: a partial unit written without
+`write_masked` read first, a misaligned one in more units) or a byte at a time where the
+access crosses regions, less the one call already in the sum; an `AMO` or `CAS` a read and a
+write; an entry's, a helper's and a system register op's accesses at the most of an access
+up to the ISA's widest (`uam_isa.widest_access`, new; 0 = 8); (2) PowerPC's referenced and
+changed bits, written by the walk of any translation, a fetch's included (at a block's
+translation, `spin.c`, the instruments), whose time depends on where a run was cut: no
+count could be cut-independent, so the write is marked `UAM_ACC_WALK` (access.h, new) and
+`uam_device_stall` ignores it, as it ignores a tool's and a DMA's; (3) an SPR a board serves
+in the hart's "spr" space: `uam_isa.sysreg_accesses(cpu, id, write)` (new), the PowerPC 1
+for every SPR number (a bound), read by the rule for `SYSRD` and `SYSWR`; the only ISA
+whose system register ops reach a register space (x86-64's MSRs, Book E's DCRs and Xtensa's
+external registers go through helpers, counted); (4) a board's hooks: unreachable, proved by
+reading every way a board reaches the bus (a tool's access, `uam_space_*`, names no master;
+a DMA's names its device; a steal is foreseen as before), but for
+`uam_cpu_reg_space_read`/`_write`, which made a hart-mastered access and were public: moved
+to the core's private `uam/bus.h`, for ISA modules only, so no board can make one. With the
+fix, `block_worst` adds the larger of the two entries, not their sum (an exception ends the
+block at a boundary of every timeline). `test_entry_held` (x86-64 a store a byte at a time,
+across the device's end, merged; AVR32A XCHG a byte at a time, its stack in byte units;
+RISC-V a load a byte at a time, across the device's end, an AMO; PowerPC a load's and a
+fetch's walk, MFSPR; the 6502's merged store and IRQ, the Z80's merged store on every
+executor; a reset hook's accesses; a reset the host poll requests).
 
 **Decisions for the owner.**
 
@@ -10235,8 +10271,9 @@ cases; `docs/clock.md`, the time limit).
   established from a cycle-by-cycle listing. Affects where a DMA's steal lands on those two.
   Settled by a document or by a board that needs it.
 - **The stall allowance is blanket** (T5 departure 1): a machine's declarations are added
-  for every `LD`, `ST`, `AMO` and `CAS` of an instruction on every cost-table hart, RAM
-  accesses too, since a block's accesses carry no proof of their region (23.16 decision 4
+  for every `LD`, `ST`, `AMO` and `CAS` of an instruction on every cost-table hart (since
+  the four paths' fix at the access's width's and kind's most calls into the declaring
+  devices, 23.4), RAM accesses too, since a block's accesses carry no proof of their region (23.16 decision 4
   said only the accesses a block cannot prove reach RAM or ROM). Affects how early a
   machine that declares stalls stops at a limit (never later; T7's worked example stops at
   cycle 58 under a limit of 80). Options: keep; a proof per access (the region the access
@@ -10299,15 +10336,20 @@ cases; `docs/clock.md`, the time limit).
 - The 65C02s' unused opcodes make no access (neither transcription establishes the reads
   T3 assumed); the NMOS undocumented opcodes' bus behaviour is their modes'.
 - A bus-timed hart with a steal pending runs on the interpreter until it is taken.
-- Accesses the time limit's rule does not foresee (read after d4a78ef): an access the bus
-  splits (spanning regions, or wider than its device serves) stalls per piece and is
-  counted once; a PowerPC page's referenced or changed bit written while an access
-  translates (an `LD` or `ST` counts one access); a PowerPC SPR a board serves in the hart's
-  "spr" space (`mfspr`, `mtspr` are system register ops, counted as none); what a board's
-  reset hook does on the bus.
-- x86-64 on a cost table foresees every entry at its bound, 544 accesses, so with stalls
-  declared it stops before an instruction that touches memory up to 545 allowances early,
-  and a world forces its turns there (its cost table is a cycle an instruction).
+- x86-64 on a cost table foresees every entry at its bound, 544 accesses, each at the most
+  an access of 8 bytes can take (8 calls a byte at a time, 16 where each byte of a device's
+  unit is read to merge), so with stalls declared it stops before an instruction that
+  touches memory up to some 545 x 8 allowances early, and a world forces its turns there
+  (its cost table is a cycle an instruction).
+- The per-call bound is a bound: an access of 8 bytes is foreseen as made a byte at a time
+  wherever any declaring device could see it so (across regions), and a system register or
+  an entry's access at the ISA's widest; a machine whose stalling devices serve every width
+  whole pays a little more than before only where its accesses could cross a region.
+- A PowerPC table walk's referenced and changed bits written into a device that stalls do
+  not stall (`UAM_ACC_WALK`): a fetch's translation writes them at a block's translation,
+  whose time depends on where the run was cut, so a stall there could not be
+  cut-independent. Such a device must not arm a steal from that write (none in the tree
+  does).
 - The stepped interpreter: a poll at an instruction's last cycle is not expressible
   (`poll < n`; neither ISA needs it); a table's cycles past the IR's count are reported, not
   walked; it is not placeable outside tests (stepping by cycle in the monitor and gdb is
@@ -10340,12 +10382,15 @@ cases; `docs/clock.md`, the time limit).
   by every executor); `steal_halts` without `OTHER` on the Z80 (the core's rules cannot tell
   the two on its instructions); the stepped interpreter's continuation polling as an
   instruction's end (the table's poll and the model's differ nowhere on the Z80). Since
-  d4a78ef: the exception's entry dropped from a block's worst (`block_worst`: every ISA's
-  interrupt entry is at least its exception's, and `max_cost` holds the interrupt's), and
+  d4a78ef: the exception's entry dropped from a block's worst (`block_worst`, now the
+  larger of the two: every ISA's interrupt entry is at least its exception's, so the
+  mutation changes nothing in the tree), and
   x86-64's count lowered within its bound (544 against real mode's 3 pushes: lowered to 2
   it is caught). The 6502's reset count lowered to 1, or counted once a hart, is caught only
   by `test_bus_6502`'s pinned hold (the hart at 0 under a limit of 3): one reset of one
-  hart reads 2, under either.
+  hart reads 2, under either. Since the four paths' fix: a reset's accesses at the bare
+  allowance, not at the widest access's (the only reset that reads, the 6502's, reads a
+  byte, never more than one call).
 - **The threaded runner's widened hold** (T5 departure 8): no test holds a steal on a
   unit-cost hart on threads; and no test runs a world of one bus-timed machine on threads
   (a world of two, a bus-timed Z80 and a spinning hart, runs on threads in `test_bus_z80`'s
