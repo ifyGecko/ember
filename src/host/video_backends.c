@@ -129,10 +129,15 @@ static const uint8_t *row_rgb(const uam_video_frame_info *f, uint32_t y, uint8_t
 
 /* ---- digest ------------------------------------------------------------------------------- */
 
+/* The chain (count, running) is the stream's state in the snapshots of the machine that
+ * took it (snapshot.c, backend.h: Media chains); the marks are the last n frames' up to the count,
+ * each with the running digest after it (after[], so that a restore keeps the marks that
+ * still lead to its chain and drops the rest). */
 typedef struct digest_sink {
     uam_video       v;
-    uint64_t        running;
+    uint64_t        running, count;
     uam_video_mark *marks;
+    uint64_t       *after;
     size_t          n, cap;
     void           *tmp;   /* a row as 0x00RRGGBB */
     size_t          tmp_cap;
@@ -147,14 +152,19 @@ static bool digest_frame(uam_video *v, const uam_video_frame_info *f)
     if (s->n == s->cap) {
         size_t cap = s->cap ? 2 * s->cap : 64;
         uam_video_mark *m = realloc(s->marks, cap * sizeof(*m));
-        if (!m)
+        if (m)
+            s->marks = m;
+        uint64_t *a = m ? realloc(s->after, cap * sizeof(*a)) : NULL;
+        if (!a)
             return false;
-        s->marks = m;
+        s->after = a;
         s->cap = cap;
     }
     const uint64_t d = digest_of(f, tmp);
-    s->marks[s->n++] = (uam_video_mark){ f->time, d };
     s->running = media_mix(media_mix(s->running, f->time), d);
+    s->marks[s->n] = (uam_video_mark){ f->time, d };
+    s->after[s->n++] = s->running;
+    s->count++;
     return true;
 }
 
@@ -162,12 +172,35 @@ static void digest_destroy(uam_brick *b)
 {
     digest_sink *s = (digest_sink *)(void *)b;
     free(s->marks);
+    free(s->after);
     free(s->tmp);
+}
+
+static bool digest_chain(const uam_backend *b, uint64_t c[3])
+{
+    const digest_sink *s = (const digest_sink *)(const void *)b;
+    c[0] = s->count;
+    c[1] = 0;
+    c[2] = s->running;
+    return true;
+}
+
+static void digest_set_chain(uam_backend *b, const uint64_t c[3])
+{
+    digest_sink *s = (digest_sink *)(void *)b;
+    /* The marks held are those of frames base .. count - 1; those up to the restored count
+     * stay where the chain they lead to is the restored one. */
+    const uint64_t base = s->count - s->n;
+    s->n = c[0] > base && c[0] <= s->count && s->after[c[0] - base - 1] == c[2]
+         ? (size_t)(c[0] - base) : 0;
+    s->count = c[0];
+    s->running = c[2];
 }
 
 static const uam_video_ops digest_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "video-digest",
-                            .destroy = digest_destroy } },
+                            .destroy = digest_destroy },
+                 .chain = digest_chain, .set_chain = digest_set_chain },
     .frame = digest_frame,
 };
 
@@ -182,11 +215,12 @@ bool uam_video_digest_get(const uam_video *v, uint64_t *frames, uint64_t *runnin
         return false;
     const digest_sink *s = UAM_CONTAINER_OF(v, digest_sink, v);
     if (frames)
-        *frames = s->n;
+        *frames = s->count;
     if (running)
         *running = s->running;
     return true;
 }
+
 
 size_t uam_video_digest_marks(const uam_video *v, uam_video_mark *out, size_t max)
 {

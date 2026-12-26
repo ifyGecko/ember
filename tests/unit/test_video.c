@@ -602,32 +602,91 @@ static void test_presenting(bool jit)
         uam_world_free(w);
     }
 
-    /* A snapshot mid-run, restored: the machine runs on to the same state; the sink goes on
-     * after its frames and gets the same frames again. */
+    /* A snapshot mid-run, restored: the machine runs on to the same state, and the sink's
+     * chain is state (backend.h, Media chains): back to the snapshot's, then on to the
+     * uncut run's, its marks those of the uncut run. */
     uam_world *w = uam_world_new();
     uam_video *v = uam_video_digest_create(w, "video");
     uam_machine *m = fb_machine(w, "main", v, jit);
     CHECK(m && uam_world_seal(w) == UAM_OK, "sealed");
     if (!m)
         return;
+    uam_snapshot *s0 = NULL;
+    CHECK(uam_snapshot_take(m, &s0) == UAM_OK, "a snapshot before any frame");
     uam_machine_run(m, RUN / 2);
     uam_snapshot *s = NULL;
     CHECK(uam_snapshot_take(m, &s) == UAM_OK, "snapshot mid-run");
     const size_t at = uam_video_digest_marks(v, NULL, 0);
+    uint64_t at_n = 0, at_d = 0;
+    uam_video_digest_get(v, &at_n, &at_d);
+    CHECK(at > 0 && at_n == at, "frames before the snapshot (%zu)", at);
     uam_machine_run(m, RUN - RUN / 2);
     const uint64_t end1 = digest_of_machine(m);
     const size_t n1 = uam_video_digest_marks(v, NULL, 0);
     CHECK(end1 == plain && n1 == nm[0], "split by a snapshot: as one run");
     CHECK(s && uam_snapshot_restore(m, s) == UAM_OK, "restored");
-    CHECK(uam_video_digest_marks(v, NULL, 0) == n1, "a restore leaves the sink as it is");
+    uint64_t r_n = 0, r_d = 0;
+    uam_video_digest_get(v, &r_n, &r_d);
+    CHECK(r_n == at_n && r_d == at_d && uam_video_digest_marks(v, NULL, 0) == at,
+          "a restore puts the digest sink at the snapshot's chain (%llu frames, %zu marks)",
+          (unsigned long long)r_n, uam_video_digest_marks(v, NULL, 0));
     uam_machine_run(m, RUN - RUN / 2);
     CHECK(digest_of_machine(m) == plain, "run on from the snapshot: the same state");
     const size_t n2 = uam_video_digest_marks(v, NULL, 0);
     uam_video_mark *all = calloc(n2 + 1, sizeof(*all));
     uam_video_digest_marks(v, all, n2);
-    CHECK(n2 == n1 + (n1 - at) && !memcmp(all + n1, all + at, (n1 - at) * sizeof(*all)),
-          "after the restore the frames after the snapshot again (%zu, %zu, %zu)", at, n1, n2);
+    uint64_t e_d = 0;
+    uam_video_digest_get(v, NULL, &e_d);
+    CHECK(n2 == nm[0] && !memcmp(all, marks[0], n2 * sizeof(*all)) && e_d == run_d[0],
+          "run on from the restore: the uncut run's frames and digest (%zu of %zu)", n2, nm[0]);
     free(all);
+    /* The snapshot before any frame holds no chain: restored, the sink has presented
+     * nothing, and runs on to the uncut run's. */
+    CHECK(s0 && uam_snapshot_restore(m, s0) == UAM_OK, "restored to the start");
+    uam_video_digest_get(v, &r_n, &r_d);
+    CHECK(r_n == 0 && r_d == 0 && uam_video_digest_marks(v, NULL, 0) == 0,
+          "a snapshot without the chain: nothing presented");
+    uam_machine_run(m, RUN);
+    uam_video_digest_get(v, &r_n, &r_d);
+    CHECK(r_n == nm[0] && r_d == run_d[0], "and on to the uncut run's chain");
+    /* Saved to a file and loaded into another world: the chain goes with it, the marks of
+     * the frames before it are not there (they begin at the restored count). */
+    char path[300];
+    snprintf(path, sizeof(path), "%s/chain.snap", tmpdir);
+    CHECK(uam_snapshot_save(s, path) == UAM_OK, "saved");
+    uam_snapshot *sl = NULL;
+    CHECK(uam_snapshot_load(path, &sl) == UAM_OK, "loaded");
+    unlink(path);
+    for (int with_sink = 1; with_sink >= 0; with_sink--) {
+        uam_world *w2 = uam_world_new();
+        uam_video *v2 = with_sink ? uam_video_digest_create(w2, "video") : NULL;
+        uam_machine *m2 = fb_machine(w2, "main", v2, jit);
+        CHECK(m2 && uam_world_seal(w2) == UAM_OK, "another world sealed");
+        if (!m2)
+            break;
+        CHECK(sl && uam_snapshot_restore(m2, sl) == UAM_OK, "the chain restored in another world "
+              "(%s a sink)", with_sink ? "with" : "without");
+        if (v2) {
+            uam_video_digest_get(v2, &r_n, &r_d);
+            CHECK(r_n == at_n && r_d == at_d && uam_video_digest_marks(v2, NULL, 0) == 0,
+                  "another world's sink at the snapshot's chain, no marks before it");
+        }
+        uam_machine_run(m2, RUN - RUN / 2);
+        CHECK(digest_of_machine(m2) == plain, "the uncut run's state");
+        if (v2) {
+            uam_video_digest_get(v2, &r_n, &r_d);
+            const size_t held = uam_video_digest_marks(v2, NULL, 0);
+            uam_video_mark *tail = calloc(held + 1, sizeof(*tail));
+            uam_video_digest_marks(v2, tail, held);
+            CHECK(r_n == nm[0] && r_d == run_d[0] && held == nm[0] - at
+                  && !memcmp(tail, marks[0] + at, held * sizeof(*tail)),
+                  "another world ends with the uncut run's chain, the marks after the cut");
+            free(tail);
+        }
+        uam_world_free(w2);
+    }
+    uam_snapshot_free(sl);
+    uam_snapshot_free(s0);
     uam_snapshot_free(s);
     uam_world_free(w);
     free(marks[0]);
@@ -782,10 +841,11 @@ typedef struct vga_run {
     uint64_t        digest;   /* the machine's state at VGA_T */
     size_t          n, at;    /* frames; of them, presented by the cut */
     uam_video_mark *marks;
+    uint64_t        count, running;   /* the sink's chain at VGA_T */
 } vga_run;
 
 /* A run to VGA_T, cut at `cut` (0: none); `restore`: from a snapshot at the cut, restored
- * in a new world whose sink starts empty. */
+ * in a new world whose sink starts empty (the snapshot's chain then its own). */
 static vga_run vga_go(unsigned harts, bool cycles, bool jit, bool present, uint64_t cut,
                       bool restore)
 {
@@ -823,6 +883,7 @@ static vga_run vga_go(unsigned harts, bool cycles, bool jit, bool present, uint6
         r.n = uam_video_digest_marks(v, NULL, 0);
         r.marks = calloc(r.n + 1, sizeof(*r.marks));
         uam_video_digest_marks(v, r.marks, r.n);
+        uam_video_digest_get(v, &r.count, &r.running);
     }
     uam_world_free(w);
     return r;
@@ -859,14 +920,15 @@ static void test_vga_presenter(void)
                     free(c.marks);
                     vga_run rr = vga_go(harts, cycles, jit, true, cuts[k], true);
                     bad_rest += rr.digest != whole.digest || rr.at > whole.n
-                                || rr.n != whole.n - rr.at
+                                || rr.n != whole.n - rr.at || rr.count != whole.count
+                                || rr.running != whole.running
                                 || memcmp(rr.marks, whole.marks + rr.at, rr.n * sizeof(*rr.marks));
                     free(rr.marks);
                 }
                 CHECK(bad_cut == 0, "cut once: %u of %zu runs differ in frames or state", bad_cut,
                       sizeof(cuts) / sizeof(cuts[0]));
                 CHECK(bad_rest == 0, "restored from a snapshot at the cut: %u of %zu runs differ "
-                      "in the frames after it or in state", bad_rest, sizeof(cuts) / sizeof(cuts[0]));
+                      "in the frames after it, the sink's chain or in state", bad_rest, sizeof(cuts) / sizeof(cuts[0]));
                 free(whole.marks);
             }
 

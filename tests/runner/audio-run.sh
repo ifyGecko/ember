@@ -4,8 +4,9 @@
 # starts it and waits (wfi): the digest line the same in two runs, and in a run recorded and
 # its replay; the guest's state digest the same with a digest, a WAV, a pipe sink and none;
 # the WAV file a right header for its samples (16-bit mono at 44100); a run cut by a
-# snapshot and run on from it ends in the uncut run's state, and its two WAV files hold the
-# uncut run's samples between them; the pipe sink's chunks; the refusals (a board with no
+# snapshot and run on from it ends in the uncut run's state, its two WAV files hold the
+# uncut run's samples between them, and with a digest sink in both it ends with the uncut
+# run's digest line (the chain in the snapshot); the pipe sink's chunks; the refusals (a board with no
 # device to take /audio, an unknown sink, fuzzing).
 #
 #   audio-run.sh UAM_TEST_RUN
@@ -92,6 +93,18 @@ else
     fail "cut by a snapshot: state $(state cut2) (want $s), samples:" \
         "$(cmp "$tmp/joined" "$tmp/whole" 2>&1)"
     cat "$tmp/cut1.err" "$tmp/cut2.err"
+fi
+
+# The same cut with a digest sink in both runs: the run on ends with the uncut run's line.
+"$run" -b rv32-test --console null -o tone=1 --max-time 50ms --audio digest \
+    --save-snapshot "$tmp/dcut.snap" "$tmp/tone.bin" </dev/null >/dev/null 2>"$tmp/dcut1.err"
+go dcut2 --max-time 50ms --load-snapshot "$tmp/dcut.snap" --audio digest
+if [ "$(state dcut2)" = "$s" ] && [ "$(line dcut2)" = "$(line d1)" ]; then
+    ok "cut by a snapshot, a digest sink in both: the uncut run's line and state"
+else
+    fail "cut by a snapshot, a digest sink: '$(line dcut2)' (want '$(line d1)'), state" \
+        "$(state dcut2) (want $s)"
+    cat "$tmp/dcut1.err" "$tmp/dcut2.err"
 fi
 
 # Recorded and replayed: the same audio.

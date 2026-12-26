@@ -19,6 +19,9 @@
  *   - the input a console or network stream a device of the machine took holds
  *     undelivered, and the place of a script mid-way, as the record
  *     "backend/NAME", only when there is any (backend.h: Queued input),
+ *   - the chain of a digest sink a brick of the machine took (video.h, audio.h), as the
+ *     record "backend/NAME" too, once begun: the host's record of what was presented,
+ *     written last and left out of uam_snapshot_digest (backend.h: Media chains),
  *   - the machine's pending reset request and stall count, and each hart's
  *     per-arrival hook latch.
  *
@@ -149,7 +152,8 @@ bool       uam_snapshot_brick_at(const uam_snapshot *s, uint32_t i, uam_snapshot
  * monitor's reply); "" if the last of those calls in this thread succeeded or failed
  * for want of memory. */
 const char *uam_snapshot_error(void);
-/* One number for everything a snapshot holds of the guest: the component state, and every
+/* One number for everything a snapshot holds of the guest: the component state (not a
+ * digest sink's chain, which is the host's record of what was presented), and every
  * region's name, place, kind and non-zero pages (a region that shares a store, which
  * earlier region it shares; the space's name where the regions are of more than one
  * space, so that a machine of one space has the number it had). Not the board's or the

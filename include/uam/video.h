@@ -25,14 +25,18 @@
  * Taken. A device that presents to a stream may say so with uam_backend_take (backend.h), so
  * that uam_backend_taker and uam_backend_now answer for it; frames are accepted either way.
  *
- * Snapshots. A video stream holds nothing a snapshot keeps: the machine's snapshot has no
- * record of it, so a machine presenting to a sink saves exactly what it saves presenting to
- * none, and its state digest is the same. A restore leaves a sink as it is: what it has
- * written stays written (a file sink's files, a pipe's bytes, a digest sink's frames), and
- * the frames presented after the restore follow them, as a console's output after a restore
- * follows what it wrote before. A sink is the host's record of what was shown, in the
- * host's order; to compare the frames of two runs that restore, compare the frames each
- * presented after its restore (uam_video_digest_marks gives each with its time).
+ * Snapshots. A machine presenting to a sink has the state digest it has presenting to none.
+ * A digest sink's chain (its frame count and running digest) is state of the machine whose
+ * brick took the stream (a presenter, uam_backend_take): saved in its snapshots as the record
+ * "backend/NAME" once a frame was presented, left out of the state digest (backend.h, Media
+ * chains), and put back by a restore (to none where the snapshot holds none), so a run
+ * restored to a state and run on ends with the frame count and running digest of the run
+ * through that state, in this process or another. Its marks follow: those of the frames up
+ * to the restored count stay where they lead to the restored chain (a restore to an earlier
+ * snapshot of the same run), and the rest go (a restore of another run's, or another
+ * process's: the marks then begin at the restored count). Any other sink keeps what it
+ * wrote (a file sink's files, a pipe's bytes), and the frames presented after a restore
+ * follow them, as a console's output after a restore follows what it wrote before.
  *
  * Pixel formats. Two: UAM_PIXEL_XRGB8888, a uint32_t a pixel holding 0x00RRGGBB in the
  * host's byte order, its top byte ignored (what uam_vga_render gives, dev/vga.h), and
@@ -176,8 +180,10 @@ typedef struct uam_video_mark {
 /* A digest sink's frame count and running digest (above); false, nothing written, if v is
  * not a digest sink. Either pointer may be NULL. */
 bool        uam_video_digest_get(const uam_video *v, uint64_t *frames, uint64_t *running);
-/* A digest sink's frames from the first, up to `max` of them into out (NULL with max 0:
- * none); returns how many it holds (0 if v is not a digest sink). */
+/* A digest sink's frames it holds marks for, the first of them first, up to `max` of them
+ * into out (NULL with max 0: none); returns how many it holds (0 if v is not a digest sink).
+ * They are the last ones up to the frame count: all of them, but after a restore that drops
+ * marks (Snapshots, above), from there on. */
 size_t      uam_video_digest_marks(const uam_video *v, uam_video_mark *out, size_t max);
 
 #endif /* UAM_VIDEO_H */

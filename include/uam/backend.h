@@ -58,6 +58,18 @@
  * queue is kept elsewhere (UAM_BRICK_STATELESS: a link adapter's, saved with its port), or a
  * source that is not the one whose place the snapshot holds.
  *
+ * Media chains. An output stream whose ops give a chain (`chain`, `set_chain`: the digest
+ * sinks of video.h and audio.h) and that a brick of a machine took (uam_backend_take: a
+ * presenter, a device that makes sound) is state of that machine as far as its chain goes:
+ * saved as the record "backend/NAME" (its class, video or audio, and the chain) once the
+ * chain has begun, last in the snapshot, and left out of the state digest (the host's record
+ * of what was presented, not the guest's: a machine presenting to a digest sink has the
+ * digest it has presenting to none). A restore puts each such stream of the machine at the
+ * snapshot's chain, or at none (nothing presented) where the snapshot holds none, so a run
+ * restored to a state and run on ends with the chain of the run through that state. A
+ * snapshot's chain for a stream this run does not have, or has as another sink, is passed
+ * over. Every other output stream (a file, a pipe) keeps what it wrote.
+ *
  * Stores. A store says which it is: read-only, volatile (writes kept in host memory and
  * saved by its controller with its own state) or persistent (writes reach the host file).
  * A persistent store taken by a device notes that device's machine unrestorable
@@ -112,6 +124,13 @@ typedef struct uam_backend_ops {
      * expects, its steps. Its presence says the stream is scripted: a recorder names it in
      * its log instead of recording it, and a replay checks it (record.h). */
     uint64_t (*digest)(const uam_backend *b);
+    /* Optional, an output stream (video, audio) whose record of what it was given is a
+     * chain (a digest sink, video.h and audio.h): `chain` gives it, c[0] the frames or chunks
+     * so far, c[1] and c[2] the sink's own (an audio digest sink's sample frames and its
+     * running digest, a video one's 0 and its running digest); false: none to give now.
+     * `set_chain` puts the sink at a chain a restore gives (Media chains, below). */
+    bool (*chain)(const uam_backend *b, uint64_t c[3]);
+    void (*set_chain)(uam_backend *b, const uint64_t c[3]);
 } uam_backend_ops;
 
 struct uam_stream_gate;

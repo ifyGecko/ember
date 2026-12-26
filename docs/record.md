@@ -549,7 +549,8 @@ clocks, the state at the first point between turns past that tick: **up to a rou
 (`--quantum`) late**, never at a pause inside a turn, so a run of several harts that stops
 inside its first round shows none. A mode it does not render presents nothing. It is in no
 snapshot; after a restore it goes on from the restored settled tick, so a run restored
-anywhere presents the frames after the cut exactly. One presenter a stream: a second is
+anywhere presents the frames after the cut exactly, and a digest sink, whose chain the
+snapshot holds, ends with the uncut run's digest. One presenter a stream: a second is
 refused (frames of two machines on threads would interleave in the host's order).
 
 `uam-run --video SINK` opens the world's stream `/video` (`digest`, `file:PREFIX`,
@@ -752,10 +753,33 @@ mouse reports while the mouse reports; the wheel and axes left).
   byte.
 - **Input:** a scripted file's digest is in the log, and a replay refuses another.
 
-A restore leaves a sink as it is: what it wrote stays written, and frames or chunks after the
-restore follow. To compare a run cut by a snapshot with an uncut one, compare what each
-presented after the cut (the digest sink's marks carry their times); the running digest of a
-cut run is not the uncut run's.
+**A digest sink's chain is state** of the machine whose presenter or device took the stream:
+a snapshot holds its count and running digest (the record `backend/NAME`, once a frame or a
+chunk was presented), its state digest leaves it out (a run with `--video digest` has the
+state digest of a run without), and a restore puts the sink back at the snapshot's chain. So
+a run cut by a snapshot and run on from it, in the same process or with `--load-snapshot` in
+another, ends with the uncut run's digest line, when both parts present to a digest sink:
+
+```
+$ build/tests/uam-test-run -b rv32-test --console null -o vga=1 -o vga-hz=100000 --max-time 1ms \
+    --video digest --save-snapshot cut.snap dac.bin
+uam-run: virtual time limit reached (status 0) at pc=0x80000020 after 100000 instructions
+uam-run: snapshot saved to cut.snap
+uam-run: video: 99 frames, digest 0x0807ca81d1f68c04
+$ build/tests/uam-test-run -b rv32-test --console null -o vga=1 -o vga-hz=100000 --max-time 1ms \
+    --video digest --load-snapshot cut.snap --state-digest
+uam-run: resumed from cut.snap at pc 0x80000020 (icount 100000)
+uam-run: virtual time limit reached (status 0) at pc=0x80000020 after 200000 instructions
+uam-run: state digest a06350f6587c0230
+uam-run: video: 199 frames, digest 0x92bd70bb6e98d73d
+```
+
+(the uncut run's line, above). A snapshot taken with no digest sink, or before the first
+frame, holds no chain: the sink restored from it starts from none. The marks follow the
+chain: a restore to an earlier snapshot of the same run keeps the marks up to it, one of
+another run or from a file keeps none, and the marks begin there. Every other sink keeps
+what it wrote (a file sink's PPMs, a WAV file, a pipe's bytes), and frames or chunks after
+the restore follow it.
 
 ## What is not there
 

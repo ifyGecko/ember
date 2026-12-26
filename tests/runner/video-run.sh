@@ -7,7 +7,8 @@
 # in rounds of 97 on unit-cost cycle clocks; the file sink's pictures (one PPM a frame, the
 # picture moving); the pipe sink's frames; a run cut by a snapshot and run on from it ends in
 # the uncut run's state and its two file sinks hold the uncut run's frames between them,
-# none lost or repeated; pair-test with a VGA on machine a, on the turn runner and on
+# none lost or repeated, and with a digest sink in both it ends with the uncut run's digest
+# line (the chain in the snapshot); pair-test with a VGA on machine a, on the turn runner and on
 # threads: the same frames and states; the refusals (a board with no presenter to take
 # /video, an unknown sink, fuzzing, two presenters on one stream).
 #
@@ -132,6 +133,29 @@ cut() {   # cut NAME PREFIX_OF_WHOLE STATE ARGS...
 }
 cut cut f- "$s"
 cut rcut rf- "$rs" $rounds
+
+# The same cut with a digest sink in both runs: its chain is state of the machine (the
+# snapshot's record, left out of the state digest), so the run on from the snapshot ends with
+# the uncut run's digest line; a run on with no sink, or with a file sink, takes the snapshot.
+dcut() {   # dcut NAME WHOLE STATE ARGS...
+    n=$1 whole=$2 st=$3
+    shift 3
+    "$run" -b rv32-test --console null -o vga=1 -o vga-hz=100000 --max-time 1ms \
+        --video digest --save-snapshot "$tmp/$n.snap" "$@" "$tmp/dac.bin" \
+        </dev/null >/dev/null 2>"$tmp/$n.1.err"
+    go "$n" --max-time 1ms --load-snapshot "$tmp/$n.snap" --video digest "$@"
+    go "$n.plain" --max-time 1ms --load-snapshot "$tmp/$n.snap" "$@"
+    if [ "$(state "$n")" = "$st" ] && [ "$(line "$n")" = "$(line "$whole")" ] \
+        && [ "$(state "$n.plain")" = "$st" ]; then
+        ok "cut by a snapshot, a digest sink in both ($n): the uncut run's line and state"
+    else
+        fail "cut by a snapshot, a digest sink ($n): '$(line "$n")' (want '$(line "$whole")')," \
+            "state $(state "$n") / $(state "$n.plain") (want $st)"
+        cat "$tmp/$n.1.err" "$tmp/$n.err"
+    fi
+}
+dcut dcut d1 "$s"
+dcut drcut r1 "$rs" $rounds
 
 # pair-test, a VGA on machine a: on the turn runner and on two threads, the same frames and
 # states at a time budget, before a's firmware stops (it does not touch the VGA: the frames'

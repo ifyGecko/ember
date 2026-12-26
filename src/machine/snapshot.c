@@ -639,6 +639,73 @@ static const uam_backend_ops *stream_ops(const uam_backend *be)
     return (const uam_backend_ops *)(const void *)be->brick.type;
 }
 
+/* A video or audio stream a brick of m took whose chain is state (a digest sink: its frames
+ * or chunks, an audio sink's sample frames, the running digest into c), or NULL. */
+static uam_backend *media_stream(const uam_machine *m, uam_brick *b, uint64_t c[3])
+{
+    uam_backend *be = uam_brick_backend(b);
+    if (!be || !be->taker || be->taker->machine != m
+        || (be->cls != UAM_BACKEND_VIDEO && be->cls != UAM_BACKEND_AUDIO))
+        return NULL;
+    const uam_backend_ops *ops = (const uam_backend_ops *)(const void *)be->brick.type;
+    return ops->chain && ops->set_chain && ops->chain(be, c) ? be : NULL;
+}
+
+static bool media_class(uint8_t cls)
+{
+    return cls == UAM_BACKEND_VIDEO || cls == UAM_BACKEND_AUDIO;
+}
+
+/* "backend/NAME" of a digest sink (video.h, audio.h): u8 the class, u64 its frames or
+ * chunks, u64 an audio sink's sample frames (0 for video), u64 its running digest. Written
+ * last, once the chain has begun; the host's record of what was presented, so the state
+ * digest leaves it out (uam_snapshot_digest) and a restore into a run without that sink
+ * passes it over. */
+static void save_media(uam_machine *m, uam_state_writer *w)
+{
+    for (uam_brick *b = m->world->own; b; b = b->next) {
+        uint64_t c[3];
+        uam_backend *be = media_stream(m, b, c);
+        if (!be || !c[0])
+            continue;
+        char key[300];
+        snprintf(key, sizeof(key), "backend/%s", b->name);
+        uam_state_begin(w, key);
+        uam_state_put_u8(w, (uint8_t)be->cls);
+        for (int i = 0; i < 3; i++)
+            uam_state_put_u64(w, c[i]);
+        uam_state_end(w);
+    }
+}
+
+/* After a restore of m: each digest sink a brick of m took goes to the chain the snapshot
+ * holds for it, or to none (nothing presented) where it holds none. */
+static void media_restored(uam_machine *m, const uam_snapshot *s)
+{
+    for (uam_brick *b = m->world->own; b; b = b->next) {
+        uint64_t c[3];
+        uam_backend *be = media_stream(m, b, c);
+        if (!be)
+            continue;
+        uint64_t want[3] = { 0, 0, 0 };
+        uam_state_reader *rd = uam_state_reader_new(s->state, s->state_len, NULL);
+        const char *n;
+        while (rd && (n = uam_state_next(rd))) {
+            if (!strncmp(n, "backend/", 8) && !strcmp(n + 8, b->name)) {
+                const uint8_t cls = uam_state_get_u8(rd);
+                uint64_t v[3];
+                for (int i = 0; i < 3; i++)
+                    v[i] = uam_state_get_u64(rd);
+                if (uam_state_ok(rd) && cls == (uint8_t)be->cls)
+                    memcpy(want, v, sizeof(want));
+            }
+            uam_state_skip(rd);
+        }
+        uam_state_reader_free(rd);
+        ((const uam_backend_ops *)(const void *)be->brick.type)->set_chain(be, want);
+    }
+}
+
 static bool stream_held(const uam_backend *be)
 {
     if (be->cls == UAM_BACKEND_INPUT)
@@ -743,13 +810,12 @@ static bool record_stream(const uam_machine *m, const char *name, uam_backend **
 /* Read the record of stream be into machine m: check it (apply false) or restore it (apply
  * true). False, with the refusal, when it is not be's: another class, a stream no device of
  * m took, or another source's place. */
-static bool stream_record(const uam_machine *m, uam_backend *be, uam_state_reader *r,
-                          bool apply)
+static bool stream_record(const uam_machine *m, uam_backend *be, uint8_t cls,
+                          uam_state_reader *r, bool apply)
 {
     static const char *const cls_name[] = { "chardev", "netdev", "store", "video stream",
                                             "audio stream", "input stream" };
     const char *bname = be->brick.name;
-    uint8_t cls = uam_state_get_u8(r);
     if (uam_state_ok(r) && cls != (uint8_t)be->cls) {
         snap_err("the snapshot holds input queued for the %s /%s; this run's /%s is a %s (%s)",
                  cls < 6 ? cls_name[cls] : "stream", bname, bname, cls_name[be->cls],
@@ -1055,6 +1121,8 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
     /* The places of the streams a recorder or replayer takes (record.h): "replay/STREAM". */
     if (m->world->rec)
         uam_record_save_(m, w);
+    /* Last, the chains of the digest sinks a brick of m took (left out of the digest). */
+    save_media(m, w);
     if (!uam_state_writer_ok(w)) {
         snap_err("out of memory saving the machine state");
         return false;
@@ -1380,8 +1448,11 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         case REC_PART: n_part++; break;
         case REC_REPLAY: case REC_BUS: break;
         case REC_STREAM: {
+            const uint8_t cls = uam_state_get_u8(rd);
+            if (media_class(cls))   /* a digest sink's chain: media_restored */
+                break;
             uam_backend *be;
-            ok = record_stream(m, name, &be) && stream_record(m, be, rd, false);
+            ok = record_stream(m, name, &be) && stream_record(m, be, cls, rd, false);
             break;
         }
         case REC_UNKNOWN:
@@ -1515,8 +1586,14 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         case REC_DEV:   d->brick.type->restore(&d->brick, r); break;
         case REC_PART:  p->restore(p->ctx, r); break;
         case REC_STREAM: {
+            const uint8_t cls = uam_state_get_u8(r);
+            if (media_class(cls)) {   /* a digest sink's chain: media_restored */
+                for (int k = 0; k < 3; k++)
+                    (void)uam_state_get_u64(r);
+                break;
+            }
             uam_backend *be;
-            if (!record_stream(m, name, &be) || !stream_record(m, be, r, true))
+            if (!record_stream(m, name, &be) || !stream_record(m, be, cls, r, true))
                 uam_state_fail(r, "%s", uam_snapshot_error());
             break;
         }
@@ -1735,6 +1812,7 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
     }
     set_baseline(m, s);
     streams_restored(m);
+    media_restored(m, s);
     if (m->world->rec)
         uam_record_restored_(m);   /* the streams' places (record.h) */
     /* Passive timers (clock.h) are in no snapshot: each to its first tick at or past the
@@ -1825,14 +1903,39 @@ static void hash_le(hasher *hs, uint64_t v)
     hash_update(hs, b, 8);
 }
 
+/* Where the digest sinks' records begin in a machine's state (save_media writes them
+ * last), or its end: each record is a u16 name length, the name, a u64 payload length and
+ * the payload (state.c). */
+static size_t media_at(const uint8_t *p, size_t len)
+{
+    size_t pos = 0;
+    while (len - pos >= 10) {
+        const size_t n = (size_t)p[pos] | (size_t)p[pos + 1] << 8;
+        if (len - pos - 2 < n + 8)
+            break;
+        uint64_t plen = 0;
+        for (unsigned i = 0; i < 8; i++)
+            plen |= (uint64_t)p[pos + 2 + n + i] << (8 * i);
+        const size_t q = pos + 2 + n + 8;
+        if (plen > len - q)
+            break;
+        if (n > 8 && !memcmp(p + pos + 2, "backend/", 8) && plen && media_class(p[q]))
+            return pos;
+        pos = q + (size_t)plen;
+    }
+    return len;
+}
+
 uint64_t uam_snapshot_digest(const uam_snapshot *s)
 {
     hasher hs = { .h = 0 };
     hash_le(&hs, s->pc);
     hash_le(&hs, s->icount);
     hash_le(&hs, s->now);
-    hash_le(&hs, s->state_len);
-    hash_update(&hs, s->state, s->state_len);
+    /* a digest sink's chain is the host's record of what was presented, not the guest's */
+    const size_t state_len = media_at(s->state, s->state_len);
+    hash_le(&hs, state_len);
+    hash_update(&hs, s->state, state_len);
     hash_le(&hs, s->n_regions);
     /* The spaces' names count only where the regions are of more than one space: a
      * machine of one space has the number it had before spaces were named. */

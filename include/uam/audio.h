@@ -31,12 +31,12 @@
  * that uam_backend_taker and uam_backend_now answer for it (uam-run's --audio asks whether
  * a device took the stream); chunks are accepted either way.
  *
- * Snapshots. An audio stream holds nothing a snapshot keeps: the machine's snapshot has no
- * record of it, so a machine presenting to a sink saves exactly what it saves presenting to
- * none, and its state digest is the same. A restore leaves a sink as it is: what it has
- * written stays written, and the chunks presented after the restore follow it, as video.h's
- * frames do; to compare the samples of two runs that restore, compare the chunks each
- * presented after its restore (uam_audio_digest_marks gives each with its time).
+ * Snapshots. A machine presenting to a sink has the state digest it has presenting to none.
+ * A digest sink's chain (its chunk and sample frame counts and running digest) is state of
+ * the machine whose device took the stream, as video.h's digest sink's is (backend.h, Media
+ * chains): a run restored to a state and run on ends with the chain of the run through that
+ * state, and the marks follow as video.h's do. Any other sink keeps what it wrote (a WAV
+ * file, a pipe's bytes), and the chunks presented after a restore follow it.
  *
  * Sample formats. Two, each a sample as a device's register holds it:
  *   UAM_SAMPLE_S16  int16_t, signed, in the host's byte order, 0 silence
@@ -198,8 +198,9 @@ typedef struct uam_audio_mark {
  * written, if a is not a digest sink. Any pointer may be NULL. */
 bool        uam_audio_digest_get(const uam_audio *a, uint64_t *chunks, uint64_t *frames,
                                  uint64_t *running);
-/* A digest sink's chunks from the first, up to `max` of them into out (NULL with max 0:
- * none); returns how many it holds (0 if a is not a digest sink). */
+/* A digest sink's chunks it holds marks for, the first of them first, up to `max` of them
+ * into out (NULL with max 0: none); returns how many it holds (0 if a is not a digest sink):
+ * the last ones up to the chunk count, as video.h's marks. */
 size_t      uam_audio_digest_marks(const uam_audio *a, uam_audio_mark *out, size_t max);
 /* A WAV sink's files written so far (1 after its first chunk, one more at each change); 0
  * if a is not a WAV sink. */

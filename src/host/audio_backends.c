@@ -108,10 +108,14 @@ uint64_t uam_audio_chunk_digest(unsigned rate, unsigned channels, uam_sample_for
 
 /* ---- digest ------------------------------------------------------------------------------- */
 
+/* The chain (count, frames, running) is the stream's state in the snapshots of the machine
+ * that took it (snapshot.c, backend.h: Media chains); the marks are the last n chunks' up to the
+ * count, each with the running digest after it (as the video digest sink's). */
 typedef struct digest_sink {
     uam_audio       a;
-    uint64_t        running, frames;
+    uint64_t        running, frames, count;
     uam_audio_mark *marks;
+    uint64_t       *after;
     size_t          n, cap;
 } digest_sink;
 
@@ -121,26 +125,53 @@ static bool digest_chunk(uam_audio *a, const uam_audio_chunk *c)
     if (s->n == s->cap) {
         size_t cap = s->cap ? 2 * s->cap : 256;
         uam_audio_mark *m = realloc(s->marks, cap * sizeof(*m));
-        if (!m)
+        if (m)
+            s->marks = m;
+        uint64_t *af = m ? realloc(s->after, cap * sizeof(*af)) : NULL;
+        if (!af)
             return false;
-        s->marks = m;
+        s->after = af;
         s->cap = cap;
     }
     const uint64_t d = digest_of(c);
-    s->marks[s->n++] = (uam_audio_mark){ c->time, d, c->n };
     s->running = media_mix(media_mix(s->running, c->time), d);
+    s->marks[s->n] = (uam_audio_mark){ c->time, d, c->n };
+    s->after[s->n++] = s->running;
     s->frames += c->n;
+    s->count++;
     return true;
 }
 
 static void digest_destroy(uam_brick *b)
 {
     free(((digest_sink *)(void *)b)->marks);
+    free(((digest_sink *)(void *)b)->after);
+}
+
+static bool digest_chain(const uam_backend *b, uint64_t c[3])
+{
+    const digest_sink *s = (const digest_sink *)(const void *)b;
+    c[0] = s->count;
+    c[1] = s->frames;
+    c[2] = s->running;
+    return true;
+}
+
+static void digest_set_chain(uam_backend *b, const uint64_t c[3])
+{
+    digest_sink *s = (digest_sink *)(void *)b;
+    const uint64_t base = s->count - s->n;
+    s->n = c[0] > base && c[0] <= s->count && s->after[c[0] - base - 1] == c[2]
+         ? (size_t)(c[0] - base) : 0;
+    s->count = c[0];
+    s->frames = c[1];
+    s->running = c[2];
 }
 
 static const uam_audio_ops digest_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "audio-digest",
-                            .destroy = digest_destroy } },
+                            .destroy = digest_destroy },
+                 .chain = digest_chain, .set_chain = digest_set_chain },
     .chunk = digest_chunk,
 };
 
@@ -156,13 +187,14 @@ bool uam_audio_digest_get(const uam_audio *a, uint64_t *chunks, uint64_t *frames
         return false;
     const digest_sink *s = UAM_CONTAINER_OF(a, digest_sink, a);
     if (chunks)
-        *chunks = s->n;
+        *chunks = s->count;
     if (frames)
         *frames = s->frames;
     if (running)
         *running = s->running;
     return true;
 }
+
 
 size_t uam_audio_digest_marks(const uam_audio *a, uam_audio_mark *out, size_t max)
 {

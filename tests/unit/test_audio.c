@@ -719,8 +719,9 @@ static void test_presenting(bool jit)
         uam_world_free(w);
     }
 
-    /* A snapshot mid-run, restored: the machine runs on to the same state; the sink goes on
-     * after its chunks and gets the same chunks again. */
+    /* A snapshot mid-run, restored: the machine runs on to the same state, and the sink's
+     * chain is state (backend.h, Media chains): back to the snapshot's, then on to the
+     * uncut run's; in another world too, the WAV sink keeping what it wrote. */
     uam_world *w = uam_world_new();
     uam_audio *a = uam_audio_digest_create(w, "audio");
     uam_machine *m = tone_machine(w, "main", a, jit);
@@ -731,19 +732,47 @@ static void test_presenting(bool jit)
     uam_snapshot *s = NULL;
     CHECK(uam_snapshot_take(m, &s) == UAM_OK, "snapshot mid-run");
     const size_t at = uam_audio_digest_marks(a, NULL, 0);
+    uint64_t at_c = 0, at_f = 0, at_d = 0;
+    uam_audio_digest_get(a, &at_c, &at_f, &at_d);
     uam_machine_run(m, RUN - RUN / 2);
     const size_t n1 = uam_audio_digest_marks(a, NULL, 0);
-    CHECK(digest_of_machine(m) == plain && n1 == nm[0], "split by a snapshot: as one run");
+    CHECK(at > 0 && digest_of_machine(m) == plain && n1 == nm[0], "split by a snapshot: as one run");
     CHECK(s && uam_snapshot_restore(m, s) == UAM_OK, "restored");
-    CHECK(uam_audio_digest_marks(a, NULL, 0) == n1, "a restore leaves the sink as it is");
+    uint64_t c = 0, f = 0, d = 0;
+    uam_audio_digest_get(a, &c, &f, &d);
+    CHECK(c == at_c && f == at_f && d == at_d && uam_audio_digest_marks(a, NULL, 0) == at,
+          "a restore puts the digest sink at the snapshot's chain");
     uam_machine_run(m, RUN - RUN / 2);
     CHECK(digest_of_machine(m) == plain, "run on from the snapshot: the same state");
     size_t n2;
     uam_audio_mark *all = marks_of(a, &n2);
-    CHECK(n2 == n1 + (n1 - at) && !memcmp(all + n1, all + at, (n1 - at) * sizeof(*all))
-          && !memcmp(all, marks[0], n1 * sizeof(*all)),
-          "after the restore the chunks after the snapshot again (%zu, %zu, %zu)", at, n1, n2);
+    uam_audio_digest_get(a, &c, &f, &d);
+    CHECK(n2 == n1 && !memcmp(all, marks[0], n1 * sizeof(*all)) && d == run_d[0],
+          "run on from the restore: the uncut run's chunks and digest (%zu, %zu)", n1, n2);
     free(all);
+    for (int digest = 1; digest >= 0; digest--) {
+        char spec[320];
+        snprintf(spec, sizeof(spec), "wav:%s/cut.wav", tmpdir);
+        uam_world *w2 = uam_world_new();
+        uam_audio *a2 = uam_audio_open(w2, "audio", digest ? "digest" : spec);
+        uam_machine *m2 = tone_machine(w2, "main", a2, jit);
+        CHECK(m2 && uam_world_seal(w2) == UAM_OK && uam_snapshot_restore(m2, s) == UAM_OK,
+              "restored in another world (a %s sink)", digest ? "digest" : "WAV");
+        if (!m2)
+            break;
+        uam_machine_run(m2, RUN - RUN / 2);
+        CHECK(digest_of_machine(m2) == plain, "another world: the uncut run's state");
+        if (digest) {
+            uam_audio_digest_get(a2, &c, &f, &d);
+            CHECK(c == nm[0] && d == run_d[0] && uam_audio_digest_marks(a2, NULL, 0) == nm[0] - at,
+                  "another world ends with the uncut run's chain, the marks after the cut");
+        } else {
+            CHECK(uam_audio_chunks(a2) == nm[0] - at, "a WAV sink writes the chunks after the cut");
+        }
+        uam_world_free(w2);
+        snprintf(spec, sizeof(spec), "%s/cut.wav", tmpdir);
+        unlink(spec);
+    }
     uam_snapshot_free(s);
     uam_world_free(w);
     free(marks[0]);
