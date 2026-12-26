@@ -754,7 +754,8 @@ uint8_t *uam_mutator_mutate(uam_mutator *m, const uint8_t *src, size_t len,
     if (!m->n_pick)
         return NULL;
     mbuf x = { .b = m->buf, .len = len < m->max_size ? len : m->max_size, .cap = m->max_size };
-    memcpy(x.b, src, x.len);
+    if (x.len)   /* an empty parent may come as NULL */
+        memcpy(x.b, src, x.len);
     uint64_t used = 0;
     if (m->n_corpus && below(m, 1000) < m->splice_permille && splice(m, &x))
         used |= 1ull << UAM_MUT_SPLICE;

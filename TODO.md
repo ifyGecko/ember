@@ -44,7 +44,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 - **`fres`/`frsqrte` flags and the invalid flag of ∞×0 with a NaN addend** were fixed from
   memory of the architecture text, not from a hardware trace: confirm against one. *(read)*
 - **AHCI and NVMe do not save their signal levels in a snapshot.** *(read)*
-- **Undefined behaviour:** a NULL pointer argument at `fuzz/mutate.c:756`. *(seen, UBSan)*
 - **A leak in `tests/unit/test_core.c`, `test_subpage_cache`.** *(seen, ASan)*
 - **Freeing a world before the host loop attached to it is a use after free:**
   `uam_host_destroy` tells the world it lets go (`uam_world_drop_host`). Only the order
