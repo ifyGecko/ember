@@ -26,7 +26,9 @@
  * A region is part of its space, not a brick: a handle (uam_region) that a board or a
  * device keeps to change the region later (move it, enable it, a ROMD's mode), to alias
  * it, or to read what it is (uam_region_info_of). Its name is unique in its space, not in
- * the machine.
+ * the machine. The space keeps a copy of every name it is given, the region's and a
+ * device mapping's (attrs->name) until sealing maps it: the caller's string need not
+ * outlive the call (a name built in a buffer on the stack is fine).
  *
  * Spaces. A machine has one address space unless its board places more: the first,
  * named "bus", placed by default (uam_machine_space, machine.h), and further ones placed
@@ -77,13 +79,13 @@ typedef struct uam_map_attrs {
     unsigned    endian;   /* device/ROMD: override the device's byte order (0 = device's own) */
     bool        disabled; /* start disabled (uam_space_region_enable) */
     const char *name;     /* device/ROMD: the region's name (NULL: the device's), which the
-                           * space keeps pointing at; a device mapped more than once gives
-                           * each mapping its own, so uam_space_region finds each */
+                           * space copies; a device mapped more than once gives each
+                           * mapping its own, so uam_space_region finds each */
 } uam_map_attrs;
 
 /* What a region is (uam_region_info_of). */
 typedef struct uam_region_info {
-    const char     *name;
+    const char     *name;      /* the space's copy: valid while the region is mapped */
     uint64_t        base, size;
     uam_region_kind kind;
     int             prio;

@@ -1133,6 +1133,11 @@ if have_pic
   endforeach
   runs += [['pic', 'selftest-xinst', uam_run, ['-b', 'pic-ref', '-o', 'xinst=1', '--stats'], fw_pic['selftest-xinst'], both]]
   covs += [['pic-selftest-xinst', 'pic-ref', fw_pic['selftest-xinst'], ['--', '-o', 'xinst=1']]]
+  # --map names the enhanced core's common-RAM mirrors as the board built them
+  # (runner/map-names-check.sh).
+  test('pic-map-names', sh,
+    args: [files('runner/map-names-check.sh'), uam_run, fw_pic['selftest-enhanced']],
+    suite: 'pic', kwargs: std)
   snapshots += [
     ['pic-selftest-pic18', uam_run, 'pic-ref', fw_pic['selftest-pic18'], ['1', '5000', '12000', '18000', '19000', '19300']],
     ['pic-selftest-enhanced', uam_run, 'pic-ref', fw_pic['selftest-enhanced'],

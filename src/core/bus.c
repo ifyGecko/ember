@@ -97,13 +97,20 @@ static void region_over(uam_region *r, uam_store *s)
     r->lazy = s->lazy;
 }
 
+/* A region and the copy of its name. */
+static void region_free(uam_region *r)
+{
+    free((char *)r->name);
+    free(r);
+}
+
 void uam_bus_fini(uam_bus *bus)
 {
     for (uint32_t i = 0; i < bus->n_regions; i++) {
         uam_region *r = bus->regions[i];
         if (r->store)
             store_unmap(r->store, bus, r);
-        free(r);
+        region_free(r);
     }
     free(bus->regions);
     free(bus->watches);
@@ -187,10 +194,17 @@ static uam_status add_region(uam_bus *bus, const uam_region *proto, uam_region *
     uam_status st = adopt(bus, proto->dev);
     if (st != UAM_OK)
         return st;
+    /* The region's name is its own: the caller's may be in a buffer gone once this
+     * returns. */
+    char *name = proto->name ? strdup(proto->name) : NULL;
     uam_region *r = malloc(sizeof(*r));
-    if (!r)
+    if (!r || (proto->name && !name)) {
+        free(r);
+        free(name);
         return UAM_ERR_NOMEM;
+    }
     *r = *proto;
+    r->name = name;
     memmove(&bus->regions[pos + 1], &bus->regions[pos], sizeof(*bus->regions) * (bus->n_regions - pos));
     bus->regions[pos] = r;
     bus->n_regions++;
@@ -1389,7 +1403,7 @@ void uam_bus_unmap_mmio(uam_bus *bus, uam_region *r)
                 sizeof(*bus->regions) * (bus->n_regions - i - 1));
         bus->n_regions--;
         regions_changed(bus, r->base & UAM_PAGE_MASK);
-        free(r);
+        region_free(r);
         return;
     }
 }

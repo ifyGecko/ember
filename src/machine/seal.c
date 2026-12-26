@@ -661,13 +661,14 @@ static uam_status join_do(uam_join *j)
 
 /* Record a join in m (what: what was tried, for the line of a refusal). While sealing
  * carries out the joins and runs the seal ops, one is carried out at once. The join takes
- * j->data, freeing it if it is refused. */
+ * j->data and j->name, freeing them if it is refused. */
 static uam_status record(uam_machine *m, const uam_join *j, const char *what)
 {
     uam_world *w = m->world;
     if (uam_world_closed(w)) {
         uam_log(UAM_LOG_ERROR, "machine", "%s: %s: %s", uam_machine_name(m), what, closed_why(w));
         free(j->data);
+        free(j->name);
         return UAM_ERR_SEALED;
     }
     if (m->n_joins == m->cap_joins) {
@@ -676,6 +677,7 @@ static uam_status record(uam_machine *m, const uam_join *j, const char *what)
         if (!n) {
             uam_log(UAM_LOG_ERROR, "machine", "%s: %s: out of memory", uam_machine_name(m), what);
             free(j->data);
+            free(j->name);
             return UAM_ERR_NOMEM;
         }
         m->joins = n;
@@ -704,19 +706,27 @@ static uam_status map_join(uam_space *s, uam_device *dev, uint64_t base, uint64_
                 ? "no address space" : !dev ? "no device" : !at.name ? "no name" : "not a range");
         return UAM_ERR_INVALID;
     }
+    /* The name is kept until sealing maps the region: the caller's may be in a buffer
+     * gone once this returns. */
+    char *name = strdup(at.name);
     uint8_t *copy = NULL;
-    if (data && len) {
+    if (name && data && len) {
         len = len < size ? len : (size_t)size;
-        if (!(copy = malloc(len))) {
-            uam_log(UAM_LOG_ERROR, "machine", "%s: out of memory", what);
-            return UAM_ERR_NOMEM;
-        }
-        memcpy(copy, data, len);
+        copy = malloc(len);
+        if (copy)
+            memcpy(copy, data, len);
     }
+    if (!name || (data && len && !copy)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: out of memory", what);
+        free(name);
+        return UAM_ERR_NOMEM;
+    }
+    at.name = name;
     return record(s->brick.machine, &(uam_join){ .kind = UAM_JOIN_MAP, .from = &dev->brick,
                                                  .dev = dev, .space = s, .base = base,
                                                  .size = size, .attrs = at, .romd = romd,
-                                                 .data = copy, .len = copy ? len : 0 },
+                                                 .data = copy, .len = copy ? len : 0,
+                                                 .name = name },
                   what);
 }
 

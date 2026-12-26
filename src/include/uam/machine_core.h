@@ -255,7 +255,9 @@ typedef struct uam_join {
     uam_device     *dev;        /* MAP, UNMAPPED, CLOCK: the device (NULL: no fallback) */
     uam_space      *space;      /* MAP, UNMAPPED */
     uint64_t        base, size; /* MAP */
-    uam_map_attrs   attrs;      /* MAP; attrs.name is the region's name, always set */
+    uam_map_attrs   attrs;      /* MAP; attrs.name is the region's name, always set: `name` */
+    char           *name;       /* MAP: the join's own copy of the region's name (freed with
+                                 * the join; the bus copies it again when it maps) */
     bool            romd;       /* MAP: a ROM device, its first contents in data[0, len) */
     uint8_t        *data;       /*      (owned by the join, freed once carried out) */
     size_t          len;

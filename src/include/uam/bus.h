@@ -89,7 +89,7 @@ typedef struct uam_store {
 } uam_store;
 
 typedef struct uam_region {
-    const char        *name;
+    const char        *name;         /* the bus's own copy, freed with the region */
     uint64_t           base, size;
     uam_region_kind    kind;
     int                prio;

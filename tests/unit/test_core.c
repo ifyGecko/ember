@@ -367,6 +367,97 @@ static void test_priority(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Region names: the bus keeps a copy                                        */
+/* ------------------------------------------------------------------------ */
+
+/* A name in a buffer of the caller's that is overwritten and freed once the call returns
+ * (a board's names built on its stack): the region keeps the name it was given. */
+static char *temp_name(const char *text)
+{
+    char *b = malloc(32);
+    snprintf(b, 32, "%s", text);
+    return b;
+}
+
+static void drop_name(char *b)
+{
+    memset(b, 'z', 31);
+    b[31] = '\0';
+    free(b);
+}
+
+static void test_region_names(void)
+{
+    uam_bus bus, other;
+    uam_bus_init(&bus);
+    uam_bus_init(&other);
+    regdev *dev = regdev_new(&regdev_le_ops), *ctl = regdev_new(&regdev_le_ops);
+    static const char *const names[] = { "n-ram", "n-rom", "n-mmio", "n-romd", "n-alias",
+                                         "n-shared", "n-gone" };
+    char *b[7];
+    for (unsigned i = 0; i < 7; i++)
+        b[i] = temp_name(names[i]);
+    uam_region *ram = NULL, *romd = NULL;
+    uint8_t img[4] = { 1, 2, 3, 4 };
+    CHECK(uam_bus_map_ram_ex(&bus, b[0], 0x10000, 0x1000, NULL, &ram) == UAM_OK, "map ram");
+    CHECK(uam_bus_map_rom(&bus, b[1], 0x20000, 0x1000, img, sizeof(img)) == UAM_OK, "map rom");
+    CHECK(uam_bus_map_mmio(&bus, b[2], 0x30000, 0x100, &dev->dev) == UAM_OK, "map mmio");
+    CHECK(uam_bus_map_romd(&bus, b[3], 0x40000, 0x1000, &ctl->dev, img, sizeof(img), NULL, &romd)
+          == UAM_OK, "map romd");
+    CHECK(uam_bus_map_alias(&bus, b[4], 0x50000, 0x100, ram, 0, NULL) == UAM_OK, "map alias");
+    CHECK(uam_bus_map_shared(&other, b[5], 0x10000, 0x1000, ram, NULL, NULL) == UAM_OK,
+          "map shared");
+    CHECK(uam_bus_map_mmio_ex(&bus, b[6], 0x60000, 0x100, &dev->dev, NULL) == UAM_OK,
+          "map a region to take off again");
+    /* Refused (an overlap at one priority): nothing kept, nothing leaked. */
+    CHECK(uam_bus_map_mmio(&bus, "n-clash", 0x30000, 0x100, &dev->dev) == UAM_ERR_INVALID,
+          "an overlap is refused (the line above)");
+    for (unsigned i = 0; i < 7; i++)
+        drop_name(b[i]);
+
+    for (unsigned i = 0; i < 7; i++) {
+        uam_bus *on = i == 5 ? &other : &bus;
+        const uam_region *r = uam_bus_region(on, names[i]);
+        CHECK(r && !strcmp(uam_region_info_of(r).name, names[i]),
+              "region %s found by its name after the caller's buffer is gone", names[i]);
+    }
+    CHECK(uam_bus_region(&bus, "n-ram") == ram && uam_bus_region(&bus, "n-romd") == romd,
+          "the handles are the ones mapped");
+    uam_bus_unmap_mmio(&bus, uam_bus_region(&bus, "n-gone"));
+    CHECK(!uam_bus_region(&bus, "n-gone"), "a region taken off is gone, its name with it");
+
+    FILE *f = tmpfile();
+    uam_bus_dump_map(&bus, f);
+    rewind(f);
+    char buf[2048] = { 0 };
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    (void)n;
+    fclose(f);
+    CHECK(strstr(buf, " n-ram") && strstr(buf, " n-rom") && strstr(buf, " n-mmio")
+          && strstr(buf, " n-romd") && strstr(buf, " n-alias -> n-ram+0x0") && !strstr(buf, "zzz"),
+          "the map names every region as given:\n%s", buf);
+
+    uam_bus_fini(&other);
+    uam_bus_fini(&bus);
+    free(dev);
+    free(ctl);
+
+    /* A device mapped through its space under a name of the caller's: the mapping is a
+     * join, carried out at sealing, after the caller's buffer is gone. */
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
+    uam_device *un = uam_unimp_create(m, "blk", 0x1000);
+    char *nb = temp_name("blk-view");
+    CHECK(uam_space_map_device(uam_machine_space(m), un, 0x70000, 0x1000,
+                               &(uam_map_attrs){ .name = nb }) == UAM_OK, "map a device as blk-view");
+    drop_name(nb);
+    tm_sealed(m);
+    const uam_region *r = uam_space_region(uam_machine_space(m), "blk-view");
+    CHECK(r && !strcmp(uam_region_info_of(r).name, "blk-view"),
+          "a device's region keeps the name given when it was recorded");
+    tm_free(m);
+}
+
+/* ------------------------------------------------------------------------ */
 /* #7 ROMD and aliases                                                       */
 /* ------------------------------------------------------------------------ */
 
@@ -2460,6 +2551,7 @@ int main(void)
     test_priority();
     test_lazy_pages();
     test_romd_alias();
+    test_region_names();
     test_watch();
     test_guard_parse();
     test_guards(false);

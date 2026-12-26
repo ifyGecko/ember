@@ -704,8 +704,10 @@ void uam_machine_destroy(uam_machine *m)
     uam_machine_crossings_fini(m);   /* its crossing queues (crossing.c) */
     m->n_wires = 0;
     m->bricks = m->bricks_last = m->sealed_upto = NULL;
-    for (uint32_t i = 0; i < m->n_joins; i++)
+    for (uint32_t i = 0; i < m->n_joins; i++) {
         free(m->joins[i].data);
+        free(m->joins[i].name);
+    }
     free(m->joins);
     for (uint32_t i = 0; i < m->n_images; i++)
         free(m->images[i].path);
@@ -948,8 +950,10 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
         if (m->joins[i].from != &dev->brick
             || (m->joins[i].done && m->joins[i].kind != UAM_JOIN_DOMAIN))
             m->joins[k++] = m->joins[i];
-        else
+        else {
             free(m->joins[i].data);
+            free(m->joins[i].name);
+        }
     }
     m->n_joins = k;
     uam_machine_wires_drop(m, &dev->brick);
