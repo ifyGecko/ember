@@ -12,7 +12,8 @@
 # script is refused. Two harts (-o cpus=2); a board of two machines on the turn runner,
 # replayed on it and on threads (--threads); a replay cut short by a time bound saved to a
 # snapshot and replayed on from it (--load-snapshot), a recording begun from that snapshot
-# (which holds places) replayed from it, and a replay cut at a --break replayed on; media
+# (which holds places) replayed from it, and a replay cut at a --break replayed on (a stop
+# of the replay's own keeps its exit status: --break, --on stop, --guard, SIGINT); media
 # digests compared by the replay (--replay-media), also cut and replayed on; a
 # recording stopped by SIGINT, on one machine and on two (closed where the run went on to,
 # exit 130), replaying to the same digests. With SMPTEST.ELF, harts in rounds on cycle clocks
@@ -143,12 +144,28 @@ rep again -b rv32-test --load-snapshot "$tmp/cut.snap"
 if cmp -s "$tmp/again.r.out" "$tmp/again.p.out"; then ok "again: the same console"; else
     fail "again: the console differs"; fi
 
-# a replay cut at a --break (stopped short of the log's end: it says it disagrees), saved at
-# the stop; replayed on from that snapshot it agrees, with the recording's digest
+# a replay cut at a --break (stopped short of the log's end: no digests compared, the stop's
+# exit 127 kept), saved at the stop; replayed on from that snapshot it agrees, with the
+# recording's digest
 "$run" -b rv32-test --replay "$tmp/cut.log" --break putdec --save-snapshot "$tmp/brk.snap" \
     "$elf" </dev/null >"$tmp/brk1.out" 2>"$tmp/err"
 rc=$?
-want 133 "short of the log's end" "break: a replay cut at a --break"
+want 127 "short of the log's end (.*): no digests compared" "break: a replay cut at a --break"
+# the other stops of the replay's own keep their exit status too: an --on stop (127), a guard
+# (129, on echotest's count, its address from nm)
+"$run" -b rv32-test --replay "$tmp/cut.log" --on 'pc=putdec,stop' "$elf" </dev/null \
+    >/dev/null 2>"$tmp/err"
+rc=$?
+want 127 "short of the log's end (.*): no digests compared" "break: an --on stop in a replay"
+count=$(nm "$elf" 2>/dev/null | sed -n 's/^\([0-9a-f]*\) b count$/\1/p')
+if [ -n "$count" ]; then
+    "$run" -b rv32-test --replay "$tmp/cut.log" --guard "p:0x$count:w" "$elf" </dev/null \
+        >/dev/null 2>"$tmp/err"
+    rc=$?
+    want 129 "short of the log's end (.*): no digests compared" "break: a guard in a replay"
+else
+    echo "skip: break: a guard in a replay (no nm)"
+fi
 rep cut -b rv32-test --load-snapshot "$tmp/brk.snap"
 cat "$tmp/brk1.out" "$tmp/cut.p.out" >"$tmp/brk.both"
 if cmp -s "$tmp/brk.both" "$tmp/cut.r.out"; then ok "break: the two parts print the recording's"
@@ -223,6 +240,14 @@ if [ -n "$smp" ]; then
     harts="-b rv32-test -o cpus=2 -o clock=unit --realtime=20000000 $smp"
     sigint sigharts $harts
     rep sigharts $harts
+    # SIGINT during the (paced) replay: stopped short of the log's end, exit 130 kept
+    "$run" $harts --replay "$tmp/sigharts.log" </dev/null >/dev/null 2>"$tmp/err" &
+    pid=$!
+    sleep 0.3
+    kill -INT $pid
+    wait $pid
+    rc=$?
+    want 130 "short of the log's end (.*): no digests compared" "sigharts: SIGINT in a replay"
     # four harts in rounds of 97 ticks, the recording fed from a pipe; replays cut at time
     # bounds where no turn ends, each saved and replayed on from its snapshot: the
     # recording's digest every time (before the time limit paused the running hart inside

@@ -580,9 +580,8 @@ timeout 60 $R --replay crash.log -t exc --history 6 $T < /dev/null
   with `disagrees` (exit 133) although it ran the same. `--backtrace` and `--guard-returns`
   add state and are refused unless the recording had them (`the world's state differs from
   the log's start`): ask for a recording made with `--backtrace` if you need the call chain.
-- **Stopping near the crash**: a `--break` there stops the replay short of its end, which
-  it reports as `disagrees` with exit 133 instead of 127; that is expected, and what you
-  print there (`-d`, `--dump-mem`) is the recorded run's. gdb and the monitor read freely;
+- **Stopping near the crash**: a `--break` there stops the replay short of its end: `no
+  digests compared`, exit 127 as for any breakpoint; what you print there (`-d`, `--dump-mem`) is the recorded run's. gdb and the monitor read freely;
   any write (a register, memory, a jump) ends the replay as `diverged` (exit 133), and from
   there on you are looking at another run.
 - **A snapshot before the crash**: cut the replay with a bound, after the session's input
@@ -598,8 +597,8 @@ timeout 60 $R --load-snapshot near.snap -n 200 -t exc $T < /dev/null
 
   A snapshot cut before an entry has entered does not have that input: a plain run from it
   does not crash, and a replay from it is refused when no entry had entered. A cut at a
-  breakpoint (`--break` with `--save-snapshot`) works too: that cut replay says it
-  disagrees (exit 133, short of the end), and its snapshot replays on.
+  breakpoint (`--break` with `--save-snapshot`) works too: that cut replay keeps exit 127,
+  and its snapshot replays on.
 - Then steps 5 to 10 as for a fuzz input; in step 8 the "input" is the log's entries
   (`docs/record.md` in the ember checkout has the format).
 

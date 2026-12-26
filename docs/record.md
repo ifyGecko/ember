@@ -222,8 +222,8 @@ one hart.
 it steps past them when it goes on, also from a snapshot taken at the stop. The note is
 state only while the hart stands there: once the hart has moved on it is saved as none, and
 a run that stopped at a hook and went on, or was resumed from a snapshot taken there, ends
-with the uncut run's state digest. A replay stopped by `--break` says it disagrees (it
-stands short of the log's end, below), but the snapshot it saves there replays on and agrees.
+with the uncut run's state digest. A replay stopped by `--break` stands short of the log's end and
+compares no digests (exit 127, below); the snapshot it saves there replays on and agrees.
 
 **A restore while recording** (the monitor's `snap load`) ends the log, its closing record
 the state before the restore, and begins the next, `FILE.1` (then `FILE.2`, ...), whose start
@@ -317,8 +317,8 @@ before; they hold no digest sink's chain, so `--replay-media` refuses them (`the
 | `--record --threads` | before the run (exit 2) | `recording on threads is refused, as live input is (decision 9)` | record without `--threads`, replay with it |
 | `--record` or `--replay` with fuzzing | before the run (exit 2) | `a fuzz input changes the run, which then leaves the log's` | see [fuzzing](#fuzzing-and-recording) |
 | a tool's write during a replay | at the write; **exit 133** | `replay of session.log diverged: write: a memory write by the monitor` | none: the run is not the recording's from there on |
-| a digest that differs, or a stop short of the log's end | at the end; **exit 133** | `replay of x.log disagrees: machine main's state digest 0x... differs from the log's 0x...`; `... stands at time 234, short of the log's end at 902` | the replay ran with something the recording did not have: an `--on` rule or a `--log-pc` (their counts are state), a `--break` that stopped it |
-| a bound of the replay's own | at the bound; **exit 124** kept | `stopped short of the log's end (...): no digests compared` | none: `--save-snapshot` there replays on |
+| a digest that differs, or a stop by the guest short of the log's end (its status, a deadlock, a livelock) | at the end; **exit 133** | `replay of x.log disagrees: machine main's state digest 0x... differs from the log's 0x...`; `... stands at time 234, short of the log's end at 902` | the replay ran with something the recording did not have: an `--on` rule or a `--log-pc` (their counts are state), another option |
+| a stop of the replay's own short of the log's end: a bound (`--max-time`, `-n`, `--max-ticks`), a `--break`, an `--on` stop, gdb or the monitor stopping it, a `--guard`, an `--unknown-mmio stop`, SIGINT or SIGTERM | at the stop; **its exit status kept** (124; 127; 129; 131; 130) | `stopped short of the log's end (...): no digests compared` | none: `--save-snapshot` there replays on |
 | `--replay-media` and a media digest that differs | at the end; **exit 133** | `replay of x.log disagrees: the video stream /video's digest 0x... (49 frames) differs from the log's 0x... (99)` | the replay presented other frames or samples than the recording (another `-o vga-hz`, another device) |
 | `--replay-media` with a log or a run without the other's digest sinks | before the run (exit 2) | `media digests: the log holds the digest of the video stream /video; this run has no digest sink /video of that class` | the recording's `--video digest` / `--audio digest`; a log of format 1 or 2 holds none |
 | SIGINT or SIGTERM while recording | **exit 130** | `recorded N entries to FILE, closed at time T` | none: the log is whole and replays |
@@ -371,19 +371,25 @@ history: hart0: the last 4 events before the stop (oldest first):
 ```
 
 An `--on` rule and a `--log-pc` keep their hit counts in the machine's state, so a replay
-with one runs the same and ends with another digest (exit 133). A `--break` that stops the replay stops it short of
-the log's end, and the replay says it disagrees (exit 133, not the breakpoint's 127):
+with one runs the same and ends with another digest (exit 133). A `--break` that stops the
+replay stops it short of the log's end; the replay compares no digests there and the run
+keeps the breakpoint's exit 127, as every stop of the replay's own keeps its status (a
+bound 124, an `--on` stop 127, a guard 129, an unmapped access stopping 131, a signal 130):
 
 ```
 $ build/uam-run -b rv32-ref --break putdec --replay session.log build/tests/firmware/echotest.elf </dev/null
 ...
 uam-run: breakpoint at 0x80000240 (icount 233)
-uam-run: replay of session.log disagrees: machine main stands at time 234, short of the log's end at 902
+uam-run: replay of session.log: 1 of 3 entries entered, stopped short of the log's end (machine main stands at time 234, short of the log's end at 902): no digests compared
 uam-run: stopped by a pc hook (status 0) at pc=0x80000240 after 233 instructions
+$ echo $?
+127
 ```
 
-Take what is wanted there (`-d`, `--dump-mem`) and read that exit as the stop it is; to stop
-a replay part way and go on later, use a time bound (above). The monitor's `break` on a
+Take what is wanted there (`-d`, `--dump-mem`); a `--save-snapshot` at that stop replays on,
+as one at a time bound does (above). A stop by the guest short of the log's end (its own
+status, a deadlock, a livelock) is the run leaving the recording's: the replay disagrees,
+exit 133. The monitor's `break` on a
 replay, continued from, lets the replay run to the log's end, which then disagrees in its
 digest only (the note above): compare the console output, `-d` or `--dump-mem` with the
 recording's instead.

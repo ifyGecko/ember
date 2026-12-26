@@ -435,7 +435,7 @@ A verdict that changes is an ember bug: report it with the input and both comman
 | 130 | interrupted (Ctrl-C, SIGTERM) |
 | 131 | `--unknown-mmio stop` |
 | 132 | the link hub went away |
-| 133 | a `--replay` diverged (a tool wrote to the machine) or disagrees (a digest, or a stop short of the log's end) |
+| 133 | a `--replay` diverged (a tool wrote to the machine) or disagrees (a digest, or a stop by the guest short of the log's end; a stop of the replay's own, such as `--break`, keeps its status) |
 
 `timeout` also returns 124 when it kills a run; the last line on stderr (`uam-run: ...
 (status N) at pc=... after N instructions`) says how the run really ended.

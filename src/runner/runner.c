@@ -897,7 +897,9 @@ static void usage(FILE *out)
         "                          live input is not read, and the run stops where the\n"
         "                          recording ended (as --max-time does) and says whether every\n"
         "                          state digest agrees (exit 133: it does not, or a tool's\n"
-        "                          write ended the replay as diverged). With --threads: a run\n"
+        "                          write ended the replay as diverged; a stop of its own\n"
+        "                          before the log's end, a bound, --break, a guard, a\n"
+        "                          signal, keeps its exit status). With --threads: a run\n"
         "                          that ends by a machine's stop with others ahead of it gives\n"
         "                          no digests (keep its exit status); not with fuzzing\n"
         "      --replay-media      with --replay: also compare the digest sinks' (--video\n"
@@ -2460,9 +2462,14 @@ static int record_report(uam_recorder *recorder, uam_replayer *replayer, const c
             fprintf(stderr, "uam-run: replay of %s: %llu of %llu entries entered; %s\n",
                     replay_path, (unsigned long long)res.entered,
                     (unsigned long long)res.entries, res.why);
-        else if (!res.diverged && !res.reached_end && rc == 124 && strstr(res.why, "short of"))
-            /* a time bound of the run's own (--max-time, -n, --max-ticks) came first: a part
-             * of the replay, its exit status kept (a --save-snapshot there replays on) */
+        else if (!res.diverged && !res.reached_end && strstr(res.why, "short of")
+                 && (rc == 124 || rc == 127 || rc == 129 || rc == 130 || rc == 131))
+            /* a stop of the replay's own came first: a time bound (--max-time, -n,
+             * --max-ticks, 124), a hook or debug stop (--break, an --on stop, gdb, the
+             * monitor: 127), a guard (129), a signal (130), an unmapped access stopping
+             * (131): a part of the replay, its exit status kept (a --save-snapshot there
+             * replays on). A stop by the guest (its status, a deadlock, a livelock) short of
+             * the log's end is the run leaving the recording's: 133, below. */
             fprintf(stderr, "uam-run: replay of %s: %llu of %llu entries entered, stopped short "
                     "of the log's end (%s): no digests compared\n", replay_path,
                     (unsigned long long)res.entered, (unsigned long long)res.entries, res.why);

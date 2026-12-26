@@ -46,7 +46,7 @@
 #      triage.py naming the machine under test, minimize.py on a crash-peer input, the
 #      peer's stop as a plain run from the begin snapshot
 #   7. recording and the media streams: a console session recorded and replayed (with a
-#      trace and --history; --backtrace refused; a --break exit 133; cut into a snapshot and
+#      trace and --history; --backtrace refused; a --break keeps exit 127; cut into a snapshot and
 #      replayed on; refused with fuzzing), a recorded crash replayed, cut and fuzzed from the
 #      cut; --input through the rv32-test 8042 and the PC template's (refused without a
 #      taker); --audio digest the same in two runs; --video digest the same in two runs, the
@@ -644,8 +644,8 @@ if [[ -x "$RR" && -x "$WR" && -f "$WF/echotest.elf" && -f "$WF/kbdtest.elf" && -
     [[ $rc -eq 2 ]] && grep -q "the world's state differs from the log's start" "$T/rep.log" \
         && ok "replay: --backtrace the recording lacked is refused" || bad "replay: --backtrace the recording lacked is refused"
     rc=0; timeout 60 "${E[@]}" --replay "$T/s.log" --break putdec "$EC" < /dev/null > /dev/null 2> "$T/rep.log" || rc=$?
-    [[ $rc -eq 133 ]] && grep -q "replay of $T/s.log disagrees: .*short of the log's end" "$T/rep.log" \
-        && ok "replay: a --break stops it short, exit 133" || bad "replay: a --break stops it short, exit 133"
+    [[ $rc -eq 127 ]] && grep -q "replay of $T/s.log: .*stopped short of the log's end (.*): no digests compared" "$T/rep.log" \
+        && ok "replay: a --break stops it short, exit 127 kept" || bad "replay: a --break stops it short, exit 127 kept"
     rc=0; timeout 60 "${E[@]}" --replay "$T/s.log" --max-ticks 250 --save-snapshot "$T/cut.snap" "$EC" < /dev/null \
         > /dev/null 2> "$T/cut.log" || rc=$?
     rc2=0; timeout 60 "${E[@]}" --load-snapshot "$T/cut.snap" --replay "$T/s.log" < /dev/null > /dev/null 2> "$T/rep.log" || rc2=$?

@@ -117,7 +117,7 @@ $R --load-snapshot fz.snap --fuzz-begin fuzz_iteration --fuzz-crash-pc fuzz_pani
 ```
 
 Cut the replay with a time bound (`--max-time`, `-n`) or at a breakpoint (`--break`, whose
-cut replay says it disagrees, exit 133, but whose snapshot replays on), and after the log's
+cut replay keeps exit 127 and compares no digests; its snapshot replays on), and after the log's
 first entry has entered. The
 fuzz run is given the snapshot (`--load-snapshot`) and the image only for its symbols; it
 passes over the snapshot's replay place. `--realtime` in `fuzz.sh` is harmless: pacing only

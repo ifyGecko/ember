@@ -57,8 +57,10 @@ the machine's state and are refused unless the recording had them: `--backtrace`
 keeps hit counts in the machine, so a replay with one runs the same but ends in another
 digest (exit 133).
 
-A `--break` stops the replay before the log's end: the replay says it disagrees (exit 133,
-not 127). Take what you want there (`-d`, `--dump-mem`); the run itself was the
+A `--break` stops the replay before the log's end: the replay compares no digests (`stopped
+short of the log's end (...): no digests compared`) and the run keeps exit 127, as every
+stop of the replay's own keeps its status (a bound 124, an `--on` stop 127, a guard 129,
+SIGINT 130). Take what you want there (`-d`, `--dump-mem`); the run itself was the
 recording's. A monitor `break` continued from runs on to the log's end, which then
 disagrees in its digest only (the pc-hook note below): compare the output instead.
 
@@ -81,8 +83,7 @@ recording's.
 
 Cut with a time bound (`--max-time`, `--max-ticks`, `-n`), which keeps exit 124 and the
 replay's place in the snapshot. A cut at a breakpoint (`--break` with `--save-snapshot`)
-replays on as well, although the cut replay itself says it disagrees (exit 133: it stopped
-short of the log's end). Not before the log's first entry has entered: that snapshot is
+replays on as well (that cut keeps exit 127). Not before the log's first entry has entered: that snapshot is
 refused as a start of the log; cut after it, or replay from the start.
 
 A restore while recording (the monitor's `snap load`) closes the log and begins the next,
@@ -93,9 +94,9 @@ A restore while recording (the monitor's `snap load`) closes the log and begins 
 | exit | meaning | what to do |
 |---|---|---|
 | the run's own | the replay agrees with the log | nothing |
-| 124 | a bound of the replay's own stopped it short of the log's end: no digests compared | `--save-snapshot` there replays on |
+| 124, 127, 129, 130, 131 | a stop of the replay's own (a bound, `--break`/`--on` stop/gdb/monitor, a guard, a signal, an unmapped stop) short of the log's end: no digests compared | `--save-snapshot` there replays on |
 | 130 | SIGINT/SIGTERM while recording: the input stopped, the log closed a tick later | the log is whole and replays (the replay ends with the run's own status) |
-| 133 | the replay diverged (a tool's write) or disagrees (a digest, or a stop short of the end) | the line names it; a replay run with something the recording did not have |
+| 133 | the replay diverged (a tool's write) or disagrees (a digest, or a stop by the guest short of the end) | the line names it; a replay run with something the recording did not have |
 | 2 | refused before the run | the recording's board, options, image and scripts |
 
 `--record --threads` is refused (live input on threads would not replay): record without
