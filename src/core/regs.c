@@ -127,6 +127,19 @@ typedef struct chk {
     size_t                bound;   /* the device's size when storage counts from it; 0 */
 } chk;
 
+/* snprintf for a line that may be cut: a text longer than the buffer ends where the buffer
+ * does, which these lines take (names and paths are short in practice). */
+static void cut_printf(char *buf, size_t n, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+
+static void cut_printf(char *buf, size_t n, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, n, fmt, ap);
+    va_end(ap);
+}
+
 /* One line: "creating NAME (TYPE): table T[:INNER][, WHO]: REASON". */
 static bool refuse(const chk *c, const uam_reg_table *outer, const uam_reg_table *inner,
                    const char *who, const char *fmt, ...)
@@ -727,7 +740,7 @@ static bool check_items(const chk *c, const uam_reg_table *t, const uam_save_ite
         const uam_save_item *it = &items[q];
         char who[96];
         if (depth)
-            snprintf(who, sizeof(who), "%s.%u", path, q);
+            cut_printf(who, sizeof(who), "%s.%u", path, q);
         else
             snprintf(who, sizeof(who), "save item %u", q);
         switch (it->kind) {

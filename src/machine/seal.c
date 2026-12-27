@@ -23,6 +23,19 @@ struct uam_fit {
 
 /* ---- names in lines -------------------------------------------------------------------- */
 
+/* snprintf for a line that may be cut: a text longer than the buffer ends where the buffer
+ * does, which these lines take (names and paths are short in practice). */
+static void cut_printf(char *buf, size_t n, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+
+static void cut_printf(char *buf, size_t n, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, n, fmt, ap);
+    va_end(ap);
+}
+
 const char *uam_brick_path(const uam_brick *b, char *buf, size_t n)
 {
     if (b->machine)
@@ -36,8 +49,8 @@ const char *uam_brick_path(const uam_brick *b, char *buf, size_t n)
 static const char *brick_text(const uam_brick *b, char *buf, size_t n)
 {
     char path[160];
-    snprintf(buf, n, "%s (%s)", uam_brick_path(b, path, sizeof(path)),
-             b->type->type ? b->type->type : uam_kind_name(b->type->kind));
+    cut_printf(buf, n, "%s (%s)", uam_brick_path(b, path, sizeof(path)),
+               b->type->type ? b->type->type : uam_kind_name(b->type->kind));
     return buf;
 }
 
@@ -60,9 +73,9 @@ static void refuse_text(uam_world *w, unsigned *count, const char *who, const ch
 {
     char line[sizeof(w->fit_error)];
     if (other)
-        snprintf(line, sizeof(line), "%s and %s: %s", who, other, reason);
+        cut_printf(line, sizeof(line), "%s and %s: %s", who, other, reason);
     else
-        snprintf(line, sizeof(line), "%s: %s", who, reason);
+        cut_printf(line, sizeof(line), "%s: %s", who, reason);
     uam_log(UAM_LOG_ERROR, "fit", "%s", line);
     if (!*count)
         snprintf(w->fit_error, sizeof(w->fit_error), "%s", line);

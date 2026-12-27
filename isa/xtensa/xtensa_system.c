@@ -784,14 +784,14 @@ static uint64_t h_fsr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status 
 
 #define RW (UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE)
 static const uam_helper_desc xt_helper_desc[XT_H__COUNT] = {
-    [XT_H_ENTRY]  = { "xt_entry", 1, { 32 }, 0, RW | UAM_HELPER_MAY_FAULT, h_entry },
-    [XT_H_RETW]   = { "xt_retw", 1, { 32 }, 32, RW | UAM_HELPER_MAY_FAULT, h_retw },
-    [XT_H_MOVSP]  = { "xt_movsp", 0, { 0 }, 0, UAM_HELPER_READS_STATE | UAM_HELPER_MAY_FAULT, h_movsp },
-    [XT_H_FPU]    = { "xt_fpu", 2, { 32, 32 }, 0, RW, h_fpu },
-    [XT_H_TLB]    = { "xt_tlb", 3, { 32, 32, 32 }, 32, RW, h_tlb },
+    [XT_H_ENTRY]  = { "xt_entry", 1, { 32 }, 0, RW | UAM_HELPER_MAY_FAULT, h_entry, 0 },
+    [XT_H_RETW]   = { "xt_retw", 1, { 32 }, 32, RW | UAM_HELPER_MAY_FAULT, h_retw, 0 },
+    [XT_H_MOVSP]  = { "xt_movsp", 0, { 0 }, 0, UAM_HELPER_READS_STATE | UAM_HELPER_MAY_FAULT, h_movsp, 0 },
+    [XT_H_FPU]    = { "xt_fpu", 2, { 32, 32 }, 0, RW, h_fpu, 0 },
+    [XT_H_TLB]    = { "xt_tlb", 3, { 32, 32, 32 }, 32, RW, h_tlb, 0 },
     [XT_H_ERI_RD] = { "xt_rer", 1, { 32 }, 32, RW, h_eri_rd, 1 },   /* (accesses: the "eri" space) */
     [XT_H_ERI_WR] = { "xt_wer", 2, { 32, 32 }, 0, RW, h_eri_wr, 1 },
-    [XT_H_FSR]    = { "xt_fsr", 2, { 32, 32 }, 32, RW, h_fsr },
+    [XT_H_FSR]    = { "xt_fsr", 2, { 32, 32 }, 32, RW, h_fsr, 0 },
 };
 const uam_helper_table xt_helpers = { xt_helper_desc, XT_H__COUNT };
 

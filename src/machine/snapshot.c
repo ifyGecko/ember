@@ -2207,9 +2207,13 @@ static void hash_word(hasher *hs, uint64_t w)
 static void hash_update(hasher *hs, const void *data, size_t len)
 {
     const uint8_t *p = data;
-    while (len && hs->n) {
-        hs->buf[hs->n++] = *p++;
-        len--;
+    if (hs->n && len) {   /* first fill the bytes a call before left (fewer than 8) */
+        const unsigned room = 8 - hs->n;
+        const size_t   k    = len < room ? len : room;
+        memcpy(hs->buf + hs->n, p, k);
+        hs->n += (unsigned)k;
+        p += k;
+        len -= k;
         if (hs->n == 8) {
             uint64_t w;
             memcpy(&w, hs->buf, 8);
@@ -2222,8 +2226,10 @@ static void hash_update(hasher *hs, const void *data, size_t len)
         memcpy(&w, p, 8);
         hash_word(hs, w);
     }
-    while (len--)
-        hs->buf[hs->n++] = *p++;
+    if (len) {   /* fewer than 8 left; the buffer is empty here */
+        memcpy(hs->buf, p, len);
+        hs->n = (unsigned)len;
+    }
 }
 
 static uint64_t hash_final(const hasher *hs)

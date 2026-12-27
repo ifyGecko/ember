@@ -248,7 +248,12 @@ static uint32_t k_vint(void)
         v16u8 v = vbuf[i];
         a += v;
         b ^= ((v4u32)v) << 3;
+#ifdef __clang__
+        (void)sh;
+        c += (v8u16)__builtin_shufflevector((v4u32)v, (v4u32)v, 3, 2, 1, 0);
+#else
         c += (v8u16)__builtin_shuffle((v4u32)v, sh);
+#endif
     }
     v4u32 r = (v4u32)a ^ b ^ (v4u32)c;
     return r[0] + r[1] + r[2] + r[3];
