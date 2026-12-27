@@ -111,6 +111,16 @@ static bool parse_row(int argc, char **argv, row *r)
     return true;
 }
 
+/* The keys and image names parse_row copied. */
+static void row_free(row *r)
+{
+    for (size_t i = 0; i < r->n_opts; i++)
+        free((char *)r->opts[i].key);
+    for (size_t i = 0; i < r->n_images; i++)
+        free((char *)r->images[i].name);
+    r->n_opts = r->n_images = 0;
+}
+
 /* ---- a machine of the row, its console captured ------------------------------------- */
 
 typedef struct run {
@@ -416,9 +426,11 @@ static void check(const row *rw, const char *what, const ending *want, const end
     print_ending("cut", got);
 }
 
+static int run_row(const row *rw, const char *pin);
+
 int main(int argc, char **argv)
 {
-    row rw;
+    row rw = { 0 };
     const char *pin = NULL;
     for (;;) {
         if (argc > 1 && !strcmp(argv[1], "--ahead")) {
@@ -441,44 +453,53 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: test_cut [--ahead] [--seed N] [--pin DIGEST] NAME BOARD IMAGE "
                 "[-o KEY=VALUE]... [--raw-base A] [--entry A] [--caches kept] [--quantum N] "
                 "[--image NAME=PATH]\n");
+        row_free(&rw);
         return 2;
     }
+    const int rc = run_row(&rw, pin);
+    row_free(&rw);
+    return rc;
+}
+
+/* The row's whole runs, then its cut runs against them: the exit status. */
+static int run_row(const row *rw, const char *pin)
+{
     uam_boards_register_stock();
     uam_board_register(&test_board_x86_64);
     uam_board_register(&test_board_rv32);
     uam_board_register(&test_board_rv32_mips);
 
-    const ending whole = whole_run(&rw, false), whole_jit = whole_run(&rw, true);
+    const ending whole = whole_run(rw, false), whole_jit = whole_run(rw, true);
     uint64_t total = 0;   /* every hart's instructions in the whole run */
     {
         run r;
-        if (!build(&r, &rw, false)) {
-            fprintf(stderr, "test_cut: %s: cannot build the machine\n", rw.name);
+        if (!build(&r, rw, false)) {
+            fprintf(stderr, "test_cut: %s: cannot build the machine\n", rw->name);
             return 2;
         }
         (void)uam_machine_run(r.m, 0);
         total = machine_icount(r.m);
         destroy(&r);
     }
-    check(&rw, "the JIT's whole run", &whole, &whole_jit);
+    check(rw, "the JIT's whole run", &whole, &whole_jit);
     if (whole.why != UAM_STOP_REQUEST && whole.why != UAM_STOP_HALT) {
-        fprintf(stderr, "FAIL %s: the whole run did not end (%s)\n", rw.name,
+        fprintf(stderr, "FAIL %s: the whole run did not end (%s)\n", rw->name,
                 uam_stop_reason_str(whole.why));
         return 1;
     }
     printf("test_cut: %s: %" PRIu64 " instructions, status %" PRId64 ", now %" PRIu64
-           ", digest %016" PRIx64 "\n", rw.name, whole.icount, whole.status, whole.now,
+           ", digest %016" PRIx64 "\n", rw->name, whole.icount, whole.status, whole.now,
            whole.digest);
     if (pin) {
         checks++;
         if (strtoull(pin, NULL, 16) != whole.digest) {
             failures++;
             fprintf(stderr, "FAIL %s: the whole run's digest %016" PRIx64 " is not the one "
-                    "recorded, %s\n", rw.name, whole.digest, pin);
+                    "recorded, %s\n", rw->name, whole.digest, pin);
         }
     }
 
-    uint64_t seed = fnv((const uint8_t *)rw.name, strlen(rw.name));
+    uint64_t seed = fnv((const uint8_t *)rw->name, strlen(rw->name));
     if (seed_mix)
         seed = fnv((const uint8_t *)&seed_mix, sizeof(seed_mix)) ^ seed;
     static const struct { const char *name; unsigned how; } cuts[] = {
@@ -493,23 +514,23 @@ int main(int argc, char **argv)
         }
         for (int jit = 0; jit < 2; jit++) {
             uint64_t n_cuts = 0, hits = 0;
-            ending e = cut_run(&rw, jit, cuts[c].how, total, seed + 7 * c, &n_cuts, &hits);
+            ending e = cut_run(rw, jit, cuts[c].how, total, seed + 7 * c, &n_cuts, &hits);
             char what[64];
             snprintf(what, sizeof(what), "%s on the %s", cuts[c].name, jit ? "JIT" : "interpreter");
-            check(&rw, what, &whole, &e);
+            check(rw, what, &whole, &e);
             printf("test_cut: %s: %-9s %-6s %3" PRIu64 " cuts, %6" PRIu64 " hook arrivals\n",
-                   rw.name, cuts[c].name, jit ? "jit" : "interp", n_cuts, hits);
+                   rw->name, cuts[c].name, jit ? "jit" : "interp", n_cuts, hits);
             /* the same cuts on the two backends: the hooks are reached as often */
             static uint64_t interp_hits;
             if (jit && hits != interp_hits) {
                 failures++;
                 fprintf(stderr, "FAIL %s: %s: %" PRIu64 " hook arrivals, the interpreter's %"
-                        PRIu64 "\n", rw.name, what, hits, interp_hits);
+                        PRIu64 "\n", rw->name, what, hits, interp_hits);
             }
             checks += jit;
             interp_hits = hits;
         }
     }
-    printf("test_cut: %s: %d/%d checks passed\n", rw.name, checks - failures, checks);
+    printf("test_cut: %s: %d/%d checks passed\n", rw->name, checks - failures, checks);
     return failures ? 1 : 0;
 }
