@@ -1042,6 +1042,56 @@ static void test_mmu(bool be, bool jit)
     tm_free(m);
 }
 
+/* The inner-shareable TLB operations (c8, c3: TLBIALLIS, TLBIMVAIS, TLBIASIDIS,
+ * TLBIMVAAIS) reach every processor: hart 1 reads a page through its TLB, hart 0 moves the
+ * page and issues the operation, and hart 1's next read sees the new page. */
+static void test_tlb_is(bool jit)
+{
+    for (unsigned op2 = 0; op2 < 4; op2++) {
+        uam_machine *m = tm_new_order(&uam_isa_arm, LE);
+        CHECK(m && uam_machine_add_harts(m, &uam_isa_arm, 1) == UAM_OK, "two harts");
+        CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "map RAM");
+        if (jit)
+            CHECK(uam_machine_set_jit(m, true), "JIT");
+        uam_machine_set_quantum(m, 4);
+        tm_seal_at(m, 0x3200);
+        vectors(m, 0, false);
+        const uint32_t va = 0x00100000u;
+        data32(m, L1A + 0 * 4, 0x00000000u | 3u << 10 | 2u);              /* identity section */
+        data32(m, L1A + 1 * 4, L2 | 1u);                                  /* va's page table */
+        data32(m, L2, 0x9000u | 3u << 4 | 2u);                            /* va -> 0x9000 */
+        data32(m, 0x9000, 0x11111111u);
+        data32(m, 0xA000, 0x22222222u);
+        a32(m, a32(m, 0x3000, A_LDR), A_SPIN);                            /* hart 1 */
+        a32(m, a32(m, 0x3010, 0xE5923000u), A_SPIN);                      /* ldr r3, [r2] */
+        a32(m, a32(m, a32(m, 0x3100, MCR(0, 0, 8, 3, op2)), 0xF57FF04Fu), A_SPIN); /* hart 0: dsb */
+        a32(m, 0x3200, A_SPIN);
+        for (unsigned h = 0; h < 2; h++) {
+            uam_cpu *c = uam_machine_cpu(m, h);
+            c->isa->sysreg_write(c, TTBR0, L1A);
+            c->isa->sysreg_write(c, DACR, 1u);
+            uint64_t sc = 0;
+            c->isa->sysreg_read(c, SCTLR, &sc);
+            c->isa->sysreg_write(c, SCTLR, sc | SCTLR_M);
+            uam_cpu_reg_write(c, ARM_REG_OFF(2), 32, va);
+            uam_cpu_reg_write(c, ARM_REG_OFF(0), 32, op2 & 1 ? va : 0);
+        }
+        uam_cpu *h0 = uam_machine_cpu(m, 0), *h1 = uam_machine_cpu(m, 1);
+        h0->pc = 0x3200, h1->pc = 0x3000;
+        uam_machine_run(m, 20);
+        EQ64(uam_cpu_reg_read(h1, ARM_REG_OFF(1), 32), 0x11111111u, "hart 1 reads the old page");
+        data32(m, L2, 0xA000u | 3u << 4 | 2u);                            /* va -> 0xA000 */
+        h0->pc = 0x3100, h1->pc = 0x3004;
+        uam_machine_run(m, 20);
+        h0->pc = 0x3200, h1->pc = 0x3010;
+        uam_machine_run(m, 20);
+        char what[64];
+        snprintf(what, sizeof(what), "%s: c8, c3, %u reaches hart 1", jit ? "jit" : "interp", op2);
+        EQ64(uam_cpu_reg_read(h1, ARM_REG_OFF(3), 32), 0x22222222u, what);
+        tm_free(m);
+    }
+}
+
 /* ---- byte order ---------------------------------------------------------------------- */
 
 static void test_endian(bool be, bool jit)
@@ -1300,6 +1350,7 @@ int main(void)
         test_wfi(jit);
         test_mmu(LE, jit);
         test_mmu(BE, jit);
+        test_tlb_is(jit);
         test_endian(LE, jit);
         test_endian(BE, jit);
     }

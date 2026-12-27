@@ -758,12 +758,19 @@ static uam_status cp15_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
          * monitors, implementation-defined registers: no state to keep. A TLB
          * operation drops translated code that went through the tables: by MVA
          * (opc2 1 and 3, any ASID, as ASIDs are not modelled) that of the page holding
-         * the MVA, the others all of it. */
+         * the MVA, the others all of it. The inner-shareable forms (CRm 3) do so on every
+         * processor of the machine. */
         if (((id >> 8) & 0xF) == 8) {
-            if (((id >> 12) & 0xF) == 0 && ((id & 0xF) == 1 || (id & 0xF) == 3))
-                uam_cpu_xlate_changed_page(cpu, v & 0xFFFFF000u);
-            else
-                uam_cpu_xlate_changed(cpu);
+            const bool page = ((id >> 12) & 0xF) == 0 && ((id & 0xF) == 1 || (id & 0xF) == 3);
+            const bool is = ((id >> 4) & 0xF) == 3;
+            uam_cpu *c = cpu;
+            do {
+                if (page)
+                    uam_cpu_xlate_changed_page(c, v & 0xFFFFF000u);
+                else
+                    uam_cpu_xlate_changed(c);
+                c = is && c->next_hart ? c->next_hart : cpu;
+            } while (c != cpu);
         }
         break;
     }
