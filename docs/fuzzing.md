@@ -759,8 +759,10 @@ as STAGE.
   it is.
 - On a board of several machines the inputs reach the machine under test alone, the oracles
   and coverage are its, and the other machines' faults are one verdict (crash (peer)) with
-  no finer oracle; partial restores need every change to a machine to come from the world's
-  runs (a program that changes one from outside between inputs restores the world whole).
+  no finer oracle; a partial restore sees every change ember's calls make to a machine
+  between inputs (a tool's write, a line driven, host input), and a program whose own code
+  changes a device between inputs calls `uam_machine_note_changed(m)` or restores the world
+  whole.
 - `uam_fuzz_abort` (SIGINT in the runner) ends a campaign at the next instruction boundary
   under the interpreter, and with the JIT at a block boundary at most a few thousand blocks on.
 

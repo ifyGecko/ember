@@ -159,10 +159,10 @@ guide). Nothing here changes what a guest sees on a board of one machine.
 - **Remote windows:** one reader per owner; no window onto a device, ROMD or MMIO region;
   no cycles. *(The owner's range is held to RAM or ROM after sealing too, and a reset of the
   reader from inside a catch-up is refused: clean-up stage 4b.)*
-- **A message held on an arbitrated bus is lost** when a world snapshot is restored.
-  *(read)*
-- **A partial restore** (`uam_world_snapshot_restore_changed`) does not see a change made
-  to a machine from outside a run of the world; such a caller restores whole. *(read)*
+- *(Fixed in clean-up stage 4b.)* A message held on an arbitrated bus is in the world's
+  snapshot; machines are matched by name on restore; a partial restore sees the changes
+  ember's calls make from outside a run (a board's own host code calls
+  `uam_machine_note_changed`).
 - **Refused on a world:** `-n`, `--max-ticks`, `--ram`, `--uart-input`, `--unknown-mmio`,
   `--mmio-input`, `--snapshot-at`, `--guard-returns`, `--return-ok`, `--backtrace` (the
   last four taken by a fuzz run), the `--link` options, `--realtime`, `--monitor-script`,

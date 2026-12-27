@@ -145,7 +145,8 @@ turns mean the machines mostly wait for each other, and threads gain little.
 ## Snapshots, the monitor, gdb
 
 - `--save-snapshot FILE` / `--load-snapshot FILE`: the world's snapshot, every machine and
-  where the runner stood. A machine of the world restored alone is refused. `--snapshot-at`
+  where the runner stood; machines matched by name (a machine on one side only is refused,
+  named). A machine of the world restored alone is refused. `--snapshot-at`
   is refused: run with `--max-time` to the point and save there.
 - The monitor (`--monitor unix:PATH`, `references/monitor.md`): one over the world; name the
   machine (`regs hart=b/hart0`, `hart b/hart0` then `regs`); `status` shows every machine;

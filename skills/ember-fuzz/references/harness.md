@@ -581,6 +581,9 @@ option naming another machine is refused, but `--mmio-rule`, `--caches` and `--q
   another machine is refused (an input put into a machine that waits would not wake it).
 - Every input starts from the world's begin snapshot; machines that did not run in the last
   input are not restored (the summary line `machines restored N, left as they stood M`).
+  A change ember's calls make between inputs (a write, a line driven, host input) marks the
+  machine; a board's own host code that changes a device between inputs calls
+  `uam_machine_note_changed(m)`.
 - Another machine that stops first ends the input with `crash-peer`, naming it (exit 27);
   one that stops by request or halt with status 0 has finished, and the input goes on. Its
   detail (machine index + 1 in the top byte, then its stop reason, then its status or pc)

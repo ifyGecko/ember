@@ -7825,14 +7825,21 @@ u64 checksum of every byte before it
   in-edge runs to `until` in one turn, a stopped one stays where it stopped, a waiting one
   where it began to wait. A tool that wants every machine at one time runs the world to it
   first.
-- **Restoring** checks, before anything changes: the machine count, then each machine's
-  name in the order created (another order is refused, naming it: ties go by that order; a
+- **Restoring** checks, before anything changes: that the snapshot's machines and the
+  world's match by name (clean-up stage 4b, `927bc35`: the order either was created in does
+  not matter; a machine on one side and not the other is refused, the line naming it; a
   world of one machine takes a machine of another name), then each machine as a machine's
   restore checks it (the line names the machine). Then every machine goes back, then the
-  turns; a stop asked of the world after the snapshot is dropped. The hub keeps nothing of
-  a run but what an arbitrated bus holds: when it holds a message, the restore detaches the
-  nodes and attaches them again (`uam_world_unlink`, `_relink`) and the message is lost;
-  otherwise the nodes stay attached and no port sees its link go down and up. **A restore
+  turns; a stop asked of the world after the snapshot is dropped. Ties between machines
+  still go by this world's creation order, so a world created in another order runs on as
+  that world runs: a cross wire's change in flight names its sender by its index, which the
+  restore turns into this world's. The hub keeps nothing of a run but what an arbitrated
+  bus holds, and that is the world's state (clean-up stage 4b, `91261c9`): the world
+  state's record `held` (bus, member, port, time, key, flags, kind, sender, sequence and
+  data of each message, sorted so that the record does not depend on how runs were cut),
+  written only while the hub holds one, so format 6 is unchanged for every other world;
+  a restore puts the hub's held messages back as the snapshot had them, the nodes staying
+  attached, no port seeing its link go down and up. **A restore
   into one machine of a world of several is refused** (`uam_snapshot_restore`, naming the
   machine and the world's call): owner and reader are restored only together, with their
   turns. A machine's own snapshot may still be taken there (its digest).
@@ -7840,9 +7847,15 @@ u64 checksum of every byte before it
   the snapshot's part is and that nothing reached since is left as it stands. Reached
   means: its turn or a catch-up ran it, a cross wire's change was put in flight to it, a
   message reached its node, a remote window wrote its memory, the runner skipped its clock,
-  or it was reset. A change made from outside a run of the world (a tool's write, a line
-  driven, an input delivered, a direct `uam_machine_run`) is not seen: after one, the
-  caller restores whole. A hub holding a message restores every machine.
+  or it was reset; and (clean-up stage 4b, `daa084c`) every change made from outside a run
+  through ember's calls: a direct `uam_machine_run`, a memory or register write (the
+  tools', gdb's, the monitor's, the rules engine's), a read of a device, a region moved or
+  enabled, a ROM device's mode or backing, a line driven, a clock node set, a reset domain
+  pulsed, a hart's steal, host input into a stream one of its devices took, a message sent
+  or injected. Each marks the machine with one flag store, nothing on the per-block path.
+  A board's host code that changes a device itself between runs calls
+  `uam_machine_note_changed(m)` (or its caller restores whole). The hub's held messages
+  go back whole.
 - **Digest:** a world of one machine's is its machine's; a world of several hashes each
   machine's digest in the order created, then the world state.
 - **Calls:** `uam_snapshot_take(m)` and its kin stay the per-machine part; the world's are
@@ -8336,13 +8349,19 @@ each fix is a gated change of its own.
 
 **Snapshots**
 
-- A message held on an arbitrated bus is lost on restore (the hub forgets it when the
-  nodes are detached and attached again).
-- Machines are matched only in the order created: a world built in another order is
-  refused, not mapped.
-- A partial restore (`uam_world_snapshot_restore_changed`) cannot see a change made to a
-  machine from outside a run of the world (a tool's write, a line driven, an input
-  delivered, a direct `uam_machine_run`); such a caller restores whole.
+- *(Fixed in clean-up stage 4b, `91261c9`.)* A message held on an arbitrated bus was lost
+  on restore; the world's snapshot holds it now (record `held`, 21.7).
+- *(Fixed in clean-up stage 4b, `927bc35`.)* Machines were matched only in the order
+  created; they are matched by name now, a machine missing on either side refused by name.
+- *(Fixed in clean-up stage 4b, `daa084c`, ABI 91.)* A partial restore did not see a change
+  made to a machine from outside a run of the world; every such call of ember's marks the
+  machine now, and `uam_machine_note_changed` covers a board's own host code (21.7). Left:
+  a board's host code that sets a device's fields, arms a timer or drives a signal itself
+  between runs without that call.
+- *(Clean-up stage 4b, `cc6ad1e`.)* The world counterpart of `test_cut --ahead`: dtester's
+  ahead runs (a world run on past its snapshot for a seeded stretch, restored whole and
+  partly, then to the end, equal to the uncut run) on every world, interpreter and JIT,
+  turn runner and threaded runner (22.10).
 
 **The tools on a world**
 
@@ -8797,7 +8816,8 @@ every turn record gathered.
 - **Restore** happens between runs, on the calling thread, with every worker asleep; a
   restore empties every queue (what was in flight is in the receivers' records, 21.7).
 - **Partial restores** (21.7) read `snap_touched`, which only the machine's own thread
-  writes; unchanged in meaning.
+  writes, or the calling thread between runs (clean-up stage 4b's marks of changes made
+  from outside a run); unchanged in meaning.
 
 ### 22.7 What stays single-threaded
 
@@ -8948,9 +8968,15 @@ among them, each compared with the turn runner at common pause points.
   restored and run again. A record at each pause point is the world snapshot's digest, each
   machine's own, and each machine's event order (how many crossing events its devices took
   in, and a hash of them in the order taken), so that a mismatch names the first machine and
-  whether its events or its state differ.
+  whether its events or its state differ. Since clean-up stage 4b (`cc6ad1e`) also ahead
+  runs, the world counterpart of `test_cut --ahead`: the snapshot at the middle point, the
+  world run on past it for a stretch drawn from a seed (a picosecond to the end), restored
+  whole and with `uam_world_snapshot_restore_changed`, the world's and each machine's digest
+  and event order then the middle point's, and every later record the reference's: eight
+  stretches a world, each restored both ways; `--interp` runs every machine on the
+  interpreter (`tester-reference-interp`).
 - **The threaded runs** (`dtester threaded [SEEDS]`): each world on its default workers, on
-  two, restored, and on SEEDS perturbed schedules (`perturb_seed`), one in four with
+  two, restored, ahead (two stretches, restored whole and partly), and on SEEDS perturbed schedules (`perturb_seed`), one in four with
   `group_below` set, against the reference at every pause point, and every late count (link
   ports, cross-wire inboxes) 0. A world with stops runs under `UAM_WORLD_END_FIRST`: each run
   must end at the next stop in world time, there the stopped machine and every machine at

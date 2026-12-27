@@ -41,7 +41,8 @@ and anything a board or device keeps outside those. So:
   same moment (`--link-stop-at TIME --save-snapshot FILE` on each).
 - **A board of several machines** (`several-machines.md`): one snapshot holds every machine
   and where the world's runner stood (format 6); what is in flight between machines (a
-  message, a cross-wire change) is saved by ember in the receiving machine. Each machine's
+  message, a cross-wire change, a message held on an arbitrated bus) is saved by ember.
+  Machines are matched by name on restore, not by the order the board made them. Each machine's
   devices owe what they owe on a board of one. Take it between runs (`--save-snapshot` at
   the end of a run, `--max-time` to choose the point; `--snapshot-at` is refused on such a
   board), and restore the whole world: one machine of it restored alone is refused.
