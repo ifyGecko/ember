@@ -45,9 +45,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
   state is right (PCI's BARs, `bus_restore`; x86's APIC page, `x86_restored`). An older ember
   refuses a snapshot that holds a `places` record ("holds state for 'places'"). *(read)*
 - **A leak in `tests/unit/test_core.c`, `test_subpage_cache`.** *(seen, ASan)*
-- **Freeing a world before the host loop attached to it is a use after free:**
-  `uam_host_destroy` tells the world it lets go (`uam_world_drop_host`). Only the order
-  is documented (`uam/host.h`). *(read)*
 - **Two board registrations at once from two threads race** (`uam_board_register` reads
   the count and stores without a lock); the registry is documented as written before
   any world is sealed. *(read)*

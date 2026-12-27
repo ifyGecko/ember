@@ -4,7 +4,8 @@
  * (expect/send scripts, after=), the 16550 over a chardev, netdev pairs and
  * pcap capture, the tun Ethernet adapter, bus DMA and the virtio-net device,
  * the host loop (idle hart woken by socket input, deadlock detection, a
- * stalled hart blocking on host input instead of livelocking), the
+ * world freed before its host loop, a stalled hart blocking on host input
+ * instead of livelocking), the
  * board registry and board configuration lookups.
  */
 #include <fcntl.h>
@@ -787,6 +788,20 @@ static void test_host_loop(const char *dir)
     uam_host_destroy(h2);
     uam_host_destroy(h);
     tm_free(m);
+
+    /* The world goes first, a chardev of its own added to the host loop: the loop lets go
+     * of both (an ASan build sees it), and serves another world after. */
+    m = waiting_machine(NULL);
+    h = uam_host_create();
+    uam_chardev *gone = uam_chardev_open(uam_machine_world(m), "gone", "null");
+    CHECK(gone && uam_host_add_chardev(h, gone) == UAM_OK, "a chardev of the world");
+    CHECK(uam_host_attach(h, uam_machine_world(m)) == UAM_OK, "attached to the world");
+    tm_free(m);
+    m = waiting_machine(NULL);
+    CHECK(uam_host_attach(h, uam_machine_world(m)) == UAM_OK, "attached to the next world");
+    CHECK(uam_machine_run(m, 1000) == UAM_STOP_DEADLOCK, "the next world runs");
+    tm_free(m);
+    uam_host_destroy(h);
 
     /* A socket chardev: the idle hart blocks in the host loop until input. */
     char path[512], spec[520];

@@ -135,7 +135,7 @@ uam_brick *uam_world_runner(uam_world *w)
 
 /* ---- the host loop --------------------------------------------------------------------- */
 
-uam_status uam_world_take_host(uam_world *w, void *host)
+uam_status uam_world_take_host(uam_world *w, void *host, void (*gone)(void *host))
 {
     if (!w || w->phase != UAM_SEAL_FIXED || !w->runner)
         return UAM_ERR_INVALID;
@@ -149,6 +149,7 @@ uam_status uam_world_take_host(uam_world *w, void *host)
     if (w->runner->host && w->runner->host != host)
         return UAM_ERR_EXISTS;
     w->runner->host = host;
+    w->runner->host_gone = gone;
     return UAM_OK;
 }
 
@@ -157,7 +158,16 @@ void uam_world_drop_host(uam_world *w, void *host)
     if (w && w->runner && w->runner->host == host) {
         w->runner->host = NULL;
         w->runner->host_wait = NULL;
+        w->runner->host_gone = NULL;
     }
+}
+
+void uam_world_host_gone(uam_world *w)
+{
+    void *host = w && w->runner ? w->runner->host : NULL;
+    if (host && w->runner->host_gone)
+        w->runner->host_gone(host);
+    uam_world_drop_host(w, host);
 }
 
 void uam_world_set_host_wait(uam_world *w, void *host, bool (*fn)(void *host))

@@ -176,6 +176,7 @@ typedef struct uam_runner {
     uam_turn        *turns;     /* each machine's, in the order created (made at sealing) */
     unsigned         n_turns;
     void            *host;      /* the host loop attached (uam_host_attach); NULL: none */
+    void           (*host_gone)(void *host);   /* told when the world is freed first */
     uam_turn_group  *groups;
     unsigned         n_groups;
     uam_turn_member *gmembers;
@@ -815,9 +816,13 @@ void       uam_world_crossings_clear(uam_world *w);
 void       uam_machine_crossings_fini(uam_machine *m);
 
 /* The host loop attached to the world (hostloop.c): the runner holds it. UAM_ERR_INVALID:
- * the world is not sealed; UAM_ERR_EXISTS: another host loop is attached. */
-uam_status uam_world_take_host(uam_world *w, void *host);
+ * the world is not sealed; UAM_ERR_EXISTS: another host loop is attached. A world freed
+ * while it is attached calls gone(host) first, while its machines are whole: the host loop
+ * lets go of the world and of what belongs to it. */
+uam_status uam_world_take_host(uam_world *w, void *host, void (*gone)(void *host));
 void       uam_world_drop_host(uam_world *w, void *host);
+/* uam_world_free's first step: the host loop attached, if any, is told and let go. */
+void       uam_world_host_gone(uam_world *w);
 /* A world of several machines (REDESIGN 21.6, W6): the host loop `host` attached waits for
  * host input with fn when every machine of a run waits (false: nothing can come, the run
  * ends as before); NULL: no such wait. A machine whose run state's host_input the host loop

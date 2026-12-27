@@ -244,7 +244,9 @@ void       uam_host_resync(uam_host *h);
  * looks for host input between blocks and waits for it while idle through it. One host
  * loop per world; attaching it elsewhere lets go of the world it was attached to.
  * UAM_ERR_INVALID: w is not sealed; UAM_ERR_EXISTS: w has another host loop (an error
- * line each). Destroy the host loop before its world. */
+ * line each). Either may go first: a world freed while the host loop is attached detaches
+ * it, and the loop forgets the chardevs, netdevs and input streams added to it (the
+ * world's own); it may be attached to another world after. */
 uam_status uam_host_attach(uam_host *h, uam_world *w);
 /* Service host I/O once, waiting up to timeout_ms (-1: until something happens). */
 void       uam_host_poll(uam_host *h, int timeout_ms);

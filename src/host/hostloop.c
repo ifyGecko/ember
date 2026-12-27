@@ -87,6 +87,15 @@ static void host_detach(uam_host *h)
     h->world = NULL;
 }
 
+/* The world attached is being freed before the host loop (uam_world_take_host): let go of
+ * it, and of the chardevs, netdevs and input streams added, which are its own (host.h). */
+static void host_world_gone(void *host)
+{
+    uam_host *h = host;
+    host_detach(h);
+    h->n_cds = h->n_nds = h->n_ins = 0;
+}
+
 void uam_host_destroy(uam_host *h)
 {
     if (!h)
@@ -532,7 +541,7 @@ uam_status uam_host_attach(uam_host *h, uam_world *w)
 {
     if (h->world == w && w)
         return UAM_OK;
-    uam_status st = uam_world_take_host(w, h);
+    uam_status st = uam_world_take_host(w, h, host_world_gone);
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "host", "attaching the host loop: %s",
                 st == UAM_ERR_EXISTS ? "the world has another host loop attached"

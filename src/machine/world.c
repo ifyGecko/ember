@@ -17,6 +17,7 @@ void uam_world_free(uam_world *w)
 {
     if (!w)
         return;
+    uam_world_host_gone(w);   /* a host loop still attached lets go while the machines are whole */
     uam_world_sealed_gone(w);
     uam_world_records_free(w);   /* a recorder's closing record, while the machines are whole */
     /* The nodes leave the hub while every machine is whole (what the hub hands the ones
