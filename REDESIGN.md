@@ -1848,6 +1848,10 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
 
 New ISAs (3.2) are separate pieces of work that can start now that step 3 is done.
 
+**The first target machine** (set by the owner, 2026-12-26) is in section 24: a PS3 at
+tolerable frame rates. It is the worked example the remaining steps are measured against,
+and it is the need that reopens the V profile and steps 12 and 13.
+
 ---
 
 ## 13. Later
@@ -12312,3 +12316,99 @@ section). 23.13's row T7: `docs/clock.md`'s bus timing, the skills, this section
   6502).
 - **23.18** rewritten as one list: decisions for the owner (thirteen of bus timing, seven
   of 10a), known limits, not established, test gaps.
+
+---
+
+## 24. The first target machine
+
+Set by the owner on 2026-12-26. Not started. Every session reads this document, so this
+section says what the redesign is for and gives a concrete machine to test ideas against.
+
+### 24.1 The target
+
+**A PS3, at tolerable frame rates,** is the first machine to be built on ember once the
+redesign is complete.
+
+- **Speed:** a game is playable. Matching or beating the fastest existing emulator of the
+  machine is not a goal, and nothing of another project is used, compared against or
+  imitated.
+- **Kept beside speed:** debugging, snapshots, replay and fuzzing.
+- **Ember stays generic.** The machine is a board of ember's bricks in its own source
+  tree. What it needs from ember arrives as generic, opt-in bricks; nothing in the library
+  is tailored to it, and this section is the only place the tree names it. The standing rule
+  of no single target board now reads: ember is fitted to no machine, and this machine
+  decides which generic bricks are built first.
+
+### 24.2 What it reopens
+
+Deferred on 2026-12-26 "until a real need"; this is the need. They rejoin section 12's
+order after the clean-up stages and the generic half of step 11, each on the owner's word:
+
+| Item | Why this machine needs it |
+|---|---|
+| V profile (20.1, 20.6) | The main processor's vector unit and the whole co-processor instruction set are 128-bit vector code |
+| Step 12: host-mapped spaces, shared translations | Speed at this scale |
+| Step 13: harts on host threads | Eight or more guest processors cannot share one host thread |
+
+### 24.3 The distance
+
+What carries over as it is: snapshots, the recorder and replayer, the fuzz harness, gdb,
+the monitor and the traces (generic to any processor or device that keeps the contracts);
+unlike harts in one machine (step 3); the float core, big-endian guests and the PowerPC
+decoder and system code (32-bit only); the video, audio and input stream classes (a
+framebuffer presenter and digest sinks only).
+
+What is missing:
+
+| Gap | Size |
+|---|---|
+| 64-bit PowerPC with two hardware threads: ISA variant, 64-bit MMU, both JITs | Large |
+| V profile on host vector instructions | Large |
+| The co-processor ISA: 128-bit registers throughout, private memory per processor | Large; needs V |
+| Harts on host threads (step 13) | Very large |
+| Host-mapped memory, shared translations (step 12) | Large |
+| A stronger JIT tier, at least for the co-processors, if the block JIT with host vectors falls short (measure first) | Very large |
+| The graphics processor: a programmable GPU on a host graphics API, an opt-in brick | The largest single item |
+| System software: the real hypervisor and kernel (every device they touch modelled), or the operating system's calls answered directly | A decision before any code |
+| Peripheral buses and storage (step 11 beyond its generic half) | Medium to large |
+
+These sizes are from the tree and the machine's published architecture, not from a study;
+a study stage confirms them before any is specified.
+
+### 24.4 Repeatability against speed
+
+Harts on host threads and a host GPU are not repeatable by nature, and repeatability is
+the owner's first priority. Proposed, not yet decided: one machine description run two
+ways.
+
+- **Exact:** today's runners. Slow, bit-repeatable; snapshots, replay and fuzzing as now.
+- **Fast:** harts on host threads, a host GPU. Playable, not bit-repeatable; debugging
+  works and snapshots are taken at a pause. A fast run recorded so that the exact runner
+  replays it is a research item of its own.
+
+### 24.5 Order
+
+1. The clean-up stages, then the generic half of step 11.
+2. 64-bit PowerPC on the exact runner, proven on an operating-system guest: debugging,
+   snapshots and fuzzing of main-processor code from that point on.
+3. The V profile, the main processor's vector unit its first instruction set; then the
+   co-processor ISA on it.
+4. The system-software decision of 24.3, which fixes the device list.
+5. Steps 12 and 13, with the exact and fast runners of 24.4 designed in.
+6. The graphics processor, a software or digest-only path first so the exact runner works
+   before any host graphics.
+
+### 24.6 As an example to test against
+
+Until the machine exists, a design question in any step can be put to it: would this hold
+for a board of two 64-bit harts, six or more vector co-processors with private memory, a
+GPU presenting through a stream, and a kernel that expects them all at once, run exactly
+and run fast? A brick that only works for one of those ways of running is not finished.
+
+### 24.7 Open, for the owner
+
+- Hardware-level or system-call-level emulation.
+- Whether the fast runner must itself be replayable, or 24.4's split is enough.
+- Which host graphics API; a host GPU dependency as an opt-in brick.
+- Whether an optimizing JIT tier is in scope before the block JIT with host vectors has
+  been measured.
