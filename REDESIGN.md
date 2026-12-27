@@ -9022,8 +9022,9 @@ among them, each compared with the turn runner at common pause points.
 - **Replay.** A failing run prints `dtester replay WORLD SEED [--route R] [--restored]
   [--threads K] [--group-below PS] [--planted]`, which reruns it, says where it first
   differs and prints the choices drawn.
-- **Watchdog.** A run that takes more than `--watchdog S` seconds of host time (default 20,
-  0 none) is a hang: the tester prints it with its replay line and fails.
+- **Watchdog.** A run in which no machine moves for `--watchdog S` seconds of host time
+  (default 20, 0 none) is a hang: the tester prints it with its replay line and fails. (Until
+  clean-up stage 8 a run of over 20 s was one, which eight testers on two processors reached.)
 - **The planted race** (`dtester planted`, `tester-planted`): a test hook of the runner
   takes a machine's queues in before its grants are read, the order 22.1 found wrong, and
   the workers step by a token (each step the read and turn of one look and the take-in of
@@ -9460,7 +9461,11 @@ is under "Decided after step 9".
   failed 161 times in 3000 at that pause point, m0 at 172001 to 172038. Now the sender counts
   the machine in before it clears its `park` (`uam_threaded_sent`), and a drawn pause of a
   waking sender with the tester's `wakes` world (one busy machine, six asleep) pins it: with
-  the old order 57 of 100 short runs of that world fail, with the new one none.
+  the old order 57 of 100 short runs of that world fail, with the new one none. After the
+  fix the eight tests ran 83 325 times over two hours (alone; 8 and 16 at once; 8 beside
+  twelve busy loops; 8 on two processors; 4 on one; all eight together, on twelve
+  processors): one failure, the tester's watchdog on a run that was slow and not hung
+  (`held-harts`, 8 on two processors), which has judged progress since (22.10).
 
 - **What came from another machine depended on where a run was cut, twice** (*fixed*
   2026-12-27, clean-up stage 8; found by the tester's new `steal-harts` world, on the turn
@@ -9888,8 +9893,9 @@ video, audio or input stream class.
   covered (23.6).
 - **The threaded runner.** Nothing new: a machine's accesses, timers and steals are all on
   its own thread. *As landed* (23.19 T5 departure 8): the runner honours a boundary's hold
-  on every cycle-clock hart, unit cost included (a steal held at a boundary); untested, as
-  is a bus-timed machine on threads (23.18).
+  on every cycle-clock hart, unit cost included (a steal held at a boundary). Tested since
+  clean-up stage 8, as is a bus-timed machine on threads (the tester's worlds `steals`,
+  `steals-held`, `steal-harts`, `bus`).
 - **Snapshots.** Taken between instructions, as now; 23.4's records. Format unchanged
   (records only).
 - **The fuzz harness.** Accepted: everything is deterministic. Throughput is the bus-timed
@@ -11094,8 +11100,9 @@ Departures, and why:
 
 `uam-run --input` with `--threads` end to end is tested since clean-up stage 8
 (`world-threads`: `pair-test -o a/kbd=1`, its digests and snapshot in the middle of the script
-and at the end those of the turn runner). Not tested: a host of big-endian byte order (the encoding is defined byte by byte and fixed in the test); the
-8042's mouse wheel (no wheel extension modelled: the stream's wheel motion is left).
+and at the end those of the turn runner). Not tested: a host of big-endian byte order (the
+encoding is defined byte by byte and fixed in the test); the 8042's mouse wheel (no wheel
+extension modelled: the stream's wheel motion is left).
 
 Open, for later stages or the owner: a per-machine `--input MACHINE/FILE`; a board with an
 input controller wired to interrupts (the test board polls); input devices beyond the 8042

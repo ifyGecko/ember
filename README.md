@@ -1325,7 +1325,8 @@ tests/boards/      the test boards ("What belongs where"), run by build/tests/ua
 tests/firmware/    bare-metal RV32 self-test, network-test, multiprocessor, fuzz-target and
                    scripted-console images, and linktest (two of them talk over a link: frames,
                    UART bytes, or words through a device of the board's own)
-tests/firmware-mips/ bare-metal MIPS32 self-test (big and little endian), fuzz target, multiprocessor test,
+tests/firmware-mips/ bare-metal MIPS32 self-test (big and little endian), fuzz target, multiprocessor
+                   test, several processors with a TLB each (for kept caches),
                    the operating-system images os-h4 and os-h4p (from tests/bench/os.c)
 tests/firmware-arm/ bare-metal ARMv7 self-test (ARM and Thumb-2, LE and BE8), fuzz target, multiprocessor test
 tests/firmware-ppc/ bare-metal 32-bit PowerPC self-test (classic and Book E builds), multiprocessor
@@ -1352,7 +1353,7 @@ tests/isa-xtensa/  the opcode table (opcodes.py) and its generator, the decoder 
 tests/firmware-pic32/ self-test for the pic32-ref board (MIPS32 and microMIPS on mz, MIPS16e
                    on mx, microMIPS on mm) and fuzz targets
 tests/isa-mips/    the MIPS16e, microMIPS and DSP decoders checked against binutils
-tests/firmware-x86/ x86-64 self-test, multiprocessor, legacy (tasks, V86, MMX), AMD SMM and BIOS
+tests/firmware-x86/ x86-64 self-test, multiprocessor, legacy (tasks, V86, MMX), PAE paging, AMD SMM and BIOS
                    ROM tests (nasm); the operating-system images os-h4 and os-h4p (GCC)
 tests/smp/         the multiprocessor self-test shared by RISC-V, MIPS, ARM and PowerPC
 tests/snapshot/    snapshot-check.sh: split runs must equal the uninterrupted run
