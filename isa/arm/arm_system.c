@@ -540,7 +540,7 @@ static void arm_irq_input(uam_cpu *cpu, unsigned line, int level)
 /* Helpers                                                                   */
 /* ------------------------------------------------------------------------ */
 
-/* Exception return: a = return address, b = PSR (c = 1) or use SPSR (c = 0). */
+/* Exception return: a = return address, b = PSR (c = 1, RFE) or use SPSR (c = 0). */
 static uint64_t helper_eret(void *env, uint64_t pc64, uint64_t psr64, uint64_t from_mem, uam_status *st)
 {
     (void)st;
@@ -548,8 +548,10 @@ static uint64_t helper_eret(void *env, uint64_t pc64, uint64_t psr64, uint64_t f
     arm_state *a = arm_st(cpu);
     uint32_t pc = (uint32_t)pc64;
     int b = cur_bank(a);
-    if (b == ARM_BANK_USR) {
-        /* No SPSR in User/System mode (UNPREDICTABLE): a plain interworking branch. */
+    if (b == ARM_BANK_USR && !(from_mem && cur_mode(a) == ARM_MODE_SYS)) {
+        /* No SPSR in User/System mode, and RFE in User mode (UNPREDICTABLE): a plain
+         * interworking branch. RFE in System mode reads no SPSR and returns as in any
+         * other privileged mode. */
         return (pc & 1) ? pc : pc & ~3u;
     }
     uint32_t psr = from_mem ? (uint32_t)psr64 : a->s.spsr[b];

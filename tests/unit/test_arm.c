@@ -530,6 +530,34 @@ static void test_irq_return(bool jit)
     tm_free(m);
 }
 
+/* RFE loads the pc and the CPSR from memory in every privileged mode, System mode
+ * included (it has no SPSR, but RFE does not read one). */
+static void test_rfe(bool jit)
+{
+    static const struct { unsigned from; const char *name; } from[] = {
+        { ARM_MODE_SYS, "System" }, { ARM_MODE_SVC, "Supervisor" },
+    };
+    for (unsigned k = 0; k < 2; k++) {
+        char what[96];
+        uam_machine *m = machine(LE, jit);
+        to_mode(m, from[k].from);
+        a32(m, CODE, 0xF8920A00u);                       /* rfeia r2 */
+        a32(m, 0x2000, A_SPIN);
+        data32(m, DATA, 0x2000);
+        data32(m, DATA + 4, CPSR_Z | CPSR_I | ARM_MODE_UND);
+        setr(m, 2, DATA);
+        run(m, CODE, 4);
+        snprintf(what, sizeof(what), "%s: rfe from %s mode: pc", jit ? "jit" : "interp", from[k].name);
+        EQ64(uam_machine_cpu(m, 0)->pc, 0x2000, what);
+        snprintf(what, sizeof(what), "%s: rfe from %s mode: CPSR", jit ? "jit" : "interp", from[k].name);
+        EQ64(sysr(m, ARM_SR_CPSR), CPSR_I | ARM_MODE_UND, what);
+        snprintf(what, sizeof(what), "%s: rfe from %s mode: flags", jit ? "jit" : "interp", from[k].name);
+        const uint8_t *rf = uam_machine_cpu(m, 0)->regfile;
+        EQ64((unsigned)rf[ARM_N_OFF] << 3 | rf[ARM_Z_OFF] << 2 | rf[ARM_C_OFF] << 1 | rf[ARM_V_OFF], 4, what);
+        tm_free(m);
+    }
+}
+
 /* WFI waits; an IRQ line wakes it with CPSR.I set (no interrupt) or enters the handler. */
 static void test_wfi(bool jit)
 {
@@ -1268,6 +1296,7 @@ int main(void)
     for (int jit = 0; jit < 2; jit++) {
         test_exceptions(jit);
         test_irq_return(jit);
+        test_rfe(jit);
         test_wfi(jit);
         test_mmu(LE, jit);
         test_mmu(BE, jit);
