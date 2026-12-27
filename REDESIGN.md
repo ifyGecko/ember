@@ -6263,12 +6263,27 @@ a guest sees on a default board; each fix is a gated change of its own.
 
 **Defects found, not fixed**
 
-- Two restore defects, found on the unchanged tree by `test_cut --ahead` (opt-in, not
-  registered: a snapshot restored into a machine that has run past it): on `x86-selftest`
-  a restore after the run passed the IA32_APIC_BASE write leaves x2APIC on and the guest
-  fails (status 62), on both backends; on `ppc-selftest-booke` with the JIT a restore
-  taken at the run's end gives a digest that differs in two 64-bit values (likely a timer
-  deadline).
+- Two restore defects, found by `test_cut --ahead` (a snapshot restored into a machine
+  that has run past it, as a fuzz harness restores):
+  - *(Fixed in `35cb0f5`, ABI 89.)* On `x86-selftest` a restore after the run passed the
+    IA32_APIC_BASE write left the local APIC's register page where x2APIC mode had put it
+    (off): the page's place and decode are bus state, in no snapshot, and only a WRMSR told
+    the board (`boards/x86_64_ref.c`, `apic_base_write`). The guest failed (status 62) on
+    both backends, and in a fuzz run every input after the first was a false crash. A new
+    optional ISA op, `restored` (isa.h), runs after every record is read: x86 tells the
+    "msr" space IA32_APIC_BASE and the "smm" port its SMM state again where the restore
+    changed them. Every row of the cut suite now has an `ahead-` row (and `aheadu-` on a
+    unit clock), the Book E one aside.
+  - *(Open, held for a decision.)* On `ppc-selftest-booke` with the JIT the restored run
+    ends with another state digest: the time base the Book E timers were last looked at
+    (`bk.fit_tb`, `bk.wdt_tb`, saved) is moved by `timers_sync`, which
+    `ppc_booke_irq_take` and `ppc_booke_irq_wakeup` call at every poll of the run loop,
+    as often as the route comes back between blocks; the links made in the stretch run
+    ahead chain the restored run to its end without coming back. Nothing the guest reads
+    differs (TSR, DEC, the console, `-d`). Taking the sync out of the two polls (every
+    timer that can interrupt has a clock event armed at its rise, whose sync sets the bit)
+    passes `--ahead` and the guest's own checks, but changes the digest lines of
+    `ppc-selftest-booke` (interpreter and JIT) in the identity gate, so it is not landed.
 - *(Fixed in step 9's T1, `0128286`, 22.13.)* A stop requested from a timer callback,
   followed by a spin skip in the same pass of the run loop, jumped the hart to the time
   horizon before the stop was seen; the default clock did it too (the pass's spin skip did

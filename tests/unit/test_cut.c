@@ -25,16 +25,23 @@
  * row's name and the whole run's length, so two runs of the test do the same cuts and
  * print the same lines.
  *
- *   test_cut [--ahead] [--pin DIGEST] NAME BOARD IMAGE [-o KEY=VALUE]... [--raw-base A]
- *            [--entry A] [--caches kept] [--quantum N] [--image NAME=PATH]
+ *   test_cut [--ahead] [--seed N] [--pin DIGEST] NAME BOARD IMAGE [-o KEY=VALUE]...
+ *            [--raw-base A] [--entry A] [--caches kept] [--quantum N] [--image NAME=PATH]
  *
  * --pin: the whole run's digest must be DIGEST (hex), on either backend and any host: the
  * ending of a row recorded once (the rows of several harts on cycle clocks, whose
  * interleaving is the rounds' and must not move).
  *
- * --ahead is not among the pins: at 7176d64 it finds two rows that do not end alike (an
- * x86 guest that turns x2APIC mode on in the stretch, a Book E run that reaches its end in
- * it on the JIT).
+ * --seed N (not 0): other points, the same for every run with that N (a sweep over several
+ * seeds finds what one row's own points miss).
+ *
+ * --ahead is how a fuzz harness restores (into a machine that ran on, its translations and
+ * links kept): the cut suite runs every row with it too (the `ahead-` rows), but the Book E
+ * row. That one still ends with another state digest on the JIT: the time base its timers
+ * were last looked at (fit_tb, wdt_tb) is saved, and the run loop's interrupt poll moves it
+ * as often as the route comes back between blocks, which links made in the stretch change
+ * (REDESIGN 19.22). The x86 row that turned x2APIC mode on in the stretch (its APIC's page
+ * left off) ends alike since x86_restored.
  */
 #include <inttypes.h>
 #include <stdio.h>
@@ -52,6 +59,7 @@
 
 static int  failures, checks;
 static bool ahead;   /* --ahead */
+static uint64_t seed_mix;   /* --seed N: other points (0, the default: the row's own) */
 
 /* ---- the row ------------------------------------------------------------------------- */
 
@@ -419,6 +427,10 @@ int main(int argc, char **argv)
             ahead = true;
             argv++;
             argc--;
+        } else if (argc > 2 && !strcmp(argv[1], "--seed")) {
+            seed_mix = strtoull(argv[2], NULL, 0);
+            argv += 2;
+            argc -= 2;
         } else if (argc > 2 && !strcmp(argv[1], "--pin")) {
             pin = argv[2];
             argv += 2;
@@ -428,7 +440,7 @@ int main(int argc, char **argv)
         }
     }
     if (!parse_row(argc, argv, &rw)) {
-        fprintf(stderr, "usage: test_cut [--ahead] [--pin DIGEST] NAME BOARD IMAGE "
+        fprintf(stderr, "usage: test_cut [--ahead] [--seed N] [--pin DIGEST] NAME BOARD IMAGE "
                 "[-o KEY=VALUE]... [--raw-base A] [--entry A] [--caches kept] [--quantum N] "
                 "[--image NAME=PATH]\n");
         return 2;
@@ -469,6 +481,8 @@ int main(int argc, char **argv)
     }
 
     uint64_t seed = fnv((const uint8_t *)rw.name, strlen(rw.name));
+    if (seed_mix)
+        seed = fnv((const uint8_t *)&seed_mix, sizeof(seed_mix)) ^ seed;
     static const struct { const char *name; unsigned how; } cuts[] = {
         { "limits", CUT_LIMITS }, { "snapshots", CUT_SNAPS }, { "hooks", CUT_HOOKS },
         { "mixed", CUT_LIMITS | CUT_SNAPS | CUT_HOOKS | CUT_SWITCH },

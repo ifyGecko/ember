@@ -88,10 +88,11 @@ spin-skipped (every instruction advances R; skipping them needs a wider spin det
   exec,** so its page's blocks are translated again every exec, on both clocks. *(seen)*
 - **A few bytes of padding at each chained exit move a fuzz target 0.92 to 1.00** (the
   6502's, on the instruction clock alone). *(seen)*
-- **Two restore defects** (`test_cut --ahead`, a snapshot restored into a machine that
-  has run past it): `x86-selftest` keeps x2APIC on after a restore past the
-  IA32_APIC_BASE write (status 62, both backends); `ppc-selftest-booke` on the JIT,
-  restored at the run's end, differs in two 64-bit values of its digest. *(seen)*
+- **A Book E restore defect** (`test_cut --ahead`, a snapshot restored into a machine
+  that has run past it): `ppc-selftest-booke` on the JIT ends with another state digest,
+  the timers' last-looked-at time base (`fit_tb`, `wdt_tb`) moved by the run loop's
+  interrupt poll as often as the route comes back (REDESIGN 19.22; its `ahead-` rows are
+  held). The x86 one (x2APIC's page left off) is fixed. *(seen)*
 - **A guest spinning on a jump-to-self that is not skipped, with no timer armed, runs
   until an instruction or time limit.** *(seen)*
 - **`bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` never finish,** on the default
