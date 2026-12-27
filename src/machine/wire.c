@@ -812,7 +812,8 @@ void uam_cross_put(uam_cross_inbox *ib, uint64_t time, uint32_t src, uint32_t en
     uam_machine *m = ib->m;
     m->snap_touched = true;   /* its inbox and timer change: uam_world_snapshot_restore_changed */
     uint64_t tick = uam_world_to_ticks(time, ib->hz, ib->per_tick, ib->unit);
-    const uint64_t now = uam_clock_now(&m->clock);
+    (void)uam_clock_now(&m->clock);   /* (the clock brought up to date) */
+    const uint64_t now = uam_sched_on_time(&m->sched);
     if (tick < now) {   /* the lookahead keeps this from happening */
         tick = now;
         ib->late++;
@@ -853,7 +854,7 @@ static void cross_fire(void *ctx)
 {
     uam_cross_inbox *ib = ctx;
     uam_machine *m = ib->m;
-    const uint64_t now = uam_clock_now(&m->clock);
+    const uint64_t now = uam_sched_due_now(&m->sched);   /* (in rounds not the clock's) */
     const void *node = m->link_node;
     for (const uam_timer *p = m->sched.head; p && p->when <= now; p = p->next) {
         /* (the timers of a later order class come after these whenever armed: a link

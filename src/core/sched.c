@@ -19,6 +19,8 @@ void uam_sched_init(uam_sched *s, const uint64_t *icount)
     s->kick_ctx = NULL;
     s->passive = NULL;
     s->passive_firing = NULL;
+    s->due_to = UINT64_MAX;
+    s->ran_to = UINT64_MAX;
 }
 
 void uam_sched_set_kick(uam_sched *s, uam_sched_kick_fn fn, void *ctx)
@@ -130,6 +132,7 @@ void uam_timer_cancel(uam_sched *s, uam_timer *t)
 
 void uam_sched_cancel_all(uam_sched *s)
 {
+    s->ran_to = UINT64_MAX;
     while (s->head) {
         uam_timer *t = s->head;
         s->head = t->next;
@@ -180,6 +183,7 @@ unsigned uam_sched_run_due_noting(uam_sched *s, uint64_t *at)
 unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T)
 {
     unsigned fired = 0;
+    s->due_to = T;
     while (fired < UAM_SCHED_MAX_FIRE && s->head && s->head->when <= T) {
         uam_timer *t = s->head;
         s->head = t->next;
@@ -188,6 +192,7 @@ unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T)
         t->fn(t->ctx); /* may re-arm itself */
         fired++;
     }
+    s->due_to = UINT64_MAX;
     return fired;
 }
 

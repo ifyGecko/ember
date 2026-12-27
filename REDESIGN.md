@@ -9461,6 +9461,22 @@ is under "Decided after step 9".
   waking sender with the tester's `wakes` world (one busy machine, six asleep) pins it: with
   the old order 57 of 100 short runs of that world fail, with the new one none.
 
+- **What came from another machine depended on where a run was cut, twice** (*fixed*
+  2026-12-27, clean-up stage 8; found by the tester's new `steal-harts` world, on the turn
+  runner as on threads). (1) On a machine in rounds a timer fires when every hart has reached
+  it, the timeline then reading as far as the hart furthest on; a cross wire's inbox and a
+  link node handed over everything due by the timeline's now, so an event due between the
+  two came with the earlier one if it was queued by then, and at its own tick, a round later,
+  if the run was cut before it was sent. They now go by the tick the round fires to
+  (`uam_sched_due_now`), so it comes at its own tick always. (2) A machine whose time rests
+  past its limit (a clock slower than its root, a branch's delay slot) took an event due
+  exactly at that limit as late if it came after the run (a message marked late and handed
+  over at once), and on time if it came before. Late is now before the limit the last run
+  ended at (`uam_sched_on_time`). `turn-cut-arrivals` cuts a world at every tick: up to 108
+  of 240 cuts differed from (1), up to 16 from (2), none now. The limit is in no snapshot: a
+  world stopped short of a bound by a machine's stop, with a machine resting so, restored,
+  and sent an event due at that very tick would take it as late still.
+
 **Decided after step 9**
 
 - **Machines on cost tables overran their grant by one instruction** (decided 2026-12-21
@@ -10521,11 +10537,10 @@ second read of the zero page; the read of the stack in the cycle S moves; which 
   hart reads 2, under either. Since the four paths' fix: a reset's accesses at the bare
   allowance, not at the widest access's (the only reset that reads, the 6502's, reads a
   byte, never more than one call).
-- **The threaded runner's widened hold** (T5 departure 8): no test holds a steal on a
-  unit-cost hart on threads; and no test runs a world of one bus-timed machine on threads
-  (a world of two, a bus-timed Z80 and a spinning hart, runs on threads in `test_bus_z80`'s
-  interrupt-entry case, 74ba17b).
-- **Steals on several harts in rounds** (harts without bus timing): argued, not run.
+- *Closed by clean-up stage 8 (2026-12-27):* the threaded runner's widened hold (T5
+  departure 8: the tester's `steals` and `steals-held`; without it both hang), bus-timed
+  machines on threads (`bus`), and steals on several harts in rounds (`steal-harts`, and
+  `turn-cut-steals`: cut at every tick and by snapshots).
 - **Fuzz throughput with the brick placed**: not measured (T7 ran a `--fuzz-replay` on a
   bus-timed 6502: taken, verdicts ok).
 - From 10a: a host of big-endian byte order (the audio digest, the input encoding); a WAV
@@ -12165,7 +12180,7 @@ with the departures below.
   stepped steal attributed to the access's cycle 0 / 2138; the reference reads taking their
   stall 0 / 31. Not caught: a stall span taken for a steal span (departure 3: every
   executor shares `land_at`, and no model pins it), and the threaded runner's widened hold
-  (no test holds a steal on a unit-cost hart on threads). Caught only after the tests grew:
+  (caught since clean-up stage 8, the tester's `steals`). Caught only after the tests grew:
   the wait instruction's own steals (a toy wait with a cost), the pending steals in the limit
   rule (a steal armed before the run, cut at every tick), the ISA's kinds (a toy model
   read-only).

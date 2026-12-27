@@ -67,6 +67,11 @@ typedef struct uam_sched {
     uam_timer        *passive;
     uam_timer        *passive_firing;   /* the one whose callback runs (re-armed after it
                                          * unless the callback armed or cancelled it) */
+    uint64_t          due_to;   /* while uam_sched_run_due_to fires: its T; else UINT64_MAX */
+    uint64_t          ran_to;   /* the time limit the machine's last run ended at, where its
+                                 * time rests past it (a clock slower than its root, a branch's
+                                 * delay slot: at most an instruction); else UINT64_MAX. In no
+                                 * snapshot */
 } uam_sched;
 
 /* A clock brick: the machine's clock (the root: type "instruction-clock", name "clock")
@@ -324,6 +329,24 @@ unsigned uam_sched_run_due(uam_sched *s);
 /* The same for timers whose deadline is <= T, whatever now is: on a machine of several harts
  * on cycle clocks, where a timer fires once every hart has reached it (run.c, rounds). */
 unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T);
+/* The tick up to which things are due, for a timer's callback that hands over a queue of its
+ * own by deadline: now, but in uam_sched_run_due_to at most its T. On a machine in rounds now
+ * is the time of the hart furthest on: what is due past T comes in a later round, whether or
+ * not it is queued already. */
+static inline uint64_t uam_sched_due_now(const uam_sched *s)
+{
+    const uint64_t now = uam_sched_now(s);
+    return now < s->due_to ? now : s->due_to;
+}
+/* The tick an event from another machine is on time from: now, or the limit of the last run
+ * where the machine rests past it. The limit is what the machine was granted, and an event
+ * due exactly there may still come: it is queued for its tick as one that came before the
+ * run is, and fires when the machine runs next. */
+static inline uint64_t uam_sched_on_time(const uam_sched *s)
+{
+    const uint64_t now = uam_sched_now(s);
+    return now < s->ran_to ? now : s->ran_to;
+}
 /* uam_sched_run_due, with the deadline of each timer in *at while its callback runs (a
  * bus-timed hart's, exec.h: the time a change its callback makes is stamped with). */
 unsigned uam_sched_run_due_noting(uam_sched *s, uint64_t *at);

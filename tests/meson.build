@@ -522,13 +522,17 @@ test('world-threads-shapes', wbench, args: ['tsmoke'], suite: 'unit', kwargs: st
 # two backends and the two runners (turn-cut-passive). The time limit tested before the
 # barrier: the state at a pause at T the same whether a timer due at T was armed before the
 # run or after it, every clock kind, one to three harts, busy or waiting, three quanta, both
-# backends (turn-cut-armed).
+# backends (turn-cut-armed). Steals from the harts in turn, cut at every tick (turn-cut-steals);
+# what other machines send a machine in rounds, by cross wires and on a bus, cut at every tick
+# (turn-cut-arrivals).
 # `build/tests/test_turn_cut --long`: every cut and 40 seeds, T to 1500.
 test_turn_cut = executable('test_turn_cut', 'unit/test_turn_cut.c', dependencies: core_dep)
 test('turn-cut', test_turn_cut, args: ['cuts'], suite: 'unit', kwargs: std)
 test('turn-cut-world', test_turn_cut, args: ['world'], suite: 'unit', kwargs: std)
 test('turn-cut-passive', test_turn_cut, args: ['passive'], suite: 'unit', kwargs: std)
 test('turn-cut-armed', test_turn_cut, args: ['armed'], suite: 'unit', kwargs: std)
+test('turn-cut-steals', test_turn_cut, args: ['steals'], suite: 'unit', kwargs: std)
+test('turn-cut-arrivals', test_turn_cut, args: ['arrivals'], suite: 'unit', kwargs: std)
 
 # The determinism tester of REDESIGN 22.10, its reference half (tests/threads/dtester.c):
 # worlds run on the turn runner to pause points bounded in world time, the records (world

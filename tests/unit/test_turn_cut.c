@@ -49,11 +49,20 @@
  * kind, 1 to 3 harts, busy, hart 0 waiting between interrupts or every hart waiting (only
  * hart 0 woken: rounds that idle), rounds of 4096, 64 and 8, interpreter and JIT.
  *
- * test_turn_cut [cuts | world | passive | armed]   the short mode (every clock kind, 1 to 4
+ * And steals (steals): the device steals cycles (uam_hart_steal) from each hart in turn at its
+ * ticks, 1 to 3 harts on unit cost, on costs and at 2/3 of the root, busy or hart 0 waiting:
+ * the run to 160 cut at every tick, and by snapshots, ends as the uncut one.
+ *
+ * And arrivals (arrivals): what two other machines send a machine of 1 to 3 harts on every
+ * clock kind, by cross wires or on a bus, cut at every tick of 241, the senders' own ticks
+ * among them.
+ *
+ * test_turn_cut [cuts | world | passive | armed | steals | arrivals]   the short mode (every clock kind, 1 to 4
  *                                harts, both backends, cuts at a stride and on and beside
  *                                every barrier's tick; the world to 60000 ticks, 4 seeds);
  *                                one part alone (the unit suite's turn-cut, turn-cut-world,
- *                                turn-cut-passive and turn-cut-armed tests)
+ *                                turn-cut-passive, turn-cut-armed, turn-cut-steals and
+ *                                turn-cut-arrivals tests)
  * test_turn_cut ... --long       every cut, every piece length to 150, the world to 200000
  *                                ticks, 40 seeds, a machine of three harts too, T to 1500
  */
@@ -87,6 +96,7 @@ typedef struct tick {
     uam_signal irq, irq2;
     bool       use_irq;   /* its line: raised at each tick, lowered by a read of the counter */
     uam_timer  msg;       /* a message from outside (armed): armed before or after a run */
+    uint64_t   steal;     /* each tick steals 1 to this many cycles from the next hart (0: none) */
 } tick;
 
 static void msg_fire(void *ctx) { ((tick *)ctx)->count += 100; }
@@ -95,6 +105,12 @@ static void tick_fire(void *ctx)
 {
     tick *d = ctx;
     d->count++;
+    if (d->steal) {   /* (from the count alone: the same however the run is cut) */
+        uam_machine *m = d->dev.brick.machine;
+        if (uam_hart_steal(uam_machine_hart(m, d->count % uam_machine_nharts(m)), d->t.when,
+                           1 + d->count * 7u % d->steal) != UAM_OK)
+            d->count += 1000;   /* a hart that waits long holds as many as it may: counted */
+    }
     if (d->use_irq) {
         uam_signal_set(&d->irq, 1);
         uam_signal_set(&d->irq2, d->count & 1);
@@ -175,14 +191,16 @@ typedef struct cfg {
     bool     all;            /* (with wait) every hart waits, only hart 0 is woken */
     bool     irq;            /* the device's line to hart 0 */
     uint64_t period, quantum;
+    uint64_t steal;          /* the device steals up to this many cycles a tick (0: none) */
 } cfg;
 
 static void cfg_name(const cfg *c, char *buf, size_t n)
 {
-    snprintf(buf, n, "%d hart%s, %s, %s%s%s, timer %llu, quantum %llu", c->harts,
+    snprintf(buf, n, "%d hart%s, %s, %s%s%s, timer %llu, quantum %llu, steals %llu", c->harts,
              c->harts > 1 ? "s" : "", kind_name[c->kind], c->jit ? "JIT" : "interpreter",
              c->all ? ", all waiting" : c->wait ? ", waiting" : "", c->irq ? ", interrupt" : "",
-             (unsigned long long)c->period, (unsigned long long)c->quantum);
+             (unsigned long long)c->period, (unsigned long long)c->quantum,
+             (unsigned long long)c->steal);
 }
 
 static tick *add_machine(uam_world *w, const char *nm, int harts, int kind, bool wait,
@@ -225,6 +243,7 @@ static tick *add_machine(uam_world *w, const char *nm, int harts, int kind, bool
     uam_line_out(&d->dev.brick, "irq2", &d->irq2);
     uam_line_in(&d->dev.brick, "in", tick_in, d, 0);
     d->period = c->period;
+    d->steal = c->steal;
     d->use_irq = c->irq || lines;
     if (uam_space_map_device(sp, &d->dev, 0xD000, 0x10, NULL) != UAM_OK)
         die("cannot map the device");
@@ -452,7 +471,7 @@ static bool cut_here(const cfg *c, uint64_t t1)
 
 static void sweep(const cfg *c, int how, uint64_t T)
 {
-    char name[128];
+    char name[160];
     cfg_name(c, name, sizeof(name));
     const uint64_t whole = run(c, 0, 0, T);
     CHECK(whole == run(c, 0, 0, T), "%s: the whole run repeated differs", name);
@@ -525,7 +544,7 @@ static uint64_t world_run(const cfg *c, unsigned workers, uint64_t seed, int pie
 
 static void world_check(const cfg *c)
 {
-    char name[128];
+    char name[160];
     cfg_name(c, name, sizeof(name));
     const uint64_t T = long_mode ? 200000 : 60000;
     const uint64_t ref = world_run(c, 0, 0, 1, T);
@@ -550,7 +569,7 @@ static void world_check(const cfg *c)
 /* The guest's state at T the same with a presenter every `period` ticks as without. */
 static void passive_invisible(const cfg *c, uint64_t period, uint64_t T)
 {
-    char name[128];
+    char name[160];
     cfg_name(c, name, sizeof(name));
     presenter fr = { .n = 0 };
     const uint64_t without = run_p(c, CUT_ONE, 0, T, 0, NULL, NULL, true);
@@ -566,7 +585,7 @@ static void passive_deadlock(int kind, bool jit, uint64_t T)
 {
     const cfg c = { .harts = 1, .kind = kind, .jit = jit, .wait = true, .irq = true,
                     .period = 37 };
-    char name[128];
+    char name[160];
     cfg_name(&c, name, sizeof(name));
     presenter fa = { .n = 0 }, fb = { .n = 0 };
     uam_stop_reason ra, rb;
@@ -590,7 +609,7 @@ static bool pcut_here(const cfg *c, uint64_t period, uint64_t t1)
 static void passive_frames(const cfg *c, int how, uint64_t period, uint64_t T,
                            presenter *whole)
 {
-    char name[128];
+    char name[160];
     cfg_name(c, name, sizeof(name));
     const uint64_t dw = run_p(c, CUT_ONE, 0, T, period, whole, NULL, true);
     unsigned tried = 0, bad = 0;
@@ -616,7 +635,7 @@ static void passive_frames(const cfg *c, int how, uint64_t period, uint64_t T,
 
 static void passive_world(const cfg *c)
 {
-    char name[128];
+    char name[160];
     cfg_name(c, name, sizeof(name));
     const uint64_t T = long_mode ? 200000 : 60000;
     world_period = 0;
@@ -669,7 +688,7 @@ static void passive_part(uint64_t T)
                 }
                 const cfg c = { .harts = harts, .kind = kind, .wait = wait, .irq = wait,
                                 .period = 37 };
-                char name[128];
+                char name[160];
                 cfg_name(&c, name, sizeof(name));
                 CHECK(w[0][0].n == w[1][0].n && w[0][0].chain == w[1][0].chain,
                       "%s: the frames on the JIT differ from the interpreter's", name);
@@ -771,22 +790,225 @@ static void armed_part(void)
            armed_total, armed_pause);
 }
 
+/* ---- steals ------------------------------------------------------------------------------ */
+
+/* The device steals cycles from each hart in turn (uam_hart_steal), harts without bus timing:
+ * each steal taken whole at an instruction boundary, or kept while a hart waits. The run to T
+ * cut at every tick, and by snapshots restored in a new world: the uncut run's state each
+ * time. And the steals reach it: without them the state is another. */
+static void steals_part(uint64_t T)
+{
+    static const struct { uint64_t steal, period, quantum; } v[] = {
+        { 12, 37, 0 }, { 40, 53, 64 }, { 9, 13, 8 } };
+    for (int jit = 0; jit <= 1; jit++)
+        for (int kind = K_UNIT; kind <= K_FIXED; kind++)
+            for (int harts = 1; harts <= 3; harts++)
+                for (unsigned k = 0; k < sizeof(v) / sizeof(v[0]); k++) {
+                    const bool wait = harts == 2 && k != 1;
+                    cfg c = { .harts = harts, .kind = kind, .jit = jit, .wait = wait,
+                              .irq = wait, .period = v[k].period, .quantum = v[k].quantum,
+                              .steal = v[k].steal };
+                    char name[160];
+                    cfg_name(&c, name, sizeof(name));
+                    const uint64_t with = run(&c, CUT_ONE, 0, T);
+                    unsigned bad = 0;
+                    uint64_t first = 0;
+                    for (uint64_t t1 = 1; t1 < T; t1++)
+                        if (run(&c, CUT_ONE, t1, T) != with && !bad++)
+                            first = t1;
+                    CHECK(bad == 0, "%s: %u of the %llu cuts differ from the whole run, the first "
+                          "at %llu", name, bad, (unsigned long long)T - 1,
+                          (unsigned long long)first);
+                    sweep(&c, CUT_SNAPSHOT, T);
+                    c.steal = 0;
+                    CHECK(run(&c, CUT_ONE, 0, T) != with, "%s: the steals change nothing", name);
+                }
+}
+
+/* ---- arrivals ---------------------------------------------------------------------------- */
+
+/*
+ * What arrives from other machines at a machine in rounds. A timer fires once every hart has
+ * reached it, when the timeline already reads as far as the one furthest on (REDESIGN 19.9):
+ * an event due in between is not due yet, and is handed over at its own tick, in a later
+ * round. Handed over with the earlier one, as it was until clean-up stage 8, it came sooner
+ * where it had already arrived than where the run was cut before it was sent.
+ *
+ * The taker, in machine a, counts what it hears on a line from each of two senders (or on
+ * its port, on their bus) and chains the time and the sender of each. The senders tick every
+ * 4 and 5 us (or 7 and 9), every way in takes 5 us; the world is cut at every us, so at a sender's tick,
+ * before it has sent, among them: a then runs to that event's very tick, without it.
+ *
+ * And a machine whose time rests past its limit (the clock at 2/3 of the root) hears what is
+ * due exactly at the limit as if it had come before the run: it was late, until the same
+ * stage, which marks a message and hands it over at once.
+ */
+typedef struct taker {
+    uam_device     dev;
+    uam_link_port *port;
+    uam_timer      t;              /* a sender's: every `period` */
+    uint64_t       period, count, chain;
+    uam_signal     out;
+} taker;
+
+static void taker_in(void *ctx, unsigned input, int level)
+{
+    taker *d = ctx;
+    d->count++;
+    d->chain = mix(mix(d->chain, uam_clock_now(uam_machine_clock(d->dev.brick.machine))),
+                   input * 2 + (level != 0));
+}
+
+static bool taker_can(void *ctx) { (void)ctx; return true; }
+
+static void taker_rx(void *ctx, const uam_link_msg *msg)
+{
+    taker_in(ctx, msg->src, 1);
+}
+
+static void taker_fire(void *ctx)
+{
+    taker *d = ctx;
+    if (d->port) {
+        const uint8_t b = (uint8_t)d->count++;
+        uam_link_send(d->port, 0, 0, UAM_LINK_DATA, &b, 1);
+    } else {
+        uam_signal_set(&d->out, !d->out.level);
+    }
+    uam_clock_arm(uam_machine_clock(d->dev.brick.machine), &d->t, d->t.when + d->period);
+}
+
+static void taker_save(uam_brick *b, uam_state_writer *w)
+{
+    taker *d = UAM_CONTAINER_OF(uam_device_of(b), taker, dev);
+    uam_state_put_u64(w, d->count);
+    uam_state_put_u64(w, d->chain);
+    uam_state_put_signal(w, &d->out);
+    uam_state_put_timer(w, &d->t);
+}
+
+static void taker_restore(uam_brick *b, uam_state_reader *r)
+{
+    taker *d = UAM_CONTAINER_OF(uam_device_of(b), taker, dev);
+    d->count = uam_state_get_u64(r);
+    d->chain = uam_state_get_u64(r);
+    uam_state_get_signal(r, &d->out);
+    uam_state_get_timer(r, &d->t);
+}
+
+static const uam_device_ops taker_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,taker", .save = taker_save,
+               .restore = taker_restore },
+};
+
+static taker *add_taker(uam_machine *m, uint64_t period, bool bus)
+{
+    taker *d = uam_device_new(m, "taker", sizeof(taker), &taker_ops);
+    if (!d)
+        die("cannot make the taker");
+    d->period = period;
+    uam_timer_init(&d->t, taker_fire, d);
+    uam_signal_init(&d->out);
+    uam_line_out(&d->dev.brick, "out", &d->out);
+    uam_line_in(&d->dev.brick, "in0", taker_in, d, 0);
+    uam_line_in(&d->dev.brick, "in1", taker_in, d, 1);
+    if (bus) {
+        d->port = uam_machine_add_link_port(m, "net", "net", 5000000);
+        if (!d->port)
+            die("cannot add a link port");
+        uam_link_port_set_frontend(d->port, taker_can, taker_rx, NULL, d);
+    }
+    return d;
+}
+
+/* The world run to cut (0: not cut), then to T: its digest; what a heard in *heard. */
+static uint64_t arrivals_run(const cfg *c, bool bus, const uint64_t period[2], uint64_t cut,
+                             uint64_t T, uint64_t *heard)
+{
+    uam_world *w = uam_world_new();
+    if (!w)
+        die("cannot make a world");
+    tick *m[3];
+    taker *k[3];
+    static const char *const nm[] = { "a", "b", "c" };
+    for (int i = 0; i < 3; i++) {
+        m[i] = add_machine(w, nm[i], i ? 1 : c->harts, i ? K_INSN : c->kind, false, false, c);
+        k[i] = add_taker(m[i]->dev.brick.machine, i ? period[i - 1] : 0, bus);
+    }
+    if (!bus && (uam_wire_cross_named(w, "b/taker:out", "a/taker:in0", 5000000) != UAM_OK
+                 || uam_wire_cross_named(w, "c/taker:out", "a/taker:in1", 5000000) != UAM_OK))
+        die("cannot draw the cross wires");
+    if (uam_world_seal(w) != UAM_OK)
+        die("cannot seal the world");
+    for (int i = 0; i < 3; i++) {
+        load(m[i], false, c->jit, i == 0);
+        if (i)
+            uam_clock_arm(uam_machine_clock(m[i]->dev.brick.machine), &k[i]->t, k[i]->period);
+    }
+    uam_machine *ma = m[0]->dev.brick.machine;
+    if (cut)
+        uam_world_run(w, uam_machine_world_span(ma, cut));
+    uam_world_run(w, uam_machine_world_span(ma, T));
+    *heard = k[0]->count;
+    const uint64_t v = digest(w);
+    uam_world_free(w);
+    return v;
+}
+
+static void arrivals_part(void)
+{
+    static const uint64_t period[][2] = { { 4, 5 }, { 7, 9 } };
+    const uint64_t T = long_mode ? 1500 : 241;   /* (a send at 236; at 2/3 the hart rests at 242) */
+    for (int bus = 0; bus <= 1; bus++)
+        for (int kind = K_INSN; kind <= K_FIXED; kind++)
+            for (int harts = 1; harts <= 3; harts++)
+                for (int p = 0; p < 2; p++)
+                    for (int jit = 0; jit <= 1; jit++) {
+                        if (!long_mode && jit != ((harts + p) & 1))
+                            continue;   /* (each backend on every kind and way in) */
+                        const cfg c = { .harts = harts, .kind = kind, .jit = jit, .period = 37,
+                                        .quantum = harts == 3 ? 16 : 0,
+                                        .steal = kind == K_COST ? 12 : 0 };
+                        char name[160];
+                        cfg_name(&c, name, sizeof(name));
+                        uint64_t heard = 0, h = 0, first = 0;
+                        const uint64_t whole = arrivals_run(&c, bus, period[p], 0, T, &heard);
+                        unsigned bad = 0;
+                        for (uint64_t cut = 1; cut < T; cut++)
+                            if (arrivals_run(&c, bus, period[p], cut, T, &h) != whole && !bad++)
+                                first = cut;
+                        CHECK(heard > T / period[p][1], "arrivals, %s: %llu heard", name,
+                              (unsigned long long)heard);
+                        CHECK(bad == 0, "arrivals by %s every %llu and %llu, %s: %u of the %llu "
+                              "cuts differ from the whole run, the first at %llu",
+                              bus ? "a bus" : "cross wires", (unsigned long long)period[p][0],
+                              (unsigned long long)period[p][1], name, bad,
+                              (unsigned long long)T - 1, (unsigned long long)first);
+                    }
+}
+
 int main(int argc, char **argv)
 {
-    bool cuts = true, world = true, passive = true, armed = true;
+    bool cuts = true, world = true, passive = true, armed = true, steals = true;
+    bool arrivals = true;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--long"))
             long_mode = true;
         else if (!strcmp(argv[i], "cuts"))
-            world = passive = armed = false;
+            world = passive = armed = steals = arrivals = false;
         else if (!strcmp(argv[i], "world"))
-            cuts = passive = armed = false;
+            cuts = passive = armed = steals = arrivals = false;
         else if (!strcmp(argv[i], "passive"))
-            cuts = world = armed = false;
+            cuts = world = armed = steals = arrivals = false;
         else if (!strcmp(argv[i], "armed"))
-            cuts = world = passive = false;
+            cuts = world = passive = steals = arrivals = false;
+        else if (!strcmp(argv[i], "steals"))
+            cuts = world = passive = armed = arrivals = false;
+        else if (!strcmp(argv[i], "arrivals"))
+            cuts = world = passive = armed = steals = false;
         else {
-            fprintf(stderr, "usage: test_turn_cut [cuts | world | passive | armed] [--long]\n");
+            fprintf(stderr, "usage: test_turn_cut [cuts | world | passive | armed | steals | "
+                    "arrivals] [--long]\n");
             return 2;
         }
     }
@@ -832,9 +1054,13 @@ int main(int argc, char **argv)
         passive_part(T);
     if (armed)
         armed_part();
-    const int parts = cuts + world + passive + armed;
+    if (steals)
+        steals_part(long_mode ? T : 160);
+    if (arrivals)
+        arrivals_part();
+    const int parts = cuts + world + passive + armed + steals + arrivals;
     printf("test_turn_cut%s%s: %d checks, %d failed\n", parts > 1 ? "" : cuts ? " cuts" :
-           world ? " world" : passive ? " passive" : " armed", long_mode ? " --long" : "",
+           world ? " world" : passive ? " passive" : armed ? " armed" : steals ? " steals" : " arrivals", long_mode ? " --long" : "",
            n_checks, n_failed);
     return n_failed ? 1 : 0;
 }
