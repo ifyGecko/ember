@@ -575,12 +575,13 @@ test('tester-reference-interp', dtester, args: ['check', '--interp'] + dtester_i
 # at every pause point; the planted race (queues taken in before the grants are read) found;
 # perturb_seed's draws, each kind taken and a seed drawing the same choices twice. The long
 # mode is the threads-long suite (below).
+# (12 s alone; the timeouts allow for a host with many times its processors' work.)
 test('tester-threaded', dtester, args: ['threaded', '8'] + dtester_images, suite: 'unit',
-  timeout: 120, workdir: src_root)
-test('tester-planted', dtester, args: ['planted', '16'], suite: 'unit', timeout: 120,
+  timeout: 900, workdir: src_root)
+test('tester-planted', dtester, args: ['planted', '16'], suite: 'unit', timeout: 900,
   workdir: src_root)
 test('tester-draws', dtester, args: ['draws', '4'] + dtester_images, suite: 'unit',
-  timeout: 120, workdir: src_root)
+  timeout: 900, workdir: src_root)
 # Machines that take events in while their harts run on cycle costs, exact under cuts: a hart
 # on a cost table stops before an instruction that would end past its time limit (REDESIGN
 # 22.17, the defect this test pinned as an expected failure until it was fixed). Also among
@@ -629,7 +630,7 @@ test('tester-reference-queued', dtester_queued, args: ['check'] + dtester_images
 # groups, cuts, UAM_WORLD_END_FIRST, stops from another thread and a signal handler, world
 # snapshots across the runners, the refusals.
 test('threaded', executable('test_threaded', 'unit/test_threaded.c', dependencies: uam_dep),
-  suite: 'unit', timeout: 300, workdir: src_root)
+  suite: 'unit', timeout: 900, workdir: src_root)
 
 # The world tests again on the threaded runner (tests/unit/threaded.h, REDESIGN 22.12, step
 # 9's T3): every world sealed without a runner of its own runs on the threaded runner, a

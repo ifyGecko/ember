@@ -839,12 +839,12 @@ static void one_meet(tdev *d, uint64_t now)
             sched_yield();
 }
 
+static char one_what[200];   /* what the watchdog says: the run in progress */
+
 static void on_alarm(int sig)
 {
     (void)sig;
-    static const char msg[] = "FAIL test_threaded: a stop on one worker: a run did not end "
-                              "(watchdog)\n";
-    if (write(2, msg, sizeof(msg) - 1) < 0)
+    if (write(2, one_what, strlen(one_what)) < 0)
         _exit(1);
     _exit(1);
 }
@@ -852,7 +852,8 @@ static void on_alarm(int sig)
 #define ONE_END   UINT64_C(1000000000)   /* 1 ms */
 #define ONE_TICKS UINT64_C(1000000)      /* m0's ticks (1 GHz) to ONE_END */
 #define ONE_REPS  40u
-#define ONE_LATE  UINT64_C(2000000000)   /* a stopped run returns within 2 s of the stop */
+#define ONE_LATE  UINT64_C(20000000000)  /* a stopped run returns within 20 s of the stop: a
+                                          * wake missed is far longer, a busy host shorter */
 
 /*
  * uam_world_stop from another thread on a threaded world that runs on one worker: the six
@@ -901,7 +902,12 @@ static void test_stop_one(void)
             atomic_init(&st.going, false);
             atomic_init(&st.asked, false);
             atomic_init(&st.at, 0);
-            alarm(60);
+            snprintf(one_what, sizeof(one_what), "FAIL test_threaded: %s, run %u: the run did "
+                     "not end within 120 s (watchdog; the stop asked %s, m0's ticks %llu to "
+                     "%llu)\n", names[kind], rep, where == 0 ? "before the run" : where == 1
+                     ? "in the run" : "after it", (unsigned long long)st.go,
+                     (unsigned long long)st.hold);
+            alarm(120);
             pthread_t th;
             if (where == 0) {
                 pthread_create(&th, NULL, one_stop, &st);
