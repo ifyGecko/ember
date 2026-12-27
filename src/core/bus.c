@@ -1053,6 +1053,20 @@ void uam_bus_remove_dev_observer(uam_bus *bus, int id)
     uam_subs_remove(&bus->dev_obs, id);
 }
 
+/* A device's read or write op said the access is not its own (UAM_ERR_UNCLAIMED, the
+ * region is not there for this master): serve it as one no region decodes. Out of line,
+ * off the hot path (write_unclaimed below). */
+static __attribute__((noinline, cold)) uam_status read_unclaimed(uam_bus *bus, uint64_t addr,
+                                                                 unsigned size, unsigned attrs,
+                                                                 bool be, uint64_t *val)
+{
+    if (!bus->unmapped)
+        return UAM_ERR_FAULT;
+    const uam_status st = dev_read(bus, attrs, NULL, bus->unmapped, addr, size, be, val);
+    dev_read_done(bus, NULL, addr, size, st, val);
+    return st;
+}
+
 UAM_HOT("60_bus")
 uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t *val)
 {
@@ -1072,7 +1086,6 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
     case RES_SPLIT:
         return read_bytewise(bus, addr, size, attrs, val);
     case RES_NONE:
-    unclaimed:   /* also a device's region its master does not see (UAM_ERR_UNCLAIMED) */
         if (!bus->unmapped || side_effect_free)
             return UAM_ERR_FAULT;
         st = dev_read(bus, attrs, NULL, bus->unmapped, addr, size, be, val);
@@ -1086,9 +1099,10 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
                 if (attrs & UAM_ACC_FETCH)
                     return UAM_ERR_FAULT;  /* no execution from device mode */
                 st = dev_read(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
-                if (st == UAM_ERR_UNCLAIMED)
-                    goto unclaimed;
-                dev_read_done(bus, h.r, addr, size, st, val);
+                if (__builtin_expect(st == UAM_ERR_UNCLAIMED, 0))
+                    st = read_unclaimed(bus, addr, size, attrs, be, val);
+                else
+                    dev_read_done(bus, h.r, addr, size, st, val);
                 break;
             }
             /* ROM mode reads the backing store */
@@ -1110,9 +1124,10 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
                     st = UAM_ERR_FAULT;
             } else {
                 st = dev_read(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
-                if (st == UAM_ERR_UNCLAIMED)
-                    goto unclaimed;
-                dev_read_done(bus, h.r, addr, size, st, val);
+                if (__builtin_expect(st == UAM_ERR_UNCLAIMED, 0))
+                    st = read_unclaimed(bus, addr, size, attrs, be, val);
+                else
+                    dev_read_done(bus, h.r, addr, size, st, val);
             }
             break;
         default:
@@ -1172,6 +1187,19 @@ static inline void digest_dev_write(uam_bus *bus, uint64_t addr, unsigned size, 
     bus->dev_digest = d ^ (d >> 29);
 }
 
+static __attribute__((noinline, cold)) uam_status write_unclaimed(uam_bus *bus, uint64_t addr,
+                                                                  unsigned size, unsigned attrs,
+                                                                  bool be, uint64_t val)
+{
+    if (!bus->unmapped)
+        return UAM_ERR_FAULT;
+    const uam_status st = dev_write(bus, attrs, NULL, bus->unmapped, addr, size, be, val);
+    digest_dev_write(bus, addr, size, val);
+    if (bus->dev_obs.live)
+        dev_observe(bus, NULL, addr, size, true, val, st);
+    return st;
+}
+
 UAM_HOT("60_bus")
 uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t val)
 {
@@ -1192,7 +1220,6 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
     case RES_SPLIT:
         return write_bytewise(bus, addr, size, attrs, val);
     case RES_NONE:
-    unclaimed:   /* also a device's region its master does not see (UAM_ERR_UNCLAIMED) */
         if (!bus->unmapped || debug)
             return UAM_ERR_FAULT;
         st = dev_write(bus, attrs, NULL, bus->unmapped, addr, size, be, val);
@@ -1208,8 +1235,10 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
         case UAM_REGION_ROMD:
             if (!debug) {
                 st = dev_write(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
-                if (st == UAM_ERR_UNCLAIMED)
-                    goto unclaimed;
+                if (__builtin_expect(st == UAM_ERR_UNCLAIMED, 0)) {
+                    st = write_unclaimed(bus, addr, size, attrs, be, val);
+                    break;
+                }
                 digest_dev_write(bus, addr, size, val);
                 if (bus->dev_obs.live)
                     dev_observe(bus, h.r, addr, size, true, val, st);
@@ -1229,8 +1258,10 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
             if (debug)
                 return UAM_ERR_FAULT;
             st = dev_write(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
-            if (st == UAM_ERR_UNCLAIMED)
-                goto unclaimed;
+            if (__builtin_expect(st == UAM_ERR_UNCLAIMED, 0)) {
+                st = write_unclaimed(bus, addr, size, attrs, be, val);
+                break;
+            }
             digest_dev_write(bus, addr, size, val);
             if (bus->dev_obs.live)
                 dev_observe(bus, h.r, addr, size, true, val, st);
