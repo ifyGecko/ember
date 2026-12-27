@@ -28,6 +28,7 @@
 
 #include "../../isa/x86/x86.h"
 #include "test_machine.h"
+#include "uam/boards.h"
 #include "uam/guard.h"
 #include "uam/isa/x86.h"
 #include "uam/snapshot.h"
@@ -709,6 +710,67 @@ static void test_mxcsr_reserved(bool jit)
             }
             tm_free(m);
         }
+}
+
+/* ---- x86_64-ref: the APIC's window across a reset ------------------------------- */
+
+/* x86_64-ref with `cpus` processors, sealed, the JIT if asked for. */
+static uam_machine *ref_board(unsigned cpus, bool jit)
+{
+    char n[4];
+    snprintf(n, sizeof(n), "%u", cpus);
+    const uam_board_option opt[] = { { "cpus", n } };
+    uam_board_config cfg = { .options = opt, .n_options = 1 };
+    uam_world *w = uam_world_new();
+    uam_machine *m = w && uam_board_x86_64_ref.build(w, &cfg) == UAM_OK ? uam_world_machine(w, 0) : NULL;
+    CHECK(m, "build x86_64-ref");
+    if (!m) {
+        uam_world_free(w);
+        exit(1);
+    }
+    if (jit)
+        CHECK(uam_machine_set_jit(m, true), "JIT");
+    return tm_sealed(m);
+}
+
+/* Where the local APIC's register page decodes: its region's name at addr, or "". */
+static const char *at(uam_machine *m, uint64_t addr)
+{
+    const uam_region *r = uam_space_find(uam_machine_space(m), addr);
+    return r ? uam_region_info_of(r).name : "";
+}
+
+/* The guest moves its APIC (IA32_APIC_BASE = 0xFEA00800) or disables it (0xFEE00000);
+ * after a reset of the machine IA32_APIC_BASE is the reset value and the register page is
+ * back at 0xFEE00000, enabled. */
+static void test_ref_apic_reset(bool jit)
+{
+    static const struct { unsigned cpus; uint32_t eax; const char *what; } c[] = {
+        { 1, 0xFEA00800u, "relocated" }, { 1, 0xFEE00000u, "disabled" }, { 2, 0xFEA00800u, "relocated, 2 cpus" },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(c); i++) {
+        uam_machine *m = ref_board(c[i].cpus, jit);
+        char what[96];
+        snprintf(what, sizeof(what), "%s: %s", jit ? "jit" : "interp", c[i].what);
+        const uint8_t code[] = { 0x66, 0xB9, 0x1B, 0x00, 0x00, 0x00,     /* mov ecx, IA32_APIC_BASE */
+                                 0x66, 0xB8, (uint8_t)c[i].eax, (uint8_t)(c[i].eax >> 8),
+                                 (uint8_t)(c[i].eax >> 16), (uint8_t)(c[i].eax >> 24),
+                                 0x66, 0x31, 0xD2, 0x0F, 0x30, SPIN };    /* xor edx, edx; wrmsr */
+        put_bytes(m, 0x1000, code, sizeof(code));
+        uam_machine_reset(m, 0x1000);
+        CHECK(!strcmp(at(m, 0xFEE00030), "lapic"), "%s: the APIC at 0xFEE00000 first", what);
+        uam_machine_run(m, 5);
+        EQ64(msr(m, MSR_APIC_BASE) & ~0x100ull, c[i].eax, what);
+        if (c[i].eax == 0xFEA00800u)
+            CHECK(!strcmp(at(m, 0xFEA00030), "lapic"), "%s: moved", what);
+        CHECK(c[i].cpus > 1 || strcmp(at(m, 0xFEE00030), "lapic"), "%s: gone from 0xFEE00000", what);
+        uam_machine_reset(m, 0x1000);
+        EQ64(msr(m, MSR_APIC_BASE), 0xFEE00900u, what);
+        CHECK(!strcmp(at(m, 0xFEE00030), "lapic"), "%s: after the reset at 0xFEE00000 again (\"%s\")", what,
+              at(m, 0xFEE00030));
+        CHECK(strcmp(at(m, 0xFEA00030), "lapic"), "%s: and not at 0xFEA00000", what);
+        tm_free(m);
+    }
 }
 
 static unsigned hook_hits;
@@ -2253,6 +2315,7 @@ int main(void)
         test_shadow_fetch_fault(jit);
         test_bcd(jit);
         test_mxcsr_reserved(jit);
+        test_ref_apic_reset(jit);
         test_shadow_hook(jit);
         test_hlt(jit);
         test_cs_base_key(jit);

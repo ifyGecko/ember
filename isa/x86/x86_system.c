@@ -226,6 +226,7 @@ static void power_on_state(uam_cpu *cpu, uint64_t entry)
     memcpy(s->smram_win, keep.smram_win, sizeof(s->smram_win));
     s->preset_smm_addr = keep.preset_smm_addr; s->preset_smm_mask = keep.preset_smm_mask;
     s->preset_hwcr = keep.preset_hwcr;
+    s->powered = keep.powered;
     s->smm_addr = s->preset_smm_addr; s->smm_mask = s->preset_smm_mask; s->hwcr = s->preset_hwcr;
     s->mtrr_def_type = keep.mtrr_def_type; s->pat = 0x0007040600070406ull;
     s->rng = 0x853c49e6748fea9bull;
@@ -274,11 +275,20 @@ static void enter_wait_sipi(uam_cpu *cpu)
     cpu->waiting = true;
 }
 
+/* A reset after the first (sealing's) puts IA32_APIC_BASE back at its reset value: the
+ * board's view of it (the APIC's window, mapped at this MSR) is told, as by a WRMSR, where
+ * the value changed. */
 static void x86_reset(uam_cpu *cpu, uint64_t entry)
 {
+    x86_state *s = x86_st(cpu);
+    const uint64_t apic_base = s->apic_base;
+    const bool again = s->powered;
     power_on_state(cpu, entry);
+    s->powered = true;
     if (uam_cpu_arch_id(cpu) != 0)
         enter_wait_sipi(cpu);   /* power_on_state cleared any pending SIPI */
+    if (again && s->apic_base != apic_base)
+        (void)uam_cpu_reg_space_write(cpu, X86_REG_SPACE_MSR, MSR_APIC_BASE, s->apic_base);
 }
 
 void uam_x86_sipi(void *hart, uint8_t vector)

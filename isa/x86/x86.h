@@ -415,6 +415,7 @@ typedef struct x86_state {
     bool     nmi_blocked;         /* in an NMI handler, until IRET */
     bool     in_smm;
     bool     in_smm_before;       /* a restore's: the value it replaced (x86_restored) */
+    bool     powered;             /* reset at least once (x86_reset; INIT keeps it) */
     bool     halted_in_smm;       /* auto-HALT restart in the save state */
     bool     shutdown;            /* triple fault: the hart stops */
     bool     wait_sipi;           /* an application processor waiting for a startup IPI */
