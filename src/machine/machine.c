@@ -87,6 +87,9 @@ static void drop_snap_devs(uam_machine *m)
     free(m->snap_devs);
     m->snap_devs = NULL;
     m->snap_devs_n = 0;
+    free(m->snap_places);
+    m->snap_places = NULL;
+    m->snap_places_n = 0;
 }
 
 void uam_machine_drop_restore_cache(uam_machine *m) { drop_snap_devs(m); }
@@ -664,6 +667,7 @@ void uam_machine_destroy(uam_machine *m)
     uam_subs_free(&m->reset_hooks);
     free(m->snap_devs);
     free(m->snap_places);
+    free(m->seal_bases);
     /* The devices go in the reverse of the order placed (a device before the ones placed
      * ahead of it, which it may have been given): each one's destroy op, if it has one,
      * then the machine frees the allocation uam_device_new made. The harts, the space and

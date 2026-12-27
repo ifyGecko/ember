@@ -473,14 +473,6 @@ struct uam_machine {
     void           *snap_devs;
     uint32_t        snap_devs_n;
     uint64_t        snap_devs_id;
-    /* Regions whose place or enable bit changed after sealing, over every space
-     * (uam_bus_seal_places): 0, and a restore leaves every place alone unless its snapshot
-     * holds one. snap_places: the regions a snapshot's "places" record names, resolved for
-     * snapshot snap_places_id while the spaces' layouts stay snap_places_layout. */
-    uint32_t        n_moved;
-    void           *snap_places;
-    uint32_t        snap_places_n;
-    uint64_t        snap_places_id, snap_places_layout;
     bool            instr_recheck;       /* the cached restore compares the altering
                                           * instruments again (uam_machine_recheck_instruments) */
     /* Named inputs (uam_machine_add_input). */
@@ -565,6 +557,15 @@ struct uam_machine {
      * bt.allow from sealing, exec.h). Last: no offset anything reads moves. */
     struct uam_stall_decl { uam_device *dev; uint64_t cycles; } *stall_decl;
     uint32_t           n_stall_decl;
+    /* The regions a snapshot's "places" record names (snapshot.c), resolved for snapshot
+     * snap_places_id, dropped with the device table (a device or an altering instrument
+     * placed or removed). Last, likewise. */
+    void              *snap_places;
+    uint32_t           snap_places_n;
+    uint64_t           snap_places_id;
+    /* Every region's base when sealed, at its seal_idx (bus.h, uam_bus_seal_places). Last,
+     * likewise. */
+    uint64_t          *seal_bases;
 };
 
 /* A cycle machine's timeline brought up to its hart's cycles before it is read: native code

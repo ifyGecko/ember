@@ -111,14 +111,16 @@ typedef struct uam_region {
                                       * NULL when none is armed) */
     bool               shared;       /* RAM/ROM: another region maps its store too */
     bool               rom_mode;     /* ROMD: reads and fetches use the backing store */
+    /* Its place as sealed (uam_bus_seal_places; in padding, so that the region keeps its
+     * size): seal_idx its base's index in the array the machine holds (UINT32_MAX: added
+     * after sealing, never followed), seal_disabled its enable bit then; `moved`: its place
+     * or enable bit changed since (counted in the bus's n_moved). */
+    bool               moved;
+    bool               seal_disabled;
+    uint32_t           seal_idx;
     struct uam_region *target;       /* ALIAS: the aliased region (never an alias) */
     uint64_t           target_off;   /* ALIAS: offset of `base` within the target */
     bool               disabled;     /* not decoded (uam_bus_region_enable) */
-    /* Its place as sealed (uam_bus_seal_places): where a snapshot that names no other
-     * place for it puts it back. `moved`: changed since (in the bus's `moved` list). */
-    uint64_t           seal_base;
-    bool               seal_disabled;
-    bool               moved;
 } uam_region;
 
 /* Called when a page that holds translated code changes, when the map changes (a region
@@ -186,9 +188,14 @@ typedef struct uam_bus {
      * asks, into `acc`. */
     const struct uam_device *serving;
     unsigned           serving_attrs;
+    /* Regions whose place or enable bit changed (uam_bus_region_enable, _move) since
+     * uam_bus_seal_places (each counted once, marked `moved`): a snapshot saves the place of
+     * each away from its sealed one. (In padding: no member after moves.) */
+    uint32_t           n_moved;
     uam_access         acc;
     bool               track_dirty;        /* uam_bus_page_host withholds clean pages from writers */
     bool               digest_on;          /* fold every device write into dev_digest */
+    bool               places_sealed;      /* uam_bus_seal_places has run */
     uint64_t           dev_digest;         /* (uam_bus_set_digest) */
     uint8_t            lazy_pat[4];        /* uam_bus_lazy_arm: the fill, tiled from a page's start */
     void             (*lazy_obs)(void *ctx, const struct uam_region *r, uint64_t off, bool write);
@@ -199,15 +206,6 @@ typedef struct uam_bus {
                                             * outside any machine (a core test's) */
     uint64_t           map_gen;            /* drawn from *seq when what regions decode
                                             * changes (uam_bus_page_gen) */
-    /* Run-time decode changes (uam_bus_region_enable, uam_bus_region_move) after
-     * uam_bus_seal_places: the regions changed since, in the order first changed, each
-     * once; *moved_count (the machine's, NULL: none) counts them across its buses. A
-     * snapshot saves the place of each that is away from its sealed one. */
-    bool               places_sealed;
-    uam_region       **moved;
-    uint32_t           n_moved, cap_moved;
-    uint32_t          *moved_count;
-    uint64_t           layout_gen;         /* bumped when a region is added or removed */
 } uam_bus;
 
 void       uam_bus_init(uam_bus *bus);
@@ -271,9 +269,11 @@ uam_region *uam_bus_region(uam_bus *bus, const char *name);
  */
 uam_status uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on);
 uam_status uam_bus_region_move(uam_bus *bus, uam_region *r, uint64_t base);
-/* Every region's place now is its sealed place (seal_base, seal_disabled); changes from
- * here on are listed in bus->moved and counted in *count (may be NULL). */
-void       uam_bus_seal_places(uam_bus *bus, uint32_t *count);
+/* Every region's place now is its sealed place: its base into bases[first + i] (i its
+ * index in decode order, seal_idx), its enable bit into seal_disabled. A region whose
+ * place or enable bit changes from here on is marked `moved` and counted in n_moved.
+ * Returns the number of regions (bases' entries used). */
+uint32_t   uam_bus_seal_places(uam_bus *bus, uint64_t *bases, uint32_t first);
 /* Take device region r (MMIO, no alias targets it) off the bus and free it, revalidating
  * translated code as above. For what is attached at run time (an MMIO rule). */
 void       uam_bus_unmap_mmio(uam_bus *bus, uam_region *r);

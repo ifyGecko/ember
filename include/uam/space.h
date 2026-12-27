@@ -280,8 +280,7 @@ void            uam_machine_dump_map(uam_machine *m, FILE *out);
  * every region changed away from where sealing left it, and a restore puts every region
  * back (to the snapshot's place, or the sealed one) before any device's or hart's restore
  * op runs: a device need not place its regions again from its restored registers, and one
- * that does finds them there already. UAM_ERR_NOMEM: the change could not be noted for
- * snapshots, and is not made.
+ * that does finds them there already.
  */
 uam_status uam_space_region_enable(uam_space *s, uam_region *r, bool on);
 uam_status uam_space_region_move(uam_space *s, uam_region *r, uint64_t base);

@@ -6309,8 +6309,13 @@ a guest sees on a default board; each fix is a gated change of its own.
     digest holds. A restore puts every region back first (the snapshot's place, or the
     sealed one), before memory and every record: a restore op that places regions again
     finds them so, one that does not is right. A machine whose regions never changed pays
-    one compare a restore (`s->n_places | m->n_moved`); the regions a snapshot's places
-    name are resolved once per snapshot and kept. A backed region's base in the region
+    a load and compare per space a restore (each bus's count of changed regions); the
+    regions a snapshot's places name are resolved once per snapshot and kept with the
+    device table. The bookkeeping sits in padding (the bus's count, the region's flags and
+    the index of its sealed base, whose array the machine holds last), so no member of the
+    bus or the machine moves and a region keeps its 152 bytes: a first cut that grew it by
+    16 bytes cost the rv32 fuzz target 1 % (`fz` median 0.990 against `1a3c6ce`, 0.989
+    against `9172216`), the padded one reads 0.999. A backed region's base in the region
     records may be its moved one. `x86_restored` is kept: it is what places the APIC page
     for a snapshot taken before the record (TODO.md), and SMM's port has no region. Tests:
     `test_snapshot` `test_places`; rv32-test `-o window=1` with `windowtest.c` (a device that

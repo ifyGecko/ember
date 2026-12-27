@@ -253,10 +253,17 @@ static const char *space_name(const uam_space *sp)
 
 #define SNAP_MAX_PLACES 4096u
 
-/* Away from the place sealing left it at (bus.h, uam_bus_seal_places). */
-static bool place_away(const uam_region *r)
+/* Where sealing left r (bus.h, uam_bus_seal_places): its base then; a region added after
+ * sealing, where it is. */
+static uint64_t sealed_base(const uam_machine *m, const uam_region *r)
 {
-    return r->base != r->seal_base || r->disabled != r->seal_disabled;
+    return r->seal_idx != UINT32_MAX ? m->seal_bases[r->seal_idx] : r->base;
+}
+
+/* A region marked moved, away from where sealing left it. */
+static bool place_away(const uam_machine *m, const uam_region *r)
+{
+    return r->base != sealed_base(m, r) || r->disabled != r->seal_disabled;
 }
 
 /* How many regions of bus before r, in decode order, share its name. */
@@ -298,13 +305,11 @@ static uam_region *place_region(uam_machine *m, const snap_place *p)
  * of the device or hart that set it, which the digest holds. */
 static bool save_places(uam_machine *m, uam_state_writer *w)
 {
-    if (!m->n_moved)
-        return false;
     uint32_t n = 0;
-    for (unsigned k = 0; k < uam_machine_nspaces(m); k++) {
-        const uam_bus *bus = uam_space_bus(uam_machine_space_at(m, k));
-        for (uint32_t i = 0; i < bus->n_moved; i++)
-            n += place_away(bus->moved[i]);
+    for (unsigned k = 0; k < m->nspaces; k++) {
+        const uam_bus *bus = m->spaces[k]->bus;
+        for (uint32_t i = 0; bus->n_moved && i < bus->n_regions; i++)
+            n += bus->regions[i]->moved && place_away(m, bus->regions[i]);
     }
     if (!n)
         return false;
@@ -315,7 +320,7 @@ static bool save_places(uam_machine *m, uam_state_writer *w)
         const uam_bus *bus = uam_space_bus((uam_space *)sp);
         for (uint32_t i = 0; i < bus->n_regions; i++) {
             const uam_region *r = bus->regions[i];
-            if (!r->moved || !place_away(r))
+            if (!r->moved || !place_away(m, r))
                 continue;
             const char *sn = space_name(sp), *rn = str_or_empty(r->name);
             uam_state_put_bytes(w, sn, strlen(sn));
@@ -1593,7 +1598,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
                 if (!strcmp(s->places[k].space, sp) && !strcmp(s->places[k].name, sr->name)
                     && s->places[k].nth == nth)
                     pl = &s->places[k];
-            base_ok = sr->base == (pl ? pl->base : r->seal_base);
+            base_ok = sr->base == (pl ? pl->base : sealed_base(m, r));
         }
         if (strcmp(sr->name, str_or_empty(r->name)) || strcmp(sr->space, sp)
             || !base_ok || sr->size != r->size || sr->kind != (uint8_t)r->kind) {
@@ -1974,20 +1979,20 @@ static inline __attribute__((always_inline)) uam_status restore_prepare(uam_mach
     return UAM_OK;
 }
 
-/* The sum of m's spaces' layout generations: the regions resolved for a snapshot's places
- * stand while it holds (a region added or removed moves it). */
-static uint64_t places_layout(const uam_machine *m)
+/* Whether a region of m changed its place or enable bit since sealing (bus.h, n_moved):
+ * one load and compare a space. */
+static inline bool places_moved(const uam_machine *m)
 {
-    uint64_t g = 0;
-    for (unsigned k = 0; k < uam_machine_nspaces(m); k++)
-        g += uam_space_bus(uam_machine_space_at((uam_machine *)m, k))->layout_gen;
-    return g;
+    for (unsigned k = 0; k < m->nspaces; k++)
+        if (m->spaces[k]->bus->n_moved)
+            return true;
+    return false;
 }
 
 /* Where r is to decode after restoring s (pr: the regions s's places name in m): its place
  * in s, or where sealing left it. */
-static void place_target(const uam_snapshot *s, uam_region *const *pr, const uam_region *r,
-                         uint64_t *base, bool *on)
+static void place_target(const uam_machine *m, const uam_snapshot *s, uam_region *const *pr,
+                         const uam_region *r, uint64_t *base, bool *on)
 {
     for (uint32_t i = 0; i < s->n_places; i++)
         if (pr[i] == r) {
@@ -1995,27 +2000,31 @@ static void place_target(const uam_snapshot *s, uam_region *const *pr, const uam
             *on = s->places[i].enabled;
             return;
         }
-    *base = r->seal_base;
+    *base = sealed_base(m, r);
     *on = !r->seal_disabled;
 }
 
 /* One step of putting places back for every region that may be away: the regions s's
- * places name, then those m moved since sealing that s names none of. Step 0 turns off each
+ * places name, then those m marked moved since sealing that s names none of. Step 0 turns off each
  * region that is to decode elsewhere or not at all, 1 moves them (off, so no overlap is met
  * on the way), 2 turns on those to decode; only step 2 can be refused (an overlap: a
  * snapshot not of this machine's map). */
 static bool places_step(uam_machine *m, const uam_snapshot *s, uam_region *const *pr,
                         unsigned step)
 {
-    for (unsigned k = 0; k <= uam_machine_nspaces(m); k++) {
-        uam_bus *bus = k ? uam_space_bus(uam_machine_space_at(m, k - 1)) : NULL;
-        const uint32_t n = bus ? bus->n_moved : s->n_places;
+    for (unsigned k = 0; k <= m->nspaces; k++) {
+        uam_bus *bus = k ? m->spaces[k - 1]->bus : NULL;
+        if (bus && !bus->n_moved)
+            continue;
+        const uint32_t n = bus ? bus->n_regions : s->n_places;
         for (uint32_t i = 0; i < n; i++) {
-            uam_region *r = bus ? bus->moved[i] : pr[i];
+            uam_region *r = bus ? bus->regions[i] : pr[i];
             uam_bus *rb = bus;
             if (!bus) {
-                rb = uam_space_bus(space_named(m, s->places[i].space));
+                rb = space_named(m, s->places[i].space)->bus;
             } else {
+                if (!r->moved)
+                    continue;
                 bool named = false;
                 for (uint32_t j = 0; j < s->n_places && !named; j++)
                     named = pr[j] == r;
@@ -2024,7 +2033,7 @@ static bool places_step(uam_machine *m, const uam_snapshot *s, uam_region *const
             }
             uint64_t base;
             bool on;
-            place_target(s, pr, r, &base, &on);
+            place_target(m, s, pr, r, &base, &on);
             uam_status st = UAM_OK;
             if (step == 0 && !r->disabled && (!on || r->base != base))
                 st = uam_bus_region_enable(rb, r, false);
@@ -2046,13 +2055,11 @@ static bool places_step(uam_machine *m, const uam_snapshot *s, uam_region *const
 /* Every region at the place s holds for it, or where sealing left it (s names none): before
  * memory and every record, so a device or ISA restore op that derives a region's place
  * again from its own state finds it so, and one that does not leaves it right. */
-static bool restore_places(uam_machine *m, const uam_snapshot *s)
+__attribute__((noinline, cold)) static bool restore_places(uam_machine *m, const uam_snapshot *s)
 {
     uam_region **pr = NULL;
     if (s->n_places) {
-        const uint64_t layout = places_layout(m);
-        if (!m->snap_places || m->snap_places_id != s->id || m->snap_places_layout != layout
-            || m->snap_places_n != s->n_places) {
+        if (!m->snap_places || m->snap_places_id != s->id || m->snap_places_n != s->n_places) {
             free(m->snap_places);
             m->snap_places = pr = calloc(s->n_places, sizeof(*pr));
             if (!pr) {
@@ -2068,7 +2075,6 @@ static bool restore_places(uam_machine *m, const uam_snapshot *s)
                     return false;
                 }
             m->snap_places_id = s->id;
-            m->snap_places_layout = layout;
         }
         pr = m->snap_places;
     }
@@ -2087,7 +2093,7 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
      * restored memory (to resync a flash file, re-read descriptors, ...). */
     const bool same_base = m->snap_base == s->id;
     /* Regions a run moved or enabled (none: one compare): back to their places first. */
-    if (__builtin_expect((s->n_places | m->n_moved) != 0, 0) && !restore_places(m, s)) {
+    if (__builtin_expect(s->n_places != 0 || places_moved(m), 0) && !restore_places(m, s)) {
         m->snap_base = 0;
         return UAM_ERR_INVALID;
     }
