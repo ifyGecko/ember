@@ -901,8 +901,13 @@ uam_stop_reason uam_gdb_serve_all(uam_gdb *const *gs, unsigned n, uint64_t max_i
             all &= gs[i]->fd >= 0 && gs[i]->resumed;
             step |= gs[i]->step;
         }
-        if (!any)
-            return uam_machine_run(m, remaining(gs[0]));   /* every client let go */
+        if (!any) {
+            /* Every client let go: the run goes on to the budget's end, or, the budget
+             * spent (a group may have carried it past), stops there (0 is no budget). */
+            if (end != UINT64_MAX && uam_machine_icount(m) >= end)
+                return UAM_STOP_INSN_LIMIT;
+            return uam_machine_run(m, remaining(gs[0]));
+        }
         if (!all) {
             uam_stop_reason why = wait_clients(gs, n);
             if (why != UAM_STOP_NONE)

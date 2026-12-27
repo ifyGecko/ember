@@ -802,6 +802,10 @@ if have_mips
     args: [files('runner/insn-limit-check.sh'), uam_run, 'mipsel-ref', fw_mips['smptest-el'], '1',
            '--quantum', '97'],
     suite: 'runner', kwargs: std)
+  # the budget under the gdb stub: spent, a detach stops the run there (one hart and four)
+  test('gdb-limit-mips', python,
+    args: [files('gdb/gdb-limit-check.py'), uam_run, 'mips-ref', fw_mips['smptest-be'], '1'],
+    suite: 'gdb', kwargs: std)
   covs += [
     ['mips-selftest-be', 'mips-ref', fw_mips['selftest-be'], []],
     ['mips-selftest-el', 'mipsel-ref', fw_mips['selftest-el'], []],
