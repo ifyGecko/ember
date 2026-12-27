@@ -382,7 +382,8 @@ static uint32_t k_fmt(void)
 {
     uint32_t h = 0;
     for (int i = 0; i < 900; i++) {
-        uint32_t v = lcg() >> (lcg() & 15);
+        uint32_t v = lcg();
+        v >>= lcg() & 15;
         char text[12];
         int n = 0;
         do {

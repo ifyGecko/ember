@@ -128,7 +128,8 @@ static void check_helpers(void)
     /* the sticky shift, bit by bit */
     unsigned bad_shr = 0;
     for (unsigned k = 0; k < 64; k++) {
-        uam_fpi_u128 x = uam_fpi_u128_make(draw_bits(), draw_bits());
+        const uint64_t xl = draw_bits(), xh = draw_bits();
+        uam_fpi_u128 x = uam_fpi_u128_make(xh, xl);
         for (unsigned n = 0; n <= 130; n++) {
             uint64_t eh = 0, el = 0;
             bool lost = false;

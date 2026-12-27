@@ -108,8 +108,10 @@ static void bench(const char *name, enum op op, uam_fp_fmt rf, uam_fp_fmt f, int
         A[i] = draw(f, spread);
         B[i] = draw(f, spread);
         D[i] = draw(f, spread);
-        if (op == FROMI)
-            A[i].m = rng() >> (rng() % 64);
+        if (op == FROMI) {
+            const uint64_t m = rng();
+            A[i].m = m >> (rng() % 64);
+        }
         if (rem_diff >= 0) {        /* x80 normals, exponents rem_diff apart (or below 8) */
             uint16_t eb = (uint16_t)(16383 + rng() % 64);
             unsigned d = rem_diff ? (unsigned)rem_diff : (unsigned)(rng() % 8);

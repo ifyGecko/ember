@@ -727,10 +727,19 @@ static uint32_t cyc_seen[N_PAGES][256];   /* the counts an opcode took, by bit *
 static state random_state(unsigned pg, unsigned op, unsigned c)
 {
     static const uint16_t at[] = { 0x0400, 0x0800, 0x0C00, 0x0A00 };
-    state s = { .af = (uint16_t)rnd(), .bc = pick16(), .de = pick16(), .hl = pick16(), .ix = pick16(),
-                .iy = pick16(), .sp = (uint16_t)(0x2002 + rn(0xDFF0)), .af2 = (uint16_t)rnd(),
-                .bc2 = (uint16_t)rnd(), .de2 = (uint16_t)rnd(), .hl2 = (uint16_t)rnd(), .pc = at[c % 4],
-                .i = (uint8_t)rnd(), .im = 1 };
+    state s = { .pc = at[c % 4], .im = 1 };   /* the draws one a statement, in this order */
+    s.af = (uint16_t)rnd();
+    s.bc = pick16();
+    s.de = pick16();
+    s.hl = pick16();
+    s.ix = pick16();
+    s.iy = pick16();
+    s.sp = (uint16_t)(0x2002 + rn(0xDFF0));
+    s.af2 = (uint16_t)rnd();
+    s.bc2 = (uint16_t)rnd();
+    s.de2 = (uint16_t)rnd();
+    s.hl2 = (uint16_t)rnd();
+    s.i = (uint8_t)rnd();
     for (int k = 0; k < 6; k++)
         s.code[k] = pick8();
     if (c % 4 == 3)

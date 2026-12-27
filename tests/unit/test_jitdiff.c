@@ -1073,7 +1073,8 @@ static uam_ref new_value(gen *g, unsigned w)
         static const uam_opcode cmp[] = { UAM_OP_EQ, UAM_OP_NE, UAM_OP_ULT, UAM_OP_ULE,
                                           UAM_OP_SLT, UAM_OP_SLE, UAM_OP_CARRY, UAM_OP_SBORROW };
         unsigned cw = widths[1 + rn(4)];
-        r = uam_binop(g->b, cmp[rn(UAM_ARRAY_LEN(cmp))], cw, temp_of(g, cw), operand(g, cw));
+        const uam_ref y = operand(g, cw), x = temp_of(g, cw);
+        r = uam_binop(g->b, cmp[rn(UAM_ARRAY_LEN(cmp))], cw, x, y);
     } else {
         r = uam_get(g->b, w, reg_off(w));
     }
@@ -1115,7 +1116,8 @@ static void gen_pure(gen *g)
         add_temp(g, w, uam_unop(g->b, op, w, temp_of(g, sw)));
     } else {                                          /* select */
         unsigned w = widths[rn(5)];
-        add_temp(g, w, uam_select(g->b, w, operand(g, 1), operand(g, w), operand(g, w)));
+        const uam_ref f = operand(g, w), t = operand(g, w), c = operand(g, 1);
+        add_temp(g, w, uam_select(g->b, w, c, t, f));
     }
 }
 
@@ -1137,7 +1139,11 @@ static uam_ref address(gen *g, unsigned size)
     switch (rn(10)) {
     case 0: case 1: case 2: a = RAM_BASE + (uint64_t)rn(RAM_SIZE / size) * size; break;
     case 3: a = RAM_BASE + rn(RAM_SIZE - 8); break;
-    case 4: a = RAM_BASE + 0x1000u * (1 + rn(4)) - 1 - rn(7); break;  /* the last one leaves RAM */
+    case 4: {   /* the last one leaves RAM */
+        const uint64_t page = 1 + rn(4), back = rn(7);
+        a = RAM_BASE + 0x1000u * page - 1 - back;
+        break;
+    }
     case 5: a = ROM_BASE + rn(ROM_SIZE - 8); break;
     case 6: case 7: a = DEV_BASE + (uint64_t)rn(64) * size; break;
     case 8: a = HOLE + rn(0x100); break;
@@ -1168,38 +1174,55 @@ static void gen_faulting(gen *g)
 {
     unsigned w = widths[1 + rn(4)], size = w / 8;
     switch (rn(12)) {
-    case 0: case 1: case 2: case 3:
-        add_temp(g, w, uam_ld(g->b, w, acc_flags(), address(g, size), guard(g, 20)));
+    case 0: case 1: case 2: case 3: {
+        const uam_ref gd = guard(g, 20), at = address(g, size);
+        add_temp(g, w, uam_ld(g->b, w, acc_flags(), at, gd));
         break;
-    case 4: case 5: case 6:
-        uam_st(g->b, w, acc_flags(), address(g, size), operand(g, w), guard(g, 20));
+    }
+    case 4: case 5: case 6: {
+        const uam_ref gd = guard(g, 20), v = operand(g, w), at = address(g, size);
+        uam_st(g->b, w, acc_flags(), at, v, gd);
         break;
+    }
     case 7:   /* exclusive pair pieces */
-        if (chance(50))
-            add_temp(g, w, uam_ld(g->b, w, acc_flags() | UAM_ACC_X, address(g, size), NONE));
-        else
-            add_temp(g, 1, uam_stx(g->b, w, acc_flags(), address(g, size), operand(g, w), NONE));
+        if (chance(50)) {
+            const uam_ref at = address(g, size);
+            add_temp(g, w, uam_ld(g->b, w, acc_flags() | UAM_ACC_X, at, NONE));
+        } else {
+            const uam_ref v = operand(g, w), at = address(g, size);
+            add_temp(g, 1, uam_stx(g->b, w, acc_flags(), at, v, NONE));
+        }
         break;
     case 8:
-        if (chance(50))
-            add_temp(g, w, uam_amo(g->b, w, acc_flags(), (uam_amo_op)rn(UAM_AMO__COUNT),
-                                   address(g, size), operand(g, w), guard(g, 20)));
-        else
-            add_temp(g, w, uam_cas(g->b, w, acc_flags(), address(g, size), operand(g, w),
-                                   operand(g, w), guard(g, 20)));
+        if (chance(50)) {
+            const uam_ref gd = guard(g, 20), v = operand(g, w), at = address(g, size);
+            const uam_amo_op aop = (uam_amo_op)rn(UAM_AMO__COUNT);
+            add_temp(g, w, uam_amo(g->b, w, acc_flags(), aop, at, v, gd));
+        } else {
+            const uam_ref gd = guard(g, 20), nv = operand(g, w), ov = operand(g, w);
+            const uam_ref at = address(g, size);
+            add_temp(g, w, uam_cas(g->b, w, acc_flags(), at, ov, nv, gd));
+        }
         break;
-    case 9:
-        add_temp(g, w, uam_sysrd(g->b, w, chance(85) ? rn(4) : 7, guard(g, 20)));
+    case 9: {
+        const uam_ref gd = guard(g, 20);
+        add_temp(g, w, uam_sysrd(g->b, w, chance(85) ? rn(4) : 7, gd));
         break;
-    case 10:
-        uam_syswr(g->b, w, chance(85) ? rn(4) : 7, operand(g, w), guard(g, 20));
+    }
+    case 10: {
+        const uam_ref gd = guard(g, 20), v = operand(g, w);
+        uam_syswr(g->b, w, chance(85) ? rn(4) : 7, v, gd);
         break;
+    }
     default: {
-        uam_ref r = uam_helper(g->b, &test_isa.helpers, 2, operand(g, 32), NONE, NONE, guard(g, 20));
+        const uam_ref gd = guard(g, 20);
+        uam_ref r = uam_helper(g->b, &test_isa.helpers, 2, operand(g, 32), NONE, NONE, gd);
         add_temp(g, 16, r);
-        if (chance(15))
-            uam_trap(g->b, temp_of(g, 1), (uam_trap_class)rn(3), operand(g, g->aw),
-                     operand(g, g->aw));
+        if (chance(15)) {
+            const uam_ref y = operand(g, g->aw), x = operand(g, g->aw);
+            const uam_trap_class tc = (uam_trap_class)rn(3);
+            uam_trap(g->b, temp_of(g, 1), tc, x, y);
+        }
         break;
     }
     }
@@ -1228,29 +1251,39 @@ static void gen_safe(gen *g)
         new_value(g, widths[1 + rn(4)]);
     } else if (r < 14) {
         unsigned w = widths[1 + rn(4)];
-        uam_put(g->b, w, reg_off(w), operand(g, w), guard(g, 25));
+        const uam_ref gd = guard(g, 25), v = operand(g, w);
+        uam_put(g->b, w, reg_off(w), v, gd);
         g->put_seen = true;
     } else if (r < 15) {   /* a flag byte written as a zero-extended boolean */
-        uam_put(g->b, 8, 64 + rn(4), uam_unop(g->b, UAM_OP_ZEXT, 8, temp_of(g, 1)), guard(g, 10));
+        const uam_ref gd = guard(g, 10);
+        const uam_ref v = uam_unop(g->b, UAM_OP_ZEXT, 8, temp_of(g, 1));
+        uam_put(g->b, 8, 64 + rn(4), v, gd);
         g->put_seen = true;
     } else if (r < 16) {   /* a flag byte read back as a boolean, the ways lifters do */
         uam_ref f = uam_get(g->b, 8, 64 + rn(4));
         static const uam_opcode cmp[] = { UAM_OP_NE, UAM_OP_EQ };
-        uam_ref v = rn(3) == 0 ? uam_unop(g->b, UAM_OP_TRUNC, 1, f)
-                  : uam_binop(g->b, cmp[rn(2)], 8, f, uam_imm(g->b, rn(2)));
+        uam_ref v;
+        if (rn(3) == 0) {
+            v = uam_unop(g->b, UAM_OP_TRUNC, 1, f);
+        } else {
+            const uam_ref k = uam_imm(g->b, rn(2));
+            v = uam_binop(g->b, cmp[rn(2)], 8, f, k);
+        }
         if (chance(30))
             v = uam_binop(g->b, UAM_OP_XOR, 1, v, uam_imm(g->b, 1));
         add_temp(g, 1, v);
     } else if (r < 17) {
-        uam_exit(g->b, temp_of(g, 1), exit_target(g), UAM_EXIT_JUMP);
+        const uam_ref to = exit_target(g);
+        uam_exit(g->b, temp_of(g, 1), to, UAM_EXIT_JUMP);
     } else if (r < 18) {
-        add_temp(g, 64, uam_helper(g->b, &test_isa.helpers, 0, operand(g, 32), operand(g, 64),
-                                   NONE, NONE));
+        const uam_ref y = operand(g, 64), x = operand(g, 32);
+        add_temp(g, 64, uam_helper(g->b, &test_isa.helpers, 0, x, y, NONE, NONE));
     } else if (r < 19) {
-        add_temp(g, 32, uam_helper(g->b, &test_isa.helpers, 1, operand(g, 64), NONE, NONE,
-                                   guard(g, 20)));
+        const uam_ref gd = guard(g, 20);
+        add_temp(g, 32, uam_helper(g->b, &test_isa.helpers, 1, operand(g, 64), NONE, NONE, gd));
     } else {
-        uam_helper(g->b, &test_isa.helpers, 3, operand(g, 8), operand(g, 64), NONE, guard(g, 20));
+        const uam_ref gd = guard(g, 20), y = operand(g, 64), x = operand(g, 8);
+        uam_helper(g->b, &test_isa.helpers, 3, x, y, NONE, gd);
     }
 }
 
@@ -1344,12 +1377,11 @@ static uint32_t f_aux0(uam_opcode op, uint32_t aux)
 }
 
 /* One F op (docs/uam-isa.md section 7.8) with random aux bits, operands and environment;
- * its result joins the temps. This function draws one number a statement, but the values
- * it takes (new_value) and level B's other ops draw several within one call's arguments,
- * so the blocks depend on the compiler's order of evaluation: an x86-64 and an AArch64
- * build draw different ones. About a third are shaped for the x86-64 JIT's native path
- * (no report, env 0 or one whose low byte is clear: f_aux0, f_env0), which takes those
- * its rules allow. */
+ * its result joins the temps. Like every generator here it draws in an order C fixes (one
+ * draw a full expression, or draws sequenced by ?:, && and declarators), so the blocks
+ * do not depend on the compiler's order of evaluation. About a third are shaped for the
+ * x86-64 JIT's native path (no report, env 0 or one whose low byte is clear: f_aux0,
+ * f_env0), which takes those its rules allow. */
 static void gen_fop(gen *g)
 {
     static const uam_opcode ops[] = {
@@ -1460,9 +1492,10 @@ static uam_block *gen_block(uam_builder *b, unsigned aw)
     unsigned t = rn(10);
     if (t < 8)
         uam_exit(b, NONE, exit_target(&g), UAM_EXIT_JUMP);
-    else if (t < 9 && !g.put_seen)   /* a trap may fault: not after a register write */
-        uam_trap(b, NONE, (uam_trap_class)rn(3), operand(&g, aw), operand(&g, aw));
-    else
+    else if (t < 9 && !g.put_seen) {   /* a trap may fault: not after a register write */
+        const uam_ref y = operand(&g, aw), x = operand(&g, aw);
+        uam_trap(b, NONE, (uam_trap_class)rn(3), x, y);
+    } else
         uam_wait(b, uam_imm(b, g.pc & uam_mask(aw)));
     return uam_builder_finish(b);
 }
@@ -1471,9 +1504,10 @@ static void random_start(void)
 {
     for (unsigned i = 0; i < ADDR_SLOTS; i++)
         start.regfile[i] = chance(30) ? (uint8_t)rn(2) : (uint8_t)rnd();
+    const uint64_t last = rn(7), any = rn(RAM_SIZE - 16);
     const uint64_t slot[8] = { RAM_BASE + 0x100, RAM_BASE + 0xFFD, ROM_BASE + 0x10, DEV_BASE,
-                               HOLE, RAM_BASE + 0x2FFE, RAM_BASE + RAM_SIZE - 1 - rn(7),
-                               RAM_BASE + rn(RAM_SIZE - 16) };
+                               HOLE, RAM_BASE + 0x2FFE, RAM_BASE + RAM_SIZE - 1 - last,
+                               RAM_BASE + any };
     for (unsigned s = 0; s < 8; s++)
         for (unsigned i = 0; i < 8; i++)
             start.regfile[ADDR_SLOTS + 8 * s + i] = (uint8_t)(slot[s] >> (8 * i));

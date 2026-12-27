@@ -390,7 +390,10 @@ static int target(unsigned w)
     static const int lo[] = { 0, 1, 2, 3 };
     switch (rn(10)) {
     case 0: case 1: case 2: return lo[rn(4)];
-    case 3: case 4: case 5: return emax - 1 - (int)rn(3) + (rn(4) == 0);   /* max-3 .. max */
+    case 3: case 4: case 5: {   /* max-3 .. max */
+        const int below = (int)rn(3), up = rn(4) == 0;
+        return emax - 1 - below + up;
+    }
     case 6:                 return -(int)rn(30);   /* below the subnormals */
     default:                return 1 + (int)rn((unsigned)emax - 1);
     }
@@ -398,7 +401,8 @@ static int target(unsigned w)
 
 static uint64_t normal_at(unsigned w, int e)
 {
-    return mk(w, rn(2), e, frac(w));
+    const uint64_t f = frac(w);
+    return mk(w, rn(2), e, f);
 }
 
 /* The core's product of a and b (env 0), for aiming a fused sum. */
@@ -415,7 +419,10 @@ static uint64_t integer(unsigned bits)
     const uint64_t m = bits == 64 ? ~UINT64_C(0) : 0xFFFFFFFFu;
     switch (rn(8)) {
     case 0: return (uint64_t)rn(3) - 1;
-    case 1: return (rn(2) ? UINT64_C(1) << (bits - 1) : (UINT64_C(1) << (bits - 1)) - 1) - rn(3);
+    case 1: {
+        const uint64_t edge = rn(2) ? UINT64_C(1) << (bits - 1) : (UINT64_C(1) << (bits - 1)) - 1;
+        return edge - rn(3);
+    }
     case 2: case 3: case 4: {
         const unsigned k = rn(bits);
         const uint64_t p = (UINT64_C(1) << k) + (uint64_t)((int)rn(5) - 2);
@@ -447,7 +454,12 @@ static void operands(const variant *v, uint64_t *o)
                                         (UINT64_C(1) << 28) - 1, (UINT64_C(1) << 29) - 1 };
         uint64_t f = (rn(3) ? rnd() : rn(2) ? 0 : ~UINT64_C(0)) & ~((UINT64_C(1) << 29) - 1);
         f |= rn(2) ? low[rn(5)] : rnd() & ((UINT64_C(1) << 29) - 1);
-        o[0] = chance(10) ? special(64) : mk(64, rn(2), e < 0 ? (int)rn(2) : e, f);
+        if (chance(10)) {
+            o[0] = special(64);
+        } else {
+            const int ef = e < 0 ? (int)rn(2) : e;
+            o[0] = mk(64, rn(2), ef, f);
+        }
         return;
     }
     const int t = target(w);
@@ -464,8 +476,10 @@ static void operands(const variant *v, uint64_t *o)
             const int e = t + (int)rn((unsigned)P + 2);
             o[0] = normal_at(w, e);
             uint64_t y = o[0] + (uint64_t)((int)rn(9) - 4);
-            if (rn(4) == 0)
-                y = mk(w, 0, e + (int)rn(3) - 1, frac(w)) | (o[0] & (UINT64_C(1) << (w - 1)));
+            if (rn(4) == 0) {
+                const uint64_t f = frac(w);
+                y = mk(w, 0, e + (int)rn(3) - 1, f) | (o[0] & (UINT64_C(1) << (w - 1)));
+            }
             const uint64_t sign = UINT64_C(1) << (w - 1);
             o[1] = v->op == UAM_OP_FADD ? y ^ sign : y;   /* a + (-a') or a - a' */
             break;
@@ -481,7 +495,12 @@ static void operands(const variant *v, uint64_t *o)
         const int d = (int)rn(3) - 1;
         const int eb = v->op == UAM_OP_FDIV ? ea - t + bias + d : t + bias - ea + d;
         o[0] = normal_at(w, ea);
-        o[1] = eb < 1 && rn(2) ? mk(w, rn(2), 0, rnd()) : normal_at(w, eb);
+        if (eb < 1 && rn(2)) {
+            const uint64_t f = rnd();
+            o[1] = mk(w, rn(2), 0, f);
+        } else {
+            o[1] = normal_at(w, eb);
+        }
         if (v->op == UAM_OP_FMA) {
             const uint64_t p = core_mul(w, o[0], o[1]);
             switch (rn(4)) {
@@ -499,7 +518,8 @@ static void operands(const variant *v, uint64_t *o)
                 break;
             }
             if (rn(16) == 0) {   /* a zero factor: the result is exactly c */
-                o[rn(2)] = mk(w, rn(2), 0, 0);
+                const uint64_t sign = rn(2);
+                o[rn(2)] = mk(w, sign, 0, 0);
             }
         }
         if (rn(2)) { uint64_t x = o[0]; o[0] = o[1]; o[1] = x; }
@@ -507,9 +527,12 @@ static void operands(const variant *v, uint64_t *o)
     }
     case UAM_OP_FSQRT: {
         const int e = 2 * (t - bias) + bias + (int)rn(3) - 1;
-        o[0] = mk(w, rn(8) == 0, e < 0 ? 0 : e, frac(w));
-        if (e < 0)
-            o[0] = mk(w, rn(8) == 0, 0, rnd());
+        const uint64_t f = frac(w);
+        o[0] = mk(w, rn(8) == 0, e < 0 ? 0 : e, f);
+        if (e < 0) {
+            const uint64_t g = rnd();
+            o[0] = mk(w, rn(8) == 0, 0, g);
+        }
         break;
     }
     default:
@@ -655,8 +678,9 @@ static uint32_t draw_env(void)
 {
     if (rn(10) < 7)
         return rn(3) ? 0 : (uint32_t)rnd() & 0xFFFFFF00u;
-    return UAM_F_ENV(chance(5) ? rn(8) : rn(5), rn(4), rn(2), rn(4))
-         | (chance(30) ? (uint32_t)rnd() & 0xFFFFFF00u : 0);
+    const unsigned rm = chance(5) ? rn(8) : rn(5), ftz = rn(4), daz = rn(2), wrap = rn(4);
+    const uint32_t junk = chance(30) ? (uint32_t)rnd() & 0xFFFFFF00u : 0;
+    return UAM_F_ENV(rm, ftz, daz, wrap) | junk;
 }
 static uint32_t draw_acc(void)
 {
@@ -672,8 +696,10 @@ static void one_case(const variant *v, unsigned vi, const uam_block *blk, unsign
                      const uint64_t *o, bool imm)
 {
     uint32_t env = envform == ENV_REG ? draw_env() : env_imm[envform];
-    const uam_cpu_fp h = { archs[rn(4)], draw_acc(), chance(50) ? UAM_FP_LAST_SET | UAM_FP_INV_REM : 0,
-                           chance(50) ? UAM_FP_RES_CLASS_SET | UAM_FP_C_INF : 0 };
+    const unsigned ai = rn(4);
+    const uint32_t acc = draw_acc();
+    const uint32_t last = chance(50) ? UAM_FP_LAST_SET | UAM_FP_INV_REM : 0;
+    const uam_cpu_fp h = { archs[ai], acc, last, chance(50) ? UAM_FP_RES_CLASS_SET | UAM_FP_C_INF : 0 };
     /* an immediate env rule 2 sends cold: the call, compiled so */
     const bool env_ok = envform == ENV_REG || (env & 7) == UAM_FP_RNE
                         || ((env & 7) <= UAM_FP_RDN && dir_form(v));

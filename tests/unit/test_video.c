@@ -267,7 +267,10 @@ static void test_file_sink(void)
     CHECK(v && !strcmp(uam_brick_type_name(&v->backend.brick), "video-file"), "opened");
     if (!v)
         return;
-    pic p[3] = { pic_new(13, 7, 0), pic_new(320, 240, 2), pic_new(1, 1, 0) };
+    pic p[3];   /* pic_new draws: one a statement */
+    p[0] = pic_new(13, 7, 0);
+    p[1] = pic_new(320, 240, 2);
+    p[2] = pic_new(1, 1, 0);
     for (unsigned i = 0; i < 3; i++) {
         const bool rgb = i == 2;
         CHECK(uam_video_frame(v, 77 + i, p[i].w, p[i].h, rgb ? UAM_PIXEL_RGB888
@@ -355,7 +358,10 @@ static size_t drain(int fd, uint8_t *buf, size_t cap, size_t at)
 static void test_pipe_sink(void)
 {
     where = "pipe sink, file";
-    pic pics[3] = { pic_new(9, 5, 1), pic_new(64, 64, 0), pic_new(2, 3, 0) };
+    pic pics[3];
+    pics[0] = pic_new(9, 5, 1);
+    pics[1] = pic_new(64, 64, 0);
+    pics[2] = pic_new(2, 3, 0);
     char path[320], spec[330];
     snprintf(path, sizeof(path), "%s/raw", tmpdir);
     snprintf(spec, sizeof(spec), "pipe:%s", path);

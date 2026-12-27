@@ -357,8 +357,10 @@ static void test_wav_sink(void)
     free(b);
     /* Three stereo chunks at 44100, S16, U8, S16: after each, while the stream is open, the
      * file is a right WAV of what it holds. */
-    snd s[3] = { snd_new(100, 2, 44100, true), snd_new(3, 2, 44100, true),
-                 snd_new(1000, 2, 44100, true) };
+    snd s[3];   /* snd_new draws: one a statement */
+    s[0] = snd_new(100, 2, 44100, true);
+    s[1] = snd_new(3, 2, 44100, true);
+    s[2] = snd_new(1000, 2, 44100, true);
     const snd *parts[3] = { &s[0], &s[1], &s[2] };
     for (unsigned i = 0; i < 3; i++) {
         const bool u8 = i == 1;
@@ -487,8 +489,10 @@ static size_t drain(int fd, uint8_t *buf, size_t cap, size_t at)
 static void test_pipe_sink(void)
 {
     where = "pipe sink, file";
-    snd snds[3] = { snd_new(100, 1, 8000, true), snd_new(4000, 2, 44100, true),
-                    snd_new(7, 3, 22050, true) };
+    snd snds[3];
+    snds[0] = snd_new(100, 1, 8000, true);
+    snds[1] = snd_new(4000, 2, 44100, true);
+    snds[2] = snd_new(7, 3, 22050, true);
     char path[320], spec[330];
     snprintf(path, sizeof(path), "%s/raw", tmpdir);
     snprintf(spec, sizeof(spec), "pipe:%s", path);

@@ -200,7 +200,7 @@ static uint64_t pick(uint64_t max)
     switch (rnd() % 4) {
     case 0:  v = edge[rnd() % UAM_ARRAY_LEN(edge)]; break;
     case 1:  v = rnd(); break;
-    case 2:  v = rnd() >> (rnd() % 64); break;
+    case 2:  v = rnd(); v >>= rnd() % 64; break;
     default: v = rnd_below(1000); break;
     }
     return max == UINT64_MAX ? v : v % (max + 1);
@@ -538,8 +538,9 @@ static bool sim_new(sim *s, int n)
     s->rc[0] = (rclock){ .open = true };
     for (int i = 1; i < n; i++) {
         for (;;) {
-            s->rc[i] = (rclock){ .parent = (int)rnd_below((uint64_t)i), .mul = 1 + (uint32_t)rnd_below(3),
-                                 .div = 1 + (uint32_t)rnd_below(3), .open = true };
+            const int parent = (int)rnd_below((uint64_t)i);
+            const uint32_t mul = 1 + (uint32_t)rnd_below(3), div = 1 + (uint32_t)rnd_below(3);
+            s->rc[i] = (rclock){ .parent = parent, .mul = mul, .div = div, .open = true };
             uint64_t a, b;
             bool run;
             model_ratio(s, i, &a, &b, &run);
@@ -743,7 +744,10 @@ static uint32_t pick32(void)
 {
     static const uint32_t edge[] = { 1, 2, 3, 0xffffffffu, 0xfffffffeu, 4294967291u, 4294967279u,
                                      0x80000000u, 65537, 7 };
-    uint32_t v = rnd() & 1 ? edge[rnd() % UAM_ARRAY_LEN(edge)] : (uint32_t)(rnd() >> (rnd() % 32));
+    if (rnd() & 1)
+        return edge[rnd() % UAM_ARRAY_LEN(edge)];
+    const uint64_t x = rnd();
+    const uint32_t v = (uint32_t)(x >> (rnd() % 32));
     return v ? v : 1;
 }
 

@@ -582,10 +582,13 @@ static void gen_special(const insn_def *d)
                 x += 1;
             else if (u == 2 && x)
                 x -= 1;
-            else if (u == 3)                    /* around +-2^63 */
-                x = single ? (below(2) ? 0xDF000000u : 0x5F000000u) + (uint32_t)below(3) - 1
-                           : (below(2) ? UINT64_C(0xC3E0000000000000) : UINT64_C(0x43E0000000000000))
-                             + (uint64_t)(int64_t)((int)below(3) - 1);
+            else if (u == 3) {                  /* around +-2^63 */
+                const bool neg = below(2);
+                const int off = (int)below(3) - 1;
+                x = single ? (neg ? 0xDF000000u : 0x5F000000u) + (uint32_t)off
+                           : (neg ? UINT64_C(0xC3E0000000000000) : UINT64_C(0x43E0000000000000))
+                             + (uint64_t)(int64_t)off;
+            }
             if (single)
                 x &= 0xFFFFFFFFu;
             push(x, 0, 0, 0);
@@ -736,9 +739,11 @@ static void gen_group(unsigned g)
             case 0:
                 w = C1(fmts[below(sizeof fmts)], r & 0x3F);
                 break;
-            case 1:
-                w = C1(below(2) ? 16 : 17, bad_sd[below(sizeof bad_sd)]);
+            case 1: {
+                const unsigned fmt = below(2) ? 16 : 17;
+                w = C1(fmt, bad_sd[below(sizeof bad_sd)]);
                 break;
+            }
             case 2:
                 w = below(2) ? C1(16, 32) : C1(17, 33);
                 break;
@@ -749,9 +754,12 @@ static void gen_group(unsigned g)
                 w = C1(below(2) ? 20 : 21, fn);
                 break;
             }
-            case 4:
-                w = below(2) ? C1(16 + below(2), 17) | 1u << 17 : C1(16 + below(2), 48 + (r & 15)) | (1u + below(3)) << 6;
+            case 4: {
+                const bool movcf = below(2);
+                const unsigned fmt = 16 + below(2);
+                w = movcf ? C1(fmt, 17) | 1u << 17 : C1(fmt, 48 + (r & 15)) | (1u + below(3)) << 6;
                 break;
+            }
             default: {
                 unsigned fn = r & 0x3F;
                 if (fn >> 3 >= 4 && (fn & 7) <= 1)

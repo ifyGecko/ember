@@ -644,9 +644,14 @@ static void test_opcodes(uint64_t seed)
             unsigned max_cyc = 0;
             for (unsigned c = 0; c < n_cases; c++) {
                 static const uint16_t at[] = { 0x1500, 0x1580, 0x15FD, 0x1640 };
-                state s = { .a = (uint8_t)rnd(), .x = pick8(), .y = pick8(), .s = (uint8_t)rnd(),
-                            .p = (uint8_t)(rnd() | 0x04), .pc = at[c % 4],
-                            .code = { (uint8_t)op, pick8(), (uint8_t)rnd() } };
+                state s = { .pc = at[c % 4], .code = { (uint8_t)op } };   /* a draw a statement */
+                s.a = (uint8_t)rnd();
+                s.x = pick8();
+                s.y = pick8();
+                s.s = (uint8_t)rnd();
+                s.p = (uint8_t)(rnd() | 0x04);
+                s.code[1] = pick8();
+                s.code[2] = (uint8_t)rnd();
                 if (c % 3 == 0)   /* the operand's page in the memory devices, at its end */
                     s.code[2] = (uint8_t)(0x08 + rn(0xF0));
                 if (c < 4) {
@@ -938,9 +943,14 @@ static void test_stalls_steals(uint64_t seed)
                 rng_state = seed ^ (md * 0x10000 + op * 0x100) ^ 0x7505;
                 for (unsigned c = 0; c < (long_mode_g ? 8u : 2u); c++) {
                     static const uint16_t at[] = { 0x15F0, 0x1500, 0x15FD, 0x1640 };
-                    state s = { .a = (uint8_t)rnd(), .x = c ? pick8() : 0xFF, .y = c ? pick8() : 0xFF,
-                                .s = (uint8_t)rnd(), .p = (uint8_t)(rnd() | 0x04), .pc = at[c % 4],
-                                .code = { (uint8_t)op, c ? pick8() : 0x30, (uint8_t)(0x08 + rn(0xF0)) } };
+                    state s = { .pc = at[c % 4], .code = { (uint8_t)op } };   /* a draw a statement */
+                    s.a = (uint8_t)rnd();
+                    s.x = c ? pick8() : 0xFF;
+                    s.y = c ? pick8() : 0xFF;
+                    s.s = (uint8_t)rnd();
+                    s.p = (uint8_t)(rnd() | 0x04);
+                    s.code[1] = c ? pick8() : 0x30;
+                    s.code[2] = (uint8_t)(0x08 + rn(0xF0));
                     if (pass == 2) {   /* stalls and a steal: the poll, the steal in a stall */
                         if (c)
                             continue;

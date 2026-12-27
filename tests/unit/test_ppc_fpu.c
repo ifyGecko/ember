@@ -317,8 +317,10 @@ static void run_op(unsigned op, unsigned rm, unsigned v)
                      d->kind == K_AC ? edges[b] : 0, f);
         for (unsigned k = 0; k < N_RANDOM; k++) {
             uint64_t A = rnd(), B = rnd();
-            if (k % 4 == 0)     /* B close to A or -A */
-                B = (A ^ (rng() & 1 ? UINT64_C(0x8000000000000000) : 0)) + (rng() % 9) - 4;
+            if (k % 4 == 0) {   /* B close to A or -A */
+                const uint64_t s = rng() & 1 ? UINT64_C(0x8000000000000000) : 0, n = rng() % 9;
+                B = (A ^ s) + n - 4;
+            }
             exec(op, rm, v, d->insn, A, d->kind == K_AC ? 0 : B, d->kind == K_AC ? B : 0, f);
         }
         break;
