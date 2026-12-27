@@ -1287,6 +1287,22 @@ static void test_endian(bool be, bool jit)
     tm_free(m);
 }
 
+/* SYNCI (release 2): the code a program has written over an instruction it ran runs next, the
+ * instruction itself doing nothing (translations follow the store). */
+static void test_synci(bool jit)
+{
+    uam_machine *m = machine(BE, NULL, jit);
+    const uint32_t sub = CODE + 0x100;
+    PROG(m, sub, JR(RA), ADDIU(V0, V0, 1));
+    PROG(m, CODE, LUI(T0, sub >> 16), ORI(T0, T0, sub & 0xFFFF), LUI(T1, ADDIU(V0, V0, 16) >> 16),
+         ORI(T1, T1, ADDIU(V0, V0, 16) & 0xFFFF), JAL(sub), NOP, SW(T1, 4, T0),
+         I(0x01, T0, 0x1F, 4), JAL(sub), NOP, SPIN, NOP);
+    run(m, CODE, 30);
+    CHECK(gpr(m, V0) == 17 && uam_machine_cpu(m, 0)->pc == CODE + 40, "%s: SYNCI: v0 %u, pc 0x%llx",
+          jit ? "JIT" : "interpreter", (unsigned)gpr(m, V0), (unsigned long long)uam_machine_cpu(m, 0)->pc);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_models();
@@ -1313,6 +1329,7 @@ int main(void)
         test_features(jit);
         test_endian(BE, jit);
         test_endian(LE, jit);
+        test_synci(jit);
     }
     printf("test_mips: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

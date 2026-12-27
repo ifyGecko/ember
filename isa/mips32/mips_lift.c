@@ -665,8 +665,8 @@ static lift_result lift_special3(ml *L, uint32_t i)
     }
 }
 
-/* REGIMM instructions that do not branch: the immediate traps, and the MCU ASE's
- * ASET/ACLR (atomic set/clear of one bit of a byte). */
+/* REGIMM instructions that do not branch: the immediate traps, SYNCI, and the
+ * MCU ASE's ASET/ACLR (atomic set/clear of one bit of a byte). */
 static lift_result lift_regimm(ml *L, uint32_t i)
 {
     unsigned rt = RT(i);
@@ -693,6 +693,8 @@ static lift_result lift_regimm(ml *L, uint32_t i)
         uam_st(L->b, 8, L->endian, addr, v, NONE);
         return LIFT_SEQ;
     }
+    if (rt == 0x1F)   /* SYNCI: no caches to synchronize (translated code follows stores) */
+        return LIFT_SEQ;
     trap(L, NONE, EXC_RI, imm(L, L->raw));
     return LIFT_DONE;
 }
