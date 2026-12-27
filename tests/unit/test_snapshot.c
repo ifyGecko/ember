@@ -1657,8 +1657,9 @@ static void test_instruments(void)
 /* A region's place and enable bit a run changes (uam_space_region_move, _enable): a
  * snapshot holds the place of each away from where sealing left it, and a restore puts every
  * region back to the snapshot's place or its sealed one, before any record is read (so a
- * device that does not place its regions again is right). The record is left out of the
- * state digest, and a machine whose regions are where sealing left them saves none. */
+ * device that does not place its regions again is right). The places are in the state
+ * digest (in one order, whatever order the regions were moved in), and a machine whose
+ * regions are where sealing left them saves none. */
 static bool at(uam_machine *m, const char *name, uint64_t base, bool on)
 {
     const uam_region *r = uam_space_region(uam_machine_space(m), name);
@@ -1731,12 +1732,36 @@ static void test_places(void)
         fclose(f0);
     if (f2)
         fclose(f2);
-    /* The record is out of the digest: a snapshot moved but otherwise equal digests alike. */
+    /* The places are in the digest: a state that differs from s2 only in where a region
+     * sits, or only in whether it is enabled, digests otherwise. */
     CHECK(uam_space_region_move(sp, win, 0x1E200000u) == UAM_OK, "places: win moved, off");
-    uam_snapshot *s3;
+    uam_snapshot *s3, *s4, *s5, *s6;
     CHECK(uam_snapshot_take(m, &s3) == UAM_OK, "places: take s3");
-    CHECK(uam_snapshot_digest(s3) == uam_snapshot_digest(s2),
-          "places: the places record is left out of the state digest");
+    CHECK(uam_snapshot_digest(s3) != uam_snapshot_digest(s2),
+          "places: a device window moved (and nothing else) digests otherwise");
+    CHECK(uam_space_region_move(sp, win, 0x1E000000u) == UAM_OK
+          && uam_space_region_enable(sp, win, true) == UAM_OK, "places: win back, on");
+    CHECK(uam_snapshot_take(m, &s4) == UAM_OK, "places: take s4");
+    CHECK(uam_snapshot_digest(s4) != uam_snapshot_digest(s2)
+          && uam_snapshot_digest(s4) != uam_snapshot_digest(s3),
+          "places: a region enabled where sealing left it (and nothing else) digests otherwise");
+    /* Canonical: the same places reached in another order of moves digest alike. */
+    CHECK(uam_space_region_enable(sp, win, false) == UAM_OK
+          && uam_space_region_move(sp, wram, 0x1D300000u) == UAM_OK
+          && uam_space_region_move(sp, win, 0x1E300000u) == UAM_OK, "places: wram, then win");
+    CHECK(uam_snapshot_take(m, &s5) == UAM_OK, "places: take s5");
+    CHECK(uam_space_region_move(sp, wram, 0x1D000000u) == UAM_OK
+          && uam_space_region_move(sp, win, 0x1E000000u) == UAM_OK
+          && uam_space_region_move(sp, win, 0x1E300000u) == UAM_OK
+          && uam_space_region_move(sp, wram, 0x1D300000u) == UAM_OK, "places: win, then wram");
+    CHECK(uam_snapshot_take(m, &s6) == UAM_OK, "places: take s6");
+    CHECK(uam_snapshot_digest(s5) == uam_snapshot_digest(s6),
+          "places: the digest does not depend on the order regions were moved in");
+    CHECK(uam_snapshot_restore(m, s3) == UAM_OK, "places: restore s3");
+    uam_snapshot *s7;
+    CHECK(uam_snapshot_take(m, &s7) == UAM_OK
+          && uam_snapshot_digest(s7) == uam_snapshot_digest(s3), "places: s3 restored digests as s3");
+    uam_snapshot_free(s7);
     tm_free(m);
 
     /* A fresh machine (its regions as sealed) takes the place from the file, and a restore
@@ -1758,6 +1783,9 @@ static void test_places(void)
     uam_snapshot_free(s1);
     uam_snapshot_free(s2);
     uam_snapshot_free(s3);
+    uam_snapshot_free(s4);
+    uam_snapshot_free(s5);
+    uam_snapshot_free(s6);
 }
 
 int main(void)

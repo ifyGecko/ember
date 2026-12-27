@@ -19,9 +19,11 @@
  *     it (uam_space_region_move, _enable) adds "places": each such region's space, name,
  *     place among the regions of that name, base and enable bit. It is decoded when the
  *     snapshot is taken or loaded, and a restore puts every region back first (to its place
- *     there, or where sealing left it), before memory and every record; it is left out of
- *     the state digest, as the media records are. A machine whose regions are where sealing
- *     left them saves what it saved before;
+ *     there, or where sealing left it), before memory and every record; the state digest holds
+ *     it decoded (not its bytes: the media records before it are left out), so two states
+ *     that differ only in where a region sits or whether it is enabled digest otherwise. A
+ *     machine whose regions are where sealing left them saves, and digests, what it did
+ *     before;
  *   - memory: a copy of each RAM/ROM/ROMD backing store, held in an anonymous
  *     mapping so that all-zero pages, which are never copied, cost nothing. The regions
  *     are those of every address space of the machine, in the order the spaces were
@@ -301,8 +303,9 @@ static uam_region *place_region(uam_machine *m, const snap_place *p)
  * each one's regions in decode order (u32 count; per region: bytes space, bytes name, u32
  * nth, u64 base, bool enabled). Only when there is one: a machine whose regions decode
  * where sealing left them saves what it saved before. Written last (after the media
- * records), left out of the state digest with them: a region's place follows from the state
- * of the device or hart that set it, which the digest holds. */
+ * records); the state digest holds it decoded (uam_snapshot_digest): a region's place may
+ * follow from the state of the device or hart that set it, but a device that does not keep
+ * it (or a tool that moved it) leaves only the record to tell two such states apart. */
 static bool save_places(uam_machine *m, uam_state_writer *w)
 {
     uint32_t n = 0;
@@ -2233,7 +2236,8 @@ static void hash_le(hasher *hs, uint64_t v)
 }
 
 /* Where the digest sinks' records begin in a machine's state (save_media writes them
- * last, and "places" after them, save_places), or its end: each record is a u16 name length,
+ * last, and "places" after them, save_places; the digest holds the places decoded), or its
+ * end: each record is a u16 name length,
  * the name, a u64 payload length and the payload (state.c). */
 static size_t media_at(const uint8_t *p, size_t len)
 {
@@ -2298,6 +2302,25 @@ uint64_t uam_snapshot_digest(const uam_snapshot *s)
             hash_le(&hs, p);
             hash_update(&hs, sr->data + off, (size_t)(sr->size - off < UAM_PAGE_SIZE ? sr->size - off
                                                                                      : UAM_PAGE_SIZE));
+        }
+    }
+    /* The regions away from where sealing left them (the "places" record, decoded): where
+     * each sits and whether it is enabled. In the record's order (the spaces in the order
+     * placed, each one's regions in decode order), which is the machine's and not the order
+     * the regions were moved in; a machine whose regions are where sealing left them
+     * digests as before places were saved. */
+    if (s->n_places) {
+        hash_le(&hs, UINT64_C(0x706c61636573));   /* "places" */
+        hash_le(&hs, s->n_places);
+        for (uint32_t i = 0; i < s->n_places; i++) {
+            const snap_place *p = &s->places[i];
+            hash_le(&hs, strlen(p->space));
+            hash_update(&hs, p->space, strlen(p->space));
+            hash_le(&hs, strlen(p->name));
+            hash_update(&hs, p->name, strlen(p->name));
+            hash_le(&hs, p->nth);
+            hash_le(&hs, p->base);
+            hash_le(&hs, p->enabled);
         }
     }
     return hash_final(&hs);
