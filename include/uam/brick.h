@@ -95,7 +95,10 @@ typedef struct uam_brick_type {
      * it, lets go of what it was given (a chardev's frontend), and frees what the brick
      * allocated itself (its arrays, a file it opened); never the brick itself, which the
      * machine frees afterwards (a device: uam_device_new, machine.h). A brick with
-     * nothing of that kind has none. */
+     * nothing of that kind has none. While a machine goes, its devices' destroy ops run
+     * (the last placed first) before anything else of it is freed: every brick's line and
+     * port ends, the harts and the wires are still there, so the op may lower its lines
+     * or ask its ends for their peers. */
     void (*destroy)(uam_brick *b);
 } uam_brick_type;
 

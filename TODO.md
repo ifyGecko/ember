@@ -48,9 +48,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 - **Freeing a world before the host loop attached to it is a use after free:**
   `uam_host_destroy` tells the world it lets go (`uam_world_drop_host`). Only the order
   is documented (`uam/host.h`). *(read)*
-- **`uam_machine_destroy` frees the line and port ends of every brick that is not a
-  device or a wire** (harts, the `reset` and `stop` bricks, reset domains) before the
-  devices' `destroy` ops run. *(read)*
 - **Two board registrations at once from two threads race** (`uam_board_register` reads
   the count and stores without a lock); the registry is documented as written before
   any world is sealed. *(read)*

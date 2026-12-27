@@ -637,13 +637,19 @@ uam_status uam_machine_add_harts(uam_machine *m, const uam_isa *isa, unsigned co
 
 /* A device placed by uam_device_new, taken down: its destroy op frees what the device
  * allocated itself, then the allocation uam_device_new made goes. */
+/* A device's ends and allocation, after its destroy op ran. */
+static void device_release(uam_brick *b)
+{
+    uam_brick_lines_free(b);
+    uam_brick_ports_free(b);
+    free(uam_device_of(b));
+}
+
 static void device_free(uam_brick *b)
 {
     if (b->type->destroy)
         b->type->destroy(b);
-    uam_brick_lines_free(b);
-    uam_brick_ports_free(b);
-    free(uam_device_of(b));
+    device_release(b);
 }
 
 void uam_machine_guards_fini(uam_machine *m);   /* guard.c */
@@ -661,19 +667,15 @@ void uam_machine_destroy(uam_machine *m)
         m->monitor_offers_fini(m);
     uam_machine_instruments_fini(m);
     uam_machine_guards_fini(m);   /* the hits' record, after the guard sets */
-    for (uint32_t i = 0; i < m->nharts; i++)
-        uam_exec_fini(m->harts[i]->exec);
-    uam_run_fini(&m->run);
-    uam_subs_free(&m->reset_hooks);
-    free(m->snap_devs);
-    free(m->snap_places);
-    free(m->seal_bases);
-    /* The devices go in the reverse of the order placed (a device before the ones placed
-     * ahead of it, which it may have been given): each one's destroy op, if it has one,
-     * then the machine frees the allocation uam_device_new made. The harts, the space and
-     * the clock are the machine's own and go below. */
     uam_machine_lines_fini(m);
-    uam_brick *rev = NULL, *wires = NULL, *domains = NULL;
+    /* The devices go in the reverse of the order placed (a device before the ones placed
+     * ahead of it, which it may have been given): first each one's destroy op, if it has
+     * one, while the rest of the machine is whole (every brick's line and port ends, the
+     * harts, the run state: a destroy op may lower its line into a hart or a reset domain,
+     * or ask its ports for their peers); then, below, the machine frees the allocation
+     * uam_device_new made. The harts, the space and the clock are the machine's own and
+     * go below. */
+    uam_brick *rev = NULL, *wires = NULL, *domains = NULL, *others = NULL;
     for (uam_brick *b = m->bricks, *n; b; b = n) {
         n = b->next;
         if (b->type->kind == UAM_KIND_DEVICE) {
@@ -682,18 +684,37 @@ void uam_machine_destroy(uam_machine *m)
         } else if (b->type->kind == UAM_KIND_WIRE) {
             b->next = wires;
             wires = b;
+        } else if (uam_brick_is_reset_domain(b)) {
+            b->next = domains;
+            domains = b;
         } else {
-            uam_brick_lines_free(b);
-            uam_brick_ports_free(b);
-            if (uam_brick_is_reset_domain(b)) {
-                b->next = domains;
-                domains = b;
-            }
+            b->next = others;
+            others = b;
         }
+    }
+    for (uam_brick *b = rev; b; b = b->next)
+        if (b->type->destroy)
+            b->type->destroy(b);
+    for (uint32_t i = 0; i < m->nharts; i++)
+        uam_exec_fini(m->harts[i]->exec);
+    uam_run_fini(&m->run);
+    uam_subs_free(&m->reset_hooks);
+    free(m->snap_devs);
+    free(m->snap_places);
+    free(m->seal_bases);
+    /* The ends of the bricks that are not devices or wires (harts, the reset and stop
+     * bricks, reset domains), then the devices with theirs. */
+    for (uam_brick *b = others; b; b = b->next) {
+        uam_brick_lines_free(b);
+        uam_brick_ports_free(b);
+    }
+    for (uam_brick *b = domains; b; b = b->next) {
+        uam_brick_lines_free(b);
+        uam_brick_ports_free(b);
     }
     for (uam_brick *b = rev, *n; b; b = n) {
         n = b->next;
-        device_free(b);
+        device_release(b);
     }
     /* The wire bricks hold the branches devices' sinks were connected through. */
     for (uam_brick *b = wires, *n; b; b = n) {

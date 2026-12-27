@@ -7,7 +7,9 @@
  * way round, a wire after sealing) with both ends named; the outputs of the wire bricks
  * right after a snapshot restore; a device removed from a wire brick; the tools' side: an
  * observer of the wires (taps only while there is one, restore and removal with taps on)
- * and an input a tool holds high, ORed with its wires.
+ * and an input a tool holds high, ORed with its wires; a device's destroy op that lowers
+ * its line into a hart and names the peers of its line and of its port (the machine's stop
+ * brick) while its machine goes (every end still there: an ASan build sees the order).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -802,6 +804,54 @@ static void test_drive(void)
     tm_free(m);    /* with an input held: the taps come off before the devices go */
 }
 
+/* A device whose destroy op lowers its output, wired into the hart, and asks its line and
+ * its port for their peers: the hart's input and the stop brick's offer, ends of bricks
+ * that are not devices. */
+typedef struct goer {
+    uam_device          dev;
+    uam_signal          irq;
+    uam_port_notify_ref halt;
+} goer;
+
+static char goer_line_peer[32], goer_port_peer[32];
+static int  goer_level = -1;
+
+static void goer_destroy(uam_brick *b)
+{
+    goer *g = (goer *)uam_device_of(b);
+    uam_signal_set(&g->irq, 0);
+    goer_level = uam_line_level(uam_line_of(b, "irq"));
+    uam_line *l = uam_line_peer(uam_line_of(b, "irq"), 0);
+    uam_port *p = uam_port_peer(uam_port_of(b, "halt"), 0);
+    snprintf(goer_line_peer, sizeof goer_line_peer, "%s", l ? uam_line_name(l) : "-");
+    snprintf(goer_port_peer, sizeof goer_port_peer, "%s", p ? uam_port_name(p) : "-");
+}
+
+static const uam_device_ops goer_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "goer", .flags = UAM_BRICK_STATELESS,
+               .destroy = goer_destroy },
+};
+
+static void test_destroy_ends(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    goer *g = m ? uam_device_new(m, "goer", sizeof(goer), &goer_ops) : NULL;
+    CHECK(g, "the device");
+    if (!g)
+        return;
+    uam_line_out(&g->dev.brick, "irq", &g->irq);
+    uam_port_need_notify(&g->dev.brick, "halt", &g->halt, 0);
+    CHECK(uam_wire_named(m, "goer:irq", "hart0:mei") == UAM_OK, "goer:irq to hart0:mei");
+    CHECK(uam_machine_stops(m) && uam_port_join_named(m, "goer:halt", "stop:status") == UAM_OK,
+          "goer:halt to stop:status");
+    tm_sealed(m);
+    uam_signal_set(&g->irq, 1);
+    tm_free(m);
+    CHECK(goer_level == 0, "the line lowered in the destroy op (%d)", goer_level);
+    CHECK(!strcmp(goer_line_peer, "mei"), "the line's peer in the destroy op: %s", goer_line_peer);
+    CHECK(!strcmp(goer_port_peer, "status"), "the port's peer in the destroy op: %s", goer_port_peer);
+}
+
 int main(void)
 {
     uam_log_set_threshold(UAM_LOG_WARN);
@@ -817,6 +867,7 @@ int main(void)
     test_joined();
     test_observer();
     test_drive();
+    test_destroy_ends();
     printf("test_wire: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }
