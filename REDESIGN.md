@@ -1845,8 +1845,8 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
     (section 9). **Q profile and word-addressed regions** with the first DSP ISA.
 13. **A prototype of the speculative hart runner,** then a decision.
 14. **Region tier** (5.2).
-15. **Service-level emulation** beside hardware-level (section 24): the service brick, the
-    user-mode hart, thread contexts made at run time, and the rules that keep a service
+15. **High-level emulation (HLE)** beside low-level emulation (LLE) (section 24): the
+    service brick, the user-mode hart, thread contexts made at run time, and the rules that keep a service
     repeatable. Asked for by the owner on 2026-12-26; a study stage first. Independent of
     steps 12 to 14, though its user-mode hart shares step 12's host-mapped spaces.
 
@@ -12319,23 +12319,25 @@ section). 23.13's row T7: `docs/clock.md`'s bus timing, the skills, this section
 
 ---
 
-## 24. Step 15: service-level emulation
+## 24. Step 15: high-level emulation (HLE) beside low-level (LLE)
 
 Asked for by the owner on 2026-12-26. Not started, not yet specified: this section is the
 brief for the study stage that specifies it. No machine is its target.
 
 ### 24.1 What it is for
 
-Ember emulates at the hardware level: every register a guest touches is answered by a
+Ember does low-level emulation (LLE): every register a guest touches is answered by a
 device, and the guest's own system software runs on top. That stays, and stays the
-default. Some machines are too large to model that way to any purpose (a full operating
+default. High-level emulation (HLE) is what this step adds beside it. Some machines are
+too large to model that way to any purpose (a full operating
 system over dozens of devices, where the program of interest only ever calls the system).
-For those a board answers the *expectation* instead of the hardware: a system call or a
-library call is served by host code, and what the host can do natively it does.
+For those a board answers the *expectation* instead of the hardware, which is HLE: a
+system call or a library call is served by host code (a *service*), and what the host can
+do natively it does.
 
 The two are not modes of ember but kinds of brick in one machine. A board may run the
-processor and memory exactly and answer the operating system at service level, or answer
-one device at service level and model the rest, brick by brick.
+processor and memory exactly and answer the operating system by HLE, or answer
+one device by HLE and model the rest, brick by brick.
 
 ### 24.2 What exists
 
@@ -12361,8 +12363,8 @@ one device at service level and model the rest, brick by brick.
    (saved, restored, named in the tools, visible to gdb as threads), scheduled by the
    service on the harts the board placed. The one new concept of the step.
 4. **The repeatability rule, enforced.** A service sees time only through the machine's
-   clock and the world only through backends. Then snapshots, replay and fuzzing hold on a
-   service-level board as on any other. A brick declares that it keeps the rule; the fit
+   clock and the world only through backends. Then snapshots, replay and fuzzing hold on an
+   HLE board as on any other. A brick declares that it keeps the rule; the fit
    check refuses record, replay and fuzzing on a machine with one that does not, as it
    refuses live input today.
 5. **The tools.** Traces of service calls (opt-in, like `--trace mmio`), the monitor and
@@ -12380,17 +12382,17 @@ to that board's tree.
 
 ### 24.4 What it does not change
 
-- A board of hardware-level bricks is byte-identical and pays nothing (the identity
+- A board of LLE bricks is byte-identical and pays nothing (the identity
   gates).
-- The speed of a large machine still rests on steps 12 and 13 and the V profile. Service
-  level removes the system software and most devices from what must be modelled, not the
+- The speed of a large machine still rests on steps 12 and 13 and the V profile. HLE
+  removes the system software and most devices from what must be modelled, not the
   processors' work.
 
 ### 24.5 The trade-off, to be kept in the docs
 
-A hardware-level run executes the real system software, so a fault found in it is a fault
-of the firmware. A service is only as faithful as it was written: a crash on a
-service-level board may be the service's. Fuzzing at service level is therefore for
+An LLE run executes the real system software, so a fault found in it is a fault
+of the firmware. A service is only as faithful as it was written: a crash on an
+HLE board may be the service's. Fuzzing under HLE is therefore for
 application code, not for the system software a service stands in for. Keeping the level
 a choice per brick is what makes that acceptable.
 
