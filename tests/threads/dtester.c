@@ -23,12 +23,20 @@
  *   events     through bounds on event ticks and a picosecond either side of them
  *   restored   to the middle pause point, a world snapshot taken, on to the end, restored,
  *              and run again from there (the second half's records again)
+ *   ahead      the same, but on past the snapshot for a stretch drawn from a seed (a
+ *              picosecond to a nanosecond, to a microsecond, to the next pause point, or
+ *              anywhere up to the end; eight draws), as a fuzz harness runs an input, then
+ *              restored whole, and again with uam_world_snapshot_restore_changed (a partial
+ *              restore: machines the stretch left as they stood are not restored); right
+ *              after the restore the world's digest, each machine's and their event orders
+ *              must be the middle pause point's, and from there every record the reference's
  * The threaded half: the same worlds on the threaded runner, compared with the same
  * reference the same way, at every pause point (the record, not the route, is what a
  * threaded run must give):
  *   threads    a worker a thread group (as many as the host's processors), whole route
  *   two        two workers, the random route
  *   restored   the restored run on the threaded runner
+ *   ahead      ahead runs on the threaded runner: two stretches, restored whole and partly
  *   seeds      perturbed schedules (uam_threaded_runner_config.perturb_seed): the workers
  *              and the deal of groups drawn, yields and sleeps of up to 63 us between a
  *              look's steps, pauses between its reads of the acts and the parks, of a
@@ -124,7 +132,9 @@
  *   dtester ref [WORLD [ROUTE]]  print the records (ROUTE: whole, the reference; fine,
  *                                random or events: the same reached through those bounds)
  * Options of every mode: --world NAME (that world only), --image-a, --image-b,
- * --image-mips PATH, --draws (the draw counts of the threaded runs), --watchdog S.
+ * --image-mips PATH, --draws (the draw counts of the threaded runs), --watchdog S,
+ * --interp (every machine on the interpreter, the reference's run too; by default the JIT
+ * where the ISA has one).
  */
 #define _POSIX_C_SOURCE 200809L
 #include <signal.h>
@@ -1144,10 +1154,23 @@ typedef struct dt_record {
     /* runs ended by a stop under UAM_WORLD_END_FIRST, and how many broke 22.6's promise */
     unsigned first_ends, stop_bad;
     char     stop_why[400];
+    /* an ahead run (dt_run_ahead): how far past the middle pause point it ran before the
+     * restore, how many machines the restore restored, and whether the world then stood as
+     * the snapshot (its digest the middle pause point's) */
+    uint64_t ahead_ps;
+    unsigned n_restored;
+    bool     cut_bad;
 } dt_record;
 
 static void dt_run_on(const dt_spec *spec, int rt, bool restored, dt_record *rec,
                       const uam_threaded_runner_config *thr, unsigned hooks, bool first);
+
+/* An ahead run (dt_run_ahead): the restored run's snapshot at the middle pause point, the
+ * world run on past it for a stretch drawn from `ahead_seed` only (not to the end), then
+ * restored whole or (partial) by uam_world_snapshot_restore_changed. --interp: every
+ * machine on the interpreter, the reference too. */
+static bool     ahead_on, ahead_partial, dt_interp;
+static uint64_t ahead_seed;
 
 /* The probe run of a world without an event formula: event times the turn runner saw. */
 static struct { uint64_t *t; size_t n; bool done; } probes[N_WORLDS];
@@ -1308,7 +1331,7 @@ static void dt_make(const dt_spec *spec, dt_world *dw, const uam_threaded_runner
     spec->ready(dw);
     for (unsigned i = 0; i < dw->n; i++) {
         uam_machine *m = uam_world_machine(dw->w, i);
-        uam_machine_set_jit(m, true);
+        uam_machine_set_jit(m, !dt_interp);
         if (dw->tap[i].m) {
             uam_link_node *node = uam_machine_link_node(m);
             if (!node)
@@ -1526,26 +1549,59 @@ static void dt_run_on(const dt_spec *spec, int rt, bool restored, dt_record *rec
     const unsigned mid = DT_POINTS / 2;
     uam_world_snapshot *ws = NULL;
     dt_tap taps[DT_MACHINES];
+    const bool ahead = restored && ahead_on;
+    uint64_t stop_at = UINT64_MAX;   /* an ahead run's end of its first pass */
     for (int pass = 0; pass < (restored ? 2 : 1); pass++) {
         unsigned p = pass ? mid + 1 : 0;
         for (size_t i = 0; i < nb; i++) {
             if (pass && bounds[i] <= pts[mid])
                 continue;
+            if (!pass && bounds[i] >= stop_at) {
+                dt_run_to(spec, &dw, rec, stop_at, first, thr != NULL);
+                break;
+            }
             dt_run_to(spec, &dw, rec, bounds[i], first, thr != NULL);
             if (p < DT_POINTS && bounds[i] == pts[p]) {
-                dt_note(&dw, &rec->pt[p], pts[p]);
+                if (!(ahead && ws && !pass))   /* (past the snapshot an ahead run's first
+                                                * pass takes none: its baseline stays the
+                                                * snapshot's) */
+                    dt_note(&dw, &rec->pt[p], pts[p]);
                 if (restored && !pass && p == mid) {
                     if (uam_world_snapshot_take(dw.w, &ws) != UAM_OK)
                         die("no world snapshot");
                     memcpy(taps, dw.tap, sizeof(taps));
+                    if (ahead) {
+                        /* the stretch: a picosecond to a nanosecond, to a microsecond, to
+                         * the next pause point, or anywhere up to the end */
+                        uint64_t sd = ahead_seed * UINT64_C(0x9E3779B97F4A7C15) + 1;
+                        const uint64_t room = spec->end - pts[mid];
+                        const uint64_t span[4] = { 1000, 1000000, pts[mid + 1] - pts[mid], room };
+                        const uint64_t lim = span[ahead_seed % 4] < room ? span[ahead_seed % 4]
+                                                                          : room;
+                        rec->ahead_ps = 1 + xs(&sd) % lim;
+                        stop_at = pts[mid] + rec->ahead_ps;
+                    }
                 }
                 p++;
             }
         }
         if (restored && !pass) {
-            if (uam_world_snapshot_restore(dw.w, ws) != UAM_OK)
+            unsigned nr = dw.n;
+            if ((ahead && ahead_partial
+                 ? uam_world_snapshot_restore_changed(dw.w, ws, &nr)
+                 : uam_world_snapshot_restore(dw.w, ws)) != UAM_OK)
                 die("no restore");
+            rec->n_restored = nr;
             memcpy(dw.tap, taps, sizeof(taps));
+            if (ahead) {   /* the world as the snapshot: its digest the middle point's */
+                dt_point at;
+                dt_note(&dw, &at, pts[mid]);
+                rec->cut_bad = at.digest != rec->pt[mid].digest;
+                for (unsigned m = 0; m < dw.n; m++)
+                    rec->cut_bad |= at.mdigest[m] != rec->pt[mid].mdigest[m]
+                                    || at.events[m] != rec->pt[mid].events[m]
+                                    || at.order[m] != rec->pt[mid].order[m];
+            }
         }
     }
     for (unsigned i = 0; i < dw.n; i++) {   /* every link port's late count, every inbox's */
@@ -1774,6 +1830,9 @@ static uint64_t group_of(const dt_spec *spec, unsigned s)
 
 /* ---- the reference half ----------------------------------------------------------------- */
 
+/* Ahead runs a world in check: AHEAD_DRAWS stretches, each restored whole and partly. */
+#define AHEAD_DRAWS 8
+
 static int check(void)
 {
     static const struct { route r; bool restored, first; const char *name; } runs[] = {
@@ -1825,6 +1884,48 @@ static int check(void)
                 ok = false;
             }
         }
+        /* ahead runs: past the snapshot by a drawn stretch, restored whole and partly */
+        unsigned n_ahead = 0, part_min = ref.n, part_max = 0;
+        uint64_t st_min = UINT64_MAX, st_max = 0;
+        for (unsigned k = 0; k < 2 * AHEAD_DRAWS; k++) {
+            char why[400];
+            ahead_on = true;
+            ahead_partial = k >= AHEAD_DRAWS;
+            ahead_seed = worlds[w].seed + 7u * (k % AHEAD_DRAWS) + (k % AHEAD_DRAWS) / 4;
+            dt_run_on(&worlds[w], R_WHOLE, true, &got, NULL, 0, false);
+            ahead_on = false;
+            n_ahead++;
+            const char *kind = ahead_partial ? "ahead-partial" : "ahead";
+            if (got.cut_bad) {
+                printf("dtester: %s, %s run (seed %#llx, %llu ps past): the restore does not "
+                       "give the snapshot's world\n", worlds[w].name, kind,
+                       (unsigned long long)ahead_seed, (unsigned long long)got.ahead_ps);
+                ok = false;
+            }
+            if (!dt_equal(&ref, &got, why, sizeof(why))) {
+                printf("dtester: %s, %s run (seed %#llx, %llu ps past): %s\n", worlds[w].name,
+                       kind, (unsigned long long)ahead_seed, (unsigned long long)got.ahead_ps,
+                       why);
+                ok = false;
+            }
+            if (!same && got.late != 0) {
+                printf("dtester: %s, %s run: %llu late events\n", worlds[w].name, kind,
+                       (unsigned long long)got.late);
+                ok = false;
+            }
+            st_min = got.ahead_ps < st_min ? got.ahead_ps : st_min;
+            st_max = got.ahead_ps > st_max ? got.ahead_ps : st_max;
+            if (ahead_partial) {
+                part_min = got.n_restored < part_min ? got.n_restored : part_min;
+                part_max = got.n_restored > part_max ? got.n_restored : part_max;
+            }
+        }
+        nruns += n_ahead;
+        printf("dtester: %s: ahead: %u runs (%s), %llu to %llu ps past the snapshot, "
+               "partial restores restoring %u to %u of %u machines\n", worlds[w].name, n_ahead,
+               dt_interp ? "interpreter" : "JIT where the ISA has one",
+               (unsigned long long)st_min, (unsigned long long)st_max, part_min, part_max,
+               ref.n);
         wd_disarm();
         ok = ok && (same || atomic_load(&late_msgs) == 0);
         printf("dtester: %s: %u machines, %u pause points, %llu events, digest %016llx at "
@@ -1890,6 +1991,11 @@ static bool dt_compare(const dt_spec *spec, const dt_record *ref, route r, bool 
         late = own_late != ref->late && !restored;
     int at;
     bool eq = dt_equal_at(ref, g, why, sizeof(why), &at);
+    if (eq && g->cut_bad) {
+        snprintf(why, sizeof(why), "an ahead run's restore (%llu ps past) does not give the "
+                 "snapshot's world", (unsigned long long)g->ahead_ps);
+        eq = false;
+    }
     if (eq && (g->stop_bad || (spec->stops && !g->first_ends))) {   /* (22.6's promise) */
         snprintf(why, sizeof(why), "%s", g->stop_bad ? g->stop_why : "no run ended by a stop");
         eq = false;
@@ -1936,7 +2042,16 @@ static int threaded(unsigned seeds, bool long_mode, unsigned hooks)
             ok &= dt_compare(spec, &ref, R_WHOLE, false, &all, 0, "threads run", false, NULL);
             ok &= dt_compare(spec, &ref, R_RANDOM, false, &two, 0, "two-worker run", false, NULL);
             ok &= dt_compare(spec, &ref, R_WHOLE, true, &all, 0, "restored run", false, NULL);
-            runs += 3;
+            /* ahead runs on the threaded runner: two stretches, restored whole and partly */
+            for (unsigned k = 0; k < 4; k++) {
+                ahead_on = true;
+                ahead_partial = k & 1;
+                ahead_seed = spec->seed + 3u + (k >> 1);
+                ok &= dt_compare(spec, &ref, R_WHOLE, true, &all, 0, ahead_partial
+                                 ? "ahead-partial run" : "ahead run", false, NULL);
+                ahead_on = false;
+            }
+            runs += 7;
         }
         for (unsigned s = 0; s < seeds; s++) {
             /* short: the whole and events routes; long: every route, one run in eight
@@ -2177,6 +2292,8 @@ int main(int argc, char **argv)
             hooks |= UAM_THREADED_TAKE_IN_FIRST;
         else if (!strcmp(a, "--restored"))
             restored = true;
+        else if (!strcmp(a, "--interp"))
+            dt_interp = true;
         else if (!strcmp(a, "--threads") && i + 1 < argc)
             threads = (unsigned)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(a, "--group-below") && i + 1 < argc)

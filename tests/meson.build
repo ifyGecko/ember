@@ -533,7 +533,9 @@ test('turn-cut-armed', test_turn_cut, args: ['armed'], suite: 'unit', kwargs: st
 # The determinism tester of REDESIGN 22.10, its reference half (tests/threads/dtester.c):
 # worlds run on the turn runner to pause points bounded in world time, the records (world
 # and machine snapshot digests, each machine's event order) equal over repeated runs, runs
-# cut at other bounds and a restored run. From T3 the threaded runs are compared with it.
+# cut at other bounds, a restored run, and ahead runs (run on past the snapshot for a seeded
+# stretch, as a fuzz harness runs an input, then restored whole and partly). From T3 the
+# threaded runs are compared with it.
 dtester = executable('dtester', 'threads/dtester.c', 'boards/test_boards.c',
   'boards/heap_hooks.c', 'boards/tone.c', include_directories: include_directories('unit'),
   dependencies: core_dep)
@@ -546,6 +548,10 @@ if have_rv
   endif
 endif
 test('tester-reference', dtester, args: ['check'] + dtester_images, suite: 'unit', kwargs: std)
+# The same with every machine on the interpreter (the default runs take the JIT where the
+# ISA has one).
+test('tester-reference-interp', dtester, args: ['check', '--interp'] + dtester_images,
+  suite: ['unit', 'cut'], kwargs: std)
 # Its threaded half, short mode (REDESIGN 22.10): every world on the threaded runner on its
 # default workers, on two, restored, and on 8 perturbed seeds a world, against the reference
 # at every pause point; the planted race (queues taken in before the grants are read) found;
