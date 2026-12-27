@@ -781,7 +781,11 @@ bool ppc_booke_irq_take(uam_cpu *cpu)
     const uint32_t pc = (uint32_t)cpu->pc, msr = s->s.msr;
     if (s->s.checkstop)
         return false;
-    timers_sync(cpu);
+    /* No timers_sync here: how often the run loop polls depends on the route (a chained
+     * block skips polls), and the sync moves the saved stamps (fit_tb, wdt_tb), so the
+     * state would differ between two runs equal for the guest. A timer that can interrupt
+     * has its clock event armed (timers_arm), whose firing syncs; enabling one (TCR,
+     * MSR[EE]/[CE]) syncs too. */
     if (s->s.mcp_pending) {
         s->s.mcp_pending = false;
         s->taken_lines = UINT64_C(1) << UAM_PPC_IRQ_MCP;
@@ -824,8 +828,7 @@ bool ppc_booke_irq_wakeup(uam_cpu *cpu)
     ppc_state *s = ppc_st(cpu);
     if (s->s.checkstop)
         return false;
-    timers_sync(cpu);
-    uint32_t msr = s->s.msr;
+    uint32_t msr = s->s.msr;   /* no timers_sync: as in ppc_booke_irq_take */
     return s->s.mcp_pending
         || ((msr & MSR_CE) && (s->cint_level || wdt_int(s)))
         || ((msr & MSR_EE) && (s->intlines || fit_int(s) || dec_int(s)));

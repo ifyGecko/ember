@@ -36,12 +36,10 @@
  * seeds finds what one row's own points miss).
  *
  * --ahead is how a fuzz harness restores (into a machine that ran on, its translations and
- * links kept): the cut suite runs every row with it too (the `ahead-` rows), but the Book E
- * row. That one still ends with another state digest on the JIT: the time base its timers
- * were last looked at (fit_tb, wdt_tb) is saved, and the run loop's interrupt poll moves it
- * as often as the route comes back between blocks, which links made in the stretch change
- * (REDESIGN 19.22). The x86 row that turned x2APIC mode on in the stretch (its APIC's page
- * left off) ends alike since x86_restored.
+ * links kept): the cut suite runs every row with it too (the `ahead-` rows). The Book E row
+ * ends alike since its interrupt poll no longer moves the time base its timers were last
+ * looked at (fit_tb, wdt_tb; REDESIGN 19.22). The x86 row that turned x2APIC mode on in the
+ * stretch (its APIC's page left off) ends alike since x86_restored.
  */
 #include <inttypes.h>
 #include <stdio.h>

@@ -6273,17 +6273,23 @@ a guest sees on a default board; each fix is a gated change of its own.
     optional ISA op, `restored` (isa.h), runs after every record is read: x86 tells the
     "msr" space IA32_APIC_BASE and the "smm" port its SMM state again where the restore
     changed them. Every row of the cut suite now has an `ahead-` row (and `aheadu-` on a
-    unit clock), the Book E one aside.
-  - *(Open, held for a decision.)* On `ppc-selftest-booke` with the JIT the restored run
-    ends with another state digest: the time base the Book E timers were last looked at
-    (`bk.fit_tb`, `bk.wdt_tb`, saved) is moved by `timers_sync`, which
-    `ppc_booke_irq_take` and `ppc_booke_irq_wakeup` call at every poll of the run loop,
-    as often as the route comes back between blocks; the links made in the stretch run
-    ahead chain the restored run to its end without coming back. Nothing the guest reads
-    differs (TSR, DEC, the console, `-d`). Taking the sync out of the two polls (every
-    timer that can interrupt has a clock event armed at its rise, whose sync sets the bit)
-    passes `--ahead` and the guest's own checks, but changes the digest lines of
-    `ppc-selftest-booke` (interpreter and JIT) in the identity gate, so it is not landed.
+    unit clock).
+  - *(Fixed in clean-up stage 4a; the owner's decision of 2026-12-26.)* On
+    `ppc-selftest-booke` with the JIT the restored run ended with another state digest: the
+    time base the Book E timers were last looked at (`bk.fit_tb`, `bk.wdt_tb`, saved) was
+    moved by `timers_sync`, which `ppc_booke_irq_take` and `ppc_booke_irq_wakeup` called at
+    every poll of the run loop, as often as the route came back between blocks; the links
+    made in the stretch run ahead chained the restored run to its end without coming back.
+    Nothing the guest reads differed (TSR, DEC, the console, `-d`). The two polls no longer
+    sync, as the classic model's poll does not: every timer that can interrupt (or reset)
+    has a clock event armed at its rise (`timers_arm`), whose firing syncs, and enabling one
+    (TCR, MSR[EE] or [CE]) syncs; a sync over several rises sets what one per rise would
+    (FIS, the watchdog's ENW, WIS and its reset edge, DEC's reload). Every interrupt and
+    exception is taken at the instruction it was before (`-t exc`, `-d` and the console
+    equal on both backends and clocks; `test_ppc`'s watchdog, FIT and DEC checks). The
+    `ahead-` and `aheadu-` Book E rows run (`test_cut --ahead --seed 0..15` all pass). The
+    identity gate against `3cb9d5c`'s base: the state digest line of the five `*-unit` SMP
+    rows and of `ppc-selftest-booke` only (12 files, 24 lines), the latter accepted once.
 - *(Fixed in step 9's T1, `0128286`, 22.13.)* A stop requested from a timer callback,
   followed by a spin skip in the same pass of the run loop, jumped the hart to the time
   horizon before the stop was seen; the default clock did it too (the pass's spin skip did

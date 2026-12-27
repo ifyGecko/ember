@@ -1569,9 +1569,6 @@ cut_pins = {
   'rv32-mips-unit': 'ec4370478b26163b',
   'rv32-mips-div2': '48af617a577fe2bc',
 }
-# Rows whose --ahead run does not yet end alike (unit/test_cut.c, REDESIGN 19.22): the Book E
-# timers' last-looked-at time base, moved by the run loop's interrupt poll.
-cut_ahead_held = ['ppc-selftest-booke']
 foreach s : snapshots
   extra = []
   past = false
@@ -1592,21 +1589,17 @@ foreach s : snapshots
     test('cut-' + s[0], test_cut, args: pin + [s[0], s[2], s[3]] + extra, suite: 'cut',
       kwargs: std)
     # restored as a fuzz harness restores, into the machine that ran on past the snapshot
-    # (--ahead): it ends alike, but the Book E row on the JIT (unit/test_cut.c)
-    if s[0] not in cut_ahead_held
-      test('ahead-' + s[0], test_cut, args: ['--ahead'] + pin + [s[0], s[2], s[3]] + extra,
-        suite: 'cut', kwargs: std)
-    endif
+    # (--ahead): it ends alike (unit/test_cut.c)
+    test('ahead-' + s[0], test_cut, args: ['--ahead'] + pin + [s[0], s[2], s[3]] + extra,
+      suite: 'cut', kwargs: std)
     # the same row on a unit-cost cycle clock (-o clock=unit): its cycles are cut too; a
     # row that chooses its clock is cut on that clock alone
     if not ('clock=cycle' in extra) and not ('clock=unit' in extra)
       test('cutu-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra + ['-o', 'clock=unit'],
         suite: 'cut', kwargs: std)
-      if s[0] not in cut_ahead_held
-        test('aheadu-' + s[0], test_cut,
-          args: ['--ahead', s[0], s[2], s[3]] + extra + ['-o', 'clock=unit'], suite: 'cut',
-          kwargs: std)
-      endif
+      test('aheadu-' + s[0], test_cut,
+        args: ['--ahead', s[0], s[2], s[3]] + extra + ['-o', 'clock=unit'], suite: 'cut',
+        kwargs: std)
     endif
   endif
 endforeach
