@@ -7243,7 +7243,9 @@ a guest sees; each fix is a gated change of its own.
 - PowerPC: `fsel` on the helper summarises FEX and VX again, which the architecture's "no
   FPSCR change" does not; `mffs` returns the FPSCR as it was before the helper's
   summarising, which differs only where the summaries were stale (a write from outside).
-  Both are the helper's, from before step 7.
+  Both are the helper's, from before step 7. (Clean-up stage 5: not guest-visible, every
+  guest write of the FPSCR leaves it summarised; `mffs` around `fsel.` over 400 FPSCR
+  states, interpreter and JIT, showed no difference. Left as is.)
 - The trap bit of the code key is recomputed by the module's own writes and by the gdb
   register view (and so by register access by name, rules and the monitor); a board that
   writes FCSR, the FPSCR or MXCSR with `uam_cpu_reg_write` leaves it stale until the next

@@ -18,8 +18,7 @@ Reproduce before fixing, and add the reproducer as a test.
 Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stats`.
 
 - **Invalidations that name an address but still drop everything:** Book E `tlbwe` and
-  `tlbivax`, AVR32 and Xtensa TLB writes, MIPS entries larger than 4 KiB, ARM's
-  inner-shareable operations. *(read)*
+  `tlbivax`, AVR32 and Xtensa TLB writes, MIPS entries larger than 4 KiB. *(read)*
 - **Mode changes that keep the mappings but still invalidate:** MIPS `Status.ERL`, MIPS
   ASID changes on a hart whose caches are flushed (a kept hart drops only the answers of
   ASID entries and the global pages the new ASID shadows, `REDESIGN.md` 18.4.5), ARM
@@ -37,8 +36,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 
 ## Defects met on the way, not fixed
 
-- **ARM inner-shareable TLB operations (c8, c3) reach only the processor that issued
-  them.** *(read)*
 - **A debugger's write to an x86 segment base does not recompute the privilege key or the
   code key** (gdb and monitor register writes to `cs.base`). *(read)*
 - **`fres`/`frsqrte` flags and the invalid flag of ∞×0 with a NaN addend** were fixed from
@@ -145,8 +142,10 @@ sees.
 - **A board that writes FCSR, the FPSCR or MXCSR with `uam_cpu_reg_write`** leaves the
   trap bit of the code key stale until the module next recomputes it; the gdb register
   view, register access by name, rules and the monitor recompute it. *(read)*
-- **PowerPC `fsel`, on the helper, summarises FEX and VX again,** which the architecture's
-  "no FPSCR change" does not; from before step 7. *(read)*
+- **PowerPC `fsel`, on the helper, summarises FEX and VX again:** a guest cannot see it
+  (every guest write of the FPSCR leaves it summarised; clean-up stage 5 compared `mffs`
+  around `fsel.` over 400 FPSCR states, no difference); only an FPSCR a board or debugger
+  wrote unsummarised changes. *(seen)*
 - **`FCMP` is not a compare-logging source,** so float compares give the fuzzer's
   input-to-state stage nothing. *(read)*
 - **`cycles_pic` takes more than ten minutes under AArch64 user-mode emulation.** *(seen)*

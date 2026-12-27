@@ -826,8 +826,8 @@ How to read them for a guest of your own:
   access translated it): a walk-cache lookup or an ISA walk per fill.
 - **The rest of step 5's open list** is `REDESIGN.md` 18.12.
 - **Page invalidation for the other ISAs:** Book E `tlbivax` and `tlbwe`, AVR32, Xtensa,
-  MIPS entries larger than 4 KiB, and ARM's inner-shareable TLB maintenance (which also
-  does not reach the other processors) still invalidate everything.
+  and MIPS entries larger than 4 KiB still invalidate everything (ARM's inner-shareable
+  TLB maintenance drops one page by MVA, on every processor, since clean-up stage 5).
 - **Slow paths out of line** (with an allocator snapshot; see above).
 - **Float** (REDESIGN 20.17): the interpreter's packed SSE float at 1.09 of the runner
   before step 7; `FTOI` not a host instruction; the per-block `x86_sse_check` call; no MIPS
