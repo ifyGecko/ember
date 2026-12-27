@@ -2819,7 +2819,8 @@ or `<fenv.h>` or links libm. The identity gate moved once, as planned (17.22, x8
 
 **Not in step 4:** the F and V profiles, float in the IR or the JIT and lazy flags (step
 7; the core's interface is what the F profile's fallback will call); half precision,
-binary128, paired single, decimal, the x87's BCD (FBLD/FBSTP stay `#UD`) and the IEEE
+binary128, paired single, decimal, the x87's BCD (FBLD/FBSTP stayed `#UD`; built in
+clean-up stage 5) and the IEEE
 754-2019 minimum/maximum (with the first ISA that needs one); the FPUs of ISAs ember lacks;
 `--mmio-rule` on the table library (17.11); register names as tool inputs (17.10);
 device bases and bus libraries (step 11); the decode or record of the 15 hand-written
@@ -3822,7 +3823,8 @@ smallest normal.
   DE and OE.
 - Gate rows: none.
 
-**FBLD and FBSTP** stay `#UD`: not built.
+**FBLD and FBSTP** stayed `#UD` here; clean-up stage 5 built them (packed BCD, exact
+load, store rounded in FCW.RC with PE and C1, IE and the indefinite beyond 18 digits).
 
 
 ### 17.23 Stages
@@ -4037,7 +4039,7 @@ a guest sees today unless it is fixed; each fix is a gated change of its own.
   to integers, not checked against a processor; LDMXCSR raises no #GP for reserved bits.
   #XM is not delivered (decision 6).
 - x87: C1 is left as it was when PE is not raised; `fpu_ip` is never set and `fpu_dp` is
-  set by every memory form; FBLD and FBSTP are `#UD`; a partial FPREM/FPREM1 reduces by
+  set by every memory form; a partial FPREM/FPREM1 reduces by
   63 places, not checked against a processor's partial remainders; an unmasked UE is reported
   as masked and #MF is not delivered (decision 6). The transcendentals apply no precision
   control, reduce with the mathematical pi rather than a real x87's 66-bit pi, and were

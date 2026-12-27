@@ -588,6 +588,95 @@ static void test_shadow_fetch_fault(bool jit)
     tm_free(m);
 }
 
+/* ---- packed BCD: FBLD, FBSTP --------------------------------------------------- */
+
+/* An 18-digit packed BCD integer: bytes 0..8 two digits each (the low nibble the less
+ * significant), byte 9's bit 7 the sign. */
+static void bcd(uint8_t b[10], uint64_t mag, bool neg)
+{
+    for (unsigned i = 0; i < 9; i++, mag /= 100)
+        b[i] = (uint8_t)((mag % 10) | (mag / 10 % 10) << 4);
+    b[9] = neg ? 0x80 : 0;
+}
+
+static void test_bcd(bool jit)
+{
+    const char *be = jit ? "jit" : "interp";
+    /* FBLD: the integer, exactly; FBSTP of it gives the same ten bytes, nothing raised */
+    static const struct { uint64_t mag; bool neg; } ld[] = {
+        { 123456789012345678ull, false }, { 987654321, true }, { 999999999999999999ull, false },
+        { 0, false }, { 0, true },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(ld); i++) {
+        uam_machine *m = machine(NULL, jit);
+        uint8_t b[10], out[10];
+        bcd(b, ld[i].mag, ld[i].neg);
+        put_bytes(m, 0x8000, b, 10);
+        PUT(m, CODE, 0xDB, 0xE3,                 /* fninit */
+                     0xDF, 0x26, 0x00, 0x80,     /* fbld [0x8000] */
+                     0xDF, 0x3E, 0x20, 0x80,     /* fistp qword [0x8020] */
+                     0xDF, 0x26, 0x00, 0x80,     /* fbld [0x8000] */
+                     0xDD, 0x16, 0x40, 0x80,     /* fst qword [0x8040] */
+                     0xDF, 0x36, 0x10, 0x80,     /* fbstp [0x8010] */
+                     0xDD, 0x3E, 0x30, 0x80,     /* fnstsw [0x8030] */
+                     SPIN);
+        run(m, CODE, 7);
+        char what[96];
+        snprintf(what, sizeof(what), "%s: fbld %s%llu", be, ld[i].neg ? "-" : "", (unsigned long long)ld[i].mag);
+        CHECK(uam_machine_cpu(m, 0)->pc == CODE + 26, "%s: ran to the end (pc 0x%llx)", what,
+              (unsigned long long)uam_machine_cpu(m, 0)->pc);
+        EQ64(rd(m, 0x8020, 8), ld[i].neg ? (uint64_t)-(int64_t)ld[i].mag : ld[i].mag, what);
+        if (!ld[i].mag)
+            EQ64(rd(m, 0x8040, 8), ld[i].neg ? 0x8000000000000000ull : 0, what);   /* the zero's sign */
+        for (unsigned k = 0; k < 10; k++)
+            out[k] = (uint8_t)rd(m, 0x8010 + k, 1);
+        CHECK(!memcmp(out, b, 10), "%s: fbstp gives the bytes back", what);
+        EQ64(rd(m, 0x8030, 2) & ~0x0220u, 0, what);   /* nothing raised (but FST's PE, C1), the stack empty */
+        tm_free(m);
+    }
+    /* FBSTP rounds in FCW.RC (round to nearest here) and raises PE (C1 when rounded up); a
+     * NaN, an infinity or a value of more than 18 digits is invalid: IE, the indefinite */
+    static const struct { uint64_t d; uint64_t mag; bool neg, indef; uint16_t fsw; } stp[] = {
+        { 0x4004000000000000ull, 2, false, false, 0x0020 },              /* 2.5 */
+        { 0x400C000000000000ull, 4, false, false, 0x0220 },              /* 3.5 */
+        { 0xC01C000000000000ull, 7, true, false, 0x0000 },               /* -7 */
+        { 0x43ABC16D674EC7FFull, 999999999999999872ull, false, false, 0 },
+        { 0x43ABC16D674EC800ull, 0, false, true, 0x0001 },               /* 1e18 */
+        { 0x7FF8000000000000ull, 0, false, true, 0x0001 },               /* a NaN */
+        { 0xFFF0000000000000ull, 0, false, true, 0x0001 },               /* -infinity */
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(stp); i++) {
+        uam_machine *m = machine(NULL, jit);
+        uint8_t want[10] = { 0, 0, 0, 0, 0, 0, 0, 0xC0, 0xFF, 0xFF }, out[10];
+        if (!stp[i].indef)
+            bcd(want, stp[i].mag, stp[i].neg);
+        wr(m, 0x8040, 8, stp[i].d);
+        PUT(m, CODE, 0xDB, 0xE3,                 /* fninit */
+                     0xDD, 0x06, 0x40, 0x80,     /* fld qword [0x8040] */
+                     0xDF, 0x36, 0x10, 0x80,     /* fbstp [0x8010] */
+                     0xDD, 0x3E, 0x30, 0x80,     /* fnstsw [0x8030] */
+                     SPIN);
+        run(m, CODE, 4);
+        char what[96];
+        snprintf(what, sizeof(what), "%s: fbstp of 0x%016llx", be, (unsigned long long)stp[i].d);
+        CHECK(uam_machine_cpu(m, 0)->pc == CODE + 14, "%s: ran to the end (pc 0x%llx)", what,
+              (unsigned long long)uam_machine_cpu(m, 0)->pc);
+        for (unsigned k = 0; k < 10; k++)
+            out[k] = (uint8_t)rd(m, 0x8010 + k, 1);
+        CHECK(!memcmp(out, want, 10), "%s: the bytes stored", what);
+        EQ64(rd(m, 0x8030, 2), stp[i].fsw, what);   /* popped: TOP 0 */
+        tm_free(m);
+    }
+    /* FBSTP of an empty ST(0): stack underflow, the indefinite stored */
+    uam_machine *m = machine(NULL, jit);
+    PUT(m, CODE, 0xDB, 0xE3, 0xDF, 0x36, 0x10, 0x80, 0xDD, 0x3E, 0x30, 0x80, SPIN);
+    run(m, CODE, 3);
+    EQ64(rd(m, 0x8010, 8), 0xC000000000000000ull, "fbstp of an empty register: the indefinite");
+    EQ64(rd(m, 0x8018, 2), 0xFFFF, "fbstp of an empty register: the indefinite (sign, top)");
+    EQ64(rd(m, 0x8030, 2) & 0x41, 0x41, "fbstp of an empty register: IE and SF");
+    tm_free(m);
+}
+
 static unsigned hook_hits;
 static uint64_t hook_ax;
 static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
@@ -2128,6 +2217,7 @@ int main(void)
         test_shadow(jit);
         test_shadow_cross(jit);
         test_shadow_fetch_fault(jit);
+        test_bcd(jit);
         test_shadow_hook(jit);
         test_hlt(jit);
         test_cs_base_key(jit);

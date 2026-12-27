@@ -9,10 +9,10 @@
  * the compares (FCOM FCOMP FCOMPP FUCOM FUCOMP FUCOMPP FICOM FICOMP, FCOMI FUCOMI and their
  * popping forms, FTST, FXAM); FSQRT FRNDINT FSCALE FXTRACT FPREM FPREM1 FABS FCHS; the loads
  * and stores of every memory format (FLD FST FSTP of m32fp, m64fp, m80fp; FILD FIST FISTP
- * FISTTP of m16int, m32int, m64int); the seven constants; FLD/FST/FSTP ST(i), FXCH, FFREE,
+ * FISTTP of m16int, m32int, m64int; FBLD and FBSTP of m80bcd); the seven constants; FLD/FST/FSTP ST(i), FXCH, FFREE,
  * FFREEP, FINCSTP, FDECSTP, FNOP, FCMOVcc; FNSTSW, FNSTCW, FLDCW, FNCLEX, FNINIT,
- * FENI/FDISI/FSETPM, FNSTENV, FLDENV, FNSAVE, FRSTOR; the encodings it refuses (FBLD and
- * FBSTP among them); and CR0.TS/EM (#NM). The transcendentals (F2XM1 FYL2X FPTAN FPATAN
+ * FENI/FDISI/FSETPM, FNSTENV, FLDENV, FNSAVE, FRSTOR; the encodings it refuses; and
+ * CR0.TS/EM (#NM). The transcendentals (F2XM1 FYL2X FPTAN FPATAN
  * FYL2XP1 FSIN FCOS FSINCOS) are pinned in groups of their own, under the "tr-" names; like
  * everything else they compute on the software float core (its elementary functions), so
  * every group is checked on every host.
@@ -239,6 +239,8 @@ static const form forms[] = {
     TR("tr-fsincos", 0xFB, O_NONE),
     TR("tr-fsin", 0xFE, O_NONE),
     TR("tr-fcos", 0xFF, O_NONE),
+    MEM("fbld", 0xDF, 4, O_M80, P_LOAD, 0),
+    MEM("fbstp", 0xDF, 6, O_OUT, P_STI, 1),
 };
 #define N_FORMS (sizeof forms / sizeof forms[0])
 
@@ -251,7 +253,7 @@ static const struct { uint8_t op, modrm, mem; } ud_forms[] = {
     { 0xDD, 0xF0, 0 }, { 0xDD, 0xFF, 0 }, { 0xDE, 0xD8, 0 }, { 0xDE, 0xDA, 0 },
     { 0xDF, 0xC8, 0 }, { 0xDF, 0xD0, 0 }, { 0xDF, 0xD8, 0 }, { 0xDF, 0xE1, 0 },
     { 0xDF, 0xF8, 0 }, { 0xD9, 1 << 3, 1 }, { 0xDB, 4 << 3, 1 }, { 0xDB, 6 << 3, 1 },
-    { 0xDD, 5 << 3, 1 }, { 0xDF, 4 << 3, 1 }, { 0xDF, 6 << 3, 1 },
+    { 0xDD, 5 << 3, 1 },
 };
 #define N_UD (sizeof ud_forms / sizeof ud_forms[0])
 

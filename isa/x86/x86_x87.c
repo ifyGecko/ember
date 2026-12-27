@@ -276,6 +276,52 @@ static uam_status ld_int(fpu *f, uint64_t lin, unsigned bytes, uam_fpv *out)
     return st;
 }
 
+/* m80bcd: 18 packed decimal digits (bytes 0..8, the low nibble the less significant),
+ * the sign in bit 7 of byte 9. FBLD converts exactly (a zero keeps its sign); a nibble
+ * above 9 is undefined in the architecture and counts as its value here. */
+static uam_status ld_bcd(fpu *f, uint64_t lin, uam_fpv *out)
+{
+    uint64_t lo = 0, hi = 0, mag = 0;
+    uam_status st = rd(f, lin, 8, &lo);
+    if (st == UAM_OK)
+        st = rd(f, lin + 8, 2, &hi);
+    for (int i = 8; i >= 0; i--) {
+        const unsigned byte = (unsigned)((i == 8 ? hi : lo >> (8 * i)) & 0xFF);
+        mag = mag * 100 + (byte >> 4) * 10 + (byte & 0xF);
+    }
+    const bool neg = (hi >> 15) & 1;
+    *out = uam_fp_from_int(&f->c, X80, neg ? (uint64_t)-(int64_t)mag : mag, 64, true, 0);
+    if (neg && !mag)
+        out->se |= 0x8000;
+    return st;
+}
+
+/* FBSTP: ST(0) rounded in FCW.RC to an integer of at most 18 digits, with its sign; PE
+ * (C1 when rounded up) if inexact. A NaN, an infinity, an unsupported value or one of
+ * more than 18 digits is invalid: IE and the packed BCD indefinite (FFFF C000 0000 0000
+ * 0000h). */
+static uam_status st_bcd(fpu *f, uint64_t lin, uam_fpv v)
+{
+    const unsigned rm = rc_mode[(f->fcw >> 10) & 3];
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_x87, rm);
+    uint64_t r = uam_fp_to_int(&c, X80, v, 64, true, (uint8_t)rm, 0);
+    uint64_t mag = (r >> 63) ? -r : r, lo = UINT64_C(0xC000000000000000), hi = 0xFFFF;
+    if ((c.flags & UAM_FP_INVALID) || mag > UINT64_C(999999999999999999)) {
+        fault(f, FSW_IE);
+    } else {
+        if (c.flags & UAM_FP_INEXACT)
+            f->fsw |= FSW_PE | (c.flags & UAM_FP_ROUNDED_UP ? FSW_C1 : 0);
+        lo = 0;
+        for (unsigned i = 0; i < 8; i++, mag /= 100)
+            lo |= (uint64_t)((mag % 10) | (mag / 10 % 10) << 4) << (8 * i);
+        hi = (mag % 10) | (mag / 10 % 10) << 4 | (v.se & 0x8000);
+    }
+    uam_status st = wr(f, lin, 8, lo);
+    if (st == UAM_OK)
+        st = wr(f, lin + 8, 2, hi);
+    return st;
+}
+
 /* Stores to the narrower formats round in FCW.RC. */
 static uam_status st_fp(fpu *f, uint64_t lin, uam_fp_fmt fmt, uam_fpv v)
 {
@@ -727,7 +773,8 @@ static bool mem_form(fpu *f, unsigned op, unsigned r, uint64_t lin, uam_status *
             if ((rs = wr(f, lin, 8, (uint64_t)iv)) == UAM_OK) pop(f);
             break;
         }
-        default: return false;   /* FBLD / FBSTP (packed BCD) */
+        case 4: if ((rs = ld_bcd(f, lin, &v)) == UAM_OK) push(f, v); break;    /* FBLD */
+        case 6: if ((rs = st_bcd(f, lin, st(f, 0))) == UAM_OK) pop(f); break; /* FBSTP */
         }
         break;
     }
