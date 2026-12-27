@@ -210,8 +210,8 @@ static void arm_delivery(uam_link_node *n)
 static void delivery_fire(void *ctx)
 {
     uam_link_node *n = ctx;
-    (void)uam_clock_now(n->clock);   /* (the clock brought up to date) */
-    uint64_t now = uam_sched_due_now(uam_clock_sched(n->clock)), next = uam_clock_next(n->clock);
+    uint64_t now = uam_sched_due_now(uam_clock_sched(n->clock), uam_clock_now(n->clock));
+    uint64_t next = uam_clock_next(n->clock);
     if (next <= now) {
         uam_clock_arm(n->clock, &n->deliver_t, next);
         return;
@@ -239,9 +239,7 @@ static uam_status enqueue(uam_link_port *p, const uam_link_msg *m, uint64_t tick
         return UAM_ERR_INVALID;
     if (!copy_msg(&q, m))
         return UAM_ERR_NOMEM;
-    uint64_t now = n->clock ? uam_clock_now(n->clock) : 0;
-    if (n->clock)
-        now = uam_sched_on_time(uam_clock_sched(n->clock));
+    uint64_t now = n->clock ? uam_sched_on_time(uam_clock_sched(n->clock), uam_clock_now(n->clock)) : 0;
     if (n->clock && tick >= now && tick != 0) {
         if (!pend_insert(n, q)) {
             free_msg(&q);

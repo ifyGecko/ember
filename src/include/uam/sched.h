@@ -329,22 +329,21 @@ unsigned uam_sched_run_due(uam_sched *s);
 /* The same for timers whose deadline is <= T, whatever now is: on a machine of several harts
  * on cycle clocks, where a timer fires once every hart has reached it (run.c, rounds). */
 unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T);
+/* (Both below in the ticks of the root clock, as `now` is: a machine's own clock's.) */
 /* The tick up to which things are due, for a timer's callback that hands over a queue of its
- * own by deadline: now, but in uam_sched_run_due_to at most its T. On a machine in rounds now
+ * own by deadline (now: the clock's): now, but in uam_sched_run_due_to at most its T. On a machine in rounds now
  * is the time of the hart furthest on: what is due past T comes in a later round, whether or
  * not it is queued already. */
-static inline uint64_t uam_sched_due_now(const uam_sched *s)
+static inline uint64_t uam_sched_due_now(const uam_sched *s, uint64_t now)
 {
-    const uint64_t now = uam_sched_now(s);
     return now < s->due_to ? now : s->due_to;
 }
-/* The tick an event from another machine is on time from: now, or the limit of the last run
+/* The tick an event from another machine is on time from (now: the clock's): now, or the limit of the last run
  * where the machine rests past it. The limit is what the machine was granted, and an event
  * due exactly there may still come: it is queued for its tick as one that came before the
  * run is, and fires when the machine runs next. */
-static inline uint64_t uam_sched_on_time(const uam_sched *s)
+static inline uint64_t uam_sched_on_time(const uam_sched *s, uint64_t now)
 {
-    const uint64_t now = uam_sched_now(s);
     return now < s->ran_to ? now : s->ran_to;
 }
 /* uam_sched_run_due, with the deadline of each timer in *at while its callback runs (a

@@ -1874,8 +1874,8 @@ uam_stop_reason uam_run_harts(uam_run *x, uint64_t max_insns)
             called(e);
     }
     x->in_run = was_in_run;
-    if (uam_sched_now(x->sched) > time_limit(x))   /* what is due at the limit is on time yet */
-        x->sched->ran_to = time_limit(x);
+    /* what is due at the limit is on time yet (uam_sched_on_time) */
+    x->sched->ran_to = x->max_time && uam_sched_now(x->sched) > x->max_time ? x->max_time : UINT64_MAX;
     for (uint32_t i = 0; !x->in_run && i < x->n_harts; i++)
         uam_tcache_reap(&x->harts[i]->tc);   /* nothing retired outlives the run */
     uam_origin_set_provider(prev_fn, prev_ctx, NULL, NULL);
