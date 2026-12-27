@@ -1353,8 +1353,8 @@ tests/isa-xtensa/  the opcode table (opcodes.py) and its generator, the decoder 
 tests/firmware-pic32/ self-test for the pic32-ref board (MIPS32 and microMIPS on mz, MIPS16e
                    on mx, microMIPS on mm) and fuzz targets
 tests/isa-mips/    the MIPS16e, microMIPS and DSP decoders checked against binutils
-tests/firmware-x86/ x86-64 self-test, multiprocessor, legacy (tasks, V86, MMX), PAE paging, AMD SMM and BIOS
-                   ROM tests (nasm); the operating-system images os-h4 and os-h4p (GCC)
+tests/firmware-x86/ x86-64 self-test, multiprocessor, legacy (tasks, V86, MMX), PAE paging,
+                   AMD SMM and BIOS ROM tests (nasm); the operating-system images os-h4 and os-h4p (GCC)
 tests/smp/         the multiprocessor self-test shared by RISC-V, MIPS, ARM and PowerPC
 tests/snapshot/    snapshot-check.sh: split runs must equal the uninterrupted run
 tests/cov/ tests/fuzz/  block-coverage maps across backends; the fuzz harness on planted bugs

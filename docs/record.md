@@ -502,8 +502,8 @@ uam_host_destroy(host);
   snapshot; the replay begins the same way, or at a snapshot taken during the recording or a
   replay (its places put it in the middle of the log).
 - **What is watched:** `uam_recorder_watch_all` takes every stream a device took that is not
-  scripted nor on a link port of the world's own; `uam_recorder_watch` one; `uam_recorder_script_spec` writes a scripted stream's
-  spec beside its digest.
+  scripted nor on a link port of the world's own; `uam_recorder_watch` one;
+  `uam_recorder_script_spec` writes a scripted stream's spec beside its digest.
 - **The end:** a world of one machine stops at the log's end by itself (begin sets its time
   limit unless it has an earlier one). A world of several machines is run by the caller to
   `uam_replayer_until(p)`, the recording's last bound, or unbounded when it ended at a stop.
