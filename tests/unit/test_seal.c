@@ -385,16 +385,20 @@ static void test_fit_rules(void)
           "restorable need: %s", log);
     tm_free(m);
 
-    /* Fuzzing: one machine. */
+    /* A world of two machines: every need a tool states holds there, before sealing and
+     * after (the tools run on such worlds: nothing needs one machine). */
     uam_world *w = uam_world_new();
     uam_machine *x = uam_machine_new(w, "x"), *y = uam_machine_new(w, "y");
     uam_machine_add_hart(x, "hart0", &uam_isa_rv32);
     uam_machine_add_hart(y, "hart0", &uam_isa_rv32);
+    const unsigned every = UAM_NEED_DETERMINISTIC | UAM_NEED_RESTORABLE | UAM_NEED_SNAPSHOT
+                         | UAM_NEED_ONE_THREAD;
     log_capture();
-    st = uam_world_require(w, UAM_NEED_ONE_MACHINE, "the test tool");
+    st = uam_world_require(w, every, "the test tool");
+    CHECK(st == UAM_OK && uam_world_seal(w) == UAM_OK
+          && uam_world_require(w, every, "the test tool") == UAM_OK, "two machines: every need");
     log = log_release();
-    CHECK(st == UAM_ERR_INVALID && HAS_LINE(log, "fit:", "x (machine)", "y (machine)", "the test tool",
-                                            "2 machines"), "one machine: %s", log);
+    CHECK(!strstr(log, "fit:"), "two machines: no refusal: %s", log);
     uam_world_free(w);
 
     /* Determinism. */

@@ -262,7 +262,6 @@ enum uam_world_need {
                                         * noted unrestorable (uam_machine_note_unrestorable;
                                         * a persistent store a device took notes itself) */
     UAM_NEED_SNAPSHOT      = 1u << 2,  /* every device saves and restores (or is stateless) */
-    UAM_NEED_ONE_MACHINE   = 1u << 3,  /* the world has one machine */
     UAM_NEED_ONE_THREAD    = 1u << 4,  /* the world runs on one host thread: its runner is
                                         * not the threaded runner */
 };

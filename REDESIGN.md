@@ -671,7 +671,7 @@ A tool states what it needs of a world the same way, before it starts:
 
 ```c
 uam_status uam_world_require(uam_world *w, unsigned needs, const char *who);
-/* UAM_NEED_DETERMINISTIC, UAM_NEED_RESTORABLE, UAM_NEED_SNAPSHOT, UAM_NEED_ONE_MACHINE */
+/* UAM_NEED_DETERMINISTIC, UAM_NEED_RESTORABLE, UAM_NEED_SNAPSHOT, UAM_NEED_ONE_THREAD */
 ```
 
 The rules the tree had before the model, each a fit rule or a requirement now and each
@@ -681,7 +681,7 @@ with a test that the refusal fires and names its bricks (`tests/unit/test_seal.c
 |---|---|
 | a snapshot needs every stateful brick to have `save` and `restore` | `UAM_NEED_SNAPSHOT` |
 | fuzzing needs every store to be restorable | `UAM_NEED_RESTORABLE`, over `uam_machine_note_unrestorable` |
-| fuzzing needs one machine (until step 8; the harness runs on a world since, 21.8, and the need has no user but `test_seal`) | `UAM_NEED_ONE_MACHINE` |
+| fuzzing needs one machine (until step 8; the harness runs on a world since, 21.8; the need, left with no user, was removed in clean-up stage 6) | `UAM_NEED_ONE_MACHINE` (gone) |
 | the harts of a machine have one ISA | the world's own rule until step 3, which removed it (16.7) |
 | a device's clock is of its own machine | the world's own rule |
 | a CPU model is set before sealing | the setters return `UAM_ERR_SEALED` after it, ARM's included |
@@ -7921,8 +7921,8 @@ restores the whole world, the cost W7's partial restores removed).
 - **Coverage** (decision 12): the machine under test's map; the others pay no
   instrumentation. One map over several machines (`--cov-machines`) is not built.
 - **Needs:** `UAM_NEED_RESTORABLE` and `UAM_NEED_SNAPSHOT` over the world, as on one
-  machine. The harness no longer asks for `UAM_NEED_ONE_MACHINE`, which stays in the public
-  enum with no user in the tree but `test_seal`.
+  machine. The harness no longer asks for `UAM_NEED_ONE_MACHINE` (removed in clean-up
+  stage 6: no tool asks for it).
 - **`uam-run`** (W7): the machine part of `--fuzz-begin`'s `hart=` names the machine under
   test (or, with a boundary file, `--fuzz-input MACHINE/ROUTE`); every fuzz, coverage and
   extension option, `-n`, `--mmio-input`, `--guard-returns`, `--return-ok` and
@@ -8411,8 +8411,9 @@ each fix is a gated change of its own.
 
 **The model**
 
-- `UAM_NEED_ONE_MACHINE` stays in the public enum with no user in the tree but
-  `test_seal`: remove it, or keep it for programs of their own.
+- `UAM_NEED_ONE_MACHINE` stayed in the public enum with no user in the tree but
+  `test_seal`. (Clean-up stage 6: removed, ABI 94; `test_seal` checks that a world of two
+  machines meets every need a tool states.)
 - Typed cross-machine ports, rules whose action reaches another machine, plugging a
   machine in at run time: not in step 8. `uam-link-hub` keeps its O(N^3) settle for nodes
   of other processes, fine for a few and not for many.

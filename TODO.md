@@ -160,8 +160,6 @@ guide). Nothing here changes what a guest sees on a board of one machine.
 - **Fuzzing a world:** no `--cov-machines`, no input route into another machine, no
   oracles of another machine beyond its stop, no fuzzing over a hub of other processes, no
   replay of the others. *(read)*
-- **`UAM_NEED_ONE_MACHINE`** stays in the public enum with no user but `test_seal`.
-  *(read)*
 - **Request-and-reply windows** (a window answered by timed messages, so that its reader
   and owner can run on two threads) are not built; versioned pages were measured in step 9
   and not taken (`REDESIGN.md` 22.5). *(read)*

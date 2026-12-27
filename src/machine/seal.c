@@ -145,16 +145,7 @@ void uam_fit_refuse(uam_fit *f, const uam_brick *who, const uam_brick *other, co
 /* What a tool needs (enum uam_world_need), each that does not hold refused. */
 static void check_needs(uam_world *w, unsigned needs, const char *who, unsigned *count)
 {
-    char a[200], b[200], reason[256];
-    if (needs & UAM_NEED_ONE_MACHINE && w->n != 1) {
-        snprintf(reason, sizeof(reason), "%s takes a world of one machine; this world has %u "
-                 "machines", who, w->n);
-        if (w->n)
-            refuse_text(w, count, machine_text(w->machines[0], a, sizeof(a)),
-                        w->n > 1 ? machine_text(w->machines[1], b, sizeof(b)) : NULL, reason);
-        else
-            refuse_text(w, count, "the world", NULL, reason);
-    }
+    char a[200], reason[256];
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
         for (uint32_t k = 0; needs & UAM_NEED_RESTORABLE && k < m->n_unrestorable; k++) {
