@@ -77,11 +77,23 @@ list_sources() {
     { echo "board_sources = files("; for f in "$1"/emulation/*.c; do echo "  '$(basename "$f")',"; done; echo ")"; } \
         > "$1/emulation/meson.build"
 }
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-pass=0; fail=0
+T="$(mktemp -d)"
+pass=0; fail=0; finished=0
+# A step outside a check that fails stops the run (set -e). It is a failure: the ERR trap
+# names the command (one at this level; one inside a function only stops the run), and the
+# EXIT trap counts it and prints the totals, so that the last line is never the PASS of a
+# run that did not finish.
+trap 'echo "FAIL  line $LINENO: $BASH_COMMAND (exit $?)"' ERR
+trap 'rc=$?; rm -rf "$T"; if [[ $finished -eq 0 ]]; then
+          echo "FAIL  the run stopped (exit $rc) before its end"
+          echo "== $pass passed, $((fail + 1)) failed (stopped early) =="; exit 1; fi' EXIT
 ok()  { echo "PASS  $*"; pass=$((pass+1)); }
 bad() { echo "FAIL  $*"; fail=$((fail+1)); }
 check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
+# grep that reads all its input: in `cmd | grep -q` grep stops at the first match, and with
+# pipefail cmd's SIGPIPE then fails the pipeline: a match taken for none. Text held in a
+# variable is searched with grep -q ... <<< "$out" (no pipeline).
+has() { grep "$@" > /dev/null; }
 
 # 1. scaffolds
 "$SK/scripts/new-emulation.sh" testbrd --dir "$T/mips" --isa mips32be --ember-upstream "$UP" \
@@ -104,11 +116,11 @@ done
     || { bad "new-emulation.sh: the pin is one hash"; cat "$T/pc/subprojects/ember.wrap"; }
 for p in mips rv arm armeb pc ppc ppcbe avr avr32 avr32b pic pic32 mcs51 m6502 z80 xtensa xtensaeb; do
     out="$("$T/$p/scripts/build-ember.sh" 2>&1)" && ok "$p: template builds" || { bad "$p: template builds"; echo "$out" | tail -20; }
-    echo "$out" | grep -q "warning:" && bad "$p: template has warnings" || ok "$p: no warnings"
-    echo "$out" | grep -q "registered" && ok "$p: board registered" || bad "$p: board registered"
+    grep -q "warning:" <<< "$out" && bad "$p: template has warnings" || ok "$p: no warnings"
+    grep -q "registered" <<< "$out" && ok "$p: board registered" || bad "$p: board registered"
 done
 # the scaffold's own check, through meson
-out="$(meson test -C "$T/rv/build" 2>&1)" && echo "$out" | grep -q "registered  *OK" \
+out="$(meson test -C "$T/rv/build" 2>&1)" && grep -q "registered  *OK" <<< "$out" \
     && ok "rv: meson test runs the scaffold's registered check" || { bad "rv: meson test"; echo "$out" | tail -8; }
 # every other CPU model: the generated board compiles warning-free, with ember's include/ alone
 for v in "ppc booke" "avr e" "avr xm" "avr xt" "avr rc" "pic baseline" "pic mid" "pic enhanced" \
@@ -154,7 +166,7 @@ import sys
 rom = bytearray(b'\xea' * 0x8000); rom[:3] = b'\x8d\x00\x90'; rom[0x7ffc:0x7ffe] = b'\x00\x80'
 open(sys.argv[1], 'wb').write(rom)" "$T/m6502/build/halt.bin"
 (cd "$T/m6502" && IMAGE="$T/m6502/build/halt.bin" timeout -k 5 60 ./run.sh -n 100000 > build/c.txt 2> build/halt.log < /dev/null) || true
-python3 "$T/m6502/scripts/log_summary.py" "$T/m6502/build/halt.log" | grep -q "core halted at pc 0x8000: store to nothing at bus address 0x9000" \
+python3 "$T/m6502/scripts/log_summary.py" "$T/m6502/build/halt.log" | has "core halted at pc 0x8000: store to nothing at bus address 0x9000" \
     && ok "log_summary: a halted 8-bit core is reported" \
     || { bad "log_summary: a halted 8-bit core is reported"; tail -5 "$T/m6502/build/halt.log"; }
 # diagnostics through run.sh: UNKNOWN_MMIO=stop halts at the first unmodelled access (exit 131),
@@ -214,7 +226,7 @@ if [[ -f "$X86ST" ]]; then
         && ok "--input refused by a board without a taker" || bad "--input refused by a board without a taker"
     # without the APM port the SMI goes nowhere: log_summary must say so
     (cd "$T/pc" && IMAGE="$X86ST" timeout -k 5 60 ./run.sh -n 20000000 > build/nosmi.txt 2> build/nosmi.log < /dev/null) || true
-    python3 "$T/pc/scripts/log_summary.py" "$T/pc/build/nosmi.log" | grep -q "software SMI lost" \
+    python3 "$T/pc/scripts/log_summary.py" "$T/pc/build/nosmi.log" | has "software SMI lost" \
         && ok "log_summary: a software SMI nothing decodes is reported" \
         || { bad "log_summary: lost software SMI"; grep -i "b2" "$T/pc/build/nosmi.log" | head -3; }
 else
@@ -242,10 +254,10 @@ if command -v mips-linux-gnu-gcc >/dev/null; then
             || { bad "fixture run ($v): exit $rc"; cat "$P/build/fx.txt"; tail -5 "$P/build/fx.log"; }
     done
     # the scaffold's boot check: skipped without an image, then the firmware through run.sh
-    out="$(meson test -C "$P/build" 2>&1)" && echo "$out" | grep -q "boot  *SKIP" \
+    out="$(meson test -C "$P/build" 2>&1)" && grep -q "boot  *SKIP" <<< "$out" \
         && ok "meson test: boot is skipped without an image" || { bad "meson test: boot skipped without an image"; echo "$out" | tail -8; }
     cp "$T/fw/fw.bin" "$P/firmware/firmware.bin"; printf 'chip reset\nafter reset\nirq ok\n' > "$P/tests/boot.expect"
-    out="$(meson test -C "$P/build" 2>&1)" && echo "$out" | grep -q "boot  *OK" \
+    out="$(meson test -C "$P/build" 2>&1)" && grep -q "boot  *OK" <<< "$out" \
         && ok "meson test: boot runs the firmware to boot.expect" || { bad "meson test: boot"; echo "$out" | tail -8; }
     printf 'no such line\n' > "$P/tests/boot.expect"
     if meson test -C "$P/build" >/dev/null 2>&1; then bad "meson test: boot fails on a missing line"; else ok "meson test: boot fails on a missing line"; fi
@@ -454,7 +466,7 @@ if [[ -n "$GH" && -f "$T/pcfw/fw.elf" ]]; then
     "${GQ[@]}" xrefs fail > "$T/gq-xr.txt" 2>&1 && grep -q "CALL" "$T/gq-xr.txt" \
         && ok "ghidra-query.sh: xrefs (callers)" || { bad "ghidra-query.sh: xrefs"; tail -5 "$T/gq-xr.txt"; }
     a="$(awk '$NF == "puts_" {print $1}' <("${GQ[@]}" functions puts_ 2>/dev/null))" || true
-    [[ -n "$a" ]] && "${GQ[@]}" disasm "0x$a" 2>/dev/null | grep -q "^--- 0x$a: puts_ @" \
+    [[ -n "$a" ]] && "${GQ[@]}" disasm "0x$a" 2>/dev/null | has "^--- 0x$a: puts_ @" \
         && ok "ghidra-query.sh: functions + disasm by address" || bad "ghidra-query.sh: functions + disasm"
     "${GQ[@]}" decompile no_such_function >/dev/null 2>&1 && bad "ghidra-query.sh: unknown name fails" \
         || ok "ghidra-query.sh: unknown name fails"
@@ -488,7 +500,7 @@ k_has identity '0x80001100   "VxWorks 5.5.1"' && k_has chip "AR9331" && k_has so
     && k_has func "sysUartInit: baud" && k_has wait "PLL lock timeout" && k_has error "bad image checksum" \
     && k_has shell '"help"' && k_has config "bootdelay=3" && k_has device "uart / console" \
     && ok "strings_scan.py: every kind of lead, with addresses" || { bad "strings_scan.py kinds"; cat "$T/strs.txt"; }
-"${SSC[@]}" --ptrs --grep '^help$' 2>&1 | grep -q "next word 0x80001040 is inside the image" \
+"${SSC[@]}" --ptrs --grep '^help$' 2>&1 | has "next word 0x80001040 is inside the image" \
     && ok "strings_scan.py: --ptrs finds the {name, handler} table" || bad "strings_scan.py --ptrs"
 "${SSC[@]}" --near 0x80001100 --window 0x20 > "$T/strs-near.txt" 2>&1 || true
 grep -q "AR9331: AP121 Board" "$T/strs-near.txt" && ! grep -q "bootdelay" "$T/strs-near.txt" \
@@ -546,8 +558,8 @@ if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" && -f "$WF/
     W=("$WR" -b pair-test --image "a=$WF/pairtest-a.elf" --image "b=$WF/pairtest-b.elf")
     rc=0; timeout 60 "${W[@]}" --console a/null --console b/null -t exc,machine=a < /dev/null \
         > /dev/null 2> "$T/w.log" || rc=$?
-    [[ $rc -eq 0 ]] && grep '^uam-run: ' "$T/w.log" | tail -1 | grep -q '^uam-run: a: stop requested (status 0)' \
-        && grep '^uam-run: ' "$T/w.log" | tail -2 | head -1 | grep -q '^uam-run: b: waiting at ' \
+    [[ $rc -eq 0 ]] && grep '^uam-run: ' "$T/w.log" | tail -1 | has '^uam-run: a: stop requested (status 0)' \
+        && grep '^uam-run: ' "$T/w.log" | tail -2 | sed -n 1p | has '^uam-run: b: waiting at ' \
         && ok "world: the first machine to stop ends the run, its line last" \
         || bad "world: the first machine to stop ends the run, its line last"
     rc=0; timeout 30 "${W[@]}" -t exc < /dev/null > /dev/null 2> "$T/wn.log" || rc=$?
@@ -555,8 +567,8 @@ if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" && -f "$WF/
         && ok "world: an option without its machine refused, machines listed" \
         || bad "world: an option without its machine refused, machines listed"
     sed -n -e 's/^a: //p' -e 's/^uam-run: a: /uam-run: /p' "$T/w.log" > "$T/wa.log"
-    python3 "$SK/scripts/log_summary.py" "$T/wa.log" 2>&1 | grep -q 'stop requested (status 0)' \
-        && python3 "$SK/scripts/log_summary.py" "$T/wa.log" 2>&1 | grep -q 'interrupt entries: 8' \
+    python3 "$SK/scripts/log_summary.py" "$T/wa.log" 2>&1 | has 'stop requested (status 0)' \
+        && python3 "$SK/scripts/log_summary.py" "$T/wa.log" 2>&1 | has 'interrupt entries: 8' \
         && ok "world: log_summary.py on one machine's lines" || bad "world: log_summary.py on one machine's lines"
     rc=0; timeout 60 "${W[@]}" --console a/null --console b/null --max-time 100us --save-snapshot "$T/w.snap" \
         < /dev/null > /dev/null 2>&1 || rc=$?
@@ -586,7 +598,7 @@ if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" && -f "$WF/
         --monitor-hold < /dev/null > /dev/null 2>&1 &
     MP=$!; for _ in $(seq 100); do [[ -S "$S" ]] && break; sleep 0.1; done
     if ! "$MON" "unix:$S" -c "regs" > /dev/null 2>&1 \
-        && "$MON" "unix:$S" -c "break add 0x80000284 hart=b/hart0; cont; wait; status" 2>&1 | grep -q '^reason: b: break 1' \
+        && "$MON" "unix:$S" -c "break add 0x80000284 hart=b/hart0; cont; wait; status" 2>&1 | has '^reason: b: break 1' \
         && "$MON" "unix:$S" -c "hart b/hart0; regs; step 10 hart=a/hart0; run-for 1000000; snap save s1 $T/wm.snap; snap list" > /dev/null 2>&1 \
         && [[ -s "$T/wm.snap" ]]; then ok "world: the monitor's world commands"; else bad "world: the monitor's world commands"; fi
     "$MON" "unix:$S" -c "quit 0" > /dev/null 2>&1 || true; wait "$MP" 2>/dev/null || true
@@ -599,8 +611,8 @@ if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" && -f "$WF/
         && ok "world fuzz: a peer's stop is crash-peer (exit 27)" || bad "world fuzz: a peer's stop is crash-peer (exit 27)"
     timeout 120 "${FZ[@]}" --fuzz-replay "$T/win/" < /dev/null > "$T/wr.txt" 2> /dev/null || true
     out="$(python3 "$HERE/../ember-fuzz/scripts/replay_summary.py" "$T/wr.txt" 2>&1)"
-    echo "$out" | grep -q '^3 inputs: 1 crash-fault, 1 crash-peer, 1 ok' \
-        && echo "$out" | grep -q '^crash-peer   machine=b (stop requested, status=81) pc=0x[0-9a-f]*  x1$' \
+    grep -q '^3 inputs: 1 crash-fault, 1 crash-peer, 1 ok' <<< "$out" \
+        && grep -q '^crash-peer   machine=b (stop requested, status=81) pc=0x[0-9a-f]*  x1$' <<< "$out" \
         && ok "world fuzz: replay_summary.py groups crash-peer by machine" \
         || { bad "world fuzz: replay_summary.py groups crash-peer by machine"; echo "$out" | tail -6; }
     rc=0; (cd "$T" && timeout 400 python3 "$HERE/../ember-fuzz-triage/scripts/triage.py" --no-jit --timeout 120 \
@@ -619,7 +631,7 @@ if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" && -f "$WF/
     rc=0; timeout 60 "$WR" -b pair-test --image "a=$WF/fuzzpair-a.elf" --image "b=$WF/fuzzpair-b.elf" \
         --load-snapshot "$T/begin.snap" --console "a/file:/dev/null,in=$T/win/peer" --max-time 10ms \
         -t exc,machine=b --history 16,machine=b < /dev/null > /dev/null 2> "$T/wpeer.log" || rc=$?
-    [[ $rc -eq 81 ]] && grep '^uam-run: ' "$T/wpeer.log" | tail -1 | grep -q '^uam-run: b: stop requested (status 81)' \
+    [[ $rc -eq 81 ]] && grep '^uam-run: ' "$T/wpeer.log" | tail -1 | has '^uam-run: b: stop requested (status 81)' \
         && ok "world fuzz: the peer's stop as a plain run from the begin snapshot" \
         || bad "world fuzz: the peer's stop as a plain run from the begin snapshot"
 else
@@ -783,5 +795,6 @@ grep -q 'references/record-replay.md' "$SK/SKILL.md" && ok "SKILL.md links recor
 grep -q 'references/bus-timing.md' "$SK/SKILL.md" && ok "SKILL.md links bus-timing.md" \
     || bad "SKILL.md links bus-timing.md"
 
+finished=1
 echo "== $pass passed, $fail failed =="
-[[ "$fail" -eq 0 ]]
+exit $((fail == 0 ? 0 : 1))
