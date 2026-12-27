@@ -548,7 +548,7 @@ if not cc.has_multi_link_arguments(dt_wrap) or get_option('b_lto')
 endif
 dt_args = dt_wrap != [] ? ['-DDT_TURNS'] : []
 dtester = executable('dtester', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', include_directories: include_directories('unit'),
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/busram.c', include_directories: include_directories('unit'),
   c_args: dt_args, link_args: dt_wrap, dependencies: core_dep)
 # The test boards' worlds (pair-test, rv32-mips-pair-test) take their firmware.
 dtester_images = []
@@ -596,7 +596,7 @@ test('tester-takeback-harts', dtester, args: ['check', '--world', 'takeback-hart
 # meson test -C build --suite threads-long
 foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles',
              'cycle-costs', 'held', 'held-harts', 'takeback', 'takeback-harts', 'stops',
-             'parks', 'mates', 'wakes']
+             'parks', 'mates', 'wakes', 'steals', 'steals-held', 'steal-harts', 'bus']
   test('tester-long-' + w, dtester,
     args: ['threaded', '200', '--long', '--draws', '--world', w] + dtester_images,
     suite: 'threads-long', timeout: 600, is_parallel: false, workdir: src_root)
@@ -618,7 +618,7 @@ wbench_queued = executable('wbench_queued', 'bench/wbench.c', 'boards/test_board
 test('world-smoke-queued', wbench_queued, args: ['smoke'], suite: 'unit', kwargs: std)
 test('world-threads-shapes-queued', wbench_queued, args: ['tsmoke'], suite: 'unit', kwargs: std)
 dtester_queued = executable('dtester_queued', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', c_args: ['-DUAM_TEST_QUEUED'] + dt_args, link_args: dt_wrap,
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/busram.c', c_args: ['-DUAM_TEST_QUEUED'] + dt_args, link_args: dt_wrap,
   include_directories: include_directories('unit'), dependencies: core_dep)
 test('tester-reference-queued', dtester_queued, args: ['check'] + dtester_images, suite: 'unit',
   kwargs: std)

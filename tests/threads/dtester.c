@@ -128,6 +128,16 @@
  *   mates     a busy machine and a mate asleep in one thread group, the mate passing on to
  *             a machine of another group that reads the sender's act: the mate must be
  *             woken before the act is published
+ *   steals    two machines on unit-cost cycle clocks whose device steals up to 40 cycles from
+ *             their hart at each tick (no bus timing: taken whole at a boundary, the hart held
+ *             before one that would end past its grant), an RV32 on the instruction clock
+ *   steals-held  three such joined by cross wires shorter than their steals: every machine
+ *             often held at once, one made to move (late events as many in every run)
+ *   steal-harts  steals from each hart in turn of three RV32 harts in rounds (one at 2/3 of
+ *             the root) and of two 6502 harts in rounds on their cost tables
+ *   bus       a 6502 and a Z80 on bus timing: a memory device that logs every access at its
+ *             cycle, stalls it, steals cycles (the guest's DMA, its own timer's) and
+ *             interrupts, beside an RV32
  *   wakes     one busy machine sending every 1.5 us to six asleep, nothing else busy: a
  *             machine woken must be counted in the run before it can count itself out
  * The test boards' worlds need their images (--image-a pairtest-a.elf, --image-b
@@ -170,6 +180,7 @@
 #include "uam/hart.h"
 #include "uam/isa/m6502.h"
 #include "uam/isa/riscv.h"
+#include "uam/isa/z80.h"
 #include "uam/link.h"
 #include "uam/machine.h"
 #include "uam/machine_core.h"   /* the runner's test hook and its draws */
@@ -179,6 +190,7 @@
 #include "uam/wire.h"
 #include "uam/world.h"
 
+#include "../boards/busram.h"
 #include "../boards/test_boards.h"
 
 #define DT_MACHINES 16
@@ -248,7 +260,28 @@ static uint32_t rv_j(int off)
 #define FOLD   0x8100u     /* what arrived, folded by the device */
 #define WINDOW 0x20000000u
 
-typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_FOLD6502, G_MIX } guest;
+#define BRAM   0x4000u     /* the bus-timed machines' memory device (boards/busram.c), ... */
+#define BRAM_N 0x100u      /* ... its bytes: 0x10 on the guest's own, */
+#define B_DMA  0x4020u     /* a write steals its value's cycles, */
+#define B_LINE 0x4021u     /* the interrupt line, lowered by a write of 0 */
+
+typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_FOLD6502, G_MIX, G_BUS6502, G_BUSZ80 } guest;
+
+static void put_bytes(uam_machine *m, uint64_t at, const uint8_t *c, size_t n)
+{
+    if (uam_space_load_bytes(uam_machine_space(m), at, c, n) != UAM_OK)
+        die("cannot place the code");
+}
+
+/* A 6502 starts where its reset vector says, whatever the machine's reset pc: the vector is
+ * written and the machine reset again (its RAM and devices stand at their reset state). */
+static void start_6502(uam_machine *m)
+{
+    static const uint8_t v[] = { CODE & 0xFF, CODE >> 8 };
+    put_bytes(m, UAM_M6502_VEC_RESET, v, sizeof(v));
+    if (uam_machine_reset(m, CODE) != UAM_OK || uam_hart_pc(uam_machine_hart(m, 0)) != CODE)
+        die("a 6502 does not start at its guest");
+}
 
 static void put_guest(uam_machine *m, guest g)
 {
@@ -308,10 +341,46 @@ static void put_guest(uam_machine *m, guest g)
                                      WORD >> 8, 0x8D, WORD & 0xFF, WORD >> 8, 0xEE,
                                      (WORD + 1) & 0xFF, (WORD + 1) >> 8, 0x4C, CODE & 0xFF,
                                      CODE >> 8 };
-        if (uam_space_load_bytes(uam_machine_space(m), CODE, c, sizeof(c)) != UAM_OK)
-            die("cannot place the code");
+        put_bytes(m, CODE, c, sizeof(c));
+        start_6502(m);
         return;
     }
+    case G_BUS6502:
+    case G_BUSZ80:
+        break;   /* below */
+    }
+    if (g == G_BUS6502) {
+        /* ldx #$ff; txs; cli; loop: clc; lda FOLD; adc $4010; sta $4010; inc $4011;
+         * sta WORD; and #7; sta $4020 (a DMA of 0 to 7 cycles); inc WORD+1; jmp loop */
+        static const uint8_t c[] = { 0xA2, 0xFF, 0x9A, 0x58, 0x18, 0xAD, 0x00, 0x81, 0x6D, 0x10,
+                                     0x40, 0x8D, 0x10, 0x40, 0xEE, 0x11, 0x40, 0x8D, 0x00, 0x80,
+                                     0x29, 0x07, 0x8D, 0x20, 0x40, 0xEE, 0x01, 0x80, 0x4C, 0x04,
+                                     0x10 };
+        /* the interrupt, at $1100: pha; inc $4012; lda #0; sta $4021; pla; rti */
+        static const uint8_t h[] = { 0x48, 0xEE, 0x12, 0x40, 0xA9, 0x00, 0x8D, 0x21, 0x40, 0x68,
+                                     0x40 };
+        static const uint8_t v[] = { 0x00, 0x11 };
+        put_bytes(m, CODE, c, sizeof(c));
+        put_bytes(m, 0x1100, h, sizeof(h));
+        put_bytes(m, 0xFFFE, v, sizeof(v));
+        start_6502(m);
+        return;
+    }
+    if (g == G_BUSZ80) {
+        /* ld sp,$7f00; im 1; ei; loop: ld a,(FOLD); ld hl,$4010; add a,(hl); ld (hl),a;
+         * inc hl; inc (hl); ld (WORD),a; and 7; ld ($4020),a; ld hl,WORD+1; inc (hl);
+         * jp loop */
+        static const uint8_t c[] = { 0x31, 0x00, 0x7F, 0xED, 0x56, 0xFB, 0x3A, 0x00, 0x81, 0x21,
+                                     0x10, 0x40, 0x86, 0x77, 0x23, 0x34, 0x32, 0x00, 0x80, 0xE6,
+                                     0x07, 0x32, 0x20, 0x40, 0x21, 0x01, 0x80, 0x34, 0xC3, 0x06,
+                                     0x10 };
+        /* the interrupt, at $38: push af; push hl; ld hl,$4012; inc (hl); xor a; ld ($4021),a;
+         * pop hl; pop af; ei; ret */
+        static const uint8_t h[] = { 0xF5, 0xE5, 0x21, 0x12, 0x40, 0x34, 0xAF, 0x32, 0x21, 0x40,
+                                     0xE1, 0xF1, 0xFB, 0xC9 };
+        put_bytes(m, CODE, c, sizeof(c));
+        put_bytes(m, 0x38, h, sizeof(h));
+        return;
     }
     if (uam_space_load_bytes(uam_machine_space(m), CODE, p, n * 4) != UAM_OK)
         die("cannot place the code");
@@ -604,6 +673,8 @@ typedef struct dtdev {
     unsigned       burst;           /* sends in bursts of this many, `gap` ticks between */
     uint64_t       gap, nsent;
     uint64_t       stop_at;         /* stops its machine at its first tick at or past it */
+    uint64_t       steal_max;       /* each tick steals 1 to this many cycles (0: none) from a
+                                     * hart of its machine, the next one each time */
     uint32_t       fold;
     uint64_t       events, order;   /* the event order: a count and a hash */
 } dtdev;
@@ -636,6 +707,14 @@ static void dt_tick(void *ctx)
     }
     if (!d->port || d->wire)
         uam_signal_set(&d->out, !d->out.level);
+    if (d->steal_max) {
+        /* (from the tick's number and time alone: the same however the run is cut) */
+        const uint64_t k = uam_clock_now(d->clock) / d->period;
+        uam_hart *h = uam_machine_hart(d->m, (unsigned)(k % uam_machine_nharts(d->m)));
+        if (uam_hart_steal(h, uam_clock_now(uam_machine_clock(d->m)), 1 + k * 7 % d->steal_max)
+            != UAM_OK)
+            die("a steal refused");
+    }
     uint64_t next = d->period;
     if (d->burst && ++d->nsent % d->burst == 0)   /* the last of a burst: silent for `gap` */
         next = d->gap;
@@ -735,6 +814,7 @@ typedef struct dt_world {
     unsigned   n;
     dtdev     *dev[DT_MACHINES];          /* NULL: a machine without one */
     dt_tap     tap[DT_MACHINES];          /* m NULL: no tap */
+    uam_device *bram[DT_MACHINES];        /* a bus-timed machine's memory device */
 } dt_world;
 
 enum { DT_IMG_A = 1, DT_IMG_B = 2, DT_IMG_MIPS = 4,
@@ -1370,6 +1450,161 @@ static uint64_t wakes_event(uint64_t *s)
     return ((1 + xs(s) % 398) * 1500 + 1000) * 1000;
 }
 
+/*
+ * steals: harts on cycle clocks of one cycle an instruction, without bus timing, whose device
+ * steals 1 to 40 cycles from them at each tick (uam_hart_steal: a DMA that holds the bus). Such
+ * a steal is taken whole at an instruction boundary, and one that would end past the time limit
+ * holds the hart there (REDESIGN 23.4), so a machine of unit cost stands short of its grant as
+ * one on a cost table does (22.17), which the threaded runner must see on every cycle clock.
+ * The joins are longer than any steal: nothing is late.
+ */
+static dtdev *steals_machine(dt_world *dw, unsigned harts, uint64_t hz, uint64_t period,
+                             uint64_t steal_max)
+{
+    uam_machine *m = dt_machine_isa(dw, &uam_isa_rv32, harts, hz);
+    for (unsigned h = 0; h < harts; h++)
+        dt_cycles(m, h, 1, 1, true);
+    dtdev *d = dt_device(dw, m, period);
+    d->steal_max = steal_max;
+    dt_lines(d);
+    d->wire = true;
+    return d;
+}
+static void steals_build(dt_world *dw)
+{
+    dtdev *d0 = steals_machine(dw, 1, 10000000u, 97, 40);
+    d0->port = dt_port(d0, "st", "st", 5000000);
+    dtdev *d1 = steals_machine(dw, 1, 7000000u, 61, 25);
+    d1->port = dt_port(d1, "st", "st", 6000000);
+    dtdev *d2 = dt_device(dw, dt_machine(dw, 100000000u), 1300);
+    dt_lines(d2);
+    d2->port = dt_port(d2, "st", "st", 5000000);
+    d2->wire = true;
+    dt_cross(dw, "m0/dev:out", "m1/dev:in0", 5000000);
+    dt_cross(dw, "m1/dev:out", "m0/dev:in0", 5000000);
+    dt_cross(dw, "m2/dev:out", "m0/dev:in1", 7000000);
+}
+
+/* steals-held: the same with cross wires shorter than the steals (1 us, 10 ticks): every
+ * machine often held before a steal at once, each waiting for another to move, and the one
+ * furthest behind made to move past its grant by that steal (uam_world_turns_forced). On
+ * threads that rests on the runner taking a hart of unit cost as one that can be held
+ * (threaded_runner.c, `holds`): without it no worker finds the fixpoint, and the run hangs. */
+static void steals_held_build(dt_world *dw)
+{
+    steals_machine(dw, 1, 10000000u, 97, 40);
+    steals_machine(dw, 1, 10000000u, 89, 40);
+    steals_machine(dw, 1, 8000000u, 71, 30);
+    dt_cross(dw, "m0/dev:out", "m1/dev:in0", 1000000);
+    dt_cross(dw, "m1/dev:out", "m0/dev:in0", 1000000);
+    dt_cross(dw, "m1/dev:out", "m2/dev:in0", 1500000);
+    dt_cross(dw, "m2/dev:out", "m0/dev:in1", 1000000);
+}
+
+/* steal-harts: machines of several harts in rounds with steals from each hart in turn: m0
+ * three RV32 harts of unit cost (one at 2/3 of the root), their guest mixing every hart's
+ * stores into one word (G_MIX: another interleaving is another word); m1 two 6502 harts on
+ * their cost tables; an RV32 on the instruction clock. (It found what test_turn_cut's
+ * `arrivals` now holds down: a message due between the hart that a timer waited for and the
+ * one furthest on, handed over with an earlier one.) */
+static void steal_harts_build(dt_world *dw)
+{
+    uam_machine *k0 = dt_machine_isa(dw, &uam_isa_rv32, 3, 10000000u);
+    dt_cycles(k0, 0, 1, 1, true);
+    dt_cycles(k0, 1, 2, 3, true);
+    dt_cycles(k0, 2, 1, 1, true);
+    uam_machine_set_quantum(k0, 50);
+    dtdev *d0 = dt_device(dw, k0, 67);
+    d0->steal_max = 30;
+    d0->port = dt_port(d0, "sh", "sh", 9000000);
+    dt_lines(d0);
+    uam_machine *k1 = dt_machine_isa(dw, &uam_isa_m6502, 2, 2000000u);
+    for (unsigned h = 0; h < 2; h++) {
+        if (uam_m6502_configure(uam_machine_hart(k1, h), &uam_m6502_nmos) != UAM_OK)
+            die("cannot configure a 6502");
+        dt_cycles(k1, h, 1, 1, false);
+    }
+    uam_machine_set_quantum(k1, 40);
+    dtdev *d1 = dt_device(dw, k1, 53);
+    d1->steal_max = 12;
+    d1->port = dt_port(d1, "sh", "sh", 25000000);
+    dt_lines(d1);
+    d1->wire = true;
+    dtdev *d2 = dt_device(dw, dt_machine(dw, 100000000u), 2100);
+    dt_lines(d2);
+    d2->port = dt_port(d2, "sh", "sh", 15000000);
+    d2->wire = true;
+    dt_cross(dw, "m1/dev:out", "m0/dev:in0", 20000000);
+    dt_cross(dw, "m2/dev:out", "m1/dev:in0", 18000000);
+}
+static void steal_harts_ready(dt_world *dw)
+{
+    put_guest(uam_world_machine(dw->w, 0), G_MIX);
+    put_guest(uam_world_machine(dw->w, 1), G_FOLD6502);
+    put_guest(uam_world_machine(dw->w, 2), G_FOLD);
+}
+
+/*
+ * bus: bus-timed machines (REDESIGN 23), a 6502 and a Z80, whose loop reads and writes a
+ * memory device that logs every access at its cycle, stalls each one, steals cycles for a DMA
+ * the guest starts and for one of its own timer's, and interrupts the guest: the log, in the
+ * machine's snapshot, holds the cycle of each access, so that where one lands inside its
+ * instruction reaches the records. What arrives (messages, a cross wire, folded into RAM) is
+ * what the loop adds. Beside them an RV32 on the instruction clock.
+ */
+static void bus_machine(dt_world *dw, const uam_isa *isa, uint64_t hz, uint64_t stall,
+                        const char *irq)
+{
+    uam_machine *m = dt_machine_isa(dw, isa, 1, hz);
+    uam_hart *h = uam_machine_hart(m, 0);
+    if ((isa == &uam_isa_z80 ? uam_z80_configure(h, &uam_z80_nmos_ref)
+                             : uam_m6502_configure(h, &uam_m6502_nmos)) != UAM_OK)
+        die("cannot configure a hart");
+    uam_clock *c = dt_cycles(m, 0, 1, 1, false);
+    uam_device *b = test_busram_create(m, "bram", BRAM, BRAM_N);
+    if (!b || uam_hart_set_bus_timing(h, true) != UAM_OK
+        || uam_space_map_device(uam_machine_space(m), b, BRAM, BRAM_N,
+                                &(uam_map_attrs){ .prio = 1 }) != UAM_OK
+        || uam_device_set_clock(b, c) != UAM_OK || uam_wire_named(m, "bram:irq", irq) != UAM_OK
+        || test_busram_set_stall(b, stall) != UAM_OK
+        || test_busram_set_dma(b, h, B_DMA, 7) != UAM_OK
+        /* one access may add its stall, the DMA it starts and a steal of the timer fired at it */
+        || uam_device_max_stall(b, stall + 7 + 7) != UAM_OK)
+        die("cannot make a bus-timed machine");
+    test_busram_set_line_at(b, B_LINE);
+    dw->bram[dw->n - 1] = b;
+}
+static void bus_build(dt_world *dw)
+{
+    bus_machine(dw, &uam_isa_m6502, 1000000u, 1, "hart0:irq0");
+    dtdev *d0 = dt_device(dw, uam_world_machine(dw->w, 0), 83);
+    d0->port = dt_port(d0, "bt", "bt", 40000000);
+    dt_lines(d0);
+    d0->wire = true;
+    bus_machine(dw, &uam_isa_z80, 3000000u, 2, "hart0:int");
+    dtdev *d1 = dt_device(dw, uam_world_machine(dw->w, 1), 311);
+    d1->port = dt_port(d1, "bt", "bt", 45000000);
+    dt_lines(d1);
+    d1->wire = true;
+    dtdev *d2 = dt_device(dw, dt_machine(dw, 100000000u), 7100);
+    d2->port = dt_port(d2, "bt", "bt", 50000000);
+    dt_lines(d2);
+    d2->wire = true;
+    dt_cross(dw, "m0/dev:out", "m1/dev:in0", 40000000);
+    dt_cross(dw, "m1/dev:out", "m0/dev:in0", 35000000);
+    dt_cross(dw, "m2/dev:out", "m0/dev:in1", 60000000);
+}
+static void bus_ready(dt_world *dw)
+{
+    put_guest(uam_world_machine(dw->w, 0), G_BUS6502);
+    put_guest(uam_world_machine(dw->w, 1), G_BUSZ80);
+    put_guest(uam_world_machine(dw->w, 2), G_FOLD);
+    test_busram_set_period(dw->bram[0], 131, 131);
+    test_busram_dma_every(dw->bram[0], 57, 57, 5);
+    test_busram_set_period(dw->bram[1], 401, 401);
+    test_busram_dma_every(dw->bram[1], 149, 149, 6);
+}
+
 static const dt_spec worlds[] = {
     { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event, 0, 0,
       NULL, 0, false },
@@ -1401,6 +1636,14 @@ static const dt_spec worlds[] = {
       parks_points, 0, false },
     { "mates", mates_build, mates_ready, 600000000, 0x510E527FADE682D1u, NULL, 0, 0, NULL,
       1000000, false },
+    { "steals", steals_build, fold_all, 2000000000u, 0x1F83D9ABFB41BD6Bu, NULL, 0, 0, NULL, 0,
+      false },
+    { "steals-held", steals_held_build, fold_all, 1000000000u, 0x5BE0CD19137E2179u, NULL,
+      DT_LATE_SAME, 0, NULL, 0, false },
+    { "steal-harts", steal_harts_build, steal_harts_ready, 2000000000u, 0xCBBB9D5DC1059ED8u,
+      NULL, 0, 0, NULL, 0, false },
+    { "bus", bus_build, bus_ready, 6000000000u, 0x629A292A367CD507u, NULL, 0, 0, NULL, 0,
+      false },
     { "wakes", wakes_build, parks_ready, 600000000, 0x9B05688C2B3E6C1Fu, wakes_event, 0, 0,
       NULL, 0, false },
 };

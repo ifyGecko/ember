@@ -228,8 +228,7 @@ stall and arms no steal.
   the bus-timed ISAs' interrupt entries to leave held lines pending and the late lines in
   the `bus/HART` record. The boundary hold kept; a hold per line deferred by the owner
   (2026-12-26) until a board that depends on it is built (23.17). *(seen)*
-- **Rules no test pins:** `steal_halts` without `OTHER` on the Z80;
-  the threaded runner's hold of a boundary steal on a unit-cost hart. *(read)*
+- **Rules no test pins:** `steal_halts` without `OTHER` on the Z80. *(read)*
 - **The allowance for declared stalls is blanket** (every access, RAM too, at its width's
   most calls into a declaring device): earlier stops at a limit; x86-64's entries are
   foreseen at a bound of 544 accesses of up to 8 bytes, so a stalling x86-64 hart on a cost

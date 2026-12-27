@@ -92,8 +92,9 @@ with nothing to run spins about 50 us, then sleeps until a machine it depends on
   at the bound itself, which a worker may take in before or after its run to the bound
   (the time limit is tested before the barrier: the `turn-cut-armed` test). A hart held at
   a boundary by the time limit (a steal that would end past it, `docs/clock.md` "Bus
-  timing") stays held on threads on every cycle clock, unit cost included; no test runs a
-  bus-timed machine or a held steal on threads.
+  timing") stays held on threads on every cycle clock, unit cost included. The tester runs
+  held steals (`steals`, `steals-held`), steals on harts in rounds (`steal-harts`) and
+  bus-timed machines (`bus`) on threads.
 - **A run ended by a machine's stop under `UAM_WORLD_END_FIRST`** (what `uam-run` uses: the
   first machine to stop in world time ends the run): the stop that ends the run is the turn
   runner's, and the stopped machine and every machine at or behind its world time are the
@@ -390,6 +391,10 @@ reaches the guests' state:
 | `mips-pair` | the same around `rv32-mips-pair-test` (an RV32 and a big-endian MIPS32) |
 | `cycles` | harts on cycle clocks: two 6502s on their cost tables, an RV32 of two harts in rounds whose guest mixes both harts' stores into one word (so that another interleaving shows), one at 2/3 of its root, one on the instruction clock, a 6502 at one cycle an instruction; a bus and cross wires among them |
 | `takeback` | a machine asleep hearing two senders on one bus, passing on to a busy one: messages queued to it as it parks, and due at the tick its turn ended on |
+| `steals` | two machines on cycle clocks of one cycle an instruction whose device steals up to 40 cycles from the hart at each tick: a hart held short of its grant though it has no cost table |
+| `steals-held` | three such joined by cross wires shorter than the steals: every machine often held at once, one made to move |
+| `steal-harts` | steals from each hart in turn of three RV32 harts in rounds, and of two 6502 harts in rounds on their cost tables |
+| `bus` | a 6502 and a Z80 on bus timing with a memory device that logs each access at its cycle, stalls it, steals cycles and interrupts, beside an RV32 |
 | `held-harts` | `held` (below) with its first machine two 6502 harts in rounds on their cost tables |
 | `stops` | six machines at unlike rates, three of which stop, beside messages, cross wires and a machine asleep: its runs also end at each stop (below) |
 | `parks` | bursts of four messages to five machines asleep and nothing between, a pause point in each silence: the last message of a burst reaches machines that are parking |
