@@ -1742,7 +1742,9 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
             const uint32_t i = x->slice_cpu;
             uam_exec *e = x->harts[i];
             uam_cpu *cpu = e->cpu;
-            uint64_t left = max_insns ? max_insns - (x->retired - start) : UINT64_MAX;
+            /* (a hart may pass the limit by an instruction group: a delay slot) */
+            const uint64_t done = x->retired - start;
+            const uint64_t left = !max_insns ? UINT64_MAX : done < max_insns ? max_insns - done : 0;
             if (left == 0) {
                 why = UAM_STOP_INSN_LIMIT;
                 break;

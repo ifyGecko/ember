@@ -14,6 +14,7 @@
 #include "test_machine.h"
 #include "uam/coverage.h"
 #include "uam/fuzz.h"
+#include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
 
 static int n_checks, n_failed;
@@ -435,8 +436,97 @@ static void test_ids_and_reset_pcs(void)
     tm_free(m);
 }
 
+/* ---- the instruction limit on several harts ------------------------------ */
+
+/* Every MIPS hart counts round a loop of three: addiu t0,t0,1; b .-4; nop. The branch and
+ * its delay slot retire as one, so a limit that falls between them carries the run one
+ * instruction past it. uam_machine_run(m, n) stops at the first boundary at which n or more
+ * instructions in all have retired (machine.h): with UAM_STOP_INSN_LIMIT, at most a group's
+ * rest past n, however the slices end, and at the same point on every run and backend. */
+#define LOOP_PC 0x80001000u
+
+typedef struct stop_point {
+    uam_stop_reason why;
+    uint64_t pc[3], icount[3], total;
+} stop_point;
+
+static stop_point run_limited(backend bk, unsigned harts, uint32_t quantum, uint64_t n,
+                              unsigned runs)
+{
+    uam_machine *m = tm_new(&uam_isa_mips32);
+    CHECK(m, "mips machine");
+    if (!m)
+        exit(1);
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
+    CHECK(uam_machine_add_harts(m, &uam_isa_mips32, harts - 1) == UAM_OK, "%u harts", harts);
+    const bool be = uam_hart_big_endian(uam_machine_hart(m, 0));
+    for (unsigned h = 1; h < harts; h++)
+        CHECK(uam_hart_big_endian(uam_machine_hart(m, h)) == be, "hart %u's byte order", h);
+    static const uint32_t loop[] = { 0x25080001u /* addiu t0,t0,1 */,
+                                     0x1000FFFEu /* b LOOP_PC */, 0x00000000u /* nop */ };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(loop); i++) {
+        uint8_t b[4];
+        for (unsigned k = 0; k < 4; k++)
+            b[k] = (uint8_t)(loop[i] >> (be ? 24 - 8 * k : 8 * k));
+        CHECK(uam_bus_load_bytes(uam_machine_bus(m), 0x1000 + 4 * i, b, 4) == UAM_OK, "load");
+    }
+    uam_machine_set_quantum(m, quantum);
+    tm_seal_at(m, LOOP_PC);
+    if (bk != INTERP)
+        CHECK(uam_machine_set_jit(m, true), "jit available");
+    uam_machine_set_chain(m, bk != JIT_NOCHAIN);
+    stop_point p = { 0 };
+    /* A backstop: a limit missed ends at this time bound rather than never. */
+    uam_machine_set_max_time(m, uam_clock_now(uam_machine_clock(m)) + 8 * n * runs + 100000);
+    uint64_t done = 0;
+    for (unsigned r = 0; r < runs; r++) {   /* split into `runs` runs of n */
+        const uint64_t before = uam_machine_icount(m);
+        p.why = uam_machine_run(m, n);
+        const uint64_t ran = uam_machine_icount(m) - before;
+        CHECK(p.why == UAM_STOP_INSN_LIMIT && ran >= n && ran <= n + 1,
+              "%s, %u harts, quantum %u, -n %llu (run %u): stop %d after %llu instructions",
+              bk_name[bk], harts, quantum, (unsigned long long)n, r, (int)p.why,
+              (unsigned long long)ran);
+        done += ran;
+        if (p.why != UAM_STOP_INSN_LIMIT)
+            break;
+    }
+    for (unsigned h = 0; h < harts; h++) {
+        p.pc[h] = uam_hart_pc(uam_machine_hart(m, h));
+        p.icount[h] = uam_hart_icount(uam_machine_hart(m, h));
+    }
+    p.total = done;
+    tm_free(m);
+    return p;
+}
+
+static void test_insn_limit(void)
+{
+    static const uint64_t ns[] = { 1, 2, 5, 7, 1001, 1002, 4097, 99998, 99999 };
+    static const uint32_t quanta[] = { 0, 7, 97 };
+    for (unsigned harts = 2; harts <= 3; harts++)
+        for (size_t qi = 0; qi < UAM_ARRAY_LEN(quanta); qi++)
+            for (size_t ni = 0; ni < UAM_ARRAY_LEN(ns); ni++) {
+                const unsigned runs = ns[ni] < 10000 ? 3 : 1;
+                stop_point ref = { 0 };
+                for (int bk = INTERP; bk <= JIT_NOCHAIN; bk++)
+                    for (int again = 0; again < 2; again++) {
+                        stop_point p = run_limited((backend)bk, harts, quanta[qi], ns[ni], runs);
+                        if (bk == INTERP && !again) {
+                            ref = p;
+                            continue;
+                        }
+                        CHECK(!memcmp(&p, &ref, sizeof(p)),
+                              "%s, %u harts, quantum %u, -n %llu: the stop point of the "
+                              "interpreter's first run", bk_name[bk], harts, quanta[qi],
+                              (unsigned long long)ns[ni]);
+                    }
+            }
+}
+
 int main(void)
 {
+    test_insn_limit();
     for (int bk = INTERP; bk <= JIT; bk++) {
         test_hooks((backend)bk);
         test_fuzz((backend)bk);

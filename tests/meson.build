@@ -713,6 +713,12 @@ if have_rv
     ['rv32-smptest-unit', uam_run, 'rv32-ref', rv['smptest'],
      ['3000', '70001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
   ]
+  # -n N on several harts (both clocks, interpreter and JIT): the limit's exit after N
+  # instructions in all, or the rest of an instruction group more (machine.h), the same
+  # stop and state digest on every run and backend (runner/insn-limit-check.sh).
+  test('insn-limit-rv32', sh,
+    args: [files('runner/insn-limit-check.sh'), uam_run, 'rv32-ref', rv['smptest'], '0'],
+    suite: 'runner', kwargs: std)
   # Runs cut at a pc hook (--snapshot-at, --break then --load-snapshot) end with the uncut
   # run's state digest, one hart and four, interpreter and JIT (snapshot/hook-split-check.sh).
   test('hook-split-rv32-selftest', sh,
@@ -788,6 +794,14 @@ if have_mips
     ['mips-smptest-be-unit', uam_run, 'mips-ref', fw_mips['smptest-be'],
      ['50000', '--', '-o', 'cpus=4', '--quantum', '333', '-o', 'clock=unit']],
   ]
+  # -n N on several harts (runner/insn-limit-check.sh; the slack: a delay slot)
+  test('insn-limit-mips-be', sh,
+    args: [files('runner/insn-limit-check.sh'), uam_run, 'mips-ref', fw_mips['smptest-be'], '1'],
+    suite: 'runner', kwargs: std)
+  test('insn-limit-mips-el', sh,
+    args: [files('runner/insn-limit-check.sh'), uam_run, 'mipsel-ref', fw_mips['smptest-el'], '1',
+           '--quantum', '97'],
+    suite: 'runner', kwargs: std)
   covs += [
     ['mips-selftest-be', 'mips-ref', fw_mips['selftest-be'], []],
     ['mips-selftest-el', 'mipsel-ref', fw_mips['selftest-el'], []],
@@ -828,6 +842,15 @@ if have_arm
     ['arm-smptest-thumb-be-unit', uam_run, 'armeb-ref', fw_arm['smptest-thumb-be'],
      ['40000', '--', '-o', 'cpus=4', '--quantum', '211', '-o', 'clock=unit']],
   ]
+  # -n N on several harts (runner/insn-limit-check.sh; Thumb's slack: the rest of an IT block)
+  test('insn-limit-thumb-be', sh,
+    args: [files('runner/insn-limit-check.sh'), uam_run, 'armeb-ref', fw_arm['smptest-thumb-be'],
+           '4'],
+    suite: 'runner', kwargs: std)
+  test('insn-limit-arm', sh,
+    args: [files('runner/insn-limit-check.sh'), uam_run, 'arm-ref', fw_arm['smptest-arm'], '0',
+           '--quantum', '211'],
+    suite: 'runner', kwargs: std)
   covs += [
     ['arm-selftest-arm', 'arm-ref', fw_arm['selftest-arm'], []],
     ['arm-selftest-thumb', 'arm-ref', fw_arm['selftest-thumb'], []],
@@ -1025,6 +1048,10 @@ if have_ppc
     ['ppc-selftest-booke', uam_run, 'ppc-ref', fw_ppc['selftest-booke'],
      ['1', '8000', '8400', '9500', '11900', '13000', '14850', '--'] + booke],
   ]
+  # -n N on several harts (runner/insn-limit-check.sh)
+  test('insn-limit-ppc', sh,
+    args: [files('runner/insn-limit-check.sh'), uam_run, 'ppc-ref', fw_ppc['smptest'], '0'],
+    suite: 'runner', kwargs: std)
   covs += [
     ['ppc-selftest', 'ppc-ref', fw_ppc['selftest'], []],
     ['ppc-selftest-booke', 'ppc-ref', fw_ppc['selftest-booke'], ['--'] + booke],

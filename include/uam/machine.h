@@ -329,7 +329,12 @@ uam_clock  *uam_machine_clock(uam_machine *m);
 /*
  * Running. uam_machine_run, the world's runner's entry for one machine (world.h), runs
  * every hart, interleaved (uam_machine_add_harts), until something stops it, or for
- * max_insns instructions in all (0: no limit). uam_machine_stop requests a stop with a
+ * max_insns instructions in all (0: no limit): UAM_STOP_INSN_LIMIT at the first instruction
+ * boundary at which max_insns or more have retired since the run began, every hart's
+ * counted, on one hart or several, either clock; an instruction group that retires as one
+ * (a branch and its delay slot, the rest of a Thumb IT block) may carry it past by the
+ * rest of the group. Where it stops is the same on every run and on either backend (the
+ * hart running then, its pc, every hart's state). uam_machine_stop requests a stop with a
  * status (an exit code; what TRAP HALT and a test finisher report): safe from a device, a
  * hook, or a signal handler (one that interrupts the thread running the machine, or any
  * in a program of one thread), and the only call on a machine that is; no call on a
