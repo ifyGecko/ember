@@ -205,7 +205,10 @@ A change to the JIT is checked before it is timed:
   the tree and compares the code: equal when a change emits the same native code. REF
   needs `--jit-code` for `code` (`--state-digest` for `base`); an older REF is refused,
   so for it build REF with the commit that added `--jit-code` applied and use
-  `identity.sh code-record RBUILD DIR` and `identity.sh compare`.
+  `identity.sh code-record RBUILD DIR` and `identity.sh compare`. Both runs take the tree's
+  table: a row REF's table lacks is still run on both and its differences are marked
+  `new row:` (listed after the rows of both tables), and a row only REF's table has is
+  named as vanished (not run).
 - a change to F ops (the core's entry points, an FPU's lifting, the x86-64 JIT's host
   instructions) also needs `fprofile`, `fp_host` and the FPU pins' `*-lifted-*` tests,
   which `meson test` runs; `build/tests/test_fp_host --cases N` runs the host

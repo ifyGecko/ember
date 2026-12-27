@@ -11,7 +11,11 @@
 #                                     Exit 0: identical. This is the gate.
 #   identity.sh record RBUILD DIR [BUILD]   run the table with the runners built in RBUILD
 #                                           over BUILD's images, results into DIR
-#   identity.sh compare DIR_A DIR_B         compare two recordings
+#   identity.sh compare DIR_A DIR_B [ROWS_A ROWS_B]   compare two recordings; ROWS_A and
+#                                           ROWS_B, the row names of each side's table, mark
+#                                           a row only B's table has "new row" and list the
+#                                           rows only A's has as vanished (base and code
+#                                           pass REF's table and BUILD's)
 #   identity.sh self [BUILD]                the table twice with BUILD's runners: the same
 #                                           both times, and the interpreter's digest the
 #                                           JIT's on every row (the `identity` test)
@@ -36,7 +40,7 @@
 # options no row uses; the fuzz harness, monitor, gdb stub and links (their own suites).
 set -eu
 
-usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -ge 1 ] || usage
 cmd=$1
 shift
@@ -176,8 +180,9 @@ code_record() {
     echo "identity: $n runs' code recorded in $dir"
 }
 
-# build_ref REF WORK: REF's runners, built in WORK/build from a worktree at WORK/src that
-# is removed when the script exits; sets work.
+# build_ref REF WORK BUILD: REF's runners, built in WORK/build from a worktree at WORK/src that
+# is removed when the script exits; sets work. WORK/rows.ref and WORK/rows.head get the
+# names of REF's rows and of BUILD's.
 build_ref() {
     top=$(git rev-parse --show-toplevel)
     rev=$(git rev-parse --verify "$1^{commit}")
@@ -192,18 +197,53 @@ build_ref() {
         || { echo "identity: meson setup of $1 failed ($work/setup.log)" >&2; exit 2; }
     meson compile -C "$work/build" uam-run uam-test-run >"$work/compile.log" 2>&1 \
         || { echo "identity: building $1 failed ($work/compile.log)" >&2; exit 2; }
+    # The names of REF's own rows, from the command that writes its table (none: REF has no
+    # table target, and no row is marked)
+    ninja -C "$work/build" -t commands tests/identity.list 2>/dev/null | grep -F 'identity.sh list' \
+        | tail -n 1 | tr ' ' '\n' | awk 'p { print; p = 0 } $0 == "::" { p = 1 }' \
+        >"$work/rows.ref" || true
+    cut -f1 "$3/tests/identity.list" >"$work/rows.head"
 }
 
-compare() {   # DIR_A DIR_B
+# row_of FILE: the row a recorded file is of (NAME.interp.out, NAME.jit.err, NAME.code, ...).
+row_of() {
+    f=${1##*/}
+    case $f in
+    *.interp.out|*.interp.err|*.jit.out|*.jit.err) f=${f%.*}; echo "${f%.*}" ;;
+    *) echo "${f%.*}" ;;
+    esac
+}
+
+compare() {   # DIR_A DIR_B [ROWS_A ROWS_B]
+    new="" gone=""
+    if [ $# -ge 4 ] && [ -s "$3" ]; then   # rows only B's table has, rows only A's has
+        new=$(sort -u "$3" | comm -13 - "$(sort -u "$4" >"$4.sorted"; echo "$4.sorted")")
+        gone=$(sort -u "$3" | comm -23 - "$4.sorted")
+        rm -f "$4.sorted"
+    fi
+    rc=0
     if diff -r "$1" "$2" >"$2.diff" 2>&1; then
         rm -f "$2.diff"
         echo "identity: identical ($(ls "$1" | wc -l) files)"
-        return 0
+    else
+        echo "identity: DIFFERENT. Runs that differ:"
+        # the rows of both tables first, then the new rows' runs
+        grep -e '^diff ' -e '^Only in ' "$2.diff" | while IFS= read -r l; do
+            f=${l##* }
+            if [ -n "$new" ] && printf '%s\n' "$new" | grep -qxF "$(row_of "$f")"; then
+                echo "1  new row: $l"
+            else
+                echo "0  $l"
+            fi
+        done | sort -s -k1,1 | cut -c2- | head -40
+        echo "identity: the full diff is in $2.diff"
+        rc=1
     fi
-    echo "identity: DIFFERENT. Runs that differ:"
-    grep -e '^diff ' -e '^Only in ' "$2.diff" | sed 's/^/  /' | head -40
-    echo "identity: the full diff is in $2.diff"
-    return 1
+    # shellcheck disable=SC2086
+    [ -z "$new" ] || echo "identity: new rows (in this table, not in the base's; run on both):" $new
+    # shellcheck disable=SC2086
+    [ -z "$gone" ] || echo "identity: vanished rows (in the base's table, not in this one; not run):" $gone
+    return $rc
 }
 
 case $cmd in
@@ -230,8 +270,8 @@ record)
     record "$1" "$2" "${3:-$1}"
     ;;
 compare)
-    [ $# -eq 2 ] || usage
-    compare "$1" "$2"
+    [ $# -eq 2 ] || [ $# -eq 4 ] || usage
+    compare "$@"
     ;;
 self)
     build=${1:-build}
@@ -254,10 +294,10 @@ self)
 base)
     [ $# -ge 1 ] || usage
     build=${2:-build}
-    build_ref "$1" "$build/identity"
+    build_ref "$1" "$build/identity" "$build"
     record "$work/build" "$work/base" "$build"
     record "$build" "$work/head" "$build"
-    compare "$work/base" "$work/head"
+    compare "$work/base" "$work/head" "$work/rows.ref" "$work/rows.head"
     ;;
 code-record)
     [ $# -ge 2 ] || usage
@@ -266,10 +306,10 @@ code-record)
 code)
     [ $# -ge 1 ] || usage
     build=${2:-build}
-    build_ref "$1" "$build/identity-code"
+    build_ref "$1" "$build/identity-code" "$build"
     code_record "$work/build" "$work/base" "$build"
     code_record "$build" "$work/head" "$build"
-    compare "$work/base" "$work/head"
+    compare "$work/base" "$work/head" "$work/rows.ref" "$work/rows.head"
     ;;
 *) usage ;;
 esac
