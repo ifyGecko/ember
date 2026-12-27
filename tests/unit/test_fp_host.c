@@ -750,6 +750,7 @@ static void differential(unsigned long cases)
     uam_builder b;
     uam_builder_init(&b, 64);
     uam_block *blk[160][N_ENVFORMS][N_SHAPES];
+    const uint64_t flushes = ex.stats.jit_arena_flushes;
     for (unsigned v = 0; v < n_vars; v++)
         for (unsigned e = 0; e < N_ENVFORMS; e++)
             for (unsigned sh = 0; sh < N_SHAPES; sh++)
@@ -768,6 +769,11 @@ static void differential(unsigned long cases)
          * that the code arena never fills (its recycling would free the blocks above) */
         if (n % 64 == 0 && n / 64 < 8000) {
             uam_block *ib = make_block(&b, v, envform, SHAPE_PLAIN, o);
+            if (ex.stats.jit_arena_flushes != flushes) {
+                fprintf(stderr, "test_fp_host: the code arena filled: it must hold every block "
+                        "(UAM_JIT_ARENA)\n");
+                exit(1);
+            }
             one_case(v, vi, ib, envform, o, true);
             uam_block_free(ib);
         } else {

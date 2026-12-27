@@ -1747,6 +1747,18 @@ static uam_block_result lk_run(const uam_block *blk, uint32_t *hops)
     return r;
 }
 
+/* Every key's blocks compiled, each under its key. */
+static void lk_compile(void)
+{
+    for (unsigned k = 0; k < LK_KEYS; k++) {
+        lk_enter(k);
+        uam_jit_compile(ex.jit, lk[k].src_direct);
+        uam_jit_compile(ex.jit, lk[k].src_computed);
+        uam_jit_compile(ex.jit, lk[k].t1);
+        uam_jit_compile(ex.jit, lk[k].t2);
+    }
+}
+
 static uint64_t lk_mark(void)
 {
     uint64_t v;
@@ -1857,16 +1869,16 @@ static void level_links(void)
     for (unsigned k = 0; k < LK_KEYS; k++) {
         lk[k].priv = k & 1;
         lk[k].code = k >> 1 ? 0x5500u + (k >> 1) : 0;
-        lk_enter(k);
         lk[k].src_direct = lk_source(&b, false);
         lk[k].src_computed = lk_source(&b, true);
         lk[k].t1 = lk_target(&b, LK_T1, lk_marker(k, 1));
         lk[k].t2 = lk_target(&b, LK_T2, lk_marker(k, 2));
-        uam_jit_compile(ex.jit, lk[k].src_direct);
-        uam_jit_compile(ex.jit, lk[k].src_computed);
-        uam_jit_compile(ex.jit, lk[k].t1);
-        uam_jit_compile(ex.jit, lk[k].t2);
     }
+    /* the arena filling up in between drops the blocks compiled before: all of them again */
+    const uint64_t flushes = ex.stats.jit_arena_flushes;
+    lk_compile();
+    if (ex.stats.jit_arena_flushes != flushes)
+        lk_compile();
     memset(regfile, 0, REGFILE);
     cpu.icount = ICOUNT0;
 
