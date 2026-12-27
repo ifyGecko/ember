@@ -1845,6 +1845,10 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
     (section 9). **Q profile and word-addressed regions** with the first DSP ISA.
 13. **A prototype of the speculative hart runner,** then a decision.
 14. **Region tier** (5.2).
+15. **Service-level emulation** beside hardware-level (section 24): the service brick, the
+    user-mode hart, thread contexts made at run time, and the rules that keep a service
+    repeatable. Asked for by the owner on 2026-12-26; a study stage first. Independent of
+    steps 12 to 14, though its user-mode hart shares step 12's host-mapped spaces.
 
 New ISAs (3.2) are separate pieces of work that can start now that step 3 is done.
 
@@ -12312,3 +12316,90 @@ section). 23.13's row T7: `docs/clock.md`'s bus timing, the skills, this section
   6502).
 - **23.18** rewritten as one list: decisions for the owner (thirteen of bus timing, seven
   of 10a), known limits, not established, test gaps.
+
+---
+
+## 24. Step 15: service-level emulation
+
+Asked for by the owner on 2026-12-26. Not started, not yet specified: this section is the
+brief for the study stage that specifies it. No machine is its target.
+
+### 24.1 What it is for
+
+Ember emulates at the hardware level: every register a guest touches is answered by a
+device, and the guest's own system software runs on top. That stays, and stays the
+default. Some machines are too large to model that way to any purpose (a full operating
+system over dozens of devices, where the program of interest only ever calls the system).
+For those a board answers the *expectation* instead of the hardware: a system call or a
+library call is served by host code, and what the host can do natively it does.
+
+The two are not modes of ember but kinds of brick in one machine. A board may run the
+processor and memory exactly and answer the operating system at service level, or answer
+one device at service level and model the rest, brick by brick.
+
+### 24.2 What exists
+
+| Piece | State |
+|---|---|
+| Host code at a guest address | Done: board hooks, `--on` rules, continuation hooks |
+| A service's state in a snapshot | Done: named state parts |
+| The outside world (files, network, input, time) | Done: backends with recorded streams, the clock |
+| Loading a program | Regions, images and hooks are enough; formats and import tables are the board's |
+
+### 24.3 What is to be built
+
+1. **The service brick.** An ISA hands its system-call instruction (and any other trap the
+   board names) to a host handler instead of raising the exception into the guest. The
+   handler declares what it may do, as helpers do today (touch memory, fault, switch
+   thread, pass time), so the limit rule, the JITs and bus timing can foresee it. Small per
+   ISA; one generic contract.
+2. **The user-mode hart.** A hart profile with no privileged side: a flat address space,
+   no translation walk, system registers refused. Overlaps step 12's host-mapped spaces,
+   and can land before them on the ordinary data TLB.
+3. **Thread contexts at run time.** A service creates, switches and destroys guest
+   threads; today a hart is a fixed processor placed before sealing. Contexts are state
+   (saved, restored, named in the tools, visible to gdb as threads), scheduled by the
+   service on the harts the board placed. The one new concept of the step.
+4. **The repeatability rule, enforced.** A service sees time only through the machine's
+   clock and the world only through backends. Then snapshots, replay and fuzzing hold on a
+   service-level board as on any other. A brick declares that it keeps the rule; the fit
+   check refuses record, replay and fuzzing on a machine with one that does not, as it
+   refuses live input today.
+5. **The tools.** Traces of service calls (opt-in, like `--trace mmio`), the monitor and
+   gdb showing thread contexts, a service's objects readable by name.
+6. **A worked example and its tests.** A user-mode program on an ISA ember already has,
+   on a test board with a handful of services (write, time, thread create and join, a
+   lock), run on the interpreter and both JITs, cut at every limit, snapshotted, recorded
+   and replayed, and fuzzed. In `tests/boards`, generic to no product.
+7. **Docs and the skills.** When to choose which level, and what a service must not do.
+
+Not in this step: a command-level graphics stream (the video class presents pixels; a
+stream of drawing commands for a host graphics API is its own piece of work, the same
+size at either level of emulation), and any one operating system's services, which belong
+to that board's tree.
+
+### 24.4 What it does not change
+
+- A board of hardware-level bricks is byte-identical and pays nothing (the identity
+  gates).
+- The speed of a large machine still rests on steps 12 and 13 and the V profile. Service
+  level removes the system software and most devices from what must be modelled, not the
+  processors' work.
+
+### 24.5 The trade-off, to be kept in the docs
+
+A hardware-level run executes the real system software, so a fault found in it is a fault
+of the firmware. A service is only as faithful as it was written: a crash on a
+service-level board may be the service's. Fuzzing at service level is therefore for
+application code, not for the system software a service stands in for. Keeping the level
+a choice per brick is what makes that acceptable.
+
+### 24.6 For the study stage to settle
+
+- The handler's contract: which effects it declares, and how a call that blocks (a wait,
+  a sleep) yields the hart without the handler holding host state across a snapshot.
+- Thread contexts against harts: how many contexts run at once, who schedules, and what
+  the world's runners and the determinism tester see.
+- Whether a service call costs time on a cycle clock, and who says how much.
+- How a service's objects are named in the tools.
+- Where the user-mode hart meets step 12, and which lands first.
