@@ -139,7 +139,10 @@ meson install -C build                   # headers, libraries, uam-run, uam-link
 one: the toolchain prefixes of the test firmware (below), `buildtype`, `b_sanitize=address`,
 `c_args`, `-Dtests=false` (the library and the runner only), `-Djitdiff_blocks=N` (the
 length of `jitdiff-soak`), `-Dthroughput_ref=` (empty: the fuzz-throughput test only
-reports), `-Dlink_throughput_ref=` (the same for link-throughput). The tests are registered one per check (`rv32-ref` self-test on the interpreter,
+reports), `-Dlink_throughput_ref=` (the same for link-throughput). The whole suite runs in a
+`-Db_sanitize=address,undefined` build too (`meson test --timeout-multiplier 5`; the two
+throughput tests then only report); for `-Db_sanitize=thread` see `docs/threads.md`. The
+tests are registered one per check (`rv32-ref` self-test on the interpreter,
 on the JIT, each snapshot split, ...), run in parallel, and report failures by name; the
 full output of each is in `build/meson-logs/testlog.txt`. A test firmware is built only
 when its toolchain is found: the summary at the end of `meson setup` says which were, and

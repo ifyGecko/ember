@@ -44,7 +44,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
   left it, and only a device or ISA that places its regions again from its own restored
   state is right (PCI's BARs, `bus_restore`; x86's APIC page, `x86_restored`). An older ember
   refuses a snapshot that holds a `places` record ("holds state for 'places'"). *(read)*
-- **A leak in `tests/unit/test_core.c`, `test_subpage_cache`.** *(seen, ASan)*
 - **Two board registrations at once from two threads race** (`uam_board_register` reads
   the count and stores without a lock); the registry is documented as written before
   any world is sealed. *(read)*
@@ -86,12 +85,6 @@ spin-skipped (every instruction advances R; skipping them needs a wider spin det
   until an instruction or time limit.** *(seen)*
 - **`bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` never finish,** on the default
   clock too. *(seen)*
-- **`test_jitdiff`'s `random_start` draws in argument-evaluation order,** so its
-  sequence depends on the compiler. So does the block generator (`new_value`, the memory,
-  system and trap ops): an x86-64 and an AArch64 build draw different blocks (level F:
-  4 336 and 4 234 F ops at the defaults). *(seen)*
-- **The arena-recycle flaw fixed in `test_jitdiff`'s ring test (`7746f74`) may remain at
-  its other sites that compile several blocks.** *(read)*
 - **`uam_sched_next` could be inlined** into the cycle run loop's deadline. *(read)*
 - **The PowerPC and x86 ISA hot functions are not in the `UAM_HOT` group**
   (`src/include/uam/hot.h`); the group needs the default GNU ELF link script, and other
@@ -245,8 +238,6 @@ stall and arms no steal.
 
 ## Build and tools
 
-- **Sanitizer builds do not link the ext-run and pkgconfig tests.** *(seen)*
-- **`fuzz/cov_region.c` uses `__atomic_thread_fence`, which fails `-Werror=tsan`.** *(seen)*
 - **Scripts in `tools/` run cross-built binaries without the exe wrapper.** *(seen)*
 - **The `monitor` test fails now and then under load** (broken pipe in
   `monitor-check.py`); it passes alone. *(seen)*

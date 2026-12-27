@@ -4052,10 +4052,12 @@ a guest sees today unless it is fixed; each fix is a gated change of its own.
 
 - `-Dbuildtype=release` fails to build under `-Werror` (format truncation) in
   `src/machine/seal.c`, `src/machine/snapshot.c:1408` and, since R1,
-  `src/core/regs.c:730`.
+  `src/core/regs.c:730`. (Clean-up stage 7: fixed; gcc and clang build both the release
+  and the default build type clean.)
 - `rv32-mips-gdb` failed once during R7 and passed when run again; not investigated.
 - `skills/tests/run-tests.sh` was seen to stop silently after a failure, without its
-  summary line; not investigated.
+  summary line; not investigated. (Clean-up stage 7: fixed; a step that fails outside a
+  check stops the run with a FAIL line and the totals.)
 - The AVR32 interrupt controller was checked by `test_avr32`, the pins and a peek
   harness only: there is no AVR32 guest image (no toolchain), and no identity row runs
   the AVR32 board.
@@ -5104,7 +5106,8 @@ a guest sees on a default board; each fix is a gated change of its own.
   machine's `/tmp` has no more than that free.
 - `tools/identity.sh` cannot mark a row as new: when a stage adds a row its REF cannot
   run (a kept row before the brick existed), the gate reports that row's files as
-  different, and the reader must tell them from a real difference.
+  different, and the reader must tell them from a real difference. (Clean-up stage 7:
+  fixed; such a row's lines start with `new row:`, after the changed rows.)
 
 **Left by choice**
 
@@ -6341,10 +6344,12 @@ a guest sees on a default board; each fix is a gated change of its own.
 - `bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` never finish, on the default clock
   too (secondary harts running the bench image); not looked into.
 - `test_jitdiff`'s `random_start` draws random numbers in argument-evaluation order, so
-  its sequence depends on the compiler.
+  its sequence depends on the compiler. (Clean-up stage 7: fixed, with its block generator
+  and nine other test files; gcc and clang builds print the same counts.)
 - The arena-recycle flaw `7746f74` fixed in `test_jitdiff`'s ring test (blocks compiled
   before a recycle ran their dropped code) may remain at the test's other sites that
-  compile several blocks.
+  compile several blocks. (Clean-up stage 7: it did in `level_links`, fixed; no arena size
+  makes the others fail.)
 - `isa/pic8/pic_system.c`'s header comment still lists instruction timing as not
   modelled; `include/uam/clock.h`'s and `src/include/uam/sched.h`'s opening comments
   describe only the instruction clock's `now`.
@@ -7260,7 +7265,8 @@ a guest sees; each fix is a gated change of its own.
   arguments (`new_value`, the memory, system and trap ops), so its blocks, not only its
   start states (`random_start`, 19.22), depend on the compiler's order of evaluation: an
   x86-64 and an AArch64 build draw different blocks (level F 4 336 and 4 234 F ops at the
-  defaults). The comment that said otherwise was corrected at F9.
+  defaults). The comment that said otherwise was corrected at F9. (Clean-up stage 7:
+  fixed, 19.22.)
 - `cycles_pic` takes more than ten minutes under AArch64 user-mode emulation.
 
 **Checked, not a defect**
