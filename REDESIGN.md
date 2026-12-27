@@ -5093,10 +5093,11 @@ a guest sees on a default board; each fix is a gated change of its own.
 
 **What no image tests**
 
-- PAE paging on a kept x86 hart is tested at the translate level in `test_keep`, and by
-  no operating-system image (`os-x86.S` runs 4-level paging); 32-bit paging the same.
-- A multi-hart kept MIPS board is untested: `os.c` runs one hart, and `test_keep` runs
-  several kept harts only on PowerPC (`tlbie` on four).
+- 32-bit paging on a kept x86 hart is tested at the translate level in `test_keep`, and by
+  no image (`os-x86.S` runs 4-level paging). PAE paging and a multi-hart kept MIPS board
+  have an image each since clean-up stage 8 (suite `kept`: `firmware-x86/pae.asm`,
+  `firmware-mips/tlbsmp.c`), run whole, cut, restored into a machine that ran on, and as
+  fuzz iterations.
 - The AArch64 host was checked under user-mode emulation only (18.5): no timing of any
   stage on that host.
 

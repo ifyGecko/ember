@@ -27,6 +27,10 @@ if have_mips
       output: 'selftest-' + end + '.dis', input: fw_mips['selftest-' + end], capture: true,
       command: [find_program(tools[2] + 'objdump'), '-d', '@INPUT@'])
   endforeach
+  # Several processors with a TLB and address spaces each, for kept harts (tlbsmp.c).
+  fw_mips += {'tlbsmp': custom_target('mips-tlbsmp',
+    output: 'tlbsmp-be.elf', input: files('tlbstart.S', 'tlbsmp.c'), depend_files: files('link.ld'),
+    command: [mips_be_gcc, '-EB', mips_flags, '-Wl,--no-warn-rwx-segments', '@INPUT@', '-o', '@OUTPUT@'])}
   # The MIPS32 machine of rv32-mips-pair-test (tests/firmware/pair.h), big-endian, with
   # tests/mixed's entry and link script (kseg0 0x80020000: its RAM is at physical 0).
   fw_mips += {'pairtest': custom_target('mips-pairtest',

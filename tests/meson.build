@@ -18,6 +18,8 @@
 #                 interpreter, JIT and split by a snapshot
 #   domains       reset domains (rv32-domain-test): a domain's members reset, the rest
 #                 not, interpreter, JIT and split by a snapshot
+#   kept          harts whose caches are kept: x86 with PAE paging, four MIPS processors with
+#                 a TLB each, through snapshots, restores and fuzz iterations
 #   example       the out-of-tree example board (examples/external-board)
 #   snapshot      runs split by --save-snapshot / --load-snapshot equal the uninterrupted run
 #   cov           block coverage maps: the same from every backend
@@ -1684,6 +1686,47 @@ if have_rv
     rv['windowtest'], 'sym:work'] + window + ['--fuzz-input', 'mem:0x80f00000,max=4'],
     suite: ['fuzz', 'places'], kwargs: std)
 endif
+# Harts whose caches are kept, on self-checking images made for it (kept out of the identity
+# gate's table): PAE paging with global pages under three roots (firmware-x86/pae.asm), and
+# four MIPS processors with three address spaces each (firmware-mips/tlbsmp.c; on the
+# instruction clock and in rounds on cycle clocks). Each runs flushed and kept on each
+# backend, and kept is split by a snapshot into another process, cut anywhere and restored into
+# a machine that ran past (test_cut), and repeated as fuzz iterations from a begin snapshot
+# near its end.
+kept_rows = []   # [suite, name, board, image, arguments, --fuzz-input, begin, splits, clocks]
+if have_x86
+  kept_rows += [['x86', 'x86-pae', 'x86_64-ref', fw_x86['pae'], raw0, '0x80000',
+    'lst:' + fw_x86_lst['pae'].full_path() + ':fuzz iterations begin', ['1000', '50001', '150000'],
+    ['', 'unit']]]
+endif
+if have_mips
+  kept_rows += [['mips', 'mips-tlbsmp', 'mips-ref', fw_mips['tlbsmp'], ['-o', 'cpus=4'], '0x80600000',
+    'sym:tlb_late', ['3000', '20001', '90000'], ['unit']]]
+endif
+foreach r : kept_rows
+  foreach caches : ['flushed', 'kept']
+    foreach mode : both
+      test(r[1] + '-' + caches + '-' + mode, uam_run,
+        args: ['-b', r[2]] + r[4] + ['--caches', caches] + (mode == 'jit' ? ['--jit'] : []) + [r[3]],
+        suite: [r[0], 'kept'], kwargs: std)
+    endforeach
+  endforeach
+  test(r[1] + '-kept-snapshot', sh,
+    args: [snapshot_check, uam_run, r[2], r[3]] + r[7] + ['--'] + r[4] + kept,
+    suite: ['snapshot', 'kept'], kwargs: std)
+  foreach clk : r[8]
+    foreach how : [['cut', []], ['ahead', ['--ahead']]]
+      test(how[0] + (clk == 'unit' ? 'u' : '') + '-' + r[1] + '-kept', test_cut,
+        args: how[1] + [r[1] + '-kept', r[2], r[3]] + r[4] + kept
+          + (clk == 'unit' ? ['-o', 'clock=unit'] : []),
+        suite: ['cut', 'kept'], kwargs: std)
+    endforeach
+  endforeach
+  test('restore-repeat-' + r[1], sh,
+    args: [files('fuzz/restore-repeat.sh'), uam_run, r[3], r[6], '-b', r[2]] + r[4] + kept
+      + ['--fuzz-input', 'mem:' + r[5] + ',max=4'],
+    depends: r[0] == 'x86' ? [fw_x86_lst['pae']] : [], suite: ['fuzz', 'kept'], kwargs: std)
+endforeach
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
 # as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).
