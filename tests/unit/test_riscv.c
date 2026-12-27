@@ -380,6 +380,22 @@ static void test_csr_insns(bool jit)
     };
     uam_machine *m = machine(jit);
     uam_cpu *c = uam_machine_cpu(m, 0);
+    /* the hardware performance monitor, read-only zero: mhpmcounter3..31, their high
+     * halves (RV32) and mhpmevent3..31; mstatush (RV32: MBE and SBE, 0 little-endian) */
+    for (unsigned k = 0; k < 3 * 29 + 1; k++) {
+        const unsigned csr = k < 29 ? 0xB03 + k : k < 58 ? 0xB83 + (k - 29) : k < 87 ? 0x323 + (k - 58) : 0x310;
+        const uint32_t w[] = { CSRRW(A0, csr, A1), CSRRS(A2, csr, ZERO) };
+        const uint32_t end = prog(m, CODE + 0x800, w, 2);
+        setx(c, A0, 0x5555);
+        setx(c, A1, 0xFFFFFFFFu);
+        setx(c, A2, 0x5555);
+        csrw(c, CSR_MCAUSE, 0x3F);
+        run(m, CODE + 0x800, 6);
+        CHECK(c->pc == end && csrr(c, CSR_MCAUSE) == 0x3F, "csrrw 0x%x: runs (pc 0x%llx, mcause 0x%x)", csr,
+              (unsigned long long)c->pc, csrr(c, CSR_MCAUSE));
+        CHECK(x(c, A0) == 0 && x(c, A2) == 0, "csr 0x%x reads 0 before and after a write (0x%x, 0x%x)", csr,
+              x(c, A0), x(c, A2));
+    }
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
         const uint32_t at = CODE + 16 * (uint32_t)i;
         prog(m, at, &insn[i], 1);

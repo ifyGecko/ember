@@ -184,6 +184,14 @@ static void set_countinhibit(uam_cpu *cpu, uint32_t v)
     set_counter(cpu, 1, c[1]);
 }
 
+/* mhpmcounter3..31, mhpmcounter3h..31h, mhpmevent3..31: read-only zero. */
+static bool hpm_csr(uint32_t csr)
+{
+    return (csr >= CSR_MHPMCOUNTER3 && csr <= CSR_MHPMCOUNTER3 + 28)
+        || (csr >= CSR_MHPMCOUNTER3H && csr <= CSR_MHPMCOUNTER3H + 28)
+        || (csr >= CSR_MHPMEVENT3 && csr <= CSR_MHPMEVENT3 + 28);
+}
+
 static unsigned counter_of(uint32_t csr)
 {
     return csr == CSR_MINSTRET || csr == CSR_INSTRET || csr == CSR_MINSTRETH || csr == CSR_INSTRETH;
@@ -217,10 +225,13 @@ static uam_status rv_sysreg_read(uam_cpu *cpu, uint32_t csr, uint64_t *val)
         *val = 0;
         break;
     case CSR_MHARTID:    *val = (uint32_t)uam_cpu_arch_id(cpu); break;
+    case CSR_MSTATUSH:   *val = 0; break;   /* MBE, SBE: little-endian; nothing else on RV32 */
     default:
         /* PMP is accepted as read-as-zero / write-ignored so that firmware
-         * which configures it at boot keeps running. */
-        if (csr >= CSR_PMPCFG0 && csr <= CSR_PMPADDR63) {
+         * which configures it at boot keeps running; the hardware performance
+         * monitor (mhpmcounter3..31, their high halves, mhpmevent3..31) is read-only
+         * zero, which the privileged architecture allows. */
+        if ((csr >= CSR_PMPCFG0 && csr <= CSR_PMPADDR63) || hpm_csr(csr)) {
             *val = 0;
             break;
         }
@@ -269,8 +280,9 @@ static uam_status rv_sysreg_write(uam_cpu *cpu, uint32_t csr, uint64_t v64)
         set_counter(cpu, n, ((uint64_t)v << 32) | (counter(cpu, n) & 0xFFFFFFFFu));
         break;
     }
+    case CSR_MSTATUSH:   break;   /* MBE, SBE fixed (little-endian) */
     default:
-        if (csr >= CSR_PMPCFG0 && csr <= CSR_PMPADDR63)
+        if ((csr >= CSR_PMPCFG0 && csr <= CSR_PMPADDR63) || hpm_csr(csr))
             break;
         return UAM_ERR_ILLEGAL;
     }
