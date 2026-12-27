@@ -2,13 +2,14 @@
  * test_riscv.c - The RV32IMAC module's parts the self-test firmware cannot reach on
  * rv32-ref: the reset state (and the interrupt line levels it keeps), which CSRs exist
  * and their WARL behaviour (mstatus, mie, mip, mtvec, mepc, misa, PMP read-as-zero, the
- * read-only space, no S-mode, debug or F CSRs), the 64-bit counters written in halves,
+ * read-only space, no S-mode, debug or F CSRs; the hardware performance monitor and
+ * mstatush read-only zero), the 64-bit counters written in halves,
  * mcycle counting a cycle clock's cycles where the hart counts on one,
  * CSR instructions that write a read-only CSR by their rs1 field alone, trap entry and
  * MRET (mstatus.MIE/MPIE/MPP, the LR reservation dropped), precise mepc inside a block,
  * mtval of illegal compressed instructions, the atomics' access and alignment faults,
- * misaligned plain accesses, fetch faults at the end of memory (an instruction
- * straddling it), interrupts through the board's API (priority MEI > MSI > MTI, mie and
+ * misaligned plain accesses (mtval of one faulting in its second part), fetch faults
+ * at the end of memory (an instruction straddling it), interrupts through the board's API (priority MEI > MSI > MTI, mie and
  * mstatus.MIE, direct and vectored mtvec, the lines reported), WFI waiting and waking,
  * the CLINT (msip, mtime, mtimecmp in virtual time, per hart) and the PLIC (priorities,
  * threshold, claim and complete, the level gateway) through their device ops, the
@@ -524,6 +525,24 @@ static void test_faults(bool jit)
     EQ64(x(c, A0), 0x14131211u, "misaligned lw");
     EQ64(mem(m, DATA + 0x11, 1) | mem(m, DATA + 0x12, 1) << 8 | mem(m, DATA + 0x13, 2) << 16, 0xAABBCCDDu,
          "misaligned sw");
+    /* a misaligned access straddling the end of memory faults in its second part: mtval is
+     * the address of that part; one whose first part faults reports its own address */
+    static const struct { uint32_t base; int off; uint32_t cause, tval; const char *what; } split[] = {
+        { RAM_END - 2, 0, 5, RAM_END, "lw across the end of memory" },
+        { RAM_END - 0x13, 0x11, 7, RAM_END, "sw across the end of memory" },
+        { RAM_END - 1, 0, 5, RAM_END, "lw with one byte in memory" },
+        { RAM - 2, 0, 5, RAM - 2, "lw across the start of memory" },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(split); i++) {
+        const uint32_t at = CODE + 0x200 + 16 * (uint32_t)i;
+        const uint32_t w = split[i].cause == 5 ? LW(A0, A1, split[i].off) : SW(A2, A1, split[i].off);
+        prog(m, at, &w, 1);
+        setx(c, A0, 0xA0);
+        setx(c, A1, split[i].base);
+        run(m, at, 4);
+        expect_trap(m, TVEC, split[i].cause, at, split[i].tval, split[i].what);
+        EQ64(x(c, A0), 0xA0, "a faulting load writes no register");
+    }
     /* a 32-bit instruction straddling the end of memory: mepc its start, mtval the missing half */
     put16(m, RAM_END - 2, (uint16_t)ADDI(A0, A0, 1));
     run(m, RAM_END - 2, 4);

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 
 #include "rv.h"
+#include "uam/bus.h"
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
@@ -60,6 +61,20 @@ static uint32_t insn_bits(uam_cpu *cpu, uint64_t pc)
     return (uint32_t)(lo | hi << 16);
 }
 
+/* The size in bytes of the plain load or store at pc (0: none, or an atomic, which is
+ * aligned and so never split). */
+static unsigned access_size(uam_cpu *cpu, uint64_t pc)
+{
+    const uint32_t i = insn_bits(cpu, pc), f3 = (i >> 12) & 7;
+    if ((i & 3) != 3)               /* c.lw, c.sw (quadrant 0), c.lwsp, c.swsp (2) */
+        return ((i & 3) == 0 || (i & 3) == 2) && (i >> 13 & 3) == 2 ? 4 : 0;
+    if ((i & 0x7F) == 0x03)         /* lb, lh, lw, lbu, lhu */
+        return 1u << (f3 & 3);
+    if ((i & 0x7F) == 0x23)         /* sb, sh, sw */
+        return 1u << (f3 & 3);
+    return 0;
+}
+
 static void rv_take_exception(uam_cpu *cpu, const uam_exception *e)
 {
     uint32_t cause, tval = (uint32_t)e->tval;
@@ -70,8 +85,15 @@ static void rv_take_exception(uam_cpu *cpu, const uam_exception *e)
             cause += cpu->priv; /* 8 = U, 9 = S, 11 = M */
         break;
     case UAM_EXC_FETCH_FAULT:      cause = RV_EXC_INSN_FAULT; break;
-    case UAM_EXC_LOAD_FAULT:       cause = RV_EXC_LOAD_FAULT; break;
-    case UAM_EXC_STORE_FAULT:      cause = RV_EXC_STORE_FAULT; break;
+    case UAM_EXC_LOAD_FAULT:
+    case UAM_EXC_STORE_FAULT: {
+        /* A misaligned access across the end of a region that faults in its second
+         * part: mtval is the address of that part. */
+        const bool store = e->kind == UAM_EXC_STORE_FAULT;
+        cause = store ? RV_EXC_STORE_FAULT : RV_EXC_LOAD_FAULT;
+        tval = (uint32_t)uam_bus_fault_part(cpu->bus, e->tval, access_size(cpu, e->pc), store);
+        break;
+    }
     case UAM_EXC_LOAD_MISALIGNED:  cause = RV_EXC_LOAD_MISALIGNED; break;
     case UAM_EXC_STORE_MISALIGNED: cause = RV_EXC_STORE_MISALIGNED; break;
     /* No translation is modelled (M-mode only); if one is added these are

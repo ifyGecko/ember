@@ -290,6 +290,12 @@ void       uam_bus_romd_dirty(uam_bus *bus, uam_region *r, uint64_t off, uint64_
  * master the bus's master op names (uam_device_access); with UAM_ACC_DEBUG the access is
  * a tool's. */
 uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t *val);
+/* After a guest access of size bytes at addr failed with UAM_ERR_FAULT: the address of the
+ * part that faulted, for an ISA whose fault address names it. An access the bus split
+ * (it spans regions) faults in its first byte that no region decodes (with no unmapped
+ * device), or, writing, that a ROM holds; any other failed access, and a split one whose
+ * every byte decodes (a device or a guard refused it), reports addr. Decodes only. */
+uint64_t   uam_bus_fault_part(uam_bus *bus, uint64_t addr, unsigned size, bool write);
 uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t val);
 /* The same, made by a tool (uam_space_read, uam_space_write): no master, also when a
  * device makes it while serving another access (a device that reaches memory on its own

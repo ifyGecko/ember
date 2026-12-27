@@ -1118,6 +1118,27 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
     return st;
 }
 
+uint64_t uam_bus_fault_part(uam_bus *bus, uint64_t addr, unsigned size, bool write)
+{
+    hit h;
+    if (!valid_size(size) || size < 2 || resolve(bus, addr, size, &h) != RES_SPLIT)
+        return addr;
+    for (unsigned i = 0; i < size; i++)
+        switch (resolve(bus, addr + i, 1, &h)) {
+        case RES_NONE:
+            if (!bus->unmapped)
+                return addr + i;
+            break;
+        case RES_ONE:
+            if (write && h.r->kind == UAM_REGION_ROM)
+                return addr + i;
+            break;
+        default:
+            break;
+        }
+    return addr;
+}
+
 static uam_status write_bytewise(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
                                  uint64_t val)
 {
