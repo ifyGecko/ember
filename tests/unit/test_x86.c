@@ -677,6 +677,40 @@ static void test_bcd(bool jit)
     tm_free(m);
 }
 
+/* LDMXCSR and FXRSTOR with a reserved MXCSR bit (31:16) set: #GP(0), MXCSR unchanged. */
+static void test_mxcsr_reserved(bool jit)
+{
+    const char *be = jit ? "jit" : "interp";
+    static const uint32_t v[] = { 0x1FC0, 0x00011F80, 0x80001F80, 0xFFFF0000 };
+    for (unsigned fx = 0; fx < 2; fx++)
+        for (size_t i = 0; i < UAM_ARRAY_LEN(v); i++) {
+            uam_machine *m = machine(NULL, jit);
+            sysw(m, X86_SR_CR4, CR4_OSFXSR);
+            wr(m, 0x8000, 4, v[i]);
+            wr(m, 0x8218, 4, v[i]);          /* FXRSTOR's image at 0x8200: MXCSR at +24 */
+            if (fx)
+                PUT(m, CODE, 0x0F, 0xAE, 0x0E, 0x00, 0x82,     /* fxrstor [0x8200] */
+                             0x0F, 0xAE, 0x1E, 0x04, 0x80, SPIN); /* stmxcsr [0x8004] */
+            else
+                PUT(m, CODE, 0x0F, 0xAE, 0x16, 0x00, 0x80,     /* ldmxcsr [0x8000] */
+                             0x0F, 0xAE, 0x1E, 0x04, 0x80, SPIN); /* stmxcsr [0x8004] */
+            run(m, CODE, 3);
+            char what[96];
+            snprintf(what, sizeof(what), "%s: %s 0x%x", be, fx ? "fxrstor" : "ldmxcsr", (unsigned)v[i]);
+            if (!(v[i] >> 16)) {
+                CHECK(uam_machine_cpu(m, 0)->pc == CODE + 10, "%s: runs (pc 0x%llx)", what,
+                      (unsigned long long)uam_machine_cpu(m, 0)->pc);
+                EQ64(rd(m, 0x8004, 4), v[i], what);
+            } else {
+                CHECK(uam_machine_cpu(m, 0)->pc == handler(13), "%s: #GP (pc 0x%llx)", what,
+                      (unsigned long long)uam_machine_cpu(m, 0)->pc);
+                EQ64(rd(m, sp(m), 2), CODE, what);                  /* at the instruction */
+                EQ64(uam_cpu_reg_read(uam_machine_cpu(m, 0), X86_OFF_MXCSR, 32), 0x1F80, what);
+            }
+            tm_free(m);
+        }
+}
+
 static unsigned hook_hits;
 static uint64_t hook_ax;
 static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
@@ -2218,6 +2252,7 @@ int main(void)
         test_shadow_cross(jit);
         test_shadow_fetch_fault(jit);
         test_bcd(jit);
+        test_mxcsr_reserved(jit);
         test_shadow_hook(jit);
         test_hlt(jit);
         test_cs_base_key(jit);

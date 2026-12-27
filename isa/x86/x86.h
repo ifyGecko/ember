@@ -337,7 +337,7 @@ enum {
     X86_H_IO_PORT,       /* (IOMisc, rip, value) -> value: IN/OUT, recorded and done */
     X86_H_SHADOW,        /* (): the next block starts in an interrupt shadow (cannot fault) */
     X86_H_STMXCSR,       /* () -> MXCSR, the F ops' flags folded in first (cannot fault) */
-    X86_H_LDMXCSR,       /* (value): MXCSR = value, after the fold (cannot fault) */
+    X86_H_LDMXCSR,       /* (value): MXCSR = value, after the fold; #GP(0) for a reserved bit */
     X86_H_SSE_CHECK,     /* (): may SSE run? #UD (CR0.EM, no CR4.OSFXSR), #NM (CR0.TS) */
     X86_H__COUNT
 };

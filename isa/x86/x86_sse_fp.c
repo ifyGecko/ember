@@ -122,11 +122,16 @@ uint64_t x86_h_stmxcsr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status
     return mxcsr(env);
 }
 
-/* The fold first, so that a flag the new value clears stays clear. */
+/* The fold first, so that a flag the new value clears stays clear. A reserved bit
+ * (31:16) set is #GP(0), MXCSR unchanged. */
 uint64_t x86_h_ldmxcsr(void *env, uint64_t v, uint64_t b, uint64_t c, uam_status *st)
 {
     uam_cpu *cpu = env;
-    (void)b; (void)c; (void)st;
+    (void)b; (void)c;
+    if ((uint32_t)v >> 16) {
+        *st = x86_raise(cpu, X86_EXC_GP, true, 0);
+        return 0;
+    }
     uam_cpu_fp_fold(cpu);
     uam_cpu_reg_write(cpu, X86_OFF_MXCSR, 32, (uint32_t)v);
     x86_update_code_key(cpu);   /* the masks may have changed (X86_KEY_SSE_TRAP) */

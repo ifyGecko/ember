@@ -4036,7 +4036,8 @@ a guest sees today unless it is fixed; each fix is a gated change of its own.
 - SSE: RCPPS/RCPSS/RSQRTPS/RSQRTSS round their estimates in MXCSR.RC, which the manual
   says does not affect them (the results are inside the error bound); UE for an exact
   tiny result with UM clear follows the masked rule; DAZ is applied to the conversions
-  to integers, not checked against a processor; LDMXCSR raises no #GP for reserved bits.
+  to integers, not checked against a processor. (LDMXCSR with a reserved bit set raises
+  #GP(0) since clean-up stage 5; FXRSTOR did already.)
   #XM is not delivered (decision 6).
 - x87: C1 is left as it was when PE is not raised; `fpu_ip` is never set and `fpu_dp` is
   set by every memory form; a partial FPREM/FPREM1 reduces by
