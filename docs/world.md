@@ -398,8 +398,13 @@ In a program: `uam_world_snapshot_take(w)` between two calls of `uam_world_run`,
   world to one time first if a tool wants them there.
 - **What is in flight** is the receiving machine's: a link message in its node's record, a
   cross-wire change in `state/cross-wires`.
-- **Restoring** checks the machine count, the names in creation order and each machine's
-  bricks before anything changes, then restores every machine, then the turns. A machine
+- **Restoring** matches the snapshot's machines to the world's by name (the order either
+  was created in does not matter) and checks, before anything changes, that every machine
+  has its part and every part its machine (a refusal names the one missing, on either
+  side) and each machine's bricks; then it restores every machine, then the turns. The
+  order created breaks ties between machines, so a world created in another order runs on
+  as that world runs (a cross wire's change in flight names its sender by its index in the
+  world: the restore turns it into this world's). A machine
   of a world of several restored alone (`uam_snapshot_restore`) is refused: owner and
   reader go back together.
 - **Partial restores** (`uam_world_snapshot_restore_changed`) leave as it stands a machine

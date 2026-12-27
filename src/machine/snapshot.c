@@ -47,7 +47,8 @@
  * wait); in a world of one machine nothing. What is in flight between machines is the
  * receiving machine's: a link message in its node's record, a cross-wire change in its
  * record "state/cross-wires" (both armed timers of that machine, saved and armed again by
- * its own stream); a remote window holds nothing.
+ * its own stream); a remote window holds nothing. A restore matches the parts to the
+ * world's machines by name, not by the order created (world_match).
  *
  * File layout, format version 6, one format for every snapshot (all integers
  * little-endian; str = u16 length + bytes, no NUL inside):
@@ -3063,7 +3064,7 @@ static uam_status turns_decode(uam_world_snapshot *ws, char *why, size_t nwhy)
 
 /* Put the turns of ws back (after the machines): a world of one machine runs, neither
  * stopped nor waiting, as its machine's restore leaves it. */
-static void turns_restore(uam_world *w, const uam_world_snapshot *ws)
+static void turns_restore(uam_world *w, const uam_world_snapshot *ws, const unsigned *ix)
 {
     uam_runner *r = w->runner;
     for (unsigned i = 0; i < r->n_turns; i++) {
@@ -3074,7 +3075,10 @@ static void turns_restore(uam_world *w, const uam_world_snapshot *ws)
             t->seen = 0;
             continue;
         }
-        const snap_turn *st = &ws->turns[i];
+        unsigned k = 0;   /* the turn's machine, by its index in w; then ws's */
+        while (k < w->n && w->machines[k] != t->m)
+            k++;
+        const snap_turn *st = &ws->turns[k < w->n ? ix[k] : i];
         const uint64_t got = t->m->link_node ? uam_link_node_received(t->m->link_node) : 0;
         t->done = st->done;
         t->parked = st->parked;
@@ -3139,20 +3143,6 @@ uam_status uam_world_snapshot_take(uam_world *w, uam_world_snapshot **out)
     return UAM_OK;
 }
 
-/* "a, b, c" (cut short when long) into buf. */
-static const char *names_text(char *buf, size_t n, const char *const *names, unsigned count)
-{
-    size_t at = 0;
-    buf[0] = 0;
-    for (unsigned i = 0; i < count && at < n; i++) {
-        int k = snprintf(buf + at, n - at, "%s%s", i ? ", " : "", names[i]);
-        if (k < 0)
-            break;
-        at += (size_t)k;
-    }
-    return buf;
-}
-
 /* Restore ws into w: every machine, or (changed) only those that something reached since
  * ws became their baseline (uam_world_snapshot_restore_changed); *restored: how many were. */
 static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool changed,
@@ -3185,39 +3175,93 @@ static bool untouched(const uam_machine *m, const uam_snapshot *s)
         && (m->link_node ? uam_link_node_received(m->link_node) : 0) == m->snap_received;
 }
 
-static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool changed,
-                                unsigned *restored)
+/* "a, b, c" of the names of machines of w (snapshot: of ws) that `miss` marks. */
+static const char *missing_text(char *buf, size_t n, const uam_world *w,
+                                const uam_world_snapshot *ws, const bool *miss, unsigned count)
 {
-    if (restored)
-        *restored = 0;
-    clear_error();
-    if (!world_between_runs(w, "restored"))
-        return UAM_ERR_INVALID;
-    if (ws->n != w->n) {
-        const char *a[8], *b[8];
-        char ta[200], tb[200];
-        for (unsigned i = 0; i < 8; i++) {
-            a[i] = i < ws->n ? ws->m[i]->machine : "";
-            b[i] = i < w->n ? uam_machine_name(w->machines[i]) : "";
-        }
-        snap_err("the snapshot is of a world of %u machine%s (%s%s), this world has %u (%s%s)",
-                 (unsigned)ws->n, ws->n == 1 ? "" : "s",
-                 names_text(ta, sizeof(ta), a, ws->n < 8 ? ws->n : 8), ws->n > 8 ? ", ..." : "",
-                 w->n, names_text(tb, sizeof(tb), b, w->n < 8 ? w->n : 8), w->n > 8 ? ", ..." : "");
-        return UAM_ERR_INVALID;
+    size_t at = 0;
+    unsigned k = 0;
+    buf[0] = 0;
+    for (unsigned i = 0; i < count && at < n; i++) {
+        if (!miss[i])
+            continue;
+        const char *name = w ? uam_machine_name(w->machines[i]) : ws->m[i]->machine;
+        int c = snprintf(buf + at, n - at, "%s%s", k++ ? ", " : "", name);
+        if (c < 0)
+            break;
+        at += (size_t)c;
     }
-    /* Machines are matched by name in the order created (a world of one machine takes the
-     * snapshot of another name, as a machine's restore does): the order breaks ties. */
-    for (unsigned i = 0; w->n > 1 && i < w->n; i++)
-        if (strcmp(ws->m[i]->machine, uam_machine_name(w->machines[i]))) {
-            bool has = false;
-            for (unsigned k = 0; k < w->n && !has; k++)
-                has = !strcmp(ws->m[i]->machine, uam_machine_name(w->machines[k]));
-            snap_err("machine %u is %s in the snapshot, %s in the world%s", i, ws->m[i]->machine,
-                     uam_machine_name(w->machines[i]), has ? " (created in another order: "
-                     "ties between machines go by it)" : "");
-            return UAM_ERR_INVALID;
+    return buf;
+}
+
+/* Match the machines of ws to those of w by name: ix[i] is the index in ws of w's machine
+ * i. A world of one machine takes a snapshot of one machine whatever its name. False, said
+ * (naming the machines): a machine of w without a part in ws, or a part of ws without a
+ * machine in w. */
+static bool world_match(uam_world *w, const uam_world_snapshot *ws, unsigned *ix)
+{
+    if (w->n == 1 && ws->n == 1) {
+        ix[0] = 0;
+        return true;
+    }
+    bool used_s[64] = { false }, miss_s[64] = { false }, *used = used_s, *miss = miss_s;
+    if ((ws->n > UAM_ARRAY_LEN(used_s) || w->n > UAM_ARRAY_LEN(miss_s))
+        && (!(used = calloc(ws->n ? ws->n : 1, sizeof(*used)))
+            || !(miss = calloc(w->n > ws->n ? w->n : ws->n, sizeof(*miss))))) {
+        if (used != used_s)
+            free(used);
+        snap_err("out of memory");
+        return false;
+    }
+    unsigned n_miss = 0, n_extra = 0;
+    for (unsigned i = 0; i < w->n; i++) {
+        const char *name = uam_machine_name(w->machines[i]);
+        unsigned k = 0;
+        while (k < ws->n && (used[k] || strcmp(ws->m[k]->machine, name)))
+            k++;
+        if (k < ws->n) {
+            used[k] = true;
+            ix[i] = k;
+        } else {
+            miss[i] = true;
+            n_miss++;
         }
+    }
+    char tw[200], ts[200];
+    missing_text(tw, sizeof(tw), w, NULL, miss, w->n);
+    for (unsigned k = 0; k < ws->n; k++)
+        n_extra += !used[k];
+    for (unsigned k = 0; k < ws->n; k++)
+        miss[k] = !used[k];
+    missing_text(ts, sizeof(ts), NULL, ws, miss, ws->n);
+    if (n_miss || n_extra) {
+        if (n_miss && n_extra)
+            snap_err("machine%s %s of this world %s not in the snapshot, and its machine%s %s "
+                     "%s not in this world (machines are matched by name)", n_miss > 1 ? "s" : "",
+                     tw, n_miss > 1 ? "are" : "is", n_extra > 1 ? "s" : "", ts,
+                     n_extra > 1 ? "are" : "is");
+        else if (n_miss)
+            snap_err("machine%s %s of this world %s not in the snapshot (of a world of %u "
+                     "machine%s; machines are matched by name)", n_miss > 1 ? "s" : "", tw,
+                     n_miss > 1 ? "are" : "is", (unsigned)ws->n, ws->n == 1 ? "" : "s");
+        else
+            snap_err("the snapshot's machine%s %s %s not in this world (of %u machine%s; "
+                     "machines are matched by name)", n_extra > 1 ? "s" : "", ts,
+                     n_extra > 1 ? "are" : "is", w->n, w->n == 1 ? "" : "s");
+    }
+    if (used != used_s)
+        free(used);
+    if (miss != miss_s)
+        free(miss);
+    return !n_miss && !n_extra;
+}
+
+/* world_restore with ws's machines matched (ix, world_match) and each sender's index here by
+ * its index in ws (src). */
+static uam_status world_restore_matched(uam_world *w, const uam_world_snapshot *ws,
+                                        const unsigned *ix, const uint32_t *src, bool reordered,
+                                        bool changed, unsigned *restored)
+{
     if (w->n > 1 && !ws->turns) {
         snap_err("the snapshot holds no turns: it is not of a world of several machines");
         return UAM_ERR_INVALID;
@@ -3229,12 +3273,12 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     if (changed && w->n > UAM_ARRAY_LEN(keep) && !(kp = calloc(w->n, sizeof(*kp))))
         return UAM_ERR_NOMEM;
     for (unsigned i = 0; changed && w->n > 1 && i < w->n; i++)
-        kp[i] = untouched(w->machines[i], ws->m[i]);
+        kp[i] = untouched(w->machines[i], ws->m[ix[i]]);
     for (unsigned i = 0; i < w->n; i++) {
         if (kp[i])
             continue;
         err_machine = w->n > 1 ? uam_machine_name(w->machines[i]) : NULL;
-        uam_status st = w->machines[i]->nharts ? restore_prepare(w->machines[i], ws->m[i])
+        uam_status st = w->machines[i]->nharts ? restore_prepare(w->machines[i], ws->m[ix[i]])
                                                : UAM_ERR_INVALID;
         err_machine = NULL;
         if (st != UAM_OK) {
@@ -3253,7 +3297,8 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     if (linked) {
         /* the nodes go down and up: every machine is restored */
         for (unsigned i = 0; i < w->n; i++)
-            if (kp[i] && (kp[i] = false, restore_prepare(w->machines[i], ws->m[i]) != UAM_OK)) {
+            if (kp[i] && (kp[i] = false,
+                          restore_prepare(w->machines[i], ws->m[ix[i]]) != UAM_OK)) {
                 if (kp != keep)
                     free(kp);
                 return UAM_ERR_INVALID;
@@ -3262,17 +3307,23 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     }
     if (w->rec)
         uam_record_before_restore_(w);   /* a recorder ends its log (record.h) */
+    if (reordered) {
+        w->restore_src = src;   /* a cross wire's change in flight names its sender (wire.c) */
+        w->restore_src_n = ws->n;
+    }
     uam_status st = UAM_OK;
     for (unsigned i = 0; i < w->n && st == UAM_OK; i++) {
         if (kp[i])
             continue;
         err_machine = w->n > 1 ? uam_machine_name(w->machines[i]) : NULL;
-        st = restore_apply(w->machines[i], ws->m[i]);
+        st = restore_apply(w->machines[i], ws->m[ix[i]]);
         err_machine = NULL;
         world_baseline(w->machines[i]);
         if (restored)
             ++*restored;
     }
+    w->restore_src = NULL;
+    w->restore_src_n = 0;
     if (kp != keep)
         free(kp);
     if (linked) {
@@ -3286,7 +3337,7 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     if (st != UAM_OK)
         return st;
     uam_world_crossings_clear(w);   /* nothing in flight in a queue: it is in the receivers */
-    turns_restore(w, ws);
+    turns_restore(w, ws, ix);
     /* A stop asked for after the snapshot belongs to the run that is undone. */
     uam_runner *r = w->runner;
     atomic_store_explicit(&r->stop, false, memory_order_relaxed);
@@ -3298,10 +3349,51 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     return UAM_OK;
 }
 
+static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool changed,
+                                unsigned *restored)
+{
+    if (restored)
+        *restored = 0;
+    clear_error();
+    if (!world_between_runs(w, "restored"))
+        return UAM_ERR_INVALID;
+    /* Machines are matched by name, whatever order they were created in (a world of one
+     * machine takes the snapshot of another name, as a machine's restore does). */
+    unsigned ixs[64], *ix = ixs;
+    uint32_t srcs[64], *src = srcs;
+    const unsigned nmax = w->n > ws->n ? w->n : ws->n;
+    if (nmax > UAM_ARRAY_LEN(ixs)
+        && (!(ix = calloc(nmax, sizeof(*ix))) || !(src = calloc(nmax, sizeof(*src))))) {
+        if (ix != ixs)
+            free(ix);
+        return UAM_ERR_NOMEM;
+    }
+    uam_status st = UAM_ERR_INVALID;
+    if (world_match(w, ws, ix)) {
+        bool reordered = false;
+        for (unsigned i = 0; i < w->n; i++) {
+            src[ix[i]] = i;
+            reordered |= ix[i] != i;
+        }
+        st = world_restore_matched(w, ws, ix, src, reordered, changed, restored);
+    }
+    if (ix != ixs) {
+        free(ix);
+        free(src);
+    }
+    return st;
+}
+
 void uam_world_snapshot_forget(uam_world *w, const uam_world_snapshot *ws)
 {
-    for (unsigned i = 0; i < w->n; i++)
-        uam_snapshot_forget(w->machines[i], ws && i < ws->n ? ws->m[i] : NULL);
+    for (unsigned i = 0; i < w->n; i++) {
+        const uam_snapshot *s = NULL;   /* its part: by name (a world of one: the one part) */
+        for (unsigned k = 0; ws && k < ws->n && !s; k++)
+            if ((w->n == 1 && ws->n == 1) || !strcmp(ws->m[k]->machine,
+                                                     uam_machine_name(w->machines[i])))
+                s = ws->m[k];
+        uam_snapshot_forget(w->machines[i], s);
+    }
 }
 
 uint64_t uam_world_snapshot_digest(const uam_world_snapshot *ws)

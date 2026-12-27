@@ -295,16 +295,16 @@ static world build(const shape *sh, bool jit)
         d->m = m;
         d->clock = uam_machine_clock(m);
         d->period = sh->period[i];
-        d->stop_at = i == 0 ? sh->stop_a : 0;
-        /* the window's reader is index 1 */
+        /* by name, not by the order created: the window's reader is index 1 */
         d->idx = !strcmp(sh->names[i], "a") ? 0 : !strcmp(sh->names[i], "b") ? 1 : 2;
+        d->stop_at = d->idx == 0 ? sh->stop_a : 0;
         ev_hz[d->idx] = sh->hz[i];
         uam_timer_init(&d->t, nd_tick, d);
         uam_signal_init(&d->out);
         uam_line_out(&d->dev.brick, "out", &d->out);
         uam_line_in(&d->dev.brick, "in", nd_sink, d, 0);
         if (sh->link) {
-            d->port = uam_machine_add_link_port(m, "p", "net", 2000000 + 500000 * i);
+            d->port = uam_machine_add_link_port(m, "p", "net", 2000000 + 500000 * d->idx);
             if (!d->port)
                 goto fail;
             uam_link_port_set_frontend(d->port, nd_can, nd_rx, NULL, d);
@@ -634,7 +634,7 @@ static void test_shapes(void)
     if (!ws)
         return;
 
-    /* A machine more. */
+    /* A machine more: refused, naming it. */
     shape three = pair_shape;
     three.n = 3;
     three.names[2] = "c";
@@ -643,30 +643,105 @@ static void test_shapes(void)
     x = build(&three, false);
     if (x.w) {
         CHECK(uam_world_snapshot_restore(x.w, ws) == UAM_ERR_INVALID
-              && strstr(uam_snapshot_error(), "a world of 2 machines (a, b), this world has 3 "
-                        "(a, b, c)"), "a machine more: refused: %s", uam_snapshot_error());
+              && strstr(uam_snapshot_error(), "machine c of this world is not in the snapshot"),
+              "a machine more: refused: %s", uam_snapshot_error());
         uam_world_free(x.w);
     }
-    /* The machines in another order. */
+    /* A machine less: refused, naming it. */
+    shape one = pair_shape;
+    one.n = 1;
+    x = build(&one, false);
+    if (x.w) {
+        CHECK(uam_world_snapshot_restore(x.w, ws) == UAM_ERR_INVALID
+              && strstr(uam_snapshot_error(), "the snapshot's machine b is not in this world"),
+              "a machine less: refused: %s", uam_snapshot_error());
+        uam_world_free(x.w);
+    }
+    /* The machines created in another order: matched by name. A snapshot of the world a, b
+     * restored into the world b, a (run away from it first) runs on to END with the events
+     * of a, b's own run from the snapshot, and to the state of b, a's own run to END (a
+     * machine's state names a cross wire's sender by its index in the world: b, a's
+     * numbering); a snapshot of b, a taken right after the restore, restored into a, b,
+     * gives back every part of the first, byte for byte in digest. */
     shape swapped = pair_shape;
     swapped.names[0] = "b", swapped.names[1] = "a";
     swapped.hz[0] = pair_shape.hz[1], swapped.hz[1] = pair_shape.hz[0];
     swapped.period[0] = pair_shape.period[1], swapped.period[1] = pair_shape.period[0];
-    x = build(&swapped, false);
-    if (x.w) {
-        CHECK(uam_world_snapshot_restore(x.w, ws) == UAM_ERR_INVALID
-              && strstr(uam_snapshot_error(), "machine 0 is a in the snapshot, b in the world "
-                        "(created in another order"), "another order: refused: %s",
-              uam_snapshot_error());
+    for (int jit = 0; jit < 2; jit++) {
+        static ev ref[EV_MAX];
+        const char *be = jit ? "JIT" : "interpreter";
+        world y = build(&pair_shape, jit);   /* the order of the snapshot, run on */
+        if (!y.w)
+            break;
+        uam_world_snapshot *ws2 = NULL, *ws3 = NULL;
+        run_to(y.w, MID, 0);
+        CHECK(uam_world_snapshot_take(y.w, &ws2) == UAM_OK, "another order: taken");
+        n_ev = 0;
+        run_to(y.w, END, 0);
+        const unsigned n_ref = n_ev;
+        memcpy(ref, evs, sizeof(ev) * (n_ev < EV_MAX ? n_ev : EV_MAX));
+        uam_world_free(y.w);
+        n_ev = 0;
+        x = build(&swapped, jit);   /* b, a's own run to MID and END */
+        if (!x.w || !ws2) {
+            uam_world_snapshot_free(ws2);
+            break;
+        }
+        run_to(x.w, MID, 0);
+        const uint64_t want_mid = world_digest(x.w);
+        unsigned wires = 0, msgs = 0;
+        in_flight(&wires, &msgs);
+        CHECK(wires > 0, "another order: cross-wire changes in flight at MID (%u)", wires);
+        run_to(x.w, END, 0);
+        const uint64_t want = world_digest(x.w);
         uam_world_free(x.w);
+        x = build(&swapped, jit);
+        if (!x.w) {
+            uam_world_snapshot_free(ws2);
+            break;
+        }
+        run_to(x.w, 3000000, 0);   /* away from the snapshot */
+        const uam_status st = uam_world_snapshot_restore(x.w, ws2);
+        CHECK(st == UAM_OK, "another order (%s): restored by name: %s", be, uam_snapshot_error());
+        CHECK(uam_world_snapshot_take(x.w, &ws3) == UAM_OK && uam_world_snapshot_digest(ws3)
+              == want_mid, "another order (%s): restored, the state of the world of that order "
+              "run to MID (a cross wire's sender in its numbering)", be);
+        n_ev = 0;
+        run_to(x.w, END, 0);
+        unsigned at = 0;
+        CHECK(same_events(ref, n_ref, evs, n_ev, &at), "another order (%s): the events from "
+              "MID differ from those of the snapshot's world, at %u of %u", be, at, n_ref);
+        CHECK(world_digest(x.w) == want, "another order (%s): at END, the state of the "
+              "world of that order run whole", be);
+        uam_world_snapshot_forget(x.w, ws2);
+        uam_world_snapshot_forget(x.w, ws3);
+        uam_world_free(x.w);
+        y = build(&pair_shape, jit);   /* and back */
+        if (y.w && ws3) {
+            CHECK(uam_world_snapshot_restore(y.w, ws3) == UAM_OK, "another order (%s): back: %s",
+                  be, uam_snapshot_error());
+            for (unsigned i = 0; i < 2; i++) {
+                uam_snapshot *s1 = NULL;
+                CHECK(uam_snapshot_take(y.m[i], &s1) == UAM_OK
+                      && uam_snapshot_digest(s1)
+                             == uam_snapshot_digest(uam_world_snapshot_machine(ws2, i)),
+                      "another order (%s): back, machine %s as the first snapshot's part", be,
+                      uam_machine_name(y.m[i]));
+                uam_snapshot_free(s1);
+            }
+        }
+        uam_world_free(y.w);
+        uam_world_snapshot_free(ws2);
+        uam_world_snapshot_free(ws3);
     }
-    /* Another name. */
+    /* Another name: refused, naming both. */
     shape renamed = pair_shape;
     renamed.names[1] = "z";
     x = build(&renamed, false);
     if (x.w) {
         CHECK(uam_world_snapshot_restore(x.w, ws) == UAM_ERR_INVALID
-              && strstr(uam_snapshot_error(), "machine 1 is b in the snapshot, z in the world"),
+              && strstr(uam_snapshot_error(), "machine z of this world is not in the snapshot")
+              && strstr(uam_snapshot_error(), "its machine b is not in this world"),
               "another name: refused: %s", uam_snapshot_error());
         uam_world_free(x.w);
     }

@@ -232,6 +232,12 @@ struct uam_world {
     unsigned     *xgroup;
     /* The world's recorder or replayer (record.c; NULL: none): the one placed. */
     struct uam_record_brick *rec;
+    /* While a world's snapshot is restored (snapshot.c): for each machine of the snapshot,
+     * by its index there, the index of the machine of that name here (machines are matched
+     * by name), which a cross wire's change in flight names its sender by (wire.c); NULL:
+     * none, or the same order. */
+    const uint32_t *restore_src;
+    uint32_t        restore_src_n;
 };
 
 /* A join recorded by a board (world.h), carried out at sealing. */

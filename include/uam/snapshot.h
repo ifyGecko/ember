@@ -188,10 +188,15 @@ uam_status uam_machine_load_snapshot(uam_machine *m, const char *path);
  * caught up) and while a machine is in a run; a world of one machine is as its machine (a
  * pc hook may). Its machines stand where their turns ended, each at its own world time
  * (uam_world_snapshot_time: the least of them); a tool that wants one time runs the world
- * to it first. Restore checks, before anything changes, that the world has as many
- * machines, of the same names in the order created (a world of one machine takes a machine
- * of another name), each as a machine's restore checks it, and puts back every machine,
- * then the turns: the restored world runs on as the world did from the snapshot.
+ * to it first. Restore matches the snapshot's machines to the world's by name, whatever
+ * order either was created in (a world of one machine takes a machine of another name),
+ * and checks, before anything changes, that every machine has its part and every part its
+ * machine (a refusal names the machine missing on either side), each as a machine's
+ * restore checks it; then it puts back every machine, then the turns: the restored world
+ * runs on as the world did from the snapshot. (The order created breaks ties between
+ * machines, so a world created in another order runs on as that world runs; a machine's
+ * state names the sender of a cross wire's change in flight by its index in the world,
+ * which restore turns into this world's.)
  * uam_snapshot_restore into one machine of a world of several is refused: restored alone
  * it would break the world's time (a remote window's owner ahead of its reader, a change
  * sent and not in flight).
@@ -220,7 +225,8 @@ uam_status uam_world_snapshot_restore(uam_world *w, const uam_world_snapshot *ws
 uam_status uam_world_snapshot_restore_changed(uam_world *w, const uam_world_snapshot *ws,
                                               unsigned *restored);
 void       uam_world_snapshot_free(uam_world_snapshot *ws);
-/* uam_snapshot_forget for each machine of w and its part of ws (NULL: any baseline). */
+/* uam_snapshot_forget for each machine of w and its part of ws, by name (NULL: any
+ * baseline). */
 void       uam_world_snapshot_forget(uam_world *w, const uam_world_snapshot *ws);
 /* A hash of each machine's digest, in the order created, and of the world's state; a world
  * of one machine: its machine's digest. */

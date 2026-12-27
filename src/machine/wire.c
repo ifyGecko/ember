@@ -926,6 +926,22 @@ static void cross_restore(void *ctx, uam_state_reader *r)
             uam_state_fail(r, "cross-wires of %s: a change for cross wire %u of %u",
                            uam_machine_name(ib->m), (unsigned)q[i].end, (unsigned)ib->n_ends);
     }
+    /* A snapshot of a world whose machines were created in another order names a sender by
+     * its index there: here, the index of the machine of that name, and the changes of one
+     * time in this world's order of senders (uam_cross_put's). */
+    const uam_world *wo = ib->m->world;
+    if (wo && wo->restore_src && uam_state_ok(r)) {
+        for (uint32_t i = 0; i < n; i++)
+            if (q[i].src < wo->restore_src_n)
+                q[i].src = wo->restore_src[q[i].src];
+        for (uint32_t i = 1; i < n; i++) {
+            uam_cross_change c = q[i];
+            uint32_t j = i;
+            for (; j && q[j - 1].time == c.time && q[j - 1].src > c.src; j--)
+                q[j] = q[j - 1];
+            q[j] = c;
+        }
+    }
     uam_timer t = ib->t;
     uam_state_get_timer(r, &ib->t);
     if (!uam_state_ok(r)) {
