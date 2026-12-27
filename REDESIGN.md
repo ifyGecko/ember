@@ -2577,7 +2577,9 @@ hart=NAME    space=NAME      on an option or a command that acts on one
   the fuzz boundaries, crash pcs and `--cov-range`, pc rules, register names in rules,
   `--dump-mem`, `--backtrace`, `--guard-returns`, history, the executor traces. Without
   it they apply to every hart. The state dump at exit (`-d`) prints every hart and still
-  heads each with `cpu N:`.
+  heads each with `cpu N:`, behind its machine's name in a world. (Clean-up stage 6: a
+  world's machine of several harts on clocks of their own lacked the ` cycles=N` its
+  heading has on a board of one; both now come from one function.)
 - What takes `space=`: guards and watches, access rules, `--mmio-rule`, `--dump-mem`,
   the MMIO and DMA traces, the map, the fuzz harness's `mem:` input route. A virtual
   address is translated through the hart named by `hart=`, the first of that space's

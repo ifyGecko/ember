@@ -2485,6 +2485,25 @@ static int record_report(uam_recorder *recorder, uam_replayer *replayer, const c
     return rc;
 }
 
+/* -d: every hart of m as its ISA dumps it, each headed `cpu N: icount=N` (with ` cycles=N`
+ * for a hart on a clock of its own, ` waiting`) on a machine of several harts; a world's
+ * machine writes it behind its name (out, its error stream). */
+static void dump_harts(uam_machine *m, FILE *out)
+{
+    for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++) {
+        uam_hart *h = uam_machine_hart(m, i);
+        if (n > 1 && uam_hart_clock(h) != uam_machine_clock(m))   /* its own time too */
+            fprintf(out, "cpu %u: icount=%llu cycles=%llu%s\n", i,
+                    (unsigned long long)uam_hart_icount(h), (unsigned long long)uam_hart_cycles(h),
+                    uam_hart_waiting(h) ? " waiting" : "");
+        else if (n > 1)
+            fprintf(out, "cpu %u: icount=%llu%s\n", i, (unsigned long long)uam_hart_icount(h),
+                    uam_hart_waiting(h) ? " waiting" : "");
+        uam_cpu_fp_fold(uam_hart_cpu(h));
+        uam_hart_isa(h)->dump_state(uam_hart_cpu(h), out);
+    }
+}
+
 static int run_world(world_opts *o, uam_world *w, uam_host *host)
 {
     const char *board = o->board_name;
@@ -3114,14 +3133,7 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
                     "where host timing left it (--threads; docs/threads.md)\n", x->name);
             continue;
         }
-        for (unsigned i = 0, n = uam_machine_ncpus(x->m); i < n; i++) {
-            uam_hart *h = uam_machine_hart(x->m, i);
-            if (n > 1)
-                fprintf(x->err, "cpu %u: icount=%llu%s\n", i, (unsigned long long)uam_hart_icount(h),
-                        uam_hart_waiting(h) ? " waiting" : "");
-            uam_cpu_fp_fold(uam_hart_cpu(h));
-            uam_hart_isa(h)->dump_state(uam_hart_cpu(h), x->err);
-        }
+        dump_harts(x->m, x->err);
     }
     for (unsigned i = 0; i < o->n_mem_dumps; i++) {
         unsigned k = 0;
@@ -5446,22 +5458,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 rc = 2;
         }
     }
-    if (dump) {
-        for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++) {
-            uam_hart *h = uam_machine_hart(m, i);
-            if (n > 1 && uam_hart_clock(h) != uam_machine_clock(m))   /* its own time too */
-                fprintf(stderr, "cpu %u: icount=%llu cycles=%llu%s\n", i,
-                        (unsigned long long)uam_hart_icount(h),
-                        (unsigned long long)uam_hart_cycles(h),
-                        uam_hart_waiting(h) ? " waiting" : "");
-            else if (n > 1)
-                fprintf(stderr, "cpu %u: icount=%llu%s\n", i,
-                        (unsigned long long)uam_hart_icount(h),
-                        uam_hart_waiting(h) ? " waiting" : "");
-            uam_cpu_fp_fold(uam_hart_cpu(h));
-            uam_hart_isa(h)->dump_state(uam_hart_cpu(h), stderr);
-        }
-    }
+    if (dump)
+        dump_harts(m, stderr);
     for (unsigned i = 0; i < n_mem_dumps && !fuzzing; i++)
         if (!dump_memory(&mem_where[i], &mem_dumps[i]) && rc == 0)
             rc = 2;

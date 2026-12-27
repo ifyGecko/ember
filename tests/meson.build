@@ -1408,6 +1408,11 @@ if have_rv and have_mips
   test('rv32-mips-gdb', python,
     args: [files('gdb/mixed-gdb-check.py'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
     suite: 'gdb', kwargs: std)
+  # A board of several machines of several harts (rv32-mips-test -o twice=1,
+  # world/world-harts.sh): -d heads each machine's harts as one machine's.
+  test('world-harts', sh,
+    args: [files('world/world-harts.sh'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
+    suite: 'world', kwargs: std)
 endif
 
 # Reset domains (rv32-domain-test, tests/firmware/domaintest.c): a guest write resets what

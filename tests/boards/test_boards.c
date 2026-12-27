@@ -862,14 +862,22 @@ const uam_board test_board_rv32 = {
 #define MIXED_UART_BASE  UINT64_C(0x10000000)
 #define MIXED_RV_ENTRY   UINT64_C(0x00010000)
 
-static uam_status rv32_mips_test_build(uam_world *w, const uam_board_config *cfg)
+static uam_chardev *pair_console(uam_world *w, const char *name);
+
+/* The machine `name`: with `twin` one of the two of -o twice=1, its console the world's
+ * /NAME.console and its RV32 image --image NAME=PATH; else the board's one, its console
+ * and RV32 image the runner's. */
+static uam_status mixed_machine(uam_world *w, const uam_board_config *cfg, const char *name,
+                                bool twin)
 {
     const char *mips_image = uam_board_config_image(cfg, "mips");
-    if (!mips_image) {
-        uam_log(UAM_LOG_ERROR, "rv32-mips-test", "the MIPS hart's image: --image mips=PATH");
+    const char *rv_image = twin ? uam_board_config_image(cfg, name) : NULL;
+    if (!mips_image || (twin && !rv_image)) {
+        uam_log(UAM_LOG_ERROR, "rv32-mips-test", "the %s hart's image: --image %s=PATH",
+                mips_image ? "RV32" : "MIPS", mips_image ? name : "mips");
         return UAM_ERR_INVALID;
     }
-    uam_machine *m = uam_machine_new(w, "main");
+    uam_machine *m = uam_machine_new(w, name);
     uam_hart *rv = m ? uam_machine_add_hart(m, "hart0", &uam_isa_rv32) : NULL;
     uam_hart *mips = rv ? uam_machine_add_hart(m, "hart1", &uam_isa_mips32) : NULL;
     if (!mips || uam_hart_set_big_endian(mips, true) != UAM_OK)
@@ -881,7 +889,7 @@ static uam_status rv32_mips_test_build(uam_world *w, const uam_board_config *cfg
     uam_status st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size
                                                                        : MIXED_RAM_SIZE);
     uam_device *test = uam_test_finisher_create(m, "test");
-    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_device *uart = uam_uart16550_create(m, "uart0", twin ? pair_console(w, name) : cfg->console);
     if (st != UAM_OK || (st = made(test)) != UAM_OK || (st = made(uart)) != UAM_OK
         || (st = uam_space_map_device(space, test, MIXED_TEST_BASE, UAM_TEST_FINISHER_SIZE,
                                       NULL)) != UAM_OK
@@ -891,6 +899,8 @@ static uam_status rv32_mips_test_build(uam_world *w, const uam_board_config *cfg
                                       NULL)) != UAM_OK)
         return st;
     uam_image_info info;
+    if (twin && (st = uam_machine_add_image(m, rv, rv_image, 0, &info)) != UAM_OK)
+        return st;
     if ((st = uam_machine_add_image(m, mips, mips_image, 0, &info)) != UAM_OK)
         return st;
     uam_hart_set_reset_pc(mips, info.entry);
@@ -913,11 +923,23 @@ static uam_status rv32_mips_test_build(uam_world *w, const uam_board_config *cfg
     return UAM_OK;
 }
 
+/* -o twice=1: two such machines, a and b, side by side (nothing joins them), each with its
+ * RV32 image --image a=PATH, --image b=PATH and the MIPS one --image mips=PATH, a world's
+ * consoles: a board of several machines of several harts (tests/world/world-harts.sh). */
+static uam_status rv32_mips_test_build(uam_world *w, const uam_board_config *cfg)
+{
+    if (!uam_board_config_option(cfg, "twice"))
+        return mixed_machine(w, cfg, "main", false);
+    uam_status st = mixed_machine(w, cfg, "a", true);
+    return st == UAM_OK ? mixed_machine(w, cfg, "b", true) : st;
+}
+
 const uam_board test_board_rv32_mips = {
     .name = "rv32-mips-test",
     .description = "an RV32 hart and a big-endian MIPS32 hart sharing RAM, each from its own "
                    "image (the RV32 one the runner's, --image mips=PATH; -o clock=insn|unit, "
-                   "and with unit -o mips-div=N, the MIPS hart at 1/N of the rate; tests only)",
+                   "and with unit -o mips-div=N, the MIPS hart at 1/N of the rate; -o twice=1: "
+                   "two such machines a and b, --image a=PATH and b=PATH; tests only)",
     .build = rv32_mips_test_build,
 };
 
