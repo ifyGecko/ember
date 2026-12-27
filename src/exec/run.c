@@ -439,6 +439,7 @@ static bool called(uam_exec *x)
     x->n_calls = 0;
     for (uint32_t i = 0; i < n; i++)
         stop |= calls[i].fn(calls[i].ctx, x->cpu, x->cpu->pc) == UAM_HOOK_STOP;
+    uam_cpu_regs_written(x->cpu);   /* a callee's register writes: the keys (cpu.h) */
     return stop;
 }
 

@@ -214,6 +214,7 @@
             uint64_t pc = cpu->pc;
             uint32_t restores = cpu->restores;
             bool stop = run_hooks(x);
+            uam_cpu_regs_written(cpu);   /* a hook's register writes: the keys (cpu.h) */
             /* A hook that moved the pc (not by restoring a snapshot, which brings the
              * state that goes with its pc): an instruction group split at this hook
              * does not continue (isa->pc_moved). */

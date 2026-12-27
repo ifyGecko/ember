@@ -633,6 +633,7 @@ const uam_isa uam_isa_mcs51 = {
     .translate      = mcs51_translate,
     .gdb            = &mcs51_gdb,
     .dump_state     = mcs51_dump_state,
+    .regs_written   = set_priv,          /* PSW's bank */
     .save           = mcs51_save,
     .restore        = mcs51_restore,
     .irq_lines      = mcs51_irq_lines,

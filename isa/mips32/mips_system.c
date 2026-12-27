@@ -192,6 +192,17 @@ void mips_update_code_key(uam_cpu *cpu)
     }
 }
 
+/* Registers written from outside the guest (uam_isa.regs_written): Status's mode bits and
+ * FCSR's Enables, as the guest's writes keep them. */
+static void mips_regs_written(uam_cpu *cpu)
+{
+    const unsigned priv = cpu->priv;
+    mode_update(cpu);
+    if (cpu->priv != priv)
+        uam_cpu_request_exit(cpu);
+    mips_update_code_key(cpu);
+}
+
 /* CP0 and privileged instructions are usable in kernel mode or with CU0. */
 static bool cp0_usable(uam_cpu *cpu)
 {
@@ -1399,8 +1410,7 @@ static bool mips_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v)
         return true;
     }
     if (n == 70 && mips_has_fpu(s)) {
-        uam_cpu_reg_write(cpu, MIPS_FCSR_OFF, 32, v);
-        mips_update_code_key(cpu);
+        uam_cpu_reg_write(cpu, MIPS_FCSR_OFF, 32, v);   /* the key: mips_regs_written */
         return true;
     }
     if (n == 0 || (n >= 38 && n < GDB_MIPS_NREGS) || n == 35 || n == 36)
@@ -1464,6 +1474,7 @@ static bool mips_keeps_scopes(const uam_cpu *cpu)
     .xlate_class    = mips_xlate_class,               \
     .gdb            = &mips_gdb,                      \
     .dump_state     = mips_dump_state,                \
+    .regs_written   = mips_regs_written,              \
     .save           = mips_save,                      \
     .restore        = mips_restore,                   \
     .irq_lines      = mips_irq_lines,                 \

@@ -7249,7 +7249,11 @@ a guest sees; each fix is a gated change of its own.
 - The trap bit of the code key is recomputed by the module's own writes and by the gdb
   register view (and so by register access by name, rules and the monitor); a board that
   writes FCSR, the FPSCR or MXCSR with `uam_cpu_reg_write` leaves it stale until the next
-  point that recomputes it.
+  point that recomputes it. (Clean-up stage 6: fixed generically with the CS base, 6502's
+  D and the 8051's bank, which had the same hole: a new optional `uam_isa.regs_written`
+  recomputes `priv` and the code key, called after every outside write route, after the
+  pc hooks of an arrival and requested calls, and by a board's `uam_cpu_regs_written`;
+  `test_reg_key`. A stale MXCSR bit was invisible: the F ops give what the helper gives.)
 - `test_jitdiff`'s block generator draws several random numbers within one call's
   arguments (`new_value`, the memory, system and trap ops), so its blocks, not only its
   start states (`random_start`, 19.22), depend on the compiler's order of evaluation: an

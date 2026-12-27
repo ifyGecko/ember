@@ -542,6 +542,17 @@ void uam_cpu_irq_sink(void *hart, unsigned line, int level);
  * instruction group the old pc was in (isa->pc_moved). */
 void uam_cpu_set_pc(uam_cpu *cpu, uint64_t pc);
 
+/* The hart's registers were written from outside the guest: the ISA recomputes what
+ * translated code is made for (cpu->priv, cpu->code_key: a float control register's
+ * enables, a segment base, a register bank) from them, as the guest's own write of the
+ * register would leave it (isa->regs_written; nothing for an ISA without one). The core
+ * calls it after every write it makes for a tool (uam_hart_reg_write, the debugger's
+ * register view: gdb, the monitor, the rules engine) and after the pc hooks of an arrival
+ * and the calls a run was asked for (uam_exec_request_call) have run, so a hook that writes
+ * the register file with uam_cpu_reg_write needs nothing more; a board that writes it
+ * anywhere else (between runs) calls this after its writes. */
+void uam_cpu_regs_written(uam_cpu *cpu);
+
 /* For an ISA's CPU model setter (uam_<isa>_configure and the like), before it changes
  * anything: UAM_OK until the processor's world is sealed. From then on translated code
  * reflects the model, so the setter must fail: this logs one "fit:" error naming the hart
@@ -577,7 +588,8 @@ static inline uam_brick *uam_cpu_brick(const uam_cpu *cpu)
     return cpu->hart ? (uam_brick *)(void *)cpu->hart : NULL;
 }
 
-/* Register-file accessors for ISA modules and tools. */
+/* Register-file accessors for ISA modules and tools. A tool's write from outside a pc hook
+ * is followed by uam_cpu_regs_written (above). */
 static inline uint64_t uam_cpu_reg_read(const uam_cpu *cpu, uint32_t off, unsigned width)
 {
     uint64_t v = 0;

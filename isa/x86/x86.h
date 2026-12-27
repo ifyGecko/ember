@@ -127,9 +127,8 @@ enum { X86_CODE16 = 0, X86_CODE32 = 1, X86_CODE64 = 2 };
 /* cpu->code_key (x86_update_code_key): the CS base the lifter bakes into 16- and 32-bit
  * code, and this bit: MXCSR unmasks an SSE exception, so the SSE float forms stay on the
  * X86_H_SSE helper (REDESIGN 20.16 decision 5) instead of becoming F ops. Kept current
- * where the guest writes MXCSR (LDMXCSR, FXRSTOR) and at reset and restore; a write from
- * outside (a debugger) is seen at the next of these, and until then the F ops, which give
- * what the helper gives, run. */
+ * where the guest writes MXCSR (LDMXCSR, FXRSTOR), at reset and restore, and after a write
+ * from outside the guest (uam_isa.regs_written: x86_update_priv). */
 #define X86_KEY_SSE_TRAP    (UINT64_C(1) << 63)
 
 /* The hart's register spaces (uam_isa.reg_spaces): the MSRs, 8 bytes each. */

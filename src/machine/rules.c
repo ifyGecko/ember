@@ -662,6 +662,8 @@ static void apply(rule *r, const action *a, const held *h, uam_cpu *cpu)
         uam_cpu_fp_fold(cpu);   /* first, so that a flag the write clears stays clear */
         if (!cpu->isa->gdb->write_reg || !cpu->isa->gdb->write_reg(cpu, a->dst.regno, h->val))
             note_failure(r, cpu, "set", "the register cannot be written");
+        else
+            uam_cpu_regs_written(cpu);   /* the keys, as the guest's write would leave them */
         break;
     case LV_MEM:
         if (!mem_write(cpu, h->pa, a->dst.size, h->val, why, sizeof(why)))

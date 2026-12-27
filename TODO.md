@@ -36,8 +36,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 
 ## Defects met on the way, not fixed
 
-- **A debugger's write to an x86 segment base does not recompute the privilege key or the
-  code key** (gdb and monitor register writes to `cs.base`). *(read)*
 - **`fres`/`frsqrte` flags and the invalid flag of ∞×0 with a NaN addend** were fixed from
   memory of the architecture text, not from a hardware trace: confirm against one. *(read)*
 - **AHCI and NVMe do not save their signal levels in a snapshot.** *(read)*
@@ -139,9 +137,6 @@ sees.
 - **The lifted pins reach the native path's fallback more than the path itself:** each
   case starts from a fold, so the accumulator lacks INEXACT and ROUNDED_UP and the op goes
   to the core. `test_fprofile` and `test_fp_host` cover the kept path. *(read)*
-- **A board that writes FCSR, the FPSCR or MXCSR with `uam_cpu_reg_write`** leaves the
-  trap bit of the code key stale until the module next recomputes it; the gdb register
-  view, register access by name, rules and the monitor recompute it. *(read)*
 - **PowerPC `fsel`, on the helper, summarises FEX and VX again:** a guest cannot see it
   (every guest write of the FPSCR leaves it summarised; clean-up stage 5 compared `mffs`
   around `fsel.` over 400 FPSCR states, no difference); only an FPSCR a board or debugger

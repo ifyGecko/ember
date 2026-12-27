@@ -399,6 +399,12 @@ void uam_cpu_set_pc(uam_cpu *cpu, uint64_t pc)
         cpu->isa->pc_moved(cpu);
 }
 
+void uam_cpu_regs_written(uam_cpu *cpu)
+{
+    if (cpu->isa->regs_written)
+        cpu->isa->regs_written(cpu);
+}
+
 uam_status uam_cpu_model_check(const uam_cpu *cpu, const char *setter)
 {
     if (!cpu->model_fixed)

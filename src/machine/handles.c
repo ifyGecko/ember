@@ -274,6 +274,7 @@ uam_status uam_hart_reg_write(uam_hart *h, const char *name, uint64_t val)
     uam_machine_touch_(h->brick.machine);
     if (!a->write_reg(h->cpu, regno, val))
         return UAM_ERR_INVALID;
+    uam_cpu_regs_written(h->cpu);   /* the keys, as the guest's write would leave them */
     return UAM_OK;
 }
 

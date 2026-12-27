@@ -864,6 +864,19 @@ void ppc_update_code_key(uam_cpu *cpu)
     }
 }
 
+/* Registers written from outside the guest (uam_isa.regs_written): the MSR's bits in
+ * cpu->priv and the FPSCR's enables, as the guest's writes keep them. */
+static void ppc_regs_written(uam_cpu *cpu)
+{
+    ppc_state *s = ppc_st(cpu);
+    const unsigned priv = ppc_booke(s) ? ppc_booke_priv(s) : priv_of(s->s.msr);
+    if (priv != cpu->priv) {
+        cpu->priv = priv;
+        uam_cpu_request_exit(cpu);
+    }
+    ppc_update_code_key(cpu);
+}
+
 static void ppc_reset(uam_cpu *cpu, uint64_t entry)
 {
     ppc_state *s = ppc_st(cpu);
@@ -1090,8 +1103,7 @@ static bool ppc_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v)
         uam_cpu_reg_write(cpu, PPC_CA_OFF, 8, (v >> 29) & 1);
         uam_cpu_reg_write(cpu, PPC_BC_OFF, 8, v & 0x7F);
     } else if (n == 70) {
-        uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, v);
-        ppc_update_code_key(cpu);
+        uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, v);   /* the key: ppc_regs_written */
     } else return false;
     return true;
 }
@@ -1158,6 +1170,7 @@ const uam_isa uam_isa_ppc32 = {
     .keeps_scopes   = ppc_keeps_scopes,
     .gdb            = &ppc_gdb,
     .dump_state     = ppc_dump_state,
+    .regs_written   = ppc_regs_written,
     .save           = ppc_save,
     .restore        = ppc_restore,
     .irq_lines      = ppc_irq_lines,

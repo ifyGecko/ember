@@ -1274,6 +1274,7 @@ const uam_isa uam_isa_x86_64 = {
     .xlate_class    = x86_xlate_class,
     .gdb            = &x86_gdb,
     .dump_state     = x86_dump_state,
+    .regs_written   = x86_update_priv,   /* CS and SS, RFLAGS.VM; MXCSR and the CS base */
     .save           = x86_save,
     .restore        = x86_restore,
     .restored       = x86_restored,

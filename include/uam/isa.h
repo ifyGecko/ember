@@ -280,6 +280,14 @@ typedef struct uam_isa {
      * A snapshot restore does not call it (the state is restored with the pc). */
     void       (*pc_moved)(uam_cpu *cpu);
 
+    /* Optional: the register file, or state the debugger's register view writes, was
+     * written from outside the guest (uam_cpu_regs_written, cpu.h). Recompute cpu->priv and
+     * cpu->code_key from the hart's state as the guest's own write of the register would
+     * leave them, requesting an exit (uam_cpu_request_exit) where either changed; change
+     * nothing else (it runs after every pc hook that fires). NULL: no register the register
+     * file or the view writes is in the keys (or the view's writes keep them itself). */
+    void       (*regs_written)(uam_cpu *cpu);
+
     /* Optional: the state the hart makes an access in, as the record of the access a
      * device asks for sees it (uam_device_access, device.h): UAM_ACC_USER in the
      * architecture's least privileged mode, UAM_ACC_SECURE in its secure state (x86:

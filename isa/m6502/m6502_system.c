@@ -544,6 +544,7 @@ const uam_isa uam_isa_m6502 = {
     .sysreg_write   = m6502_sysreg_write,
     .gdb            = &m6502_gdb,
     .dump_state     = m6502_dump_state,
+    .regs_written   = set_priv,          /* D */
     .save           = m6502_save,
     .restore        = m6502_restore,
     .irq_lines      = m6502_irq_lines,

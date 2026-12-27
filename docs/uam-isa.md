@@ -806,7 +806,11 @@ register numbering and widths a gdb stub serves for the harts of this ISA in one
 with `pc_state_bits` where pc bits select an instruction set), `save` and `restore` of the
 ISA's own state, `irq_lines` (what the interrupt observer is told), `switch_in` (a
 multiprocessor machine is about to run this hart after another: state the platform keeps
-once for all processors follows it), `pc_moved` (§10b), `access_state` (§6.1), `reg_spaces`
+once for all processors follows it), `pc_moved` (§10b), `regs_written` (the register file
+or the debugger's view was written from outside the guest, by a hook, a tool or a board's
+`uam_cpu_regs_written`: recompute `cpu->priv` and `cpu->code_key` from the state, as the
+guest's own write keeps them; it runs after every pc hook that fires, so it is cheap and
+changes nothing else), `access_state` (§6.1), `reg_spaces`
 (§7.4), and bus timing's `bus_timing`, `irq_sample`, `irq_held` and `steal_halts` with
 `entry_accesses`, the most bus accesses an interrupt's, an exception's and a reset's entry
 make, `sysreg_accesses`, the most one system register op makes, and `widest_access`, the
@@ -1339,8 +1343,8 @@ before. What a module provides:
 - **Trap-enabled code.** F ops never trap. If an enabled exception must stop the
   instruction, keep a bit in the code key while any enable is set (`X86_KEY_SSE_TRAP`,
   `MIPS_KEY_FPTRAP`, `PPC_KEY_FPTRAP`), recompute it wherever the enables can change
-  (the control register's writes, reset, restore, the debugger's register write) with an
-  exit when it changes, and lift every float form to its helper under the bit.
+  (the control register's writes, reset, restore, and `regs_written` for a write from
+  outside the guest) with an exit when it changes, and lift every float form to its helper under the bit.
 - **What stays a helper**: estimates (reciprocal and square-root seeds), forms whose status
   an F op cannot report as the architecture does (MIPS MOVF/MOVT/MOVZ/MOVN), forms whose
   result needs the register file's flags (PowerPC's record forms), the status register's
