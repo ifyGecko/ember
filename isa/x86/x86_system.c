@@ -1163,6 +1163,8 @@ static void x86_restore(uam_cpu *cpu, uam_state_reader *r)
 {
     x86_state *s = x86_st(cpu);
     uint64_t *p;
+    s->apic_base_before = s->apic_base;   /* what the platform was told last (x86_restored) */
+    s->in_smm_before = s->in_smm;
     for (size_t i = 0; (p = saved_u64(s, i)) != NULL; i++)
         *p = uam_state_get_u64(r);
     s->gdtr.limit = uam_state_get_u32(r); s->idtr.limit = uam_state_get_u32(r);
@@ -1202,6 +1204,26 @@ static void x86_restore(uam_cpu *cpu, uam_state_reader *r)
     x86_tlb_flush(cpu);
     cpu->priv = ~0u;
     x86_update_priv(cpu);
+}
+
+/* After a restore (isa.h, `restored`): what the platform follows of this processor and holds
+ * outside the snapshot, told again where the restore changed it. IA32_APIC_BASE goes to the
+ * "msr" space as a WRMSR's value does (the board moves and enables its register page, which
+ * no snapshot holds: a machine that ran on into x2APIC mode would keep the page off), SMM to
+ * the "smm" port as at an SMI or RSM. Both are told after every record, so the devices the
+ * platform drives hold their restored state by then. */
+static void x86_restored(uam_cpu *cpu)
+{
+    x86_state *s = x86_st(cpu);
+    if (s->apic_base != s->apic_base_before) {
+        s->apic_base_before = s->apic_base;
+        (void)uam_cpu_reg_space_write(cpu, X86_REG_SPACE_MSR, MSR_APIC_BASE, s->apic_base);
+    }
+    if (s->in_smm != s->in_smm_before) {
+        s->in_smm_before = s->in_smm;
+        if (uam_port_joined(&s->smm_port.ref))
+            uam_port_call_notify(&s->smm_port, s->in_smm);
+    }
 }
 
 /* ---- the descriptor ------------------------------------------------------ */
@@ -1244,6 +1266,7 @@ const uam_isa uam_isa_x86_64 = {
     .dump_state     = x86_dump_state,
     .save           = x86_save,
     .restore        = x86_restore,
+    .restored       = x86_restored,
     .irq_lines      = x86_irq_lines,
     .switch_in      = x86_switch_in,
     .access_state   = x86_access_state,

@@ -1781,6 +1781,12 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
         m->snap_base = 0;
         return UAM_ERR_INVALID;
     }
+    /* What the platform derives from a hart's restored state, told again (isa.h). */
+    for (uint32_t i = 0; i < m->nharts; i++) {
+        uam_cpu *cpu = uam_machine_cpu(m, i);
+        if (cpu->isa->restored)
+            cpu->isa->restored(cpu);
+    }
     /* The wire bricks save nothing: their outputs follow the drivers just restored. What
      * a tool held is let go: the inputs' sinks hold what the snapshot saved. */
     if (m->n_driven)

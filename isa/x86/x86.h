@@ -401,6 +401,7 @@ typedef struct x86_state {
     uint64_t smm_fc;              /* Intel MSR_SMM_FEATURE_CONTROL */
     uint64_t mcg_status;          /* IA32_MCG_STATUS: a machine check the core raised */
     uint64_t apic_base;           /* IA32_APIC_BASE */
+    uint64_t apic_base_before;    /* a restore's: the value it replaced (x86_restored) */
     uint64_t kernel_gs_base, star, lstar, cstar, fmask, tsc_aux, pat;
     uint64_t sysenter_cs, sysenter_esp, sysenter_eip;
     uint64_t misc_enable, feature_control;
@@ -413,6 +414,7 @@ typedef struct x86_state {
     bool     nmi_pending, smi_pending, init_pending;
     bool     nmi_blocked;         /* in an NMI handler, until IRET */
     bool     in_smm;
+    bool     in_smm_before;       /* a restore's: the value it replaced (x86_restored) */
     bool     halted_in_smm;       /* auto-HALT restart in the save state */
     bool     shutdown;            /* triple fault: the hart stops */
     bool     wait_sipi;           /* an application processor waiting for a startup IPI */

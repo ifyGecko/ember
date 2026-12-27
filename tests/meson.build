@@ -919,6 +919,12 @@ if have_x86
   # uam-run's debugging options (--log-pc, --dump-mem, --trace-after, traces with --jit)
   test('runner-options', sh, args: [files('runner/runner-check.sh'), uam_test_run, fw_x86['selftest']],
     suite: 'runner', kwargs: std)
+  # Fuzz iterations that turn x2APIC mode on, each restored to before the APIC's register
+  # page is first written: every input ends as the first (tests/fuzz/restore-repeat.sh).
+  test('restore-repeat-x86', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
+    fw_x86['selftest'], 'lst:' + fw_x86_lst['selftest'].full_path() + ':dword [rdi + 0x310], 0',
+    '-b', 'x86_64-test', '--fuzz-input', 'mem:0x70000,max=4'] + raw0,
+    depends: fw_x86_lst['selftest'], suite: 'fuzz', kwargs: std)
 endif
 
 # Links between processes: a hub and emulations that talk through it.
@@ -1063,6 +1069,11 @@ if have_ppc
   fuzzes += [['ppc', 'ppc-ref', [fw_ppc['fuzztarget'], fw_ppc['fuzztarget.bin']], {}, []]]
   test('uninit-ppc', sh, args: [uninit_check, uam_run, 'ppc-ref', fw_ppc['fuzztarget'], '0x800000'],
     suite: 'fuzz', kwargs: std)
+  # Book E fuzz iterations from main to the test finisher, its timers running (FIT, the
+  # watchdog, the decrementer): every input ends as the first (tests/fuzz/restore-repeat.sh).
+  test('restore-repeat-booke', sh, args: [files('fuzz/restore-repeat.sh'), uam_run,
+    fw_ppc['selftest-booke'], 'sym:main', '-b', 'ppc-ref'] + booke
+    + ['--fuzz-crash-exc', 'none', '--fuzz-input', 'mem:0x00ff0000,max=4'], suite: 'fuzz', kwargs: std)
   foreach k : ['formats', 'gen', 'brain', 'fuzz-net', 'llm']
     lists += {k: lists[k] + [['ppc', 'ppc-ref', fw_ppc['fuzztarget']]]}
   endforeach

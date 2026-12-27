@@ -2053,6 +2053,35 @@ static void test_snapshot(void)
     tm_free(m);
 }
 
+/* What the platform follows of the processor and no snapshot holds (the APIC's register
+ * page, where IA32_APIC_BASE puts it; SMIACT#): told again by a restore that changed it,
+ * as WRMSR and an SMI or RSM tell it; a restore that changed neither tells nothing. */
+static void test_snapshot_platform(void)
+{
+    plat p;
+    uam_machine *m = machine(&p, false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    const uint64_t base = st(m)->apic_base;
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "take");
+
+    CHECK(x86_wrmsr(c, MSR_APIC_BASE, 0xFED00000u | (1u << 11)) == UAM_OK, "move the APIC");
+    EQ64(p.wr_val, 0xFED00000u | (1u << 11) | (base & (1u << 8)), "the board told the new base");
+    st(m)->in_smm = true;   /* as an SMI leaves it (the board was not told: below) */
+    const unsigned off = p.smm_off, on = p.smm_on;
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore");
+    EQ64(st(m)->apic_base, base, "IA32_APIC_BASE restored");
+    EQ64(p.wr_val, base, "the board told the restored base");
+    CHECK(p.smm_off == off + 1 && p.smm_on == on, "SMIACT# off, as the snapshot has it");
+
+    const unsigned n = p.msr_accesses;
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore again");
+    CHECK(p.msr_accesses == n && p.smm_off == off + 1 && p.smm_on == on,
+          "nothing changed: nothing told");
+    uam_snapshot_free(s);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_init_sipi();
@@ -2066,6 +2095,7 @@ int main(void)
     test_cpuid();
     test_gdb();
     test_snapshot();
+    test_snapshot_platform();
     for (int jit = 0; jit < 2; jit++) {
         test_reset(jit);
         test_nmi(jit);

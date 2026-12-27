@@ -253,6 +253,12 @@ typedef struct uam_isa {
      * uam_cpu fields itself and calls uam_cpu_xlate_changed() after restore. */
     void       (*save)(uam_cpu *cpu, uam_state_writer *w);
     void       (*restore)(uam_cpu *cpu, uam_state_reader *r);
+    /* Optional: a snapshot restore read every record of the machine (its devices' too)
+     * into this hart. What the platform derives from the hart's state and holds outside
+     * every snapshot (a register page the board moves where a register the core keeps
+     * says) is told again here, as the instruction that changed it told it: a restore
+     * into a machine that ran on past the snapshot then leaves the snapshot's state. */
+    void       (*restored)(uam_cpu *cpu);
 
     /* Optional: right after irq_take returned true, the interrupt input lines (as
      * numbered for irq_input) that caused the interrupt it entered, as a bitmask.
