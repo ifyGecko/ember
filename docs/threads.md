@@ -420,6 +420,16 @@ a line. `--world NAME` runs one world.
   which turns the cuts fall on, is the host's timing. `--draws` prints a count of each kind;
   `dtester draws [SEEDS]` checks that each kind is taken and that two runs of a seed draw
   the same choices.
+- **The turn check.** Every turn of every run is held to the reference as it ends, on both
+  runners: it began where the machine's last one ended, did not pass the time limit it was
+  granted, and passed no event of the reference's that the machine had not taken; each event
+  taken is the reference's of that number; and a run that returned at its bound left no
+  machine able to run on. On the turn runner the repeated run's turns are the reference's one
+  by one (machine, start, limit, end). On threads a turn's limit follows how far the other
+  workers have got, so it is not compared as a number: what it lets the machine run past is.
+  A failing run prints the first such turn, its worker and the turns before it. The tester
+  sees the turns by wrapping the core's run functions at link time (GNU ld's `--wrap`; where
+  the linker has none it says so and checks the records alone); the library has no hook.
 - **The watchdog.** A run that takes more than `--watchdog S` seconds of host time
   (default 20; 0: none) is a hang: the tester prints the run and its replay line and fails.
 - **`dtester planted [SEEDS]`** turns on a test hook of the runner that takes a machine's
@@ -434,7 +444,7 @@ a line. `--world NAME` runs one world.
   ```
 
 - **Replay.** A failing run prints the line that reruns it, as above. `dtester replay WORLD
-  SEED [--route R] [--restored] [--threads K] [--group-below PS] [--planted] [--repeat N]
+  SEED [--route R] [--restored] [--ahead SEED [--partial]] [--threads K] [--group-below PS] [--planted] [--repeat N]
   [--draws]` runs that one run against the reference, says where it first differs, and with
   `--draws` prints the choices drawn (the workers, the machines' workers, each kind's
   count, each worker's first draws: `y` yield, `sN` sleep, `r` read yield, `pN`, `kN`, `aN`,
@@ -449,7 +459,9 @@ a line. `--world NAME` runs one world.
   ```
 
   A difference names the pause point, the first machine that differs, and whether its
-  digest, its count of events or their order differs, and the late events.
+  digest, its count of events or their order differs, the first turn that is not right, and
+  the late events. A failure of `dtester check` prints the command that runs that world's
+  check again (the turn runner: the same each time).
 
 **Short mode** is in the default `meson test`: `tester-reference` (the reference half),
 `tester-threaded` (8 seeds a world), `tester-planted` and `tester-draws`, about 7 seconds

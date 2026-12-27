@@ -9001,6 +9001,13 @@ among them, each compared with the turn runner at common pause points.
   or behind its time must equal a turn-runner run bounded at that time in their own state
   (clock, events and their order, guest word: not snapshot digests, 22.6), and the machines
   past it must be exactly those `uam_world_ahead` marks.
+- **The turn check** (clean-up stage 8). Each turn is held to the reference as it ends: its
+  start the last one's end, its end within its limit, no event of the reference's passed
+  untaken, each event the reference's of that number, and no machine left able to run on
+  where a run returned at its bound (`uam_world_turns_forced` asked again). The repeated run
+  on the turn runner gives the reference's turns one by one; a threaded turn's limit is host
+  timing's and is judged by what it passed. A mismatch names the first turn. The core's two
+  run functions are wrapped at link time: no hook in the library.
 - **The draws.** At each look of a worker a seed draws a yield (1 in 8), a sleep of up to
   63 us (1 in 256), a yield between the read and the take-in (1 in 8), a pause of 1 to 16 us
   between the reads of the acts and of the parks (1 in 8), a pause of a machine parking
