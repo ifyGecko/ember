@@ -420,6 +420,10 @@ static void shift_group(dsp *x)   /* funct 0x13 */
     set_gpr(x->cpu, x->rd, r);
 }
 
+/* The accumulator's 64-bit sums and differences wrap, as the architecture's do. */
+static int64_t wadd(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
+static int64_t wsub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
+
 static void dot_group(dsp *x)   /* funct 0x30: accumulator ops, ac in 12:11 */
 {
     uint32_t a = x->a, b = x->b;
@@ -430,18 +434,18 @@ static void dot_group(dsp *x)   /* funct 0x30: accumulator ops, ac in 12:11 */
     case 0x03: case 0x07: case 0x0B: case 0x0F: { /* DPAU/DPSU.H.QBL/QBR */
         unsigned hi = (x->op & 4) ? 1 : 3;
         int64_t p = (int64_t)b_(a, hi) * b_(b, hi) + (int64_t)b_(a, hi - 1) * b_(b, hi - 1);
-        A = (x->op & 8) ? A - p : A + p;
+        A = (x->op & 8) ? wsub(A, p) : wadd(A, p);
         break;
     }
     case 0x04: case 0x05: /* DPAQ_S / DPSQ_S .W.PH */
         p1 = q15mul(x, h_(a, 1), h_(b, 1), f);
         p0 = q15mul(x, h_(a, 0), h_(b, 0), f);
-        A = x->op == 4 ? A + p1 + p0 : A - p1 - p0;
+        A = x->op == 4 ? wadd(wadd(A, p1), p0) : wsub(wsub(A, p1), p0);
         break;
     case 0x06: /* MULSAQ_S.W.PH */
         p1 = q15mul(x, h_(a, 1), h_(b, 1), f);
         p0 = q15mul(x, h_(a, 0), h_(b, 0), f);
-        A = A + p1 - p0;
+        A = wsub(wadd(A, p1), p0);
         break;
     case 0x0C: case 0x0D: { /* DPAQ_SA / DPSQ_SA .L.W: Q63 product, saturating sum */
         int32_t ia = (int32_t)a, ib = (int32_t)b;
@@ -462,28 +466,28 @@ static void dot_group(dsp *x)   /* funct 0x30: accumulator ops, ac in 12:11 */
         break;
     }
     case 0x14: case 0x16: /* MAQ_S.W.PHL / PHR */
-        A += q15mul(x, h_(a, x->op == 0x14), h_(b, x->op == 0x14), f);
+        A = wadd(A, q15mul(x, h_(a, x->op == 0x14), h_(b, x->op == 0x14), f));
         break;
     case 0x10: case 0x12: { /* MAQ_SA.W.PHL / PHR: the sum saturated to Q31 */
-        int64_t v = A + q15mul(x, h_(a, x->op == 0x10), h_(b, x->op == 0x10), f);
+        int64_t v = wadd(A, q15mul(x, h_(a, x->op == 0x10), h_(b, x->op == 0x10), f));
         A = sat(x, v, INT32_MIN, INT32_MAX, f);
         break;
     }
     case 0x00: case 0x01: /* DPA / DPS .W.PH (r2): integer */
         p1 = (int64_t)h_(a, 1) * h_(b, 1) + (int64_t)h_(a, 0) * h_(b, 0);
-        A = x->op == 0 ? A + p1 : A - p1;
+        A = x->op == 0 ? wadd(A, p1) : wsub(A, p1);
         break;
     case 0x02: /* MULSA.W.PH (r2) */
-        A += (int64_t)h_(a, 1) * h_(b, 1) - (int64_t)h_(a, 0) * h_(b, 0);
+        A = wadd(A, (int64_t)h_(a, 1) * h_(b, 1) - (int64_t)h_(a, 0) * h_(b, 0));
         break;
     case 0x08: case 0x09: /* DPAX / DPSX .W.PH (r2): crossed */
         p1 = (int64_t)h_(a, 1) * h_(b, 0) + (int64_t)h_(a, 0) * h_(b, 1);
-        A = x->op == 8 ? A + p1 : A - p1;
+        A = x->op == 8 ? wadd(A, p1) : wsub(A, p1);
         break;
     case 0x18: case 0x19: case 0x1A: case 0x1B: { /* DPAQX_S DPSQX_S DPAQX_SA DPSQX_SA (r2) */
         p1 = q15mul(x, h_(a, 1), h_(b, 0), f);
         p0 = q15mul(x, h_(a, 0), h_(b, 1), f);
-        int64_t v = (x->op & 1) ? A - p1 - p0 : A + p1 + p0;
+        int64_t v = (x->op & 1) ? wsub(wsub(A, p1), p0) : wadd(wadd(A, p1), p0);
         A = (x->op & 2) ? sat(x, v, INT32_MIN, INT32_MAX, f) : v;
         break;
     }
@@ -503,7 +507,7 @@ static void extr_group(dsp *x)   /* funct 0x38 */
     case 0x00: case 0x01: case 0x04: case 0x05: case 0x06: case 0x07: { /* EXTR(V)(_R)(_RS).W */
         int64_t v = A >> s;
         if (x->op >= 4 && s)
-            v = (A + (INT64_C(1) << (s - 1))) >> s;
+            v = wadd(A, INT64_C(1) << (s - 1)) >> s;
         else if (x->op >= 4)
             v = A;
         bool fits = v >= INT32_MIN && v <= INT32_MAX;
