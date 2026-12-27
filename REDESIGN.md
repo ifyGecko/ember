@@ -6289,7 +6289,10 @@ a guest sees on a default board; each fix is a gated change of its own.
     equal on both backends and clocks; `test_ppc`'s watchdog, FIT and DEC checks). The
     `ahead-` and `aheadu-` Book E rows run (`test_cut --ahead --seed 0..15` all pass). The
     identity gate against `3cb9d5c`'s base: the state digest line of the five `*-unit` SMP
-    rows and of `ppc-selftest-booke` only (12 files, 24 lines), the latter accepted once.
+    rows and of `ppc-selftest-booke` only (12 files, 24 lines), the latter accepted once;
+    since the places went into the digest (`e08116a`), `x86-selftest`'s too (14 files, 28
+    lines: the interpreter's and the JIT's of each of the seven rows), `code` identical
+    (176 files).
   - *(Fixed in clean-up stage 4a.)* The generic hole behind the x86 one: a region's place
     and enable bit (`uam_space_region_move`, `_enable`) were bus state no snapshot held, so
     a restore left wherever the later run put them every region whose device does not place
@@ -6303,10 +6306,13 @@ a guest sees on a default board; each fix is a gated change of its own.
     the first reset), and a snapshot holds the place of each one away from its sealed place
     in a record `places`, written last and only then, so a machine whose regions are where
     sealing left them saves the bytes it saved; format 6 kept, as `ae63761` kept it for
-    `backend/NAME`. The record is left out of the state digest: put in, it changes
-    `x86-selftest`'s digest (its APIC page is off at the end, in x2APIC mode), and a
-    region's place follows from the state of the device or hart that set it, which the
-    digest holds. A restore puts every region back first (the snapshot's place, or the
+    `backend/NAME`. The record was left out of the state digest at first; the owner put
+    it in on 2026-12-27 (clean-up stage 4b, `e08116a`): two states that differ only in
+    where a region sits or whether it is enabled digest otherwise. The digest holds the
+    record decoded, in its own order (the spaces in the order placed, each one's regions in
+    decode order), not the order the regions were moved in; a machine whose regions are
+    where sealing left them digests as before. Accepted cost: `x86-selftest`'s digest line
+    changed once (its APIC page is off at the end, in x2APIC mode). A restore puts every region back first (the snapshot's place, or the
     sealed one), before memory and every record: a restore op that places regions again
     finds them so, one that does not is right. A machine whose regions never changed pays
     a load and compare per space a restore (each bus's count of changed regions); the
