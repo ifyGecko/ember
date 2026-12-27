@@ -773,6 +773,41 @@ static void test_ref_apic_reset(bool jit)
     }
 }
 
+/* In x2APIC mode a processor's accesses to the xAPIC window do not reach its APIC: they
+ * go where an access nothing decodes goes (x86_64-ref: the master abort, all ones), with
+ * one processor (the board disables the window) and with several (one window for all). */
+static void test_ref_x2apic_window(bool jit)
+{
+    for (unsigned cpus = 1; cpus <= 2; cpus++) {
+        uam_machine *m = ref_board(cpus, jit);
+        char what[96];
+        snprintf(what, sizeof(what), "%s: %u cpus", jit ? "jit" : "interp", cpus);
+        PUT(m, 0x1000, 0xA1, 0x30, 0x00, 0xE0, 0xFE,       /* mov eax, [0xFEE00030] (version) */
+                       0xA3, 0x04, 0x80, 0x00, 0x00,       /* mov [0x8004], eax */
+                       0xB9, 0x1B, 0x00, 0x00, 0x00,       /* mov ecx, IA32_APIC_BASE */
+                       0xB8, 0x00, 0x0C, 0xE0, 0xFE,       /* mov eax, 0xFEE00C00: EN, EXTD */
+                       0x31, 0xD2, 0x0F, 0x30,             /* xor edx, edx; wrmsr */
+                       0xA1, 0x30, 0x00, 0xE0, 0xFE,       /* mov eax, [0xFEE00030] */
+                       0xA3, 0x00, 0x80, 0x00, 0x00,       /* mov [0x8000], eax */
+                       0xB8, 0x55, 0x00, 0x00, 0x00,       /* mov eax, 0x55 */
+                       0xA3, 0x80, 0x00, 0xE0, 0xFE,       /* mov [0xFEE00080], eax (TPR) */
+                       0xB9, 0x08, 0x08, 0x00, 0x00,       /* mov ecx, 0x808 (x2APIC TPR) */
+                       0x0F, 0x32,                         /* rdmsr */
+                       0xA3, 0x08, 0x80, 0x00, 0x00,       /* mov [0x8008], eax */
+                       SPIN);
+        uam_machine_reset(m, 0x1000);
+        prot32(m);
+        uam_machine_run(m, 13);
+        CHECK(uam_machine_cpu(m, 0)->pc == 0x1038, "%s: ran to the end (pc 0x%llx)", what,
+              (unsigned long long)uam_machine_cpu(m, 0)->pc);
+        CHECK((rd(m, 0x8004, 4) & 0xFF) != 0xFF, "%s: xAPIC mode: the window reads the version (0x%x)", what,
+              (unsigned)rd(m, 0x8004, 4));
+        EQ64(rd(m, 0x8000, 4), 0xFFFFFFFFu, what);          /* x2APIC: not the APIC */
+        EQ64(rd(m, 0x8008, 4), 0, what);                    /* the window's write did not reach TPR */
+        tm_free(m);
+    }
+}
+
 static unsigned hook_hits;
 static uint64_t hook_ax;
 static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
@@ -2316,6 +2351,7 @@ int main(void)
         test_bcd(jit);
         test_mxcsr_reserved(jit);
         test_ref_apic_reset(jit);
+        test_ref_x2apic_window(jit);
         test_shadow_hook(jit);
         test_hlt(jit);
         test_cs_base_key(jit);

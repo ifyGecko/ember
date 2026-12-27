@@ -932,14 +932,25 @@ static uam_device *window_target(uam_device *d)
     return w->lapics[i < w->n ? i : 0];
 }
 
+/* An APIC in x2APIC mode, or disabled in IA32_APIC_BASE, has no xAPIC window: its
+ * processor's access is not the window's (UAM_ERR_UNCLAIMED), as a lone APIC's window is
+ * disabled by its board. */
+static bool window_open(uam_device *a)
+{
+    const lapic *l = from_dev(a);
+    return l->hw_enabled && !l->x2apic;
+}
+
 static uam_status window_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
-    return lapic_read(window_target(d), off, size, val);
+    uam_device *a = window_target(d);
+    return window_open(a) ? lapic_read(a, off, size, val) : UAM_ERR_UNCLAIMED;
 }
 
 static uam_status window_write(uam_device *d, uint64_t off, unsigned size, uint64_t v)
 {
-    return lapic_write(window_target(d), off, size, v);
+    uam_device *a = window_target(d);
+    return window_open(a) ? lapic_write(a, off, size, v) : UAM_ERR_UNCLAIMED;
 }
 
 static void window_destroy(uam_brick *brick)

@@ -1072,6 +1072,7 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
     case RES_SPLIT:
         return read_bytewise(bus, addr, size, attrs, val);
     case RES_NONE:
+    unclaimed:   /* also a device's region its master does not see (UAM_ERR_UNCLAIMED) */
         if (!bus->unmapped || side_effect_free)
             return UAM_ERR_FAULT;
         st = dev_read(bus, attrs, NULL, bus->unmapped, addr, size, be, val);
@@ -1085,6 +1086,8 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
                 if (attrs & UAM_ACC_FETCH)
                     return UAM_ERR_FAULT;  /* no execution from device mode */
                 st = dev_read(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
+                if (st == UAM_ERR_UNCLAIMED)
+                    goto unclaimed;
                 dev_read_done(bus, h.r, addr, size, st, val);
                 break;
             }
@@ -1103,8 +1106,12 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
                 return UAM_ERR_FAULT;
             if (side_effect_free) {
                 st = dev_peek(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
+                if (st == UAM_ERR_UNCLAIMED)
+                    st = UAM_ERR_FAULT;
             } else {
                 st = dev_read(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
+                if (st == UAM_ERR_UNCLAIMED)
+                    goto unclaimed;
                 dev_read_done(bus, h.r, addr, size, st, val);
             }
             break;
@@ -1185,6 +1192,7 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
     case RES_SPLIT:
         return write_bytewise(bus, addr, size, attrs, val);
     case RES_NONE:
+    unclaimed:   /* also a device's region its master does not see (UAM_ERR_UNCLAIMED) */
         if (!bus->unmapped || debug)
             return UAM_ERR_FAULT;
         st = dev_write(bus, attrs, NULL, bus->unmapped, addr, size, be, val);
@@ -1200,6 +1208,8 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
         case UAM_REGION_ROMD:
             if (!debug) {
                 st = dev_write(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
+                if (st == UAM_ERR_UNCLAIMED)
+                    goto unclaimed;
                 digest_dev_write(bus, addr, size, val);
                 if (bus->dev_obs.live)
                     dev_observe(bus, h.r, addr, size, true, val, st);
@@ -1219,6 +1229,8 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
             if (debug)
                 return UAM_ERR_FAULT;
             st = dev_write(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
+            if (st == UAM_ERR_UNCLAIMED)
+                goto unclaimed;
             digest_dev_write(bus, addr, size, val);
             if (bus->dev_obs.live)
                 dev_observe(bus, h.r, addr, size, true, val, st);

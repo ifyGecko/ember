@@ -71,7 +71,12 @@
  * "dev/" and its name, which is unique in its machine (brick.h).
  *
  * Who is asking: a device that cares asks for the record of the access it is serving
- * (uam_device_access); its read and write ops are not told.
+ * (uam_device_access); its read and write ops are not told. A device whose region a
+ * master does not see (a window that answers each processor with its own registers, one
+ * of which has switched them off) returns UAM_ERR_UNCLAIMED from `read` or `write`: the
+ * space then serves the access as one no region decodes (its unmapped device, else a
+ * fault), as if the region were not there for that access (a region below it is not
+ * looked for).
  *
  * Register names: the optional `regs` op gives tools a view of the device's registers
  * (uam/regs.h defines the view): a register table device names uam_regs_view, a

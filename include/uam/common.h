@@ -27,6 +27,9 @@ typedef enum uam_status {
     UAM_ERR_EXISTS,     /* a brick of that name is in the machine already (uam/brick.h) */
     UAM_ERR_SEALED,     /* the world is sealed: no brick is placed and nothing joined any
                          * more (uam/world.h) */
+    UAM_ERR_UNCLAIMED,  /* a device's read or write op: this access is not the device's (its
+                         * master does not see it here); the space serves it as one no
+                         * region decodes (uam/device.h) */
 } uam_status;
 
 const char *uam_status_str(uam_status st);
@@ -54,7 +57,7 @@ static inline int64_t uam_sext(uint64_t v, unsigned width)
  * changes. Entry points check it together with the struct sizes the caller
  * was compiled with (uam_abi_layout in uam/machine.h).
  */
-#define UAM_ABI_VERSION 91u
+#define UAM_ABI_VERSION 92u
 
 /* The UAM_ABI_VERSION the library itself was built with. */
 unsigned uam_abi_version(void);
