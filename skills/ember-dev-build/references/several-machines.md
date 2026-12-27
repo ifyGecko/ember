@@ -65,10 +65,14 @@ The names (`mbox`, `intc`, `msg0`) are your board's bricks. `tests/boards/test_b
   at about 80 ns a message.
 - **A window is data only.** Each access runs the owner up to the access's time first, so
   the reader sees exactly what the owner wrote by then. Only RAM or ROM of the owner, the
-  whole range; one reader per owner; no cycles; a fetch from a window faults. A device of
-  the reader moves a block with `uam_remote_read`/`_write` (one catch-up).
+  whole range, after sealing too (a region of the owner enabled, moved or mapped so that
+  the range would leave RAM or ROM is refused); one reader per owner; no cycles; a fetch
+  from a window faults. A device of the reader moves a block with
+  `uam_remote_read`/`_write` (one catch-up).
 - **Reset.** Each machine resets alone. A reset across machines is a cross wire into the
-  other machine's `reset` brick (`system`, `cpu`) or a reset domain's `reset` line.
+  other machine's `reset` brick (`system`, `cpu`) or a reset domain's `reset` line; a
+  device of an owner calling `uam_machine_reset` on its reader from inside a catch-up is
+  refused (the reader is inside an instruction).
 - **Snapshots.** Nothing new is owed: each machine's devices save their state as on a board
   of one; what is in flight between machines is saved by ember (`references/snapshots.md`).
 
@@ -164,6 +168,8 @@ turns mean the machines mostly wait for each other, and threads gain little.
 | a gdb `continue` that does nothing | the other stubs' gdbs have not continued | continue in every gdb, or detach |
 | sealing refuses a cross wire ("below one tick", "two ends of one machine", "already driven") | latency under the receiver's tick, a wire within one machine, an input with a driver | raise the latency, use `uam_wire`, use a wired-OR |
 | sealing refuses a window (not RAM or ROM, two readers, a cycle) | a window onto a device, or two machines reading one owner | window onto RAM only; give the second reader a link port instead |
+| `enabling region R: window W reaches ...` (or moving, disabling, mapping) | the owner's map changed under a window after sealing | keep the window's range on RAM or ROM; window a smaller range |
+| `resetting M: it is in the middle of an access through a remote window` | a device of the owner resets the reader from inside a catch-up | a cross wire into the reader's `reset` line |
 | the run never ends, every machine `waiting` (exit 125) | every machine waits for another | a peer that never answers: look at its console and `-t exc,machine=M` |
 | a peer's machine prints nothing | no `--console M/...` for it | its output is dropped without one |
 | `--threads: not with --gdb` (or `--monitor`, a fuzz run, a console reading the host) | those run the world on one thread | drop `--threads`: the run is the same |

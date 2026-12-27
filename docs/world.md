@@ -255,7 +255,9 @@ uam_remote_get_stats(window, &stats);       /* reads, writes, catch-ups, ahead, 
 
 - the owner's range must be wholly RAM or ROM (an alias of either counts): a hole, a
   device, ROMD or MMIO region, or a device mapped over it later in sealing, is refused;
-  the range is checked at sealing only;
+  after sealing a change of the owner's map that would leave the range on anything else
+  (a region enabled, disabled or moved, an alias of a device's region or an MMIO rule
+  decoded there) is refused as the call is made, naming the window, the map as it was;
 - **one reader per owner:** two machines with windows onto one owner are refused (each
   catch-up would wait for the other reader); one reader may read several owners, and a
   chain (a reader of a reader) is allowed;
@@ -267,7 +269,10 @@ uam_remote_get_stats(window, &stats);       /* reads, writes, catch-ups, ahead, 
 - a breakpoint or stop of the owner inside a catch-up ends the run at once
   (`uam_world_caught_stop`): the reader's access already saw the owner short of its time,
   so neither going on nor a snapshot is sound from there;
-- not made safe: a device of the owner that resets the reader from inside a catch-up.
+- a reset of the reader from inside a catch-up (a device of the owner calling
+  `uam_machine_reset` on it) is refused, logged, the reader untouched: it is inside an
+  instruction then. Drive its reset line through a cross wire instead, which reaches it at
+  its own time.
 
 ## Reset
 

@@ -157,8 +157,8 @@ Boards of several machines (`REDESIGN.md` 21.17 has the detail; `docs/world.md` 
 guide). Nothing here changes what a guest sees on a board of one machine.
 
 - **Remote windows:** one reader per owner; no window onto a device, ROMD or MMIO region;
-  no cycles; the owner's range checked at sealing only; a device of the owner that resets
-  the reader inside a catch-up not made safe. *(read)*
+  no cycles. *(The owner's range is held to RAM or ROM after sealing too, and a reset of the
+  reader from inside a catch-up is refused: clean-up stage 4b.)*
 - **A message held on an arbitrated bus is lost** when a world snapshot is restored.
   *(read)*
 - **A partial restore** (`uam_world_snapshot_restore_changed`) does not see a change made

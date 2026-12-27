@@ -484,6 +484,9 @@ uam_instrument *uam_mmio_rule_create(uam_machine *m, const char *name, uam_brick
                 "already", name);
         return NULL;
     }
+    if (s->n_windows && uam_world_sealed(m->world)
+        && uam_remote_check_map(s, "rule", name, rule->addr, rule->size, prio) != UAM_OK)
+        return NULL;
     char *rname = strdup(name);
     attached *st = rname ? uam_instrument_new(m, name, sizeof(*st), &instrument_ops,
                                               uam_space_brick(s)) : NULL;

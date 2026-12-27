@@ -7599,7 +7599,11 @@ uam_status uam_remote_get_stats(uam_region *window, uam_remote_stats *out);
   allowed: a catch-up of the middle catches the last up from inside it. The owner's range
   must be wholly RAM or ROM (an alias of either counts): sealing refuses a hole, a device,
   ROMD or MMIO region and a device to be mapped over it, naming the window and what is
-  there. That check is made at sealing only. The call refuses a window onto its own machine
+  there. After sealing the owner's map is held to it as it changes: a region of the owner
+  enabled, disabled or moved (`uam_space_region_enable`, `_move`), an alias of a device's
+  region (`uam_space_map_alias`) or an MMIO rule decoded in the range is refused as the
+  call is made, naming the window, the map as it was (clean-up stage 4b; a rule or alias
+  under memory of its priority or above throughout the range is placed). The call refuses a window onto its own machine
   and onto another world; the window is mapped before sealing and cannot be removed.
 - **Data only.** A hart does not fetch from a window; a fetch there faults as a fetch from
   a device region does.
@@ -7621,9 +7625,12 @@ uam_status uam_remote_get_stats(uam_region *window, uam_remote_stats *out);
   | the monitor and gdb | world | a stop in a catch-up ends the run for them (21.6) |
   | the fuzz harness | world | the catch-up's run marks the owner reached (21.8) |
 
-  The nested run needed nothing of `handles.c`, `src/core/bus.c` or `src/exec/run.c`. Not
-  made safe: a device of the owner that resets the reader (`uam_machine_reset`) from inside
-  a catch-up. No fallback was needed.
+  The nested run needed nothing of `handles.c`, `src/core/bus.c` or `src/exec/run.c`. No
+  fallback was needed. A device of the owner that resets the reader (`uam_machine_reset`,
+  `uam_machine_perform_reset`) from inside a catch-up is refused, logged, the reader
+  untouched (clean-up stage 4b): the reader is inside an instruction then, and a reset
+  deferred to the catch-up's end would land inside it still; a refusal is the same at every
+  cut. A cross wire into the reader's reset line reaches it at its own time.
 - **Snapshots and reset.** The window holds no state: each machine's memory is in its part
   of the world's snapshot (21.7), which restores owner and reader together with their
   turns; either restored alone is refused, and so is the world's snapshot taken or
@@ -8044,7 +8051,7 @@ REF` and `code REF` identical; `test_link`'s and `test_world`'s exact logs uncha
 - **Nested runs.** The catch-up runs a machine from inside another's device access. W3's
   audit (21.4) found nothing per thread or per run that needed a change; the fallback (end
   the reader's block and turn to the owner) was not needed. A device of the owner that
-  resets the reader from inside a catch-up is not made safe (21.17).
+  resets the reader from inside a catch-up is refused (clean-up stage 4b, 21.4).
 - **The turn sequence moved in W1.** Grants computed by the runner cut turns where the
   hub's did not; nothing a guest observes moved: the exact logs of `test_link`,
   `test_world` and link-check stayed identical.
@@ -8314,10 +8321,11 @@ each fix is a gated change of its own.
 
 - One reader per owner (two machines with windows onto one owner are refused); no window
   onto a device, ROMD or MMIO region of the owner; no cycles.
-- The owner's range is checked at sealing only: a region of the owner enabled, moved or
-  mapped over it later is not checked again.
-- A device of the owner that resets the reader (`uam_machine_reset`) from inside a catch-up
-  is not made safe.
+- *(Fixed in clean-up stage 4b.)* The owner's range was checked at sealing only; a region
+  of the owner enabled, moved or mapped over it later is now refused as the call is made
+  (21.4).
+- *(Fixed in clean-up stage 4b.)* A device of the owner that resets the reader
+  (`uam_machine_reset`) from inside a catch-up is refused, logged, the reader untouched.
 - A window access the owner's run left past its tick (a delay slot, an instruction of
   several cycles) is counted `ahead`, not prevented.
 - Versioned pages and windows answered by a request and a reply message: left to step 9,

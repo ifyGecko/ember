@@ -244,7 +244,11 @@ void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
  * hart starts unless the board gave it its own (uam_hart_reset_pc). RAM and the
  * translation cache are preserved. Sealing performs
  * the first reset (world.h); a caller that loads an image resets again at its entry.
- * UAM_ERR_INVALID with an error line, the machine untouched, in a world not sealed. */
+ * UAM_ERR_INVALID with an error line, the machine untouched, in a world not sealed, or
+ * while m is in the middle of an access through a remote window whose owner runs (a
+ * device of the owner resetting the reader from inside that run: a cross wire into the
+ * reader's reset line reaches it at its own time instead; uam_machine_perform_reset
+ * likewise). */
 uam_status uam_machine_reset(uam_machine *m, uint64_t entry);
 
 /* The clock a device counts on (uam_device_clock, device.h): recorded, and set when the
@@ -288,7 +292,8 @@ void        uam_machine_remove_reset_hook(uam_machine *m, int id);
  * own reset pc (UAM_RESET_CPU), or reset domain `domain` of m reset (UAM_RESET_DOMAIN;
  * `domain` is read for no other kind). A request pending is left as it is.
  * UAM_ERR_INVALID, logged, the machine untouched: a world not sealed, UAM_RESET_DOMAIN
- * without a reset domain of m. */
+ * without a reset domain of m, m in the middle of an access through a remote window
+ * (uam_machine_reset). */
 uam_status  uam_machine_perform_reset(uam_machine *m, uam_reset_kind kind, uam_brick *domain);
 /* The commands a board offers a monitor that does not exist yet
  * (uam_monitor_offer_command): the monitor's list, kept with the machine, and what frees

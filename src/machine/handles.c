@@ -413,6 +413,13 @@ uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, ui
 {
     if (uam_space_refuses_memory(s, "alias", name))
         return UAM_ERR_INVALID;
+    const uam_region *t = target && target->kind == UAM_REGION_ALIAS ? target->target : target;
+    if (s->n_windows && t && t->kind != UAM_REGION_RAM && t->kind != UAM_REGION_ROM
+        && !(attrs && attrs->disabled) && uam_world_sealed(s->brick.machine->world)
+        && uam_remote_check_map(s, "an alias of a device's region as", name, base, size,
+                                attrs ? attrs->prio : 0)
+           != UAM_OK)
+        return UAM_ERR_INVALID;
     return uam_bus_map_alias(s->bus, name, base, size, target, offset, attrs);
 }
 
@@ -496,12 +503,18 @@ uam_hart *uam_space_reg_hart(const uam_space *s) { return s ? s->regs_of : NULL;
 
 uam_status uam_space_region_enable(uam_space *s, uam_region *r, bool on)
 {
+    if (s->n_windows && r && uam_world_sealed(s->brick.machine->world)
+        && uam_remote_check_place(s, r, on, r->base, on ? "enabling" : "disabling") != UAM_OK)
+        return UAM_ERR_INVALID;
     uam_machine_touch_(s->brick.machine);
     return uam_bus_region_enable(s->bus, r, on);
 }
 
 uam_status uam_space_region_move(uam_space *s, uam_region *r, uint64_t base)
 {
+    if (s->n_windows && r && uam_world_sealed(s->brick.machine->world)
+        && uam_remote_check_place(s, r, !r->disabled, base, "moving") != UAM_OK)
+        return UAM_ERR_INVALID;
     uam_machine_touch_(s->brick.machine);
     return uam_bus_region_move(s->bus, r, base);
 }

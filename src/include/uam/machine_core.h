@@ -68,7 +68,21 @@ struct uam_space {             /* type "bus"; the machine's first is named "bus"
     char     *name;            /* a further space's (uam_space_new), owned with its bus */
     uam_hart *regs_of;         /* a register space: the hart it belongs to (device regions
                                 * only; the hart is the master of every access) */
+    uint32_t  n_windows;       /* remote windows onto it (remote.c): after sealing, a change
+                                * of its map is checked against their ranges */
 };
+
+/* Remote windows (remote.c), a change of an owner's map after sealing: whether region r
+ * of s enabled as `on` and placed at `base` leaves every window onto s on RAM or ROM
+ * (UAM_ERR_INVALID, logged with `what`, the region untouched, if not); whether a region
+ * that is no memory (`what`: an alias of a device's region, a rule) mapped at [base, +size)
+ * of s at priority prio is decoded nowhere in a window's range (under memory of its
+ * priority or above there). Called only for a space with windows onto it (n_windows),
+ * after sealing. */
+uam_status uam_remote_check_place(uam_space *s, uam_region *r, bool on, uint64_t base,
+                                  const char *what);
+uam_status uam_remote_check_map(uam_space *s, const char *what, const char *name,
+                                uint64_t base, uint64_t size, int prio);
 
 /* struct uam_clock, the machine's clock and its clock nodes as bricks: sched.h. */
 
@@ -602,6 +616,9 @@ void uam_machine_instruments_reset(uam_machine *m);
  * of `kind` (of `domain` for UAM_RESET_DOMAIN). uam_reset_domain_free: a domain's memory,
  * freed when its machine is finished. */
 void       uam_machine_reset_requested(uam_machine *m, uam_reset_kind kind);
+/* Whether a reset of m from the host is refused now (machine.c): m is in the middle of an
+ * access through a remote window (remote_busy), logged. */
+bool       uam_machine_reset_refused(const uam_machine *m);
 void       uam_machine_reset_now(uam_machine *m, uam_reset_kind kind, uam_brick *domain);
 void       uam_reset_domain_free(uam_brick *b);
 void uam_machine_instruments_fini(uam_machine *m);

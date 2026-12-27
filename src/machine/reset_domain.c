@@ -236,6 +236,8 @@ uam_status uam_machine_perform_reset(uam_machine *m, uam_reset_kind kind, uam_br
                 uam_machine_name(m));
         return UAM_ERR_INVALID;
     }
+    if (uam_machine_reset_refused(m))
+        return UAM_ERR_INVALID;
     if (kind == UAM_RESET_DOMAIN && (!as_domain(domain) || domain->machine != m)) {
         uam_log(UAM_LOG_ERROR, "machine", "resetting a domain of %s: %s is not one",
                 uam_machine_name(m), domain && domain->name ? domain->name : "no brick");

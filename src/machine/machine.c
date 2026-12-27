@@ -970,6 +970,20 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
 
 void uam_machine_note_changed(uam_machine *m) { uam_machine_touch_(m); }
 
+/* A machine in the middle of an access through a remote window, its owner run up to the
+ * access's time (a device of the owner's resetting it from inside that run): its hart is
+ * inside an instruction, its executor inside a block. Refused, the same way every time. */
+bool uam_machine_reset_refused(const uam_machine *m)
+{
+    if (!m->remote_busy)
+        return false;
+    uam_log(UAM_LOG_ERROR, "machine", "resetting %s: it is in the middle of an access through a "
+            "remote window, whose owner runs (from inside that run, a reset of it goes through a "
+            "cross wire into its reset line, which reaches it at its own time)",
+            uam_machine_name(m));
+    return true;
+}
+
 uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
 {
     if (!uam_world_sealed(m->world)) {
@@ -977,6 +991,8 @@ uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
                 "performs the first reset)", uam_machine_name(m));
         return UAM_ERR_INVALID;
     }
+    if (uam_machine_reset_refused(m))
+        return UAM_ERR_INVALID;
     m->reset_pc = entry;
     m->snap_touched = true;
     uam_run *c = &m->run;

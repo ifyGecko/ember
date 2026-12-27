@@ -13,6 +13,11 @@
  * the world's runner adds (turn_runner.c): an edge of latency 0 from reader to owner in the
  * lookahead graph, the reader's grant bounded by what bounds the owner, and the catch-up.
  *
+ * After sealing the owner's map is held to what sealing checked (RAM or ROM throughout
+ * the range): handles.c and mmio_rule.c ask uam_remote_check_place / _check_map before a
+ * change of a space with windows onto it (uam_space.n_windows), and a reset of a reader
+ * inside a catch-up is refused (machine.c, uam_machine_reset_refused).
+ *
  * Nothing here is reached by a machine without a window: the core's access paths, the
  * data TLB and the run loop are unchanged.
  */
@@ -123,6 +128,46 @@ static bool overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn)
     return a <= b + bn - 1 && b <= a + an - 1;
 }
 
+/* The first address of x's range in the owner's space that decodes to no RAM or ROM
+ * (*at: the region there, NULL for nothing mapped); UINT64_MAX: RAM or ROM wholly. The
+ * owner's map as it stands now. */
+static uint64_t first_gap(const remote_window *x, const uam_region **at)
+{
+    const uam_bus *bus = x->owner->bus;
+    const uint64_t end = x->owner_base + x->size - 1;
+    for (uint64_t a = x->owner_base;;) {
+        const uam_region *r = uam_bus_find(bus, a);
+        const uam_region *t = r && r->kind == UAM_REGION_ALIAS ? r->target : r;
+        if (!t || (t->kind != UAM_REGION_RAM && t->kind != UAM_REGION_ROM)) {
+            *at = r;
+            return a;
+        }
+        /* on to the next place where what wins may change */
+        uint64_t next = r->base + r->size - 1;
+        for (uint32_t i = 0; i < bus->n_regions; i++) {
+            const uam_region *o = bus->regions[i];
+            if (o->disabled)
+                continue;
+            if (o->base > a && o->base - 1 < next)
+                next = o->base - 1;
+            if (o->base <= a && o->base + o->size - 1 >= a && o->base + o->size - 1 < next)
+                next = o->base + o->size - 1;
+        }
+        if (next >= end)
+            return UINT64_MAX;
+        a = next + 1;
+    }
+}
+
+/* What is at a gap first_gap found, for a line: "nothing is mapped" or "is region NAME,
+ * a device's". */
+static void gap_text(const uam_region *r, char *buf, size_t len)
+{
+    snprintf(buf, len, "%s%s%s", !r ? "nothing is mapped" : "is region ", r ? r->name : "",
+             r ? (r->kind == UAM_REGION_MMIO ? ", a device's"
+                  : r->kind == UAM_REGION_ROMD ? ", a ROM device's" : "") : "");
+}
+
 /* The owner's range is RAM or ROM wholly, and no device is to be mapped over it. */
 static void fit_memory(remote_window *x, uam_fit *f)
 {
@@ -141,33 +186,13 @@ static void fit_memory(remote_window *x, uam_fit *f)
     }
     if (refused)
         return;
-    const uam_bus *bus = x->owner->bus;
-    const uint64_t end = x->owner_base + x->size - 1;
-    for (uint64_t a = x->owner_base;;) {
-        const uam_region *r = uam_bus_find(bus, a);
-        const uam_region *t = r && r->kind == UAM_REGION_ALIAS ? r->target : r;
-        if (!t || (t->kind != UAM_REGION_RAM && t->kind != UAM_REGION_ROM)) {
-            uam_fit_refuse(f, &x->dev.brick, &x->owner->brick, "a window reaches RAM or ROM "
-                           "of the owner (data only), and at 0x%llx %s%s%s",
-                           (unsigned long long)a, !r ? "nothing is mapped" : "is region ",
-                           r ? r->name : "", r ? (r->kind == UAM_REGION_MMIO ? ", a device's"
-                           : r->kind == UAM_REGION_ROMD ? ", a ROM device's" : "") : "");
-            return;
-        }
-        /* on to the next place where what wins may change */
-        uint64_t next = r->base + r->size - 1;
-        for (uint32_t i = 0; i < bus->n_regions; i++) {
-            const uam_region *o = bus->regions[i];
-            if (o->disabled)
-                continue;
-            if (o->base > a && o->base - 1 < next)
-                next = o->base - 1;
-            if (o->base <= a && o->base + o->size - 1 >= a && o->base + o->size - 1 < next)
-                next = o->base + o->size - 1;
-        }
-        if (next >= end)
-            break;
-        a = next + 1;
+    const uam_region *r;
+    const uint64_t a = first_gap(x, &r);
+    if (a != UINT64_MAX) {
+        char t[200];
+        gap_text(r, t, sizeof(t));
+        uam_fit_refuse(f, &x->dev.brick, &x->owner->brick, "a window reaches RAM or ROM "
+                       "of the owner (data only), and at 0x%llx %s", (unsigned long long)a, t);
     }
 }
 
@@ -253,6 +278,105 @@ static const uam_device_ops window_ops = {
     .read = window_read, .write = window_write, .peek = window_peek,
 };
 
+/* ---- the owner's map after sealing ------------------------------------------------- */
+
+/* The windows onto space s, each in turn (NULL: no more): every machine's bricks. A change
+ * of s's map is rare, and only a space with windows onto it (s->n_windows) looks. */
+static remote_window *next_onto(const uam_space *s, remote_window *after)
+{
+    uam_world *w = s->brick.machine->world;
+    bool past = !after;
+    for (unsigned i = 0; i < w->n; i++)
+        for (uam_brick *b = w->machines[i]->bricks; b; b = b->next) {
+            remote_window *x = window_of(b);
+            if (!x)
+                continue;
+            if (!past) {
+                past = x == after;
+                continue;
+            }
+            if (x->owner == s)
+                return x;
+        }
+    return NULL;
+}
+
+uam_status uam_remote_check_place(uam_space *s, uam_region *r, bool on, uint64_t base,
+                                  const char *what)
+{
+    if (base + r->size - 1 < base)
+        return UAM_OK;   /* (not a place: the bus refuses it) */
+    const bool was_off = r->disabled;
+    const uint64_t was_at = r->base;
+    r->disabled = !on;   /* the map as it would be (no decode runs meanwhile) */
+    r->base = base;
+    remote_window *x = NULL;
+    const uam_region *g = NULL;
+    uint64_t a = UINT64_MAX;
+    while (a == UINT64_MAX && (x = next_onto(s, x)))
+        a = first_gap(x, &g);
+    r->disabled = was_off;
+    r->base = was_at;
+    if (a == UINT64_MAX)
+        return UAM_OK;
+    char p[160], q[160], t[200];
+    gap_text(g, t, sizeof(t));
+    uam_log(UAM_LOG_ERROR, "machine", "%s: %s region %s: window %s reaches 0x%llx+0x%llx of it, "
+            "RAM or ROM only (data only), and at 0x%llx %s then: the region stays as it was",
+            uam_brick_path(&s->brick, p, sizeof(p)), what, r->name ? r->name : "?",
+            uam_brick_path(&x->dev.brick, q, sizeof(q)), (unsigned long long)x->owner_base,
+            (unsigned long long)x->size, (unsigned long long)a, t);
+    return UAM_ERR_INVALID;
+}
+
+/* Whether every address of [lo, hi] is in an enabled region of s's bus at priority prio or
+ * above: a region added there at prio wins nowhere (a region added comes after those of
+ * its own priority). */
+static bool covered(const uam_bus *bus, uint64_t lo, uint64_t hi, int prio)
+{
+    for (uint64_t a = lo;;) {
+        uint64_t end = 0;
+        bool in = false;
+        for (uint32_t i = 0; i < bus->n_regions; i++) {
+            const uam_region *o = bus->regions[i];
+            if (!o->disabled && o->prio >= prio && a - o->base < o->size
+                && (!in || o->base + o->size - 1 > end)) {
+                end = o->base + o->size - 1;
+                in = true;
+            }
+        }
+        if (!in)
+            return false;
+        if (end >= hi)
+            return true;
+        a = end + 1;
+    }
+}
+
+uam_status uam_remote_check_map(uam_space *s, const char *what, const char *name,
+                                uint64_t base, uint64_t size, int prio)
+{
+    if (!size || base + size - 1 < base)
+        return UAM_OK;   /* (not a range: the bus refuses it) */
+    for (remote_window *x = next_onto(s, NULL); x; x = next_onto(s, x)) {
+        if (!overlap(base, size, x->owner_base, x->size))
+            continue;
+        const uint64_t lo = base > x->owner_base ? base : x->owner_base;
+        const uint64_t e1 = base + size - 1, e2 = x->owner_base + x->size - 1;
+        if (covered(s->bus, lo, e1 < e2 ? e1 : e2, prio))
+            continue;   /* under memory of its priority or above throughout */
+        char p[160], q[160];
+        uam_log(UAM_LOG_ERROR, "machine", "%s: mapping %s %s at 0x%llx+0x%llx (priority %d): "
+                "window %s reaches 0x%llx+0x%llx of the space, RAM or ROM only (data only), "
+                "and it would be decoded there", uam_brick_path(&s->brick, p, sizeof(p)), what,
+                name ? name : "?", (unsigned long long)base, (unsigned long long)size, prio,
+                uam_brick_path(&x->dev.brick, q, sizeof(q)), (unsigned long long)x->owner_base,
+                (unsigned long long)x->size);
+        return UAM_ERR_INVALID;
+    }
+    return UAM_OK;
+}
+
 /* ---- placing --------------------------------------------------------------------------- */
 
 uam_status uam_space_map_remote(uam_space *reader, const char *name, uint64_t base,
@@ -305,6 +429,8 @@ uam_status uam_space_map_remote(uam_space *reader, const char *name, uint64_t ba
     uam_status st = uam_space_map_device(reader, &x->dev, base, size, &at);
     if (st != UAM_OK)
         uam_machine_remove_device(rm, &x->dev);
+    else
+        owner->n_windows++;   /* (a window removed before sealing leaves it high: harmless) */
     return st;
 }
 

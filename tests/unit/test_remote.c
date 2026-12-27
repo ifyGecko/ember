@@ -26,7 +26,9 @@
 #include "test_machine.h"
 #include "uam/isa/riscv.h"
 #include "uam/link.h"
+#include "uam/mmio_rule.h"
 #include "uam/snapshot.h"
+#include "reset_peer.h"   /* tests/boards: a device of the owner resetting the reader */
 
 static int n_checks, n_failed;
 
@@ -852,6 +854,134 @@ static void test_reset(void)
     pair_free(&p);
 }
 
+/* ---- the owner's map after sealing ---------------------------------------------------- */
+
+/* b's window reaches a's [0, 0x1000), in a's RAM; a has a device region "late" (disabled, at
+ * 0x8000, priority 1) and RAM "hi" (0x20000+0x1000, priority 1). After sealing, a change of a's
+ * map that would leave the window on something other than RAM or ROM is refused, logged, the
+ * region as it was: "late" enabled or moved over the range, "ram" disabled or moved away, an
+ * alias of "late" or an MMIO rule decoded there. RAM over RAM, a device moved there disabled,
+ * a rule under RAM: allowed. And the window reads a's memory still. */
+static void test_owner_map(void)
+{
+    for (int jit = 0; jit < 2; jit++) {
+        uam_world *w = uam_world_new();
+        tm a = mk(w, "a", 1000000000u, OWNER), b = mk(w, "b", 1000000000u, READER);
+        uam_device *d = a.m ? uam_device_new(a.m, "late", sizeof(clk), &clk_ops) : NULL;
+        const uam_map_attrs dis = { .prio = 1, .disabled = true }, one = { .prio = 1 };
+        CHECK(d && uam_space_map_device(uam_machine_space(a.m), d, 0x8000, 0x100, &dis) == UAM_OK
+              && uam_space_map_ram_ex(uam_machine_space(a.m), "hi", 0x20000, 0x1000, &one, NULL)
+                 == UAM_OK
+              && win(&b, WINDOW, &a, 0, 0x1000, "win") == UAM_OK && uam_world_seal(w) == UAM_OK,
+              "sealed");
+        uam_machine_set_jit(a.m, jit);
+        uam_machine_set_jit(b.m, jit);
+        uam_space *as = uam_machine_space(a.m);
+        uam_region *late = uam_space_region(as, "late"), *ram = uam_space_region(as, "ram");
+        uam_region *hi = uam_space_region(as, "hi");
+        CHECK(!uam_world_run(w, 5000000), "ran to 5 us");
+        const uam_remote_stats s0 = stats(&b, "win");
+
+        log_capture();
+        const uam_status e1 = uam_space_region_move(as, late, 0x800);   /* disabled: allowed */
+        const uam_status e2 = uam_space_region_enable(as, late, true);  /* there: refused */
+        const bool late_off = uam_region_info_of(late).disabled;
+        const uam_status e3 = uam_space_region_move(as, late, 0x8000);
+        const uam_status e4 = uam_space_region_enable(as, late, true);
+        const uam_status e5 = uam_space_region_move(as, late, 0xF00);   /* enabled: refused */
+        const uint64_t late_at = uam_region_info_of(late).base;
+        const uam_status e6 = uam_space_region_enable(as, ram, false);  /* a hole: refused */
+        const uam_status e7 = uam_space_region_move(as, ram, 0x40000);  /* away: refused */
+        const uam_region_info ri = uam_region_info_of(ram);
+        const uam_status e8 = uam_space_region_move(as, hi, 0);         /* RAM over RAM */
+        const uam_status e9 = uam_space_region_enable(as, hi, false);   /* RAM under it */
+        const uam_status e10 = uam_space_region_enable(as, hi, true);
+        const uam_status e11 = uam_space_region_move(as, hi, 0x20000);
+        const uam_map_attrs two = { .prio = 2 };
+        const uam_status e12 = uam_space_map_alias(as, "dev-alias", 0x400, 0x100, late, 0, &two);
+        const uam_status e13 = uam_space_map_alias(as, "ram-alias", 0x400, 0x100, hi, 0, &two);
+        const uam_mmio_rule rule = { .addr = 0x200, .size = 0x10, .policy = UAM_MMIO_ZERO };
+        uam_instrument *r1 = uam_mmio_rule_create(a.m, "over", NULL, &rule, 2, NULL);
+        uam_instrument *r2 = uam_mmio_rule_create(a.m, "under", NULL, &rule, -1, NULL);
+        const char *log = log_release();
+        CHECK(e1 == UAM_OK && e2 == UAM_ERR_INVALID && late_off && e3 == UAM_OK
+              && e4 == UAM_OK && e5 == UAM_ERR_INVALID && late_at == 0x8000,
+              "a device region enabled or moved over the window's range refused, left as it "
+              "was: %d %d %d %d %d", e1, e2, e3, e4, e5);
+        CHECK(e6 == UAM_ERR_INVALID && e7 == UAM_ERR_INVALID && !ri.disabled && ri.base == 0,
+              "the RAM under the window disabled or moved away refused: %d %d", e6, e7);
+        CHECK(e8 == UAM_OK && e9 == UAM_OK && e10 == UAM_OK && e11 == UAM_OK && e13 == UAM_OK,
+              "RAM over RAM, moved and switched: %d %d %d %d %d", e8, e9, e10, e11, e13);
+        CHECK(e12 == UAM_ERR_INVALID && !r1 && r2 && !uam_space_region(as, "dev-alias")
+              && !uam_space_region(as, "over"), "an alias of a device's region and a rule "
+              "decoded in the range refused, a rule under the RAM placed");
+        CHECK(strstr(log, "a/bus: enabling region late: window b/win reaches 0x0+0x1000 of it, "
+                     "RAM or ROM only (data only), and at 0x800 is region late, a device's then")
+              && strstr(log, "moving region late") && strstr(log, "disabling region ram")
+              && strstr(log, "at 0x0 nothing is mapped then") && strstr(log, "moving region ram")
+              && strstr(log, "mapping an alias of a device's region as dev-alias at 0x400+0x100 "
+                        "(priority 2): window b/win")
+              && strstr(log, "mapping rule over at 0x200+0x10"), "each said so: %s", log);
+        if (r2)
+            uam_instrument_remove(r2);
+        CHECK(!uam_world_run(w, 10000000), "on to 10 us");
+        const uam_remote_stats s1 = stats(&b, "win");
+        CHECK(s1.reads > s0.reads && !s1.refused, "the window reads a's memory still");
+        uam_world_free(w);
+    }
+}
+
+/* A device of the owner (tests/boards/reset_peer.c) resets the reader every 3 of its ticks
+ * while the reader is in a run, which on the turn runner is inside a catch-up only: the
+ * reader in the middle of an access, its hart inside an instruction. Refused each time,
+ * logged, the reader untouched: the run as the one whose device only counts, the
+ * interpreter and the JIT. */
+static uint64_t reset_inside(bool jit, bool try, unsigned *tried, unsigned *refused_n,
+                             char *log, size_t loglen)
+{
+    uam_world *w = uam_world_new();
+    tm a = mk(w, "a", 1000000000u, OWNER), b = mk(w, "b", 400000000u, READER);
+    reset_peer *rp = a.m ? reset_peer_new(a.m, "rp", b.m, CODE, 3, try) : NULL;
+    uint64_t h = 0;
+#ifdef UAM_TEST_THREADED   /* (the reader in a run on another thread is not a catch-up) */
+    uam_world_add_turn_runner(w, "runner");
+#endif
+    if (!rp || win(&b, WINDOW, &a, 0, 0x1000, "win") != UAM_OK || uam_world_seal(w) != UAM_OK)
+        goto out;
+    uam_machine_set_jit(a.m, jit);
+    uam_machine_set_jit(b.m, jit);
+    log_capture();
+    const bool stopped = uam_world_run(w, 20000000);
+    snprintf(log, loglen, "%s", log_release());
+    *tried = reset_peer_tried(rp);
+    *refused_n = reset_peer_refused(rp);
+    h = stopped ? 0 : fnv(fnv(fnv(fnv(UINT64_C(1469598103934665603), uam_machine_icount(a.m)),
+                                  uam_machine_icount(b.m)), state_digest(a.m)), state_digest(b.m));
+out:
+    uam_world_free(w);
+    return h;
+}
+
+static void test_reset_inside(void)
+{
+    for (int jit = 0; jit < 2; jit++) {
+        unsigned t0, r0, t1, r1;
+        static char l0[8192], l1[8192];
+        const uint64_t ref = reset_inside(jit, false, &t0, &r0, l0, sizeof(l0));
+        const uint64_t got = reset_inside(jit, true, &t1, &r1, l1, sizeof(l1));
+        CHECK(ref && t0 > 0 && !r0, "%s: the owner's device inside the reader's catch-ups %u "
+              "times", jit ? "JIT" : "interpreter", t0);
+        CHECK(t1 == t0 && r1 == t1, "%s: each reset of the reader from there refused: %u of %u",
+              jit ? "JIT" : "interpreter", r1, t1);
+        CHECK(got == ref, "%s: the run as the one that resets nothing", jit ? "JIT" : "interpreter");
+        CHECK(strstr(l1, "resetting b: it is in the middle of an access through a remote window, "
+                     "whose owner runs"), "said so: %.300s", l1);
+        printf("test_remote: reset inside%s: %u of the reader's resets refused\n",
+               jit ? " (JIT)" : "", r1);
+        digests = fnv(digests, ref);
+    }
+}
+
 /* ---- refusals -------------------------------------------------------------------------- */
 
 typedef void (*drawing)(uam_world *w, tm *a, tm *b, tm *c);
@@ -1094,6 +1224,8 @@ int main(void)
     test_nested();
     test_snapshot();
     test_reset();
+    test_owner_map();
+    test_reset_inside();
     test_refusals();
     test_tools();
     printf("test_remote: digest %016llx\n", (unsigned long long)digests);

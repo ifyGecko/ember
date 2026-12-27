@@ -212,7 +212,11 @@ uam_status uam_space_map_shared(uam_space *s, const char *name, uint64_t base, u
  * owner's space (no master; watches and guards there see it); the reader's device observers
  * see it as a device access. A join, recorded and carried out at sealing, which refuses: an
  * owner range that is not wholly RAM or ROM (a device mapped over it included), windows of
- * two machines onto one machine, windows that form a cycle. attrs: prio and disabled as for
+ * two machines onto one machine, windows that form a cycle. After sealing the owner's map
+ * is held to it: a change that would leave a window's range on anything but RAM or ROM is
+ * refused as it is made (uam_space_region_enable and _move, uam_space_map_alias of a
+ * device's region, an MMIO rule decoded there: UAM_ERR_INVALID or NULL, an error line
+ * naming the window, the map as it was). attrs: prio and disabled as for
  * a device (endian and name are the window's own). UAM_ERR_INVALID (an error line): no
  * space, a register space, size 0, owner of reader's own machine or of another world;
  * UAM_ERR_SEALED after sealing.
@@ -281,6 +285,9 @@ void            uam_machine_dump_map(uam_machine *m, FILE *out);
  * back (to the snapshot's place, or the sealed one) before any device's or hart's restore
  * op runs: a device need not place its regions again from its restored registers, and one
  * that does finds them there already.
+ * In a space a remote window reaches (uam_space_map_remote), a change that would leave
+ * the window's range on anything but RAM or ROM is refused too (UAM_ERR_INVALID, an error
+ * line naming the window).
  */
 uam_status uam_space_region_enable(uam_space *s, uam_region *r, bool on);
 uam_status uam_space_region_move(uam_space *s, uam_region *r, uint64_t base);
