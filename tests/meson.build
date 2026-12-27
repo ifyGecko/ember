@@ -547,6 +547,11 @@ if have_rv
     dtester_images += ['--image-mips', fw_mips['pairtest']]
   endif
 endif
+# A run's watchdog is 20 s of host time: in a sanitizer build, where the runs take several
+# times as long, 200.
+if sanitized
+  dtester_images += ['--watchdog', '200']
+endif
 test('tester-reference', dtester, args: ['check'] + dtester_images, suite: 'unit', kwargs: std)
 # The same with every machine on the interpreter (the default runs take the JIT where the
 # ISA has one).
@@ -768,7 +773,8 @@ if have_rv
   # fuzz-throughput-record rewrites the figures (on a quiet machine, after a change meant
   # to move them).
   throughput = [files('fuzz/throughput.py'), uam_run, 'rv32-ref', rv['fuzztarget']]
-  throughput_ref = get_option('throughput_ref')
+  # In a sanitizer build the figures only report: its costs are not the recorded host's.
+  throughput_ref = sanitized ? '' : get_option('throughput_ref')
   test('fuzz-throughput', python,
     args: throughput + (throughput_ref != '' ? ['--ref', src_root / throughput_ref] : []),
     suite: 'fuzz-throughput', kwargs: alone)
@@ -780,7 +786,7 @@ if have_rv
   # guests through a hub in each mode, and over --nic udp: for comparison. A figure more
   # than twice the one recorded for this host fails. -Dlink_throughput_ref= only reports.
   link_throughput = [files('link/throughput.py'), uam_link_hub, uam_test_run, rv['linktest']]
-  link_throughput_ref = get_option('link_throughput_ref')
+  link_throughput_ref = sanitized ? '' : get_option('link_throughput_ref')
   test('link-throughput', python,
     args: link_throughput + (link_throughput_ref != '' ? ['--ref', src_root / link_throughput_ref] : []),
     suite: 'link-throughput', kwargs: alone)

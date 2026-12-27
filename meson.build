@@ -54,11 +54,13 @@ add_project_arguments('-D_DEFAULT_SOURCE', platform_args,
   cc.get_supported_arguments('-Wshadow', '-Wstrict-prototypes', '-Wmissing-prototypes'),
   language: 'c')
 # The sanitizers of this build as one string ("none", "address,undefined", ...): meson 1.8
-# made b_sanitize an array.
+# made b_sanitize an array. sanitized: any sanitizer (the tests' time-bound checks and
+# speed figures do not hold in such a build).
 b_sanitize = get_option('b_sanitize')
 if meson.version().version_compare('>=1.8')
   b_sanitize = b_sanitize.length() > 0 ? ','.join(b_sanitize) : 'none'
 endif
+sanitized = b_sanitize != 'none'
 # A ThreadSanitizer build (-Db_sanitize=thread): gcc warns at each atomic_thread_fence that
 # TSan does not model fences (-Wtsan), which werror makes an error; the fences stay (they are
 # what the code needs), so the warning is off in such a build. TSan sees the atomic

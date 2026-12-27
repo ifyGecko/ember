@@ -85,6 +85,14 @@ static bool parse_row(int argc, char **argv, row *r)
     return true;
 }
 
+/* The keys parse_row copied. */
+static void row_free(row *r)
+{
+    for (size_t i = 0; i < r->n_opts; i++)
+        free((char *)r->opts[i].key);
+    r->n_opts = 0;
+}
+
 /* ---- a machine of the row, its console captured ------------------------------------- */
 
 enum way { INSN, NODE, UNIT, UNIT_JIT, INSN_JIT, N_WAYS };
@@ -397,33 +405,44 @@ static void check(const row *rw, enum way base, enum way way, const ending *want
     failures += !ok;
 }
 
+static int run_row(const row *rw);
+
 int main(int argc, char **argv)
 {
-    row rw;
+    row rw = { 0 };
     if (!parse_row(argc, argv, &rw)) {
         fprintf(stderr, "usage: test_unit_cost NAME BOARD IMAGE [-o KEY=VALUE]... "
                 "[--raw-base A] [--entry A] [--caches kept]\n");
+        row_free(&rw);
         return 2;
     }
+    const int rc = run_row(&rw);
+    row_free(&rw);
+    return rc;
+}
+
+/* The row's runs on each way, compared: the exit status. */
+static int run_row(const row *rw)
+{
     uam_boards_register_stock();
     uam_board_register(&test_board_x86_64);
     uam_board_register(&test_board_rv32);
 
     ending e[N_WAYS];
     for (int w = 0; w < N_WAYS; w++)
-        e[w] = run_way(&rw, (enum way)w);
+        e[w] = run_way(rw, (enum way)w);
     if (e[INSN].why != UAM_STOP_REQUEST && e[INSN].why != UAM_STOP_HALT) {
-        fprintf(stderr, "FAIL %s: the run did not end (%s)\n", rw.name,
+        fprintf(stderr, "FAIL %s: the run did not end (%s)\n", rw->name,
                 uam_stop_reason_str(e[INSN].why));
         return 1;
     }
-    check(&rw, INSN, NODE, &e[INSN], &e[NODE], NULL);
-    check(&rw, INSN, UNIT, &e[INSN], &e[UNIT], &e[NODE]);
-    check(&rw, INSN, INSN_JIT, &e[INSN], &e[INSN_JIT], NULL);
-    check(&rw, INSN_JIT, UNIT_JIT, &e[INSN_JIT], &e[UNIT_JIT], &e[NODE]);
-    check(&rw, UNIT, UNIT_JIT, &e[UNIT], &e[UNIT_JIT], NULL);
+    check(rw, INSN, NODE, &e[INSN], &e[NODE], NULL);
+    check(rw, INSN, UNIT, &e[INSN], &e[UNIT], &e[NODE]);
+    check(rw, INSN, INSN_JIT, &e[INSN], &e[INSN_JIT], NULL);
+    check(rw, INSN_JIT, UNIT_JIT, &e[INSN_JIT], &e[UNIT_JIT], &e[NODE]);
+    check(rw, UNIT, UNIT_JIT, &e[UNIT], &e[UNIT_JIT], NULL);
     printf("test_unit_cost: %s: %" PRIu64 " instructions, now %" PRIu64 ", %" PRIu64
-           " cycles: %d/%d ways alike\n", rw.name, e[INSN].icount, e[INSN].now,
+           " cycles: %d/%d ways alike\n", rw->name, e[INSN].icount, e[INSN].now,
            e[UNIT].cycles, checks - failures, checks);
     for (int w = 0; w < N_WAYS; w++)
         free(e[w].snap);
