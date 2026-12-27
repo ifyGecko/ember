@@ -35,7 +35,7 @@ uam_brick     *uam_space_brick(uam_space *s)      { return &s->brick; }
 unsigned       uam_hart_index(const uam_hart *h)  { return h->cpu->index; }
 const uam_isa *uam_hart_isa(const uam_hart *h)    { return h->cpu->isa; }
 uint64_t       uam_hart_pc(const uam_hart *h)     { return h->cpu->pc; }
-void           uam_hart_set_pc(uam_hart *h, uint64_t pc) { uam_cpu_set_pc(h->cpu, pc); }
+void           uam_hart_set_pc(uam_hart *h, uint64_t pc) { uam_cpu_set_pc(h->cpu, pc); }   /* (marks) */
 uint64_t       uam_hart_icount(const uam_hart *h) { return h->cpu->icount; }
 uam_clock     *uam_hart_clock(const uam_hart *h)  { return h->cpu->clock; }
 uint64_t       uam_hart_arch_id(const uam_hart *h) { return h->arch_id; }
@@ -271,6 +271,7 @@ uam_status uam_hart_reg_write(uam_hart *h, const char *name, uint64_t val)
     if (!a || !a->write_reg)
         return UAM_ERR_INVALID;
     uam_cpu_fp_fold(h->cpu);   /* first, so that a flag the write clears stays clear */
+    uam_machine_touch_(h->brick.machine);
     if (!a->write_reg(h->cpu, regno, val))
         return UAM_ERR_INVALID;
     return UAM_OK;
@@ -495,16 +496,19 @@ uam_hart *uam_space_reg_hart(const uam_space *s) { return s ? s->regs_of : NULL;
 
 uam_status uam_space_region_enable(uam_space *s, uam_region *r, bool on)
 {
+    uam_machine_touch_(s->brick.machine);
     return uam_bus_region_enable(s->bus, r, on);
 }
 
 uam_status uam_space_region_move(uam_space *s, uam_region *r, uint64_t base)
 {
+    uam_machine_touch_(s->brick.machine);
     return uam_bus_region_move(s->bus, r, base);
 }
 
 void uam_space_romd_set_mode(uam_space *s, uam_region *r, bool rom)
 {
+    uam_machine_touch_(s->brick.machine);
     uam_bus_romd_set_mode(s->bus, r, rom);
 }
 
@@ -512,23 +516,28 @@ uint8_t *uam_space_romd_backing(uam_region *r) { return uam_bus_romd_backing(r);
 
 void uam_space_romd_dirty(uam_space *s, uam_region *r, uint64_t off, uint64_t len)
 {
+    uam_machine_touch_(s->brick.machine);
     uam_bus_romd_dirty(s->bus, r, off, len);
 }
 
 uam_status uam_space_read(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,
                           uint64_t *val)
 {
+    if (!(attrs & UAM_ACC_DEBUG))   /* a device's read may change it; a debug read peeks */
+        uam_machine_touch_(s->brick.machine);
     return uam_bus_tool_read(s->bus, addr, size, attrs, val);
 }
 
 uam_status uam_space_write(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,
                            uint64_t val)
 {
+    uam_machine_touch_(s->brick.machine);
     return uam_bus_tool_write(s->bus, addr, size, attrs, val);
 }
 
 uam_status uam_space_load_bytes(uam_space *s, uint64_t addr, const void *data, size_t len)
 {
+    uam_machine_touch_(s->brick.machine);
     return uam_bus_load_bytes(s->bus, addr, data, len);
 }
 
@@ -541,6 +550,7 @@ uam_status uam_space_dma_read(uam_space *s, uam_device *dev, uint64_t addr, void
 uam_status uam_space_dma_write(uam_space *s, uam_device *dev, uint64_t addr, const void *buf,
                                size_t len)
 {
+    uam_machine_touch_(s->brick.machine);
     return uam_bus_dma_write(s->bus, dev, addr, buf, len);
 }
 
@@ -548,6 +558,7 @@ void uam_space_set_digest(uam_space *s, bool on) { uam_bus_set_digest(s->bus, on
 uint64_t uam_space_digest(const uam_space *s) { return s->bus->dev_digest; }
 void uam_space_mark_dirty(uam_space *s, uint64_t addr, uint64_t len)
 {
+    uam_machine_touch_(s->brick.machine);   /* its memory was written past the bus */
     uam_bus_mark_dirty(s->bus, addr, len);
 }
 

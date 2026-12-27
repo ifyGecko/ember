@@ -392,6 +392,8 @@ void uam_cpu_set_pc(uam_cpu *cpu, uint64_t pc)
 {
     if (cpu->pc == pc)
         return;
+    if (cpu->hart)   /* a debugger's, a tool's or a board's move (uam_world_snapshot_restore_changed) */
+        uam_machine_touch_(cpu->hart->brick.machine);
     cpu->pc = pc;
     if (cpu->isa->pc_moved)
         cpu->isa->pc_moved(cpu);

@@ -734,6 +734,7 @@ uam_status uam_line_drive(uam_line *in, int level)
     level = level != 0;
     if (level == in->driven)
         return UAM_OK;
+    uam_machine_touch_(m);
     const int wired = wired_level(in);
     in->driven = level;
     m->n_driven += level ? 1u : (uint32_t)-1;

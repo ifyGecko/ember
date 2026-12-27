@@ -261,6 +261,8 @@ size_t uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t 
 {
     if (b->cls == UAM_BACKEND_INPUT)
         len = uam_input_valid_(data, len);   /* whole events, each of a kind */
+    if (b->taker)   /* its queue is the taking machine's state */
+        uam_machine_touch_(b->taker->machine);
     if (__builtin_expect(b->gate != NULL, 0) && !b->gate->entering)
         return uam_gate_input_(b, time, data, len);   /* record.h: kept, or dropped */
     switch (b->cls) {

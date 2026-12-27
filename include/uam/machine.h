@@ -463,6 +463,15 @@ const uam_machine_input *uam_machine_find_input(const uam_machine *m, const char
 uint32_t                 uam_machine_ninputs(const uam_machine *m);
 const uam_machine_input *uam_machine_input_at(const uam_machine *m, uint32_t i);
 /*
+ * Say that m's state changed from outside a run of its world, other than through ember's
+ * own calls (which say it themselves: a memory or register write, a line driven, host
+ * input, a message sent, a reset, a run): a board's host code that sets a device's fields
+ * itself, an input's fn before it does (the monitor's `send` calls it). A partial restore
+ * of the world (uam_world_snapshot_restore_changed, snapshot.h) then restores m. A flag
+ * store; any time, from m's own thread or between runs.
+ */
+void                     uam_machine_note_changed(uam_machine *m);
+/*
  * Host state that a snapshot restore does not undo - a disk image written through to
  * its file, a flash written back to its image - is named here by whoever creates it,
  * with what to do instead (`remedy`, e.g. the option that avoids it). Snapshots of the

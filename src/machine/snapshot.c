@@ -3300,12 +3300,30 @@ uam_status uam_world_snapshot_restore_changed(uam_world *w, const uam_world_snap
 
 /*
  * Whether machine m stands as ws's part left it, so that restoring it would change nothing:
- * that part is its baseline (taken or restored there), and since then it has not run (no
- * uam_machine_run, no catch-up), no cross wire put a change in its inbox, no remote window
- * wrote its memory, the runner did not move its clock, it was not reset, and its node
- * received no message. Everything else a machine of a world holds changes only in its own
- * run: its harts, devices, timers and memory (the harness's input, a tool's call from
- * outside a run, are the caller's: uam_world_snapshot_restore_changed).
+ * that part is its baseline (taken or restored there), nothing asked it to stop, no crossing
+ * queue holds an event for it, its node received no message, and nothing marked it touched
+ * (m->snap_touched, uam_machine_touch_) since. What marks it, in its run or from outside one:
+ *   - running: a turn of the world's runner, a remote window's catch-up, the runner moving
+ *     its clock, uam_machine_run called on it directly;
+ *   - what crosses into it: a cross wire's change put in its inbox, a remote window's write
+ *     to its memory (uam_remote_write too), a message injected into a port of its node
+ *     (uam_link_port_inject), a message it sends (uam_link_send: its port's count);
+ *   - memory and places: uam_space_write (the tools' writes, uam_debug_write and _space,
+ *     the rules engine's), uam_space_read but a debug read (a device's read may change it),
+ *     uam_space_dma_write, _load_bytes (the loader), _mark_dirty, _romd_dirty,
+ *     _romd_set_mode, _region_move, _region_enable;
+ *   - registers: uam_hart_reg_write, uam_hart_set_pc and uam_cpu_set_pc (gdb's, the rules
+ *     engine's), uam_debug_reg_write (gdb's and the monitor's), uam_hart_steal;
+ *   - lines, clocks, resets: uam_line_drive (a tool's line), uam_clock_node_set,
+ *     uam_clock_gate and uam_clock_node_set_parent, uam_reset_domain_pulse,
+ *     uam_machine_reset and every reset;
+ *   - host input: uam_stream_input into a stream a device of it took (every backend's way
+ *     in: consoles, network, input events, scripts, a replayer's entries, the monitor's
+ *     `send`);
+ *   - a board's own code: uam_machine_note_changed (the monitor calls it before a named
+ *     input's fn).
+ * Not marked: a board's host code that sets a device's fields, arms a timer or drives a
+ * signal itself, between runs, without uam_machine_note_changed (its caller restores whole).
  */
 static bool untouched(const uam_machine *m, const uam_snapshot *s)
 {

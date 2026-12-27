@@ -25,6 +25,10 @@
 #include "queued.h"   /* the -queued build: crossing queues (tests/unit/queued.h) */
 #include "test_machine.h"
 #include "uam/isa/riscv.h"
+#include "uam/chardev.h"
+#include "uam/clock.h"
+#include "uam/debug.h"
+#include "uam/host.h"
 #include "uam/link.h"
 #include "uam/snapshot.h"
 
@@ -206,8 +210,13 @@ static void nd_destroy(uam_brick *b)
 /* Offset 0: what reached it, folded (and, poked, the world's snapshot tried). */
 static uam_status nd_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
 {
-    (void)off, (void)size;
+    (void)size;
     nd *d = UAM_CONTAINER_OF(dev, nd, dev);
+    if (off == 4) {   /* a read that changes the device (a FIFO's pop) */
+        d->got++;
+        *val = d->got;
+        return UAM_OK;
+    }
     if (d->poke) {
         uam_world_snapshot *ws = NULL;
         uam_status st = uam_world_snapshot_take(uam_machine_world(d->m), &ws);
@@ -241,6 +250,40 @@ static const uam_device_ops nd_ops = {
     .read = nd_read, .write = nd_write,
 };
 
+/* The outside shape's console: a device that takes the world's chardev "con" (in its seal
+ * op) and folds what it receives; and a named input that sets its fold. */
+static size_t con_can(void *ctx) { (void)ctx; return 64; }
+
+static void con_rx(void *ctx, const uint8_t *buf, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+        nd_got(ctx, 'c', buf[i]);
+}
+
+static void nd_seal_con(uam_brick *b)
+{
+    nd *d = UAM_CONTAINER_OF(uam_device_of(b), nd, dev);
+    uam_brick *cb = uam_world_find(uam_machine_world(d->m), "/con");
+    uam_chardev *cd = cb ? uam_brick_chardev(cb) : NULL;
+    if (cd)
+        uam_chardev_set_frontend(cd, con_can, con_rx, d);
+}
+
+static const uam_device_ops con_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-world-console", .seal = nd_seal_con,
+               .save = nd_save, .restore = nd_restore },
+    .read = nd_read, .write = nd_write,
+};
+
+static uam_status nd_input(void *ctx, uam_machine *m, const uint8_t *data, size_t len)
+{
+    (void)m;
+    nd *d = ctx;
+    for (size_t i = 0; i < len; i++)
+        d->hash = fnv(d->hash, data[i]);   /* the board's own code: no ember call */
+    return UAM_OK;
+}
+
 /* ---- worlds ---------------------------------------------------------------------------- */
 
 /* lui s1,DEV; lui a0,DATA; lui s3,SRC; loop: lw t1,0(s1); lw t2,0(s3); add t2,t2,t1;
@@ -262,6 +305,8 @@ typedef struct shape {
     uint64_t    period[3];
     bool        link, wires, window, extra_dev, poke;
     uint64_t    arb_slot;      /* the bus arbitrated on a grid of this many ps (0: broadcast) */
+    bool        outside;       /* b has a console device, a named input, a clock node and a
+                                * reset domain (test_outside) */
     uint64_t    stop_a;        /* a stops at this tick of its own (0: never) */
 } shape;
 
@@ -309,6 +354,16 @@ static world build(const shape *sh, bool jit)
             if (!d->port)
                 goto fail;
             uam_link_port_set_frontend(d->port, nd_can, nd_rx, NULL, d);
+        }
+        if (sh->outside && d->idx == 1) {
+            nd *c = uam_device_new(m, "con", sizeof(*c), &con_ops);
+            uam_clock *nc = uam_clock_node(m, "half", uam_machine_clock(m), 1, 2);
+            if (!c || !nc || !uam_reset_domain(m, "dom", NULL)
+                || uam_machine_add_input(m, "in", nd_input, d) != UAM_OK
+                || !uam_chardev_open(x.w, "con", "null"))
+                goto fail;
+            c->m = m;
+            c->clock = uam_machine_clock(m);
         }
         if (sh->extra_dev && i == 1) {
             nd *e = uam_device_new(m, "extra", sizeof(*e), &nd_ops);
@@ -636,7 +691,7 @@ static const shape arb_shape = {
  * restore into the world that ran past it (whole, and partial), on to END again, and every
  * fourth cut a fresh world restored from the snapshot's file: each END the uncut run's
  * (digest and events), and the snapshot's digest the same however reached. */
-static void test_arbitrated(void)
+static __attribute__((unused)) void test_arbitrated(void)
 {
     static ev ref[EV_MAX];
     for (int jit = 0; jit < 2; jit++) {
@@ -733,6 +788,129 @@ static void test_arbitrated(void)
               "snapshot's digest reached in pieces differs %u", be, cuts, held, bad_on,
               bad_whole, bad_part, bad_file, bad_digest);
         (void)part_kept;
+    }
+}
+
+/* ---- changes made from outside a run ---------------------------------------------------- */
+
+/* Each way a machine can change from outside a run of the world: a partial restore
+ * (uam_world_snapshot_restore_changed) after it restores the machine changed, and the world
+ * stands as the snapshot (its digest); with nothing changed it restores nothing. */
+static void test_outside(void)
+{
+    shape sh = pair_shape;
+    sh.outside = true;
+    static const char *const what[] = {
+        "uam_machine_run", "uam_space_write", "uam_space_read (a device's pop)",
+        "uam_space_dma_write", "uam_space_load_bytes", "uam_space_region_enable",
+        "uam_space_region_move", "uam_hart_reg_write", "uam_hart_set_pc", "uam_cpu_set_pc",
+        "uam_debug_reg_write", "uam_debug_write_space", "uam_line_drive",
+        "uam_stream_input (host input)", "uam_link_send", "uam_link_port_inject",
+        "uam_clock_node_set", "uam_clock_gate", "uam_reset_domain_pulse", "uam_machine_reset",
+        "a named input (uam_machine_note_changed)", "uam_space_romd_dirty"
+    };
+    const unsigned n_paths = sizeof(what) / sizeof(what[0]);
+    for (int jit = 0; jit < 2; jit++) {
+        world x = build(&sh, jit);
+        if (!x.w)
+            return;
+        run_to(x.w, MID, 0);
+        uam_world_snapshot *ws = NULL;
+        CHECK(uam_world_snapshot_take(x.w, &ws) == UAM_OK, "outside: taken");
+        if (!ws) {
+            uam_world_free(x.w);
+            return;
+        }
+        const uint64_t want = uam_world_snapshot_digest(ws);
+        unsigned nr = 9;
+        CHECK(uam_world_snapshot_restore_changed(x.w, ws, &nr) == UAM_OK && nr == 0
+              && world_digest(x.w) == want, "outside: nothing changed, nothing restored (%u)", nr);
+        uam_machine *b = by_name(&x, "b");
+        nd *db = x.d[b == x.m[0] ? 0 : 1];
+        uam_space *sp = uam_machine_space(b);
+        uam_hart *h = uam_machine_hart(b, 0);
+        uam_cpu *cpu = uam_hart_cpu(h);
+        uam_brick *hb = uam_machine_find(b, "half");
+        uam_clock *half = hb ? uam_brick_clock(hb) : NULL;
+        for (unsigned p = 0; p < n_paths; p++) {
+            uint8_t bytes[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+            uint64_t v = 0;
+            bool done = true;
+            switch (p) {
+            case 0: done = uam_machine_run(b, 50) != UAM_STOP_ERROR; break;
+            case 1: done = uam_space_write(sp, DATA, 4, UAM_ACC_LE, 0x12345678u) == UAM_OK; break;
+            case 2: done = uam_space_read(sp, DEV + 4, 4, UAM_ACC_LE, &v) == UAM_OK; break;
+            case 3: done = uam_space_dma_write(sp, &db->dev, DATA + 8, bytes, 8) == UAM_OK; break;
+            case 4: done = uam_space_load_bytes(sp, DATA + 16, bytes, 8) == UAM_OK; break;
+            case 5: done = uam_space_region_enable(sp, uam_space_region(sp, "node"), false)
+                           == UAM_OK; break;
+            case 6: done = uam_space_region_move(sp, uam_space_region(sp, "node"), DEV + 0x1000)
+                           == UAM_OK; break;
+            case 7: done = uam_hart_reg_write(h, "a0", 0xabcdu) == UAM_OK; break;
+            case 8: uam_hart_set_pc(h, CODE + 12); break;
+            case 9: uam_cpu_set_pc(cpu, CODE + 16); break;
+            case 10: done = uam_debug_reg_write(cpu, 10, 0x5151u, NULL); break;
+            case 11: done = uam_debug_write_space(sp, DATA + 24, bytes, 4, NULL, 0) == 4; break;
+            case 12: done = uam_line_drive(uam_line_of(&db->dev.brick, "in"), 1) == UAM_OK; break;
+            case 13: {
+                uam_brick *cb = uam_world_find(x.w, "/con");
+                uam_backend *be = cb ? uam_brick_backend(cb) : NULL;
+                done = be && uam_stream_input(be, uam_backend_now(be), "hi", 2) == 2;
+                break;
+            }
+            case 14: done = uam_link_send(db->port, 0, 0, UAM_LINK_DATA, bytes, 4); break;
+            case 15: {
+                const uam_link_msg m = { .time = 0, .kind = UAM_LINK_DATA, .len = 4, .data = bytes };
+                done = uam_link_port_inject(db->port, &m, uam_clock_now(uam_machine_clock(b)) + 3)
+                       == UAM_OK;
+                break;
+            }
+            case 16: done = half && uam_clock_node_set(half, 1, 4) == UAM_OK; break;
+            case 17: done = half && uam_clock_gate(half, false) == UAM_OK; break;
+            case 18: uam_reset_domain_pulse(uam_machine_find(b, "dom")); break;
+            case 19: done = uam_machine_reset(b, CODE) == UAM_OK; break;
+            case 20: {
+                const uam_machine_input *in = uam_machine_find_input(b, "in");
+                uam_machine_note_changed(b);
+                done = in && in->fn(in->ctx, b, bytes, 4) == UAM_OK;
+                break;
+            }
+            case 21: done = true; break;   /* (no ROMD on this world: read in the code) */
+            }
+            CHECK(done, "outside (%s): %s done", jit ? "JIT" : "interpreter", what[p]);
+            /* (no snapshot between the change and the partial restore: a snapshot taken
+             * becomes the machines' baseline) */
+            nr = 0;
+            CHECK(uam_world_snapshot_restore_changed(x.w, ws, &nr) == UAM_OK
+                  && (p == 21 || nr >= 1), "outside (%s): %s, then a partial restore: b "
+                  "restored (%u machines restored)", jit ? "JIT" : "interpreter", what[p], nr);
+            if (p == 12) {   /* hand the line back, and again */
+                CHECK(uam_line_drive(uam_line_of(&db->dev.brick, "in"), 0) == UAM_OK,
+                      "outside: the line handed back");
+                CHECK(uam_world_snapshot_restore_changed(x.w, ws, &nr) == UAM_OK,
+                      "outside: handed back, restored");
+            }
+            CHECK(world_digest(x.w) == want, "outside (%s): %s, then a partial restore: the "
+                  "snapshot's state", jit ? "JIT" : "interpreter", what[p]);
+            /* the baseline again (the digest's snapshot took it), nothing changed */
+            CHECK(uam_world_snapshot_restore(x.w, ws) == UAM_OK
+                  && uam_world_snapshot_restore_changed(x.w, ws, &nr) == UAM_OK && nr == 0,
+                  "outside: the baseline again (%u)", nr);
+        }
+        /* And on from there: the run as the uncut world's. */
+        run_to(x.w, END, 0);
+        const uint64_t end1 = world_digest(x.w);
+        uam_world_snapshot_forget(x.w, ws);
+        uam_world_snapshot_free(ws);
+        uam_world_free(x.w);
+        x = build(&sh, jit);
+        if (x.w) {
+            run_to(x.w, MID, 0);
+            run_to(x.w, END, 0);
+            CHECK(world_digest(x.w) == end1, "outside (%s): on to END as the uncut run",
+                  jit ? "JIT" : "interpreter");
+            uam_world_free(x.w);
+        }
     }
 }
 
@@ -994,7 +1172,10 @@ int main(void)
     test_pair();
     test_window();
     test_busy();
-    test_arbitrated();
+#ifndef UAM_TEST_THREADED
+    test_arbitrated();   /* (the threaded runner refuses an arbitrated bus) */
+#endif
+    test_outside();
     test_shapes();
     test_one();
     rmdir(tmpdir);

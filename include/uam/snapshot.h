@@ -213,11 +213,14 @@ uam_status uam_world_snapshot_restore(uam_world *w, const uam_world_snapshot *ws
  * As uam_world_snapshot_restore, but a machine of a world of several that stands as ws left
  * it is not touched (the fuzz harness's restore before every input: REDESIGN 21.8). That
  * is a machine whose baseline ws's part is (ws was taken or restored into it last) and
- * which since then has not run (uam_machine_run, a remote window's catch-up), had no cross
- * wire's change put in flight to it, no message reach its node, no remote window write its
- * memory and no reset: everything else of a machine changes only in its own run. A change
- * made to a machine from outside a run of the world (an input delivered, a tool's write, a
- * line driven) is not seen: after one, restore that world with uam_world_snapshot_restore.
+ * which since then has not run (a turn, uam_machine_run, a remote window's catch-up), had
+ * no cross wire's change put in flight to it, no message reach its node, no remote window
+ * write its memory, no reset, and no change from outside a run through ember's calls: a
+ * memory or register write (the tools', gdb's, the monitor's, the rules engine's), a read
+ * of a device, a region moved or enabled, a line driven, a clock node set, host input into
+ * a stream one of its devices took, a message sent or injected, or
+ * uam_machine_note_changed (machine.h), which a board's host code that changes a device
+ * itself between runs calls (or its caller restores whole).
  * The turns, and what the world's hub holds for a time, are put back whole. *restored
  * (NULL: not wanted): how many machines were restored. A world of one machine: its
  * machine, as uam_world_snapshot_restore.

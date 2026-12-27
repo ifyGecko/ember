@@ -199,6 +199,8 @@ bool uam_debug_reg_write(uam_cpu *cpu, unsigned regno, uint64_t val, const uint8
     if (!n)
         return false;
     uam_cpu_fp_fold(cpu);   /* first, so that a flag the write clears stays clear */
+    if (uam_cpu_hart(cpu))   /* uam_world_snapshot_restore_changed restores it */
+        uam_machine_note_changed(uam_brick_machine(uam_hart_brick(uam_cpu_hart(cpu))));
     if (n > 8)
         return n <= UAM_DEBUG_REG_MAX && a->write_wide && buf && a->write_wide(cpu, regno, buf);
     return a->write_reg && a->write_reg(cpu, regno, val);

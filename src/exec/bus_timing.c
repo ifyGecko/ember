@@ -495,6 +495,7 @@ uam_status uam_hart_steal(uam_hart *h, uint64_t when, uint64_t cycles)
     uam_cpu *cpu = h->cpu;
     if (!cycles || !cpu->clock || !uam_clock_is_cycle(cpu->clock))
         return UAM_OK;   /* the instruction clock counts instructions: nothing to take */
+    uam_machine_touch_(m);
     uam_exec *x = h->exec;
     uam_bus_hart *bt = &x->bt;
     if (bt->n_steal == UAM_BUS_STEALS)

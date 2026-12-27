@@ -409,9 +409,14 @@ In a program: `uam_world_snapshot_take(w)` between two calls of `uam_world_run`,
   reader go back together.
 - **Partial restores** (`uam_world_snapshot_restore_changed`) leave as it stands a machine
   that nothing reached since the snapshot (no turn, catch-up, wire change, message, window
-  write, clock skip or reset); this is how the fuzz harness restores. It does not see a
-  change made from outside a run of the world (a tool's write, a line driven, an input
-  delivered): after one, restore whole.
+  write, clock skip or reset); this is how the fuzz harness restores. A change made from
+  outside a run of the world through ember's calls marks the machine too, so the partial
+  restore restores it: a direct `uam_machine_run`, a memory or register write (the
+  monitor's, gdb's, the rules engine's), a read of a device, a region moved or enabled, a
+  line driven, a clock node's ratio or gate, a reset domain pulsed, host input into a
+  stream one of its devices took, a message sent or injected. A board's host code that
+  changes a device itself between runs calls `uam_machine_note_changed(m)` (the monitor's
+  `send` does, before a named input's fn), or its caller restores whole.
 - **A message held on an arbitrated bus** (sent, not yet settled) is the world's: the
   snapshot holds it (the world state's record `held`, written only when the hub holds
   any, so a world on other buses saves and digests what it did), and a restore, whole or

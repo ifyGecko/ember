@@ -190,6 +190,7 @@ static void harts_leave(uam_machine *m, const uam_clock *x)
 static uam_status node_try(uam_clock *cl, const uam_clock_try *tr, const char *what)
 {
     uam_machine *m = cl ? cl->brick.machine : NULL;
+    uam_machine_touch_(m);   /* a ratio, gate or parent set from outside a run: restore_changed */
     uam_node_clock *c = cl && uam_clock_is_node(cl) ? uam_node_of(cl) : NULL;
     const char *why = !cl ? "no clock" : !c ? "the root has no ratio, gate or parent (its rate is "
                       "uam_clock_set_hz's)"

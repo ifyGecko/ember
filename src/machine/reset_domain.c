@@ -97,6 +97,7 @@ void uam_reset_domain_pulse(uam_brick *b)
     reset_domain *d = as_domain(b);
     if (!d || !d->brick.machine)
         return;
+    uam_machine_touch_(d->brick.machine);
     d->pending = true;
     uam_run_request_reset(&d->brick.machine->run, UAM_RESET_DOMAIN);
 }

@@ -968,6 +968,8 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
     return UAM_OK;
 }
 
+void uam_machine_note_changed(uam_machine *m) { uam_machine_touch_(m); }
+
 uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
 {
     if (!uam_world_sealed(m->world)) {

@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "uam/link.h"
+#include "uam/machine_core.h"
 #include "uam/sched.h"
 
 typedef struct qmsg {
@@ -280,6 +281,8 @@ bool uam_link_send(uam_link_port *p, uint64_t key, uint32_t flags, uint32_t kind
     if (!p || len > UAM_LINK_MAX_MSG || kind >= UAM_LINK_KIND_RESERVED)
         return false;
     uam_link_node *n = p->node;
+    if (n->clock)   /* the port's count moves (a send from outside a run: restore_changed) */
+        uam_machine_touch_(n->clock->brick.machine);
     uint64_t now = uam_link_node_time(n);
     uint64_t lat = uam_link_port_latency_units(p);
     uam_link_msg m = { .time = now > UINT64_MAX - lat ? UINT64_MAX : now + lat,
@@ -492,6 +495,8 @@ uam_status uam_link_port_inject(uam_link_port *p, const uam_link_msg *m, uint64_
 {
     if (!p || !m)
         return UAM_ERR_INVALID;
+    if (p->node->clock)
+        uam_machine_touch_(p->node->clock->brick.machine);
     return enqueue(p, m, at_tick, false);
 }
 

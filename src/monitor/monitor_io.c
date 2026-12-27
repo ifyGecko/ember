@@ -491,6 +491,7 @@ static void cmd_input(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "input: %s", why);
         return;
     }
+    uam_machine_note_changed(m);   /* the board's fn changes it: restore_changed restores it */
     if (in->fn(in->ctx, m, buf, n) != UAM_OK)
         uam_monitor_fail(c, "input: %s did not take the %zu bytes", in->name, n);
     else

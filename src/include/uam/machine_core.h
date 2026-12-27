@@ -577,6 +577,15 @@ struct uam_machine {
 /* A cycle machine's timeline brought up to its hart's cycles before it is read: native code
  * and its bridges leave the shadow behind (sched.h, uam_cycle_node); nothing on any other
  * machine. */
+/* Something changed m from outside its run, or may have (uam_world_snapshot_restore_changed
+ * restores it): every call of the library that changes a machine's state and can be made
+ * between runs says so here (snapshot.c, "untouched", lists them). A flag store. */
+static inline void uam_machine_touch_(uam_machine *m)
+{
+    if (m)
+        m->snap_touched = true;
+}
+
 static inline void uam_machine_time_sync(const uam_machine *m)
 {
     if (m->cycle)

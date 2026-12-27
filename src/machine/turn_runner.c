@@ -196,6 +196,7 @@ uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns)
                 "remote window, whose owner runs", uam_machine_name(m));
         return UAM_STOP_ERROR;
     }
+    uam_machine_touch_(m);   /* run alone, outside the world's runner: restore_changed */
     return m->cycle ? uam_run_harts_cycles(&m->run, max_insns) : uam_run_harts(&m->run, max_insns);
 }
 
