@@ -1026,6 +1026,10 @@ uam_status x86_lift(uam_lift_ctx *lc)
         if (ds == X86_DEC_FAULT) {
             if (n == 0)
                 return fc.st != UAM_OK ? fc.st : UAM_ERR_FAULT;
+            /* The instruction in a shadow cannot be fetched: carry the shadow to the
+             * next block, whose fetch fault then comes before a held interrupt. */
+            if (shadow)
+                uam_helper(lc->b, &cpu->isa->helpers, X86_H_SHADOW, NONE, NONE, NONE, NONE);
             uam_exit(lc->b, NONE, uam_imm(lc->b, pc), UAM_EXIT_JUMP);
             return UAM_OK;
         }

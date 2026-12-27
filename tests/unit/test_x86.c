@@ -562,6 +562,32 @@ static void test_shadow_cross(bool jit)
     }
 }
 
+/* STI as the last instruction of a page whose next page is not present, an interrupt
+ * pending: the fetch of the shadowed instruction faults, and the #PF comes before the
+ * interrupt the shadow holds off (an exception is no instruction boundary). */
+static void test_shadow_fetch_fault(bool jit)
+{
+    plat p;
+    uam_machine *m = machine(&p, jit);
+    prot32(m);
+    paging32(m);
+    PUT(m, CODE, 0xE9);                                   /* jmp 0x2FFFFE */
+    wr(m, CODE + 1, 4, 0x2FFFFEu - (CODE + 5));
+    PUT(m, 0x2FFFFEu, 0x40, 0xFB);                        /* inc eax; sti | not present */
+    setgpr(m, X86_RAX, 0);
+    p.vector = 0x20;
+    line(m, UAM_X86_IRQ_INTR, 1);
+    run(m, CODE, 10);
+    const char *what = jit ? "jit: sti; fetch fault" : "interp: sti; fetch fault";
+    CHECK(uam_machine_cpu(m, 0)->pc == handler(14), "%s: #PF first (pc 0x%llx)", what,
+          (unsigned long long)uam_machine_cpu(m, 0)->pc);
+    EQ64(sysr(m, X86_SR_CR2), 0x300000u, what);
+    EQ64(rd(m, sp(m) + 4, 4), 0x300000u, what);           /* the error code, then EIP */
+    EQ64(gpr(m, X86_RAX), 1, what);
+    CHECK(!(uam_machine_cpu(m, 0)->priv & X86_PRIV_SHADOW), "%s: no shadow left", what);
+    tm_free(m);
+}
+
 static unsigned hook_hits;
 static uint64_t hook_ax;
 static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
@@ -2101,6 +2127,7 @@ int main(void)
         test_nmi(jit);
         test_shadow(jit);
         test_shadow_cross(jit);
+        test_shadow_fetch_fault(jit);
         test_shadow_hook(jit);
         test_hlt(jit);
         test_cs_base_key(jit);
