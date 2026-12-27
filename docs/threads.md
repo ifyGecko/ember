@@ -498,7 +498,7 @@ only under user-mode emulation on an x86-64 host.
 ## The thread sanitizer and the threaded runner
 
 ```
-meson setup build-tsan -Db_sanitize=thread -Dc_args=-Wno-tsan
+meson setup build-tsan -Db_sanitize=thread
 ninja -C build-tsan tests/test_threaded tests/dtester tests/test_xq \
     tests/test_world_threaded tests/test_cross_wire_threaded tests/test_link_threaded \
     tests/test_remote_threaded tests/test_world_snapshot_threaded \
@@ -654,17 +654,16 @@ tests they check results; under the thread sanitizer they report any state the t
 share:
 
 ```
-meson setup build-tsan -Db_sanitize=thread -Dc_args=-Wno-tsan
+meson setup build-tsan -Db_sanitize=thread
 ninja -C build-tsan tests/test_threads tests/test_instruments
 build-tsan/tests/test_threads
 build-tsan/tests/test_instruments
 ```
 
-Use a build directory of its own; it is only for these tests. `-Wno-tsan`: the fuzz
-library's shared coverage region publishes its counters to another process with a release
-fence, which the compiler warns the sanitizer does not model, and the build makes warnings
-errors. The fence orders memory for a reader in another process, not for a thread of this
-one.
+Use a build directory of its own; it is only for these tests. gcc warns at each fence that
+the sanitizer does not model it, so `meson.build` turns that warning off in such a build
+(`-Wno-tsan`): the fuzz library's shared coverage region publishes its counters to another
+process with a release fence, and the asymmetric fence of the host wait has a full one.
 
 Under the JIT the sanitizer sees what the run loop, the helpers, the devices and the JIT
 itself touch, but not the loads and stores of the code the JIT emits, which is not

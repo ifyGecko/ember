@@ -53,6 +53,20 @@ platform_args = host_machine.system() == 'darwin' ? ['-D_DARWIN_C_SOURCE'] : []
 add_project_arguments('-D_DEFAULT_SOURCE', platform_args,
   cc.get_supported_arguments('-Wshadow', '-Wstrict-prototypes', '-Wmissing-prototypes'),
   language: 'c')
+# The sanitizers of this build as one string ("none", "address,undefined", ...): meson 1.8
+# made b_sanitize an array.
+b_sanitize = get_option('b_sanitize')
+if meson.version().version_compare('>=1.8')
+  b_sanitize = b_sanitize.length() > 0 ? ','.join(b_sanitize) : 'none'
+endif
+# A ThreadSanitizer build (-Db_sanitize=thread): gcc warns at each atomic_thread_fence that
+# TSan does not model fences (-Wtsan), which werror makes an error; the fences stay (they are
+# what the code needs), so the warning is off in such a build. TSan sees the atomic
+# accesses, not what a fence orders: a report on data a fence publishes (the coverage
+# region's seqlock, the host wait) needs reading against the fence.
+if b_sanitize.contains('thread')
+  add_project_arguments(cc.get_supported_arguments('-Wno-tsan'), language: 'c')
+endif
 
 # include/: what boards, devices, ISA modules and tools include (uam_inc, installed).
 # src/include/: the core's headers (layouts), not installed; only the core's own targets

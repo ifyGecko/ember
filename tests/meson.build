@@ -1356,14 +1356,14 @@ if have_example
     depend_files: example_files,
     command: [sh, files('build-external.sh'), 'subproject', src_root / 'examples/external-board',
               meson.current_build_dir() / 'external-board', src_root, 'ext-run', '@OUTPUT@',
-              get_option('b_sanitize')])
+              b_sanitize])
   ext_run_pc = custom_target('ext-run-pkgconfig',
     output: 'ext-run-pkgconfig',
     depends: libuam,
     depend_files: example_files,
     command: [sh, files('build-external.sh'), 'pkgconfig', src_root / 'examples/external-board',
               meson.current_build_dir() / 'external-board-pkgconfig', build_root / 'meson-uninstalled',
-              'ext-run', '@OUTPUT@', get_option('b_sanitize')])
+              'ext-run', '@OUTPUT@', b_sanitize])
   ext_args = ['-b', 'ext-mips', '-o', 'banner=external', '--stats', fw_mips['selftest-be']]
   expect_ok = [files('expect-exit.sh'), '0']
   test('ext-mips', sh, args: expect_ok + [ext_run] + ext_args, suite: 'example', kwargs: std)
