@@ -1,5 +1,5 @@
 #!/bin/sh
-# world-threads.sh TEST_RUNNER A_ELF B_ELF MIPS_ELF|- LINK_ELF - uam-run --threads (REDESIGN
+# world-threads.sh TEST_RUNNER A_ELF B_ELF MIPS_ELF|- LINK_ELF KBD_ELF - uam-run --threads (REDESIGN
 # 22.9, step 9's T5): a board of several machines on the threaded runner prints what the
 # turn runner prints, with its exit status, but for the order of two machines' lines.
 #
@@ -17,6 +17,12 @@
 #              turn runner's in their order, every line there (sorted), and from the first
 #              closing line on every line in place; -d, the digests and the saved snapshot
 #              the same; a snapshot of the turn runner's run loaded and run on threads
+#   input      --input FILE: a scripted input file into a's 8042 (-o a/kbd=1, kbdtest.elf
+#              polling it), waits by time and on a's console among its steps, beside b
+#              (linktest.elf, always running) on one bus with a: with --threads, five times on
+#              each backend, the turn runner's console, digests and snapshot; a run cut in the
+#              middle of the script by a snapshot (the turn runner's there), both parts on threads, the uncut run's state; one
+#              after its end, resumed with an empty script
 #   stats      --stats' threads lines: workers, thread groups, late events 0, a line a
 #              worker; none without --stats or without --threads
 #   first      frames to the first stop (a's, status 0), and to a breakpoint in b (127):
@@ -47,6 +53,7 @@ A=$2
 B=$3
 MIPS=$4
 LINK=$5
+KBD=$6
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 fail() { echo "world-threads: FAIL: $*" >&2; exit 1; }
@@ -200,6 +207,70 @@ expect l0 124
 frames l1 -d --state-digest --load-snapshot "$T/f0.snap" --max-time 1500us --threads
 expect l1 124
 same l0 l1 a b
+
+# ---- input: a scripted input file on threads ---------------------------------------------
+cat >"$T/keys" <<'EOF'
+expect kbd: ready
+wait 100us
+press a
+type Hi
+wait 777
+press enter
+expect prompt>\x20
+button 0 down
+move 10 -3
+wait 50us
+button 0 up
+press b
+wait 1ms
+type xyz
+EOF
+input() {
+    n=$1
+    shift
+    rc=0
+    # shellcheck disable=SC2086
+    timeout 120 "$TRUN" -b pair-test -o join=none --image "a=$KBD" --image "b=$LINK" \
+        -o a/kbd=1 -o a/net0.bus=wire -o a/net0.latency=20us -o b/net0.bus=wire \
+        -o b/net0.latency=20us -o b/net0.mac=02:00:00:64:02:01 $keys \
+        --console "a/file:$T/$n.a" --console "b/file:$T/$n.b" --state-digest "$@" \
+        >"$T/$n.out" 2>"$T/$n.err" </dev/null || rc=$?
+    grep 'state digest' "$T/$n.err" >"$T/$n.d" || true
+}
+echo "wait 0" >"$T/none"
+keys="--input $T/keys"
+input i0 --max-time 3ms --save-snapshot "$T/i0.snap"
+expect i0 124
+[ "$(grep -c '^k:' "$T/i0.a")" -eq 17 ] && [ "$(grep -c '^a:' "$T/i0.a")" -ge 10 ] \
+    || fail "input: the script did not reach a: $(cat "$T/i0.a")"
+[ "$(wc -l <"$T/i0.d")" -eq 3 ] || fail "input: no digests: $(cat "$T/i0.err")"
+for j in "" --jit; do
+    for k in 1 2 3 4 5; do
+        # shellcheck disable=SC2086
+        input ix --max-time 3ms --save-snapshot "$T/ix.snap" -s --threads=2 $j
+        expect ix 124
+        has ix '^stats: threads: workers=2 thread groups=2 late events=0$'
+        cmp -s "$T/i0.a" "$T/ix.a" || fail "input$j, run $k: a's console: $(diff "$T/i0.a" "$T/ix.a" | head)"
+        cmp -s "$T/i0.d" "$T/ix.d" || fail "input$j, run $k: $(diff "$T/i0.d" "$T/ix.d")"
+        cmp -s "$T/i0.snap" "$T/ix.snap" || fail "input$j, run $k: the snapshots differ"
+    done
+done
+# (cut in a wait by time, in the last wait; and past the script's end, where the snapshot holds
+# no place of it: resumed with a script that does nothing, for the same one
+# would begin again)
+for v in "150us 2850us" "1100us 1900us" "2000us 1000us"; do
+    at=${v% *}
+    input ic --max-time "$at" --save-snapshot "$T/ic.snap" --threads=2
+    expect ic 124
+    input it --max-time "$at" --save-snapshot "$T/it.snap"   # (the turn runner there)
+    cmp -s "$T/it.d" "$T/ic.d" || fail "input at $at: $(diff "$T/it.d" "$T/ic.d")"
+    cmp -s "$T/it.snap" "$T/ic.snap" || fail "input at $at: the snapshots differ"
+    grep -q 'never entered' "$T/ic.err" || keys="--input $T/none"
+    input id --load-snapshot "$T/ic.snap" --max-time "${v#* }" --threads=2
+    expect id 124
+    cmp -s "$T/i0.d" "$T/id.d" || fail "input cut at $at: $(diff "$T/i0.d" "$T/id.d")"
+    cat "$T/ic.a" "$T/id.a" | cmp -s - "$T/i0.a" || fail "input cut at $at: a's console"
+done
 
 # ---- stats -------------------------------------------------------------------------------
 has f2 '^stats: threads: workers=2 thread groups=2 late events=0$'

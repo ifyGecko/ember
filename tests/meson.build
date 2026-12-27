@@ -992,11 +992,13 @@ if have_rv
   # uam-run --threads (tests/world/world-threads.sh, REDESIGN 22.9, step 9's T5): the
   # threaded runner prints the turn runner's lines, exit status, digests and snapshot (but
   # for the order of two machines' lines), on pair-test, rv32-mips-pair-test and two thread
-  # groups exchanging frames (linktest.elf); the first stop and the machines ahead of it;
+  # groups exchanging frames (linktest.elf); a scripted input file (kbdtest.elf); the first stop and the machines
+  # ahead of it;
   # --stats' threads lines; the refusals.
   test('world-threads', sh,
     args: [files('world/world-threads.sh'), uam_test_run, fw_rv['pairtest-a'],
-           fw_rv['pairtest-b'], have_mips ? fw_mips['pairtest'] : '-', fw_rv['linktest']],
+           fw_rv['pairtest-b'], have_mips ? fw_mips['pairtest'] : '-', fw_rv['linktest'],
+           fw_rv['kbdtest']],
     suite: 'world', kwargs: std)
   # Host input on a board of several machines (tests/world/world-input.sh): scripted
   # consoles stay deterministic, a pipe-fed console reaches its machine and wakes it.

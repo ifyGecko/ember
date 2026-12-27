@@ -581,16 +581,20 @@ static uam_status tone_add(uam_world *w, uam_machine *m, const uam_board_config 
                                 NULL);
 }
 
-/* -o kbd=1: an 8042 keyboard controller, taking "/input" if the world has one. */
+/* -o PREFIXkbd=1 (PREFIX "" or "M/"): an 8042 keyboard controller, taking "/input" if the
+ * world has one. */
 #define RV32TEST_KBD_BASE UINT64_C(0x10030000)
 
-static uam_status kbd_add(uam_world *w, uam_machine *m, const uam_board_config *cfg)
+static uam_status kbd_add(uam_world *w, uam_machine *m, const uam_board_config *cfg,
+                          const char *prefix, const char *board)
 {
-    const char *v = uam_board_config_option(cfg, "kbd");
+    char key[UAM_NAME_MAX + 16];
+    snprintf(key, sizeof(key), "%skbd", prefix);
+    const char *v = uam_board_config_option(cfg, key);
     if (!v || !strcmp(v, "0"))
         return UAM_OK;
     if (strcmp(v, "1")) {
-        uam_log(UAM_LOG_ERROR, "rv32-test", "bad -o kbd=%s: 1 or 0", v);
+        uam_log(UAM_LOG_ERROR, board, "bad -o %s=%s: 1 or 0", key, v);
         return UAM_ERR_INVALID;
     }
     uam_device *kbc = uam_i8042_create(m, "i8042");
@@ -837,7 +841,7 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
             return st;
     }
     if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK
-        || (st = kbd_add(w, m, cfg)) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK
+        || (st = kbd_add(w, m, cfg, "", "rv32-test")) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK
         || (st = window_add(m, cfg)) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
@@ -1128,6 +1132,8 @@ const uam_board test_board_rv32_domain = {
  * -o M/vga=1 places a VGA in machine M (its ports at 0x10040000, its window at 0x10100000;
  * nothing of the firmware touches it) and, with the world's video stream "/video" (uam-run
  * --video SINK), the VGA presenter at -o M/vga-hz=N frames a second (default 60).
+ * -o M/kbd=1 places rv32-test's 8042 in machine M, at its addresses, taking the world's
+ * input stream "/input" (uam-run --input FILE; one machine can). Its firmware is kbdtest.c.
  *
  * "rv32-mips-pair-test": machine rv as a's above, and machine mips, a big-endian MIPS32
  * at 80 MHz (rv at 100 MHz): 1 MiB of RAM at physical 0, the finisher at 0x00100000, the
@@ -1366,7 +1372,8 @@ static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const cha
         return st;
     char prefix[UAM_NAME_MAX + 2];
     snprintf(prefix, sizeof(prefix), "%s/", name);
-    if ((st = vga_mmio_add(m, cfg, prefix, board)) != UAM_OK)
+    if ((st = vga_mmio_add(m, cfg, prefix, board)) != UAM_OK
+        || (st = kbd_add(w, m, cfg, prefix, board)) != UAM_OK)
         return st;
     return pair_image(board, m, h, cfg);
 }

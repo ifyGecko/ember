@@ -10545,8 +10545,8 @@ second read of the zero page; the read of the stack in the cycle S moves; which 
   bus-timed 6502: taken, verdicts ok).
 - From 10a: a host of big-endian byte order (the audio digest, the input encoding); a WAV
   file past 4 GiB; two-hart cycle-clock machines with the tone device (by hand only);
-  `uam-run --input` with `--threads` end to end; `--record` with a host network port
-  through `uam-run`.
+  (closed by clean-up stage 8, 2026-12-27: `uam-run --input` with `--threads`,
+  `world-threads`; `--record` with a host network port and with link ports, `record-link`).
 
 ### 23.19 As landed
 
@@ -11091,10 +11091,9 @@ Departures, and why:
 - **The input file's `type` knows one keyboard layout** (US), as a scripted line of bytes
   knows none: another layout is written with `press` and key names.
 
-Not tested: `uam-run --input` with `--threads` end to end (no board of several machines has an
-input controller; the library's world of two with a script each is tested on both runners in
-`test_input`, and a live stream's replay on threads in `test_input` and `test_record`); a host
-of big-endian byte order (the encoding is defined byte by byte and fixed in the test); the
+`uam-run --input` with `--threads` end to end is tested since clean-up stage 8
+(`world-threads`: `pair-test -o a/kbd=1`, its digests and snapshot in the middle of the script
+and at the end those of the turn runner). Not tested: a host of big-endian byte order (the encoding is defined byte by byte and fixed in the test); the
 8042's mouse wheel (no wheel extension modelled: the stream's wheel motion is left).
 
 Open, for later stages or the owner: a per-machine `--input MACHINE/FILE`; a board with an

@@ -693,7 +693,9 @@ reached; an entry the device has no room for waits, and so do the steps after it
 The script begins when the run starts (after the power-on reset and any `--load-snapshot`),
 so `wait` counts from there. Its waits are timers of the machine and its place is the
 machine's state: a run cut by a snapshot and run on enters every event at the uncut run's
-time. A recorder names it by its digest; the replay needs the same script.
+time, on the turn runner and on threads (`--threads`). A snapshot taken after its last step
+holds no place of it: a run resumed there with the same `--input` begins the script again.
+A recorder names it by its digest; the replay needs the same script.
 
 **Worked example.** `kbdtest.elf` prints every byte the test board's 8042 gives it (`k:XX`
 the keyboard's, set 1; `a:XX` the mouse's), and `kbd: prompt> ` after the enter key:
