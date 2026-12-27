@@ -435,8 +435,10 @@ a line. `--world NAME` runs one world.
   A failing run prints the first such turn, its worker and the turns before it. The tester
   sees the turns by wrapping the core's run functions at link time (GNU ld's `--wrap`; where
   the linker has none it says so and checks the records alone); the library has no hook.
-- **The watchdog.** A run that takes more than `--watchdog S` seconds of host time
-  (default 20; 0: none) is a hang: the tester prints the run and its replay line and fails.
+- **The watchdog.** A run in which no machine moves for `--watchdog S` seconds of host time
+  (default 20; 0: none), or that has not ended after 15 times that, is a hang: the tester
+  prints the run and its replay line and fails. A run that is only slow (more testers than
+  processors) goes on.
 - **`dtester planted [SEEDS]`** turns on a test hook of the runner that takes a machine's
   queues in before its grants are read (the order the study found wrong) and must find the
   difference: the tester sees the race it is there for. With the hook the workers step by

@@ -55,8 +55,11 @@
  * A run that differs prints the line that replays it (`dtester replay`) and, at the first
  * pause point that differs, every machine's tick and stop reason beside the reference's (a
  * machine left short of the bound or stopped shows there, which a digest does not say). A
- * run that takes more than --watchdog seconds of host time (default 20; 0: none) is a hang:
- * the tester prints the run and its replay line and fails.
+ * run in which no machine moves for --watchdog seconds of host time (default 20; 0: none),
+ * or that has not ended after WD_PERIODS times that, is a hang: the tester prints the run
+ * and its replay line and fails. (A run that is only slow, on a host with many times its
+ * processors' work, goes on; where the turns are not wrapped, below, the first period is
+ * the limit.)
  * Every turn is checked too (the turn check, where the linker wraps symbols: DT_TURNS): the
  * reference run keeps each machine's events in order, with their ticks and the hash after
  * each. In every other run, as a turn of a machine ends (the run loop's call, wrapped):
@@ -427,6 +430,7 @@ typedef struct tc_mach {
     uint64_t    events, order;    /* what this run's machine took (as its device counts) */
     uint64_t    last_end;         /* where its last turn ended (UINT64_MAX: not known) */
     uint64_t    turns, n_kept;
+    _Atomic uint64_t moved;       /* turns that moved its time, over the program (tc_moved) */
     tc_turn     kept[TC_KEPT];    /* up to the first thing wrong */
     uint64_t    bad_tick;         /* the first thing wrong: its tick (UINT64_MAX: none) */
     char        bad[560];
@@ -552,7 +556,11 @@ static uam_stop_reason tc_run(uam_stop_reason (*real)(uam_run *, uint64_t), uam_
     uam_clock *c = uam_machine_clock(t->m);
     const uint64_t start = uam_clock_now(c), limit = r->max_time;
     const uam_stop_reason res = real(r, max_insns);
-    tc_turn_ended(t, start, limit, uam_clock_now(c));
+    const uint64_t end = uam_clock_now(c);
+    if (end != start)   /* (one writer at a time: the machine's worker) */
+        atomic_store_explicit(&t->moved, atomic_load_explicit(&t->moved, memory_order_relaxed) + 1,
+                              memory_order_relaxed);
+    tc_turn_ended(t, start, limit, end);
     return res;
 }
 
@@ -566,6 +574,15 @@ uam_stop_reason __wrap_uam_run_harts_cycles(uam_run *r, uint64_t max_insns)
     return tc_run(__real_uam_run_harts_cycles, r, max_insns);
 }
 #endif
+
+/* The turns so far that moved a machine's time, for the watchdog (0: turns not wrapped). */
+static uint64_t tc_moved(void)
+{
+    uint64_t sum = 0;
+    for (unsigned i = 0; i < sizeof(tc.m) / sizeof(tc.m[0]); i++)
+        sum += atomic_load_explicit(&tc.m[i].moved, memory_order_relaxed);
+    return sum;
+}
 
 /* A run of world w of n machines begins, sealed and ready. */
 static void tc_begin(int mode, bool list, uam_world *w, unsigned n)
@@ -2297,14 +2314,29 @@ static double now_s(void)
 
 /* ---- the watchdog: a run that does not end fails the tester, with its replay line -------- */
 
-static unsigned wd_secs = 20;   /* --watchdog S: host seconds a run may take (0: no limit) */
+#define WD_PERIODS 15u
+static unsigned wd_secs = 20;   /* --watchdog S: host seconds without progress (0: no limit) */
+static unsigned wd_left;        /* periods the run may still take */
+static uint64_t wd_moved;       /* tc_moved when the period began */
 static char     wd_text[1400];
 static size_t   wd_len;
 
+/* (Async-signal-safe calls only.) */
 static void wd_fire(int sig)
 {
     (void)sig;
+    const uint64_t moved = tc_moved();
+    if (moved != wd_moved && wd_left) {
+        wd_moved = moved;
+        wd_left--;
+        alarm(wd_secs);
+        return;
+    }
+    static const char still[] = "dtester: watchdog: no machine moved in the last period\n";
+    static const char slow[] = "dtester: watchdog: machines still move, every period used\n";
     ssize_t r = write(STDOUT_FILENO, wd_text, wd_len);
+    r = moved == wd_moved ? write(STDOUT_FILENO, still, sizeof(still) - 1)
+                          : write(STDOUT_FILENO, slow, sizeof(slow) - 1);
     (void)r;
     _exit(1);
 }
@@ -2315,14 +2347,16 @@ static void wd_arm(const char *what, const char *replay)
     if (!wd_secs)
         return;
     fflush(stdout);
-    const int n = snprintf(wd_text, sizeof(wd_text), "dtester: watchdog: %s did not end within "
-                           "%u s of host time (a hang)\n%s%sdtester: FAIL\n", what, wd_secs,
+    const int n = snprintf(wd_text, sizeof(wd_text), "dtester: watchdog: %s did not end "
+                           "(periods of %u s of host time)\n%s%sdtester: FAIL\n", what, wd_secs,
                            replay ? replay : "", replay ? "\n" : "");
     wd_len = n < 0 ? 0 : (size_t)n < sizeof(wd_text) ? (size_t)n : sizeof(wd_text) - 1;
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = wd_fire;
     sigaction(SIGALRM, &sa, NULL);
+    wd_left = WD_PERIODS - 1;
+    wd_moved = tc_moved();
     alarm(wd_secs);
 }
 
