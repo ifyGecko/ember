@@ -394,6 +394,7 @@ reaches the guests' state:
 | `stops` | six machines at unlike rates, three of which stop, beside messages, cross wires and a machine asleep: its runs also end at each stop (below) |
 | `parks` | bursts of four messages to five machines asleep and nothing between, a pause point in each silence: the last message of a burst reaches machines that are parking |
 | `mates` | a busy machine and a mate asleep in one thread group, the mate passing on to a machine of another group |
+| `wakes` | one busy machine sending every 1.5 us to six asleep: a machine woken is counted in the run before it can count itself out |
 
 The board worlds need their firmware: `--image-a`, `--image-b` (the pair's) and
 `--image-mips`; meson passes them, and a world whose images are not given is left out with
@@ -414,7 +415,7 @@ a line. `--world NAME` runs one world.
 - **The draws.** A seed draws, at each look of a worker: a yield (one in 8), a sleep of up
   to 63 us (one in 256), a yield between the read and the take-in, a pause between the
   reads of the acts and of the parks, a pause of a machine parking, a pause after a turn's
-  publish, and a cut of the turn (one in 4); at sealing, the workers and the deal of groups
+  publish, a pause of a sender that woke a parked machine, and a cut of the turn (one in 4); at sealing, the workers and the deal of groups
   to workers. A seed draws the same choices on every run; how many looks a run has, and so
   which turns the cuts fall on, is the host's timing. `--draws` prints a count of each kind;
   `dtester draws [SEEDS]` checks that each kind is taken and that two runs of a seed draw
@@ -436,8 +437,8 @@ a line. `--world NAME` runs one world.
   SEED [--route R] [--restored] [--threads K] [--group-below PS] [--planted] [--repeat N]
   [--draws]` runs that one run against the reference, says where it first differs, and with
   `--draws` prints the choices drawn (the workers, the machines' workers, each kind's
-  count, each worker's first draws: `y` yield, `sN` sleep, `r` read yield, `pN`, `kN`, `aN`
-  the pauses, `c` a cut, `-` none):
+  count, each worker's first draws: `y` yield, `sN` sleep, `r` read yield, `pN`, `kN`, `aN`,
+  `wN` the pauses, `c` a cut, `-` none):
 
   ```
   $ build/tests/dtester replay relays 0xa0761d6478bda20d --route events --threads 2 --draws

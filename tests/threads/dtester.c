@@ -40,7 +40,8 @@
  *   seeds      perturbed schedules (uam_threaded_runner_config.perturb_seed): the workers
  *              and the deal of groups drawn, yields and sleeps of up to 63 us between a
  *              look's steps, pauses between its reads of the acts and the parks, of a
- *              machine parking and after a turn's publish, turns cut short at random; short mode on the whole and events
+ *              machine parking, after a turn's publish and of a sender that woke a parked machine,
+ *              turns cut short at random; short mode on the whole and events
  *              routes, long mode on every route and restored runs among them; one run in
  *              four with some of the world's machines in thread groups (group_below)
  * Worlds of machines that stop (stops) also run under UAM_WORLD_END_FIRST (check's `first`
@@ -113,6 +114,8 @@
  *   mates     a busy machine and a mate asleep in one thread group, the mate passing on to
  *             a machine of another group that reads the sender's act: the mate must be
  *             woken before the act is published
+ *   wakes     one busy machine sending every 1.5 us to six asleep, nothing else busy: a
+ *             machine woken must be counted in the run before it can count itself out
  * The test boards' worlds need their images (--image-a pairtest-a.elf, --image-b
  * pairtest-b.elf, --image-mips pairtest-mips.elf); without them those worlds are left out,
  * saying so.
@@ -1081,6 +1084,26 @@ static void mates_ready(dt_world *dw)
         put_guest(uam_world_machine(dw->w, i), i == 1 ? G_WAIT : G_FOLD);
 }
 
+/* wakes: s, the only machine that is busy, sends every 1.5 us to six machines asleep in wfi on
+ * one bus, each of which takes the message in and sleeps again: often every machine but s has
+ * counted itself out of the run while s is still waking the others in its turn. A sender that
+ * woke a machine before it had counted it in let that machine count itself out first, and the
+ * run end there, s short of the bound (REDESIGN 22.17: the mismatch of 2026-12-21). */
+#define K_N 6
+static void wakes_build(dt_world *dw)
+{
+    static const uint64_t hz[K_N] = { 1000000000u, 700000000u, 300000000u, 1000000000u,
+                                      250000000u, 500000000u };
+    dtdev *s = dt_device(dw, dt_machine(dw, 1000000000u), 1500);
+    s->port = dt_port(s, "net", "net", 1000000);
+    for (unsigned k = 0; k < K_N; k++)
+        dt_port(dt_device(dw, dt_machine(dw, hz[k]), 0), "net", "net", 1000000);
+}
+static uint64_t wakes_event(uint64_t *s)
+{
+    return ((1 + xs(s) % 398) * 1500 + 1000) * 1000;
+}
+
 static const dt_spec worlds[] = {
     { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event, 0, 0,
       NULL, 0, false },
@@ -1112,6 +1135,8 @@ static const dt_spec worlds[] = {
       parks_points, 0, false },
     { "mates", mates_build, mates_ready, 600000000, 0x510E527FADE682D1u, NULL, 0, 0, NULL,
       1000000, false },
+    { "wakes", wakes_build, parks_ready, 600000000, 0x9B05688C2B3E6C1Fu, wakes_event, 0, 0,
+      NULL, 0, false },
 };
 #define N_WORLDS (sizeof(worlds) / sizeof(worlds[0]))
 
@@ -1959,7 +1984,7 @@ static void draws_print(void)
     static const char *const kinds[UAM_THREADED_DRAW_KINDS] = {
         "looks drawn", "yields", "sleeps", "turns cut", "yields between read and take-in",
         "pauses between the slot reads", "pauses of a machine parking",
-        "pauses after a turn's publish" };
+        "pauses after a turn's publish", "pauses of a sender's wake" };
     printf("dtester: draws over %u seeded runs:\n", seeded_runs);
     for (unsigned d = 0; d < UAM_THREADED_DRAW_KINDS; d++)
         printf("dtester:   %-32s %llu\n", kinds[d], (unsigned long long)tot_draws[d]);
@@ -2112,7 +2137,8 @@ static int planted(unsigned seeds)
  * c a cut (taken when the look runs a turn that can be cut), pN a pause of N us between the
  * reads of the acts and the parks (when the look reads them), kN a pause of N us of a
  * machine parking (when one parks in the look), aN a pause of N us after a turn's publish
- * (when the look runs one), - none. */
+ * (when the look runs one), wN a pause of N us of a sender that woke a parked machine (when
+ * its turn wakes one), - none. */
 static void draw_text(uint64_t x, char *buf, size_t n)
 {
     size_t k = 0;
@@ -2130,6 +2156,8 @@ static void draw_text(uint64_t x, char *buf, size_t n)
         k += (size_t)snprintf(buf + k, n - k, "k%u", UAM_THREADED_PARK_PAUSE_US(x));
     if (UAM_THREADED_PUBLISH_PAUSES(x))
         k += (size_t)snprintf(buf + k, n - k, "a%u", UAM_THREADED_PUBLISH_PAUSE_US(x));
+    if (UAM_THREADED_WAKE_PAUSES(x))
+        k += (size_t)snprintf(buf + k, n - k, "w%u", UAM_THREADED_WAKE_PAUSE_US(x));
     if (!k)
         snprintf(buf, n, "-");
 }
@@ -2141,7 +2169,7 @@ static void choices_print(const dt_spec *spec, const dt_record *g)
         printf(" m%u:%d", i, g->worker_of[i]);
     printf("%s\n", g->dealt ? " (groups dealt out of order)" : "");
     printf("dtester: %s: looks %llu, yields %llu, sleeps %llu, cuts %llu, read yields %llu, "
-           "slot pauses %llu, park pauses %llu, publish pauses %llu\n", spec->name,
+           "slot pauses %llu, park pauses %llu, publish pauses %llu, wake pauses %llu\n", spec->name,
            (unsigned long long)g->draws[UAM_THREADED_DRAW_LOOKS],
            (unsigned long long)g->draws[UAM_THREADED_DRAW_YIELDS],
            (unsigned long long)g->draws[UAM_THREADED_DRAW_SLEEPS],
@@ -2149,11 +2177,12 @@ static void choices_print(const dt_spec *spec, const dt_record *g)
            (unsigned long long)g->draws[UAM_THREADED_DRAW_READ_YIELDS],
            (unsigned long long)g->draws[UAM_THREADED_DRAW_SLOT_PAUSES],
            (unsigned long long)g->draws[UAM_THREADED_DRAW_PARK_PAUSES],
-           (unsigned long long)g->draws[UAM_THREADED_DRAW_PUBLISH_PAUSES]);
+           (unsigned long long)g->draws[UAM_THREADED_DRAW_PUBLISH_PAUSES],
+           (unsigned long long)g->draws[UAM_THREADED_DRAW_WAKE_PAUSES]);
     for (unsigned k = 0; k < g->workers && k < DT_MACHINES; k++) {
         printf("dtester: %s: worker %u's first draws:", spec->name, k);
         for (unsigned j = 0; j < g->n_log[k]; j++) {
-            char b[24];
+            char b[48];
             draw_text(g->log[k][j], b, sizeof(b));
             printf(" %s", b);
         }

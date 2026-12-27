@@ -30,9 +30,10 @@
  * Parked machines and the end of a run (22.3): `active` counts the machines that may run
  * (not stopped, not parked with nothing in flight, not at the bound). A worker counts its
  * parked machine out only after it saw nothing queued to it (the park protocol below); a
- * sender that queues to a machine counted out counts it in again (an exchange of `park`)
- * before its own machine can count out, so `active` reaches 0 only with nothing in flight,
- * and whoever takes it to 0 ends the run.
+ * sender that queues to a machine counted out counts it in again before it clears its
+ * `park` (an exchange; the count taken back where another sender was first), so before the
+ * machine's worker can run it and count it out, and before its own machine can count out:
+ * `active` reaches 0 only with nothing in flight, and whoever takes it to 0 ends the run.
  *
  * Several are store-then-load pairs between two threads (one stores x then loads y, the
  * other stores y then loads x: one of the two must see the other's store). Where one side
@@ -49,7 +50,7 @@
  *                  published (that publish kicks the slot's sleepers); a sender stores the
  *                  flag (release), light fence, then looks at park: one of the two sees the
  *                  other (the parker takes its park back, the machine counted still, or the
- *                  sender wakes it: park 1 -> 0 by exchange, counting it in). A reader
+ *                  sender wakes it: counted in, then park 1 -> 0 by exchange). A reader
  *                  takes a machine as parked only from park 1 and then state PARKED, read
  *                  after the acts (acquire all). A park taken back is never published with
  *                  PARKED (its state stays RUNNING), so a reader that read a sender's act
@@ -703,17 +704,29 @@ static void park(tr_worker *k, unsigned i)
     count_out(t, i);
 }
 
+/* A sender on another worker queued something to machine `to`: parked, it is woken, counted in
+ * BEFORE its park is cleared. The other way round its worker, seeing the park cleared, could
+ * run it and count it out before the sender had counted it in: `active` one short, taken to 0
+ * with the sender's own machine still in its turn, and the run over with that machine short of
+ * the bound (REDESIGN 22.17). The sender's machine counts while it runs, so taking the count
+ * back where another sender woke it first never reaches 0. */
 void uam_threaded_sent(tr *t, unsigned to)
 {
     uam_pub *p = &t->w->runner->pub[to];
     uam_host_fence_light(t->asym);
     if (atomic_load_explicit(&p->park, memory_order_relaxed)) {
         uint32_t one = 1;
-        if (atomic_compare_exchange_strong_explicit(&p->park, &one, 0, memory_order_seq_cst,
-                                                    memory_order_relaxed)) {
-            atomic_fetch_add_explicit(&t->active, 1, memory_order_acq_rel);
-            kick(t, t->m[to].worker);
+        atomic_fetch_add_explicit(&t->active, 1, memory_order_acq_rel);
+        if (!atomic_compare_exchange_strong_explicit(&p->park, &one, 0, memory_order_seq_cst,
+                                                     memory_order_relaxed)) {
+            atomic_fetch_sub_explicit(&t->active, 1, memory_order_acq_rel);
+            return;
         }
+        tr_worker *k = tr_self;
+        if (k && k->rng && UAM_THREADED_WAKE_PAUSES(k->look_x))   /* perturbed: the woken
+                                                                   * machine's worker meanwhile */
+            pause_drawn(k, UAM_THREADED_DRAW_WAKE_PAUSES, UAM_THREADED_WAKE_PAUSE_US(k->look_x));
+        kick(t, t->m[to].worker);
     }
 }
 

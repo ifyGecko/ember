@@ -882,12 +882,14 @@ void        uam_world_threaded_test_hooks(uam_world *w, unsigned hooks);
  * groups to workers are drawn at sealing (uam_world_threaded_worker). The counts, summed
  * over the workers since sealing: looks drawn, yields, sleeps, turns cut, yields between
  * the read and the take-in, pauses between the reads of the acts and of the parks, pauses
- * of a machine parking before its park is set, pauses after a turn's publish.
+ * of a machine parking before its park is set, pauses after a turn's publish, pauses of a
+ * sender that woke a parked machine, before it kicks its worker.
  * uam_world_threaded_draw_log: worker k's first draws (at most UAM_THREADED_DRAW_LOG),
  * their number. Nothing is counted without a seed. */
 enum { UAM_THREADED_DRAW_LOOKS, UAM_THREADED_DRAW_YIELDS, UAM_THREADED_DRAW_SLEEPS,
        UAM_THREADED_DRAW_CUTS, UAM_THREADED_DRAW_READ_YIELDS, UAM_THREADED_DRAW_SLOT_PAUSES,
-       UAM_THREADED_DRAW_PARK_PAUSES, UAM_THREADED_DRAW_PUBLISH_PAUSES, UAM_THREADED_DRAW_KINDS };
+       UAM_THREADED_DRAW_PARK_PAUSES, UAM_THREADED_DRAW_PUBLISH_PAUSES,
+       UAM_THREADED_DRAW_WAKE_PAUSES, UAM_THREADED_DRAW_KINDS };
 #define UAM_THREADED_DRAW_LOG 16u
 #define UAM_THREADED_YIELDS(x)      (((x) & 7) == 0)                     /* one look in 8 */
 #define UAM_THREADED_SLEEPS(x)      (((x) >> 3 & 255) == 0)              /* one in 256 */
@@ -899,6 +901,8 @@ enum { UAM_THREADED_DRAW_LOOKS, UAM_THREADED_DRAW_YIELDS, UAM_THREADED_DRAW_SLEE
 #define UAM_THREADED_PARK_PAUSE_US(x) ((unsigned)((x) >> 40 & 15) + 1)   /* 1 to 16 us */
 #define UAM_THREADED_PUBLISH_PAUSES(x) (((x) >> 36 & 63) == 0)           /* one in 64 */
 #define UAM_THREADED_PUBLISH_PAUSE_US(x) ((unsigned)((x) >> 48 & 15) + 1)   /* 1 to 16 us */
+#define UAM_THREADED_WAKE_PAUSES(x) (((x) >> 44 & 3) == 0)               /* one in 4 */
+#define UAM_THREADED_WAKE_PAUSE_US(x) ((unsigned)((x) >> 52 & 15) + 1)   /* 1 to 16 us */
 #define UAM_THREADED_CUTS(x)        (((x) >> 20 & 3) == 0)               /* one turn in 4 */
 #define UAM_THREADED_CUT_AT(x, n)   (((x) >> 24) % (n))                  /* where, of n */
 bool        uam_world_threaded_draws(const uam_world *w, uint64_t count[UAM_THREADED_DRAW_KINDS]);

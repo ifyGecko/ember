@@ -9004,8 +9004,9 @@ among them, each compared with the turn runner at common pause points.
 - **The draws.** At each look of a worker a seed draws a yield (1 in 8), a sleep of up to
   63 us (1 in 256), a yield between the read and the take-in (1 in 8), a pause of 1 to 16 us
   between the reads of the acts and of the parks (1 in 8), a pause of a machine parking
-  before its park is set (1 in 4 parks), a pause after a turn's publish (1 in 64) and a cut
-  of the turn (1 in 4); at sealing, the workers (1 to the least of the groups and the
+  before its park is set (1 in 4 parks), a pause after a turn's publish (1 in 64), a pause of
+  a sender that woke a parked machine (1 in 4 wakes, clean-up stage 8) and a cut of the turn
+  (1 in 4); at sealing, the workers (1 to the least of the groups and the
   processors; `threads` if set) and the deal of groups to workers. Each draw is counted
   (`uam_world_threaded_draws`, internal). A seed draws the same choices on every run; how
   many looks a run has, and so which turns the cuts fall on, is the host's timing.
@@ -9436,26 +9437,22 @@ is under "Decided after step 9".
   (108 of 432 checks fail before, 0 after); `takeback-harts` is back in the threaded modes
   and `threads-long`.
 
-- **One mismatch of the tester not explained** (2026-12-21). In twelve rounds of the
-  threaded tests (`--repeat 20 --num-processes 8`) at `27897eb`, one run of
-  `tester-draws` differed: world `stops`, seed 2, 4 workers, pause point 1 (172038600 ps),
-  m0's digest alone, its events 0 against 0, its replay equal. m0 takes no event in that
-  world (nothing it hears sends), so its state is its clock's alone: run on the turn
-  runner to every bound 60 us either side, the digest seen is m0's at tick 172027 and no
-  other, 12 ticks short of the bound's 172039. So a run returned bounded with m0 short of
-  the bound (the run ended with m0 still to run, or m0 stopped): the runner's count of
-  machines that may run reaching 0 early, or a bound lowered by a stop that did not happen
-  there, are the readings, and neither is found in the code. Not reproduced since, nor its
-  kind (a machine short at a bounded pause point, which a check in a scratch build of the
-  runner looked for): about 35 000 threaded runs of `stops` counted (its seeds replayed 12
-  processes at once, pinned two processors to four workers, under `MALLOC_PERTURB_`; 30
-  more rounds of the threaded tests with the failing round's load, 600 runs of `dtester
-  draws 4` among them), the failing seed replayed for 25 minutes in two processes beside
-  them, every world's long mode at 60 seeds, and 480 runs under the thread sanitizer,
-  which reported nothing. Whether it predates `21acc19` is not known: nothing reproduced it
-  on any tree (90 runs of `dtester draws 4` at `e5e2e7b` beside 90 at `27897eb`, none).
-  The tester now prints, at a differing pause point, every machine's tick and stop reason
-  beside the reference's (`da8c9e0`): the next occurrence says which reading holds.
+- **A run ended with a machine short of its bound** (*fixed* 2026-12-27, clean-up stage 8;
+  seen 2026-12-21 at `27897eb` as one mismatch not explained). One run of `tester-draws` in
+  twelve rounds of the threaded tests differed: world `stops`, seed 2, 4 workers, pause point
+  1 (172038600 ps), m0's digest alone, m0 at tick 172027, 12 short of the bound; some 35 000
+  runs did not show it again. (One failure in 640 runs of the eight threaded tests on
+  2026-12-27, its test's name not kept, may be the same; nothing else was found.) The cause: a sender that queued something to a parked machine cleared its `park`
+  first and counted it in (`active`) after. In between, the machine's worker could see the
+  park cleared, run the machine and count it out: `active` one short, and with every other
+  machine counted out at the bound it reached 0 with the sender still in its turn, which
+  ended the run. m0 sends at every 4000th tick (172000) to the relay asleep, and its turn was
+  cut at 172027. The world went on correctly at the next run, so only a state read at that
+  pause point (a digest, a snapshot) was wrong. Widened by 20 us in that gap, the same seed
+  failed 161 times in 3000 at that pause point, m0 at 172001 to 172038. Now the sender counts
+  the machine in before it clears its `park` (`uam_threaded_sent`), and a drawn pause of a
+  waking sender with the tester's `wakes` world (one busy machine, six asleep) pins it: with
+  the old order 57 of 100 short runs of that world fail, with the new one none.
 
 **Decided after step 9**
 
