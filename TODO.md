@@ -208,9 +208,14 @@ replayer or media stream.
 - **`--on` and `--log-pc` hit counts are machine state**, so they change a replay's digest.
   Kept (2026-12-25): an instrument a run adds is part of it. *(seen)*
 - **Open:** per-machine `--audio`, `--video` and `--input` (23.17). *(read)*
+- **A recording with a `--link` port of an outside hub does not always replay** (clean-up
+  stage 8; `docs/record.md` "Links and host networks"). A device's own port (`rv32-test`'s
+  `msg0`): its messages are in no log, with no warning. A stream on an exact hub: the
+  delivery timer is not in the log, so the stall count differs (and harts in rounds would
+  lose a barrier). Either entries for a port's messages and for a delivery's tick (a new
+  log format), or a refusal of `--record` with such a port: undecided. *(seen)*
 - **Not tested:** a big-endian host; a WAV past 4 GiB; the tone device on two-hart cycle
-  clocks; `--input` with `--threads` end to end; `--record` of a host network port through
-  `uam-run`. *(read)*
+  clocks. *(read)*
 
 ## Left open by step 10b
 

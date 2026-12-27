@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "uam/link.h"
+#include "uam/link_route.h"
 #include "uam/machine_core.h"
 #include "uam/sched.h"
 
@@ -332,6 +333,14 @@ bool uam_link_port_attached(const uam_link_port *p) { return p->receive != NULL;
 
 const char *uam_link_port_name(const uam_link_port *p) { return p->name; }
 const char *uam_link_port_bus(const uam_link_port *p) { return p->bus; }
+bool uam_link_node_feeds(const uam_link_node *n, const void *ctx)
+{
+    for (unsigned i = 0; n && ctx && i < n->n_ports; i++)
+        if (n->ports[i]->state_ctx == ctx)
+            return true;
+    return false;
+}
+
 uint64_t uam_link_port_latency(const uam_link_port *p) { return p->latency; }
 
 uint64_t uam_link_port_latency_units(const uam_link_port *p)

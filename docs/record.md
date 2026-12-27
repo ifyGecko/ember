@@ -181,6 +181,22 @@ threads is exact; when it ends at one machine's stop while others have run ahead
 (on threads machines run side by side), it compares no digests and keeps the run's exit
 status: bound such a run in world time (`--max-time`) to compare them ([`threads.md`](threads.md#running-it-uam-run---threads)).
 
+**Links and host networks** (`tests/runner/record-link.sh`):
+
+- *Machines on the world's own bus:* nothing of the bus is in the log. Every machine runs in
+  the replay and sends its messages again, on the turn runner and on threads.
+- *A host network port* (`--nic net0=udp:...`, `tap:`): each frame that came is an entry. The
+  replay needs the port, not the socket: `--nic net0=null`.
+- *A console or network port on a `--link` port of an outside hub that keeps no time*
+  (`free`): its bytes or frames are entries too. The replay needs a hub to connect to (the
+  port's state is part of the machine's), with nobody else on it.
+- *Not replayable today:* a **device's own link port** on an outside hub (`msg0` of
+  `rv32-test`): what it hears is in no log, and the replay leaves the recording's run where
+  the first message came. And an outside hub that keeps **exact** time: the replay prints
+  what the recording did and ends at the same instruction, but its digest differs (exit 133:
+  the count of idle rounds, one more for each delivery the hub timed). Run the emulations on
+  that hub again instead: an exact hub gives the same run each time.
+
 ## Snapshots during a recording and a replay
 
 The replay's place (the entries each stream has taken, and a hash chained over them) is
@@ -486,7 +502,7 @@ uam_host_destroy(host);
   snapshot; the replay begins the same way, or at a snapshot taken during the recording or a
   replay (its places put it in the middle of the log).
 - **What is watched:** `uam_recorder_watch_all` takes every stream a device took that is not
-  scripted; `uam_recorder_watch` one; `uam_recorder_script_spec` writes a scripted stream's
+  scripted nor on a link port of the world's own; `uam_recorder_watch` one; `uam_recorder_script_spec` writes a scripted stream's
   spec beside its digest.
 - **The end:** a world of one machine stops at the log's end by itself (begin sets its time
   limit unless it has an earlier one). A world of several machines is run by the caller to

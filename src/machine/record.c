@@ -31,6 +31,7 @@
 #include "uam/chardev.h"
 #include "uam/input.h"
 #include "uam/instrument.h"
+#include "uam/link_route.h"
 #include "uam/machine_core.h"
 #include "uam/name.h"
 #include "uam/netdev.h"
@@ -476,12 +477,20 @@ uam_status uam_recorder_watch(uam_recorder *r, uam_backend *b)
     return UAM_OK;
 }
 
+/* Whether b's input comes over the world's own links: the machines that send it run in the
+ * replay too and send it again, on the turn runner as on threads, so it is no host input. */
+static bool fed_by_world(const uam_backend *b)
+{
+    return b->taker && b->taker->machine
+           && uam_link_node_feeds(b->taker->machine->link_node, b);
+}
+
 unsigned uam_recorder_watch_all(uam_recorder *r)
 {
     unsigned n = 0;
     for (uam_brick *b = r ? r->head.w->own : NULL; b; b = b->next) {
         uam_backend *be = uam_brick_backend(b);
-        if (be && !unwatchable(r, be) && uam_recorder_watch(r, be) == UAM_OK)
+        if (be && !unwatchable(r, be) && !fed_by_world(be) && uam_recorder_watch(r, be) == UAM_OK)
             n++;
     }
     return n;

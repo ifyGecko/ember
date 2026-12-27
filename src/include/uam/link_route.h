@@ -48,4 +48,8 @@ void       uam_link_hub_held_drop(uam_link_hub *h);
 uam_status uam_link_hub_held_put(uam_link_hub *h, const char *bus, const char *member,
                                  unsigned port, const uam_link_msg *m);
 
+/* Whether a port of node n keeps its state in `ctx` (uam_link_port_set_state): for a chardev or
+ * netdev on a link port (host.h) its stream, so whether n's messages are that stream's input. */
+bool       uam_link_node_feeds(const uam_link_node *n, const void *ctx);
+
 #endif /* UAM_LINK_ROUTE_H */

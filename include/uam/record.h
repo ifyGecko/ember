@@ -198,7 +198,8 @@ uam_brick    *uam_recorder_brick(uam_recorder *r);
  * recorded), taken by no device, watched already. */
 uam_status    uam_recorder_watch(uam_recorder *r, uam_backend *b);
 /* Watch every stream of the world a device took that is not scripted, in the order opened;
- * how many. */
+ * how many. Not a stream on a link port of the world's own (uam_netdev_link_create on a
+ * uam_machine_add_link_port): what the machines send each other the replay makes again. */
 unsigned      uam_recorder_watch_all(uam_recorder *r);
 /* The spec a scripted stream was opened with ("script:boot.txt"), written in the log beside
  * its digest. Before begin; optional. */

@@ -1020,6 +1020,12 @@ if have_rv
     args: [files('runner/record-run.sh'), uam_test_run, fw_rv['echotest'],
            fw_rv['consoletest'], fw_rv['smptest']],
     suite: 'runner', kwargs: std)
+  # the same where messages arrive on a port (runner/record-link.sh): two machines on the
+  # world's own bus (replayed on threads too), a --link port of a hub that keeps no time, a
+  # host socket.
+  test('record-link', sh,
+    args: [files('runner/record-link.sh'), uam_test_run, fw_rv['linktest'], uam_link_hub],
+    suite: 'runner', kwargs: std)
   # uam-run --input end to end (runner/input-run.sh, REDESIGN 23.9, stage B5): rv32-test -o
   # kbd=1 and a guest printing what its 8042 gives (firmware/kbdtest.c), interpreter and JIT;
   # a recording naming the script and its replay; runs cut by snapshots; the refusals.
