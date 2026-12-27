@@ -751,6 +751,49 @@ void uam_link_hub_release(uam_link_hub *h, const uint64_t *act)
     release_held(h);
 }
 
+/* ---- what it holds, for a world's snapshot (link_route.h) ---------------------------- */
+
+unsigned uam_link_hub_held_count(const uam_link_hub *h) { return h ? h->n_held : 0; }
+
+bool uam_link_hub_held_get(const uam_link_hub *h, unsigned i, const char **bus,
+                           const char **who, unsigned *port, uam_link_msg *m)
+{
+    if (!h || i >= h->n_held)
+        return false;
+    const held *c = &h->held[i];
+    *bus = h->buses[c->bus].name;
+    *who = h->members[c->member].name;
+    *port = c->port;
+    *m = c->m;
+    return true;
+}
+
+void uam_link_hub_held_drop(uam_link_hub *h)
+{
+    for (unsigned i = 0; h && i < h->n_held; i++)
+        free((uint8_t *)(uintptr_t)h->held[i].m.data);
+    if (h)
+        h->n_held = 0;
+}
+
+uam_status uam_link_hub_held_put(uam_link_hub *h, const char *bus, const char *who,
+                                 unsigned port, const uam_link_msg *m)
+{
+    const int b = h ? find_bus(h, bus) : -1;
+    if (b < 0 || (m && m->len > UAM_LINK_MAX_MSG))
+        return UAM_ERR_INVALID;
+    for (unsigned i = 0; i < h->n_members; i++) {
+        if (!h->members[i].alive || strcmp(h->members[i].name, who))
+            continue;
+        for (unsigned k = 0; k < h->n_ports; k++)
+            if (h->ports[k].member == i && h->ports[k].port == port
+                && h->ports[k].bus == (unsigned)b)
+                return !m || hold(h, (unsigned)b, i, port, m) ? UAM_OK : UAM_ERR_NOMEM;
+        return UAM_ERR_INVALID;
+    }
+    return UAM_ERR_INVALID;
+}
+
 /* ---- the routing table (link_route.h) ------------------------------------------------ */
 
 bool uam_link_hub_routes_seal(uam_link_hub *h)

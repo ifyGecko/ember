@@ -306,9 +306,10 @@ uam_link_hub  *uam_world_link_hub(uam_world *w);
 /*
  * uam_world_unlink detaches the nodes from the hub, which forgets them and what it holds,
  * keeping its configuration and buses; uam_world_relink attaches them again, where their
- * machines stand. A world's snapshot (uam/snapshot.h: every machine and the runner's turns)
- * is restored with uam_world_snapshot_restore, which does this itself when the hub holds a
- * message for a time (an arbitrated bus): what the hub held is not in a snapshot.
+ * machines stand. A world's snapshot (uam/snapshot.h: every machine, the runner's turns
+ * and what the hub holds for a time on an arbitrated bus) is restored with
+ * uam_world_snapshot_restore, which leaves the nodes attached and puts back what the hub
+ * held: neither call is needed for it.
  */
 void           uam_world_unlink(uam_world *w);
 uam_status     uam_world_relink(uam_world *w);

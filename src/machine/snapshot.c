@@ -44,7 +44,11 @@
  * the order created, and the world's own state: a stream (uam/state.h) holding, in a world
  * of several machines, one record "turn/NAME" per machine in the order created (its turns:
  * stopped, waiting, the reason it stopped, the messages that reached it since it began to
- * wait); in a world of one machine nothing. What is in flight between machines is the
+ * wait), then, only when the world's hub holds messages for a time (an arbitrated bus, not
+ * yet settled), the record "held": each message's bus, sender (its node's name and port)
+ * and the message itself, by bus, time, sender and the sender's count (the hub's own order
+ * follows how the turns fell; it settles by bus, time, key and sender alone); in a world of
+ * one machine nothing. What is in flight between machines is the
  * receiving machine's: a link message in its node's record, a cross-wire change in its
  * record "state/cross-wires" (both armed timers of that machine, saved and armed again by
  * its own stream); a remote window holds nothing. A restore matches the parts to the
@@ -91,6 +95,7 @@
 #include "uam/chardev.h"
 #include "uam/input.h"
 #include "uam/netdev.h"
+#include "uam/link_route.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */
 #define SNAP_VERSION 6u
@@ -157,6 +162,7 @@ struct uam_world_snapshot {
     size_t         state_len;
     snap_turn     *turns;    /* the stream's records as read, one per machine (NULL: none, a
                               * world of one machine) */
+    uint32_t       n_held;   /* the messages its record "held" holds (0: none, no record) */
 };
 
 static uint64_t next_snapshot_id;   /* atomic: machines may live in different threads */
@@ -255,6 +261,7 @@ static const char *space_name(const uam_space *sp)
 /* ---- region places --------------------------------------------------------- */
 
 #define SNAP_MAX_PLACES 4096u
+#define SNAP_MAX_HELD   (UINT32_C(1) << 20)   /* messages a world's record "held" may hold */
 
 /* Where sealing left r (bus.h, uam_bus_seal_places): its base then; a region added after
  * sealing, where it is. */
@@ -2980,6 +2987,24 @@ static bool world_between_runs(uam_world *w, const char *what)
     return true;
 }
 
+/* Whether the hub's held message a goes after b in a snapshot's record "held". */
+static bool held_after(const uam_link_hub *h, unsigned a, unsigned b)
+{
+    const char *ba, *bb, *ma, *mb;
+    unsigned pa, pb;
+    uam_link_msg x, y;
+    uam_link_hub_held_get(h, a, &ba, &ma, &pa, &x);
+    uam_link_hub_held_get(h, b, &bb, &mb, &pb, &y);
+    const int c = strcmp(ba, bb);
+    if (c)
+        return c > 0;
+    if (x.time != y.time)
+        return x.time > y.time;
+    if (x.src != y.src)
+        return x.src > y.src;
+    return x.seq > y.seq;
+}
+
 /* The world's state: in a world of several machines, each machine's turns as the record
  * "turn/NAME", in the order created: stopped, waiting, the reason it stopped, and the
  * messages that reached it since it began to wait (its node's count of them is not saved,
@@ -3007,7 +3032,111 @@ static bool turns_save(uam_world *w, uam_world_snapshot *ws, uam_state_writer *w
         uam_state_put_u64(wr, st->unseen);
         uam_state_end(wr);
     }
+    /* What the hub holds for a time, after the turns, and only when it holds any. */
+    const unsigned nh = uam_link_hub_held_count(w->hub);
+    if (nh) {
+        unsigned *ord = calloc(nh, sizeof(*ord));
+        if (!ord)
+            return false;
+        for (unsigned i = 0; i < nh; i++)
+            ord[i] = i;
+        /* In one order (by bus, time, sender and the sender's count): the hub holds them in
+         * the order sent, which follows how the machines' turns fell, and settles them by bus,
+         * time, key and sender alone, each sender's own in its order. */
+        for (unsigned i = 1; i < nh; i++) {
+            const unsigned c = ord[i];
+            unsigned j = i;
+            for (; j && held_after(w->hub, ord[j - 1], c); j--)
+                ord[j] = ord[j - 1];
+            ord[j] = c;
+        }
+        uam_state_begin(wr, "held");
+        uam_state_put_u32(wr, nh);
+        for (unsigned k = 0; k < nh; k++) {
+            const char *bus, *member;
+            unsigned port;
+            uam_link_msg m;
+            uam_link_hub_held_get(w->hub, ord[k], &bus, &member, &port, &m);
+            uam_state_put_bytes(wr, bus, strlen(bus));
+            uam_state_put_bytes(wr, member, strlen(member));
+            uam_state_put_u32(wr, port);
+            uam_state_put_u64(wr, m.time);
+            uam_state_put_u64(wr, m.key);
+            uam_state_put_u32(wr, m.flags);
+            uam_state_put_u32(wr, m.kind);
+            uam_state_put_u32(wr, m.src);
+            uam_state_put_u32(wr, m.seq);
+            uam_state_put_bytes(wr, m.data, m.len);
+        }
+        uam_state_end(wr);
+        free(ord);
+        ws->n_held = nh;
+    }
     return true;
+}
+
+/* The record "held" of ws (ws->n_held messages), one message at a time: each checked against
+ * hub h (apply false: its bus, and its sender's member and port on it, are there), or held
+ * in h again in its order (apply true; the hub's own held dropped first). False, with why. */
+static bool held_each(const uam_world_snapshot *ws, uam_link_hub *h, bool apply, char *why,
+                      size_t nwhy)
+{
+    uam_state_reader *rd = uam_state_reader_new(ws->state, ws->state_len, NULL);
+    if (!rd) {
+        snprintf(why, nwhy, "out of memory");
+        return false;
+    }
+    if (apply)
+        uam_link_hub_held_drop(h);
+    bool ok = true;
+    const char *name;
+    while (ok && (name = uam_state_next(rd))) {
+        if (strcmp(name, "held")) {
+            uam_state_skip(rd);
+            continue;
+        }
+        const uint32_t n = uam_state_get_u32(rd);
+        for (uint32_t i = 0; i < n && ok && uam_state_ok(rd); i++) {
+            char bus[UAM_LINK_NAME_MAX], member[UAM_LINK_NAME_MAX];
+            size_t lb = 0, lm = 0, ld = 0;
+            const void *pb = uam_state_get_ref(rd, &lb), *pm = uam_state_get_ref(rd, &lm);
+            uam_link_msg m = { 0 };
+            const unsigned port = uam_state_get_u32(rd);
+            m.time = uam_state_get_u64(rd);
+            m.key = uam_state_get_u64(rd);
+            m.flags = uam_state_get_u32(rd);
+            m.kind = uam_state_get_u32(rd);
+            m.src = uam_state_get_u32(rd);
+            m.seq = uam_state_get_u32(rd);
+            m.data = uam_state_get_ref(rd, &ld);
+            m.len = (uint32_t)ld;
+            if (!uam_state_ok(rd) || !pb || !pm || lb >= sizeof(bus) || lm >= sizeof(member)
+                || ld > UAM_LINK_MAX_MSG) {
+                snprintf(why, nwhy, "a corrupt world state: its held messages");
+                ok = false;
+                break;
+            }
+            memcpy(bus, pb, lb);
+            bus[lb] = 0;
+            memcpy(member, pm, lm);
+            member[lm] = 0;
+            const uam_status st = apply ? uam_link_hub_held_put(h, bus, member, port, &m)
+                                        : uam_link_hub_held_put(h, bus, member, port, NULL);
+            if (st != UAM_OK) {
+                snprintf(why, nwhy, "a message held on bus %s from %s's port %u: %s", bus,
+                         member, port, st == UAM_ERR_NOMEM ? "out of memory"
+                         : "the world has no such bus, member or port");
+                ok = false;
+            }
+        }
+        uam_state_skip(rd);
+    }
+    if (ok && !uam_state_ok(rd)) {
+        snprintf(why, nwhy, "a corrupt world state: %s", uam_state_error(rd));
+        ok = false;
+    }
+    uam_state_reader_free(rd);
+    return ok;
 }
 
 /* Decode a loaded file's world state into ws->turns: in a world of several machines one
@@ -3031,6 +3160,16 @@ static uam_status turns_decode(uam_world_snapshot *ws, char *why, size_t nwhy)
     unsigned i = 0;
     const char *name;
     while ((name = uam_state_next(rd))) {
+        if (i == ws->n && !strcmp(name, "held") && !ws->n_held) {   /* after the turns */
+            const uint32_t n = uam_state_get_u32(rd);
+            if (uam_state_ok(rd) && (!n || n > SNAP_MAX_HELD))
+                uam_state_fail(rd, "held: %u messages", (unsigned)n);
+            ws->n_held = uam_state_ok(rd) ? n : 0;
+            uam_state_skip(rd);
+            if (!uam_state_ok(rd))
+                break;
+            continue;
+        }
         if (i >= ws->n || strncmp(name, "turn/", 5) || strcmp(name + 5, ws->m[i]->machine)) {
             snprintf(why, nwhy, "the world state holds '%s' where %s%s", name,
                      i < ws->n ? "the turns of machine " : "the machines end",
@@ -3287,23 +3426,17 @@ static uam_status world_restore_matched(uam_world *w, const uam_world_snapshot *
             return st;
         }
     }
-    /* What the hub holds for a time (a message on an arbitrated bus not yet settled) is not
-     * in the snapshot: then the nodes let go of the hub, which forgets them and what it
-     * holds, while their machines go back, and it takes them again where the snapshot left
-     * them. Otherwise the hub keeps nothing of a run (the world's runner keeps the nodes'
-     * time; a message in flight is the receiving node's), and the nodes stay attached: no
-     * port sees its link go down and up. */
-    const bool linked = w->n > 1 && uam_link_hub_holds(w->hub);
-    if (linked) {
-        /* the nodes go down and up: every machine is restored */
-        for (unsigned i = 0; i < w->n; i++)
-            if (kp[i] && (kp[i] = false,
-                          restore_prepare(w->machines[i], ws->m[ix[i]]) != UAM_OK)) {
-                if (kp != keep)
-                    free(kp);
-                return UAM_ERR_INVALID;
-            }
-        uam_world_unlink(w);
+    /* What the hub holds for a time (messages on an arbitrated bus not yet settled) is the
+     * world's (its record "held"): checked here, put back after the machines. The nodes stay
+     * attached (no port sees its link go down and up), and a machine that stands as its
+     * part left it stays as it stands. */
+    const bool held = w->n > 1 && w->hub && (ws->n_held || uam_link_hub_holds(w->hub));
+    char hwhy[256];
+    if (held && ws->n_held && !held_each(ws, w->hub, false, hwhy, sizeof(hwhy))) {
+        snap_err("%s", hwhy);
+        if (kp != keep)
+            free(kp);
+        return UAM_ERR_INVALID;
     }
     if (w->rec)
         uam_record_before_restore_(w);   /* a recorder ends its log (record.h) */
@@ -3326,12 +3459,12 @@ static uam_status world_restore_matched(uam_world *w, const uam_world_snapshot *
     w->restore_src_n = 0;
     if (kp != keep)
         free(kp);
-    if (linked) {
-        uam_status ls = uam_world_relink(w);
-        if (ls != UAM_OK && st == UAM_OK) {
-            snap_err("attaching the machines' nodes to the world's hub again: %s",
-                     uam_status_str(ls));
-            st = ls;
+    if (st == UAM_OK && held) {
+        if (!ws->n_held)
+            uam_link_hub_held_drop(w->hub);
+        else if (!held_each(ws, w->hub, true, hwhy, sizeof(hwhy))) {
+            snap_err("%s", hwhy);
+            st = UAM_ERR_NOMEM;   /* checked before: only memory can fail here */
         }
     }
     if (st != UAM_OK)

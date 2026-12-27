@@ -165,7 +165,7 @@ static void nd_rx(void *ctx, const uam_link_msg *msg)
     uint32_t v = 0;
     for (size_t i = 0; i < msg->len && i < 4; i++)
         v |= (uint32_t)msg->data[i] << (8 * i);
-    nd_got(ctx, 'l', v);
+    nd_got(ctx, 'l', v ^ (msg->flags & UAM_LINK_F_LOST ? 0x80000000u : 0));   /* lost: back */
 }
 
 static void nd_reset(uam_brick *b, uam_reset_kind kind)
@@ -261,6 +261,7 @@ typedef struct shape {
     uint64_t    hz[3];
     uint64_t    period[3];
     bool        link, wires, window, extra_dev, poke;
+    uint64_t    arb_slot;      /* the bus arbitrated on a grid of this many ps (0: broadcast) */
     uint64_t    stop_a;        /* a stops at this tick of its own (0: never) */
 } shape;
 
@@ -334,6 +335,9 @@ static world build(const shape *sh, bool jit)
     if (sh->window && a && b
         && uam_space_map_remote(uam_machine_space(b), "win", WIN, 0x1000, uam_machine_space(a),
                                 DATA, NULL) != UAM_OK)
+        goto fail;
+    if (sh->arb_slot && uam_link_hub_add_bus(uam_world_link_hub(x.w), "net", UAM_LINK_ARBITRATED,
+                                             sh->arb_slot) != UAM_OK)
         goto fail;
     if (uam_world_seal(x.w) != UAM_OK) {
         fprintf(stderr, "sealing: %s\n", uam_world_fit_error(x.w) ? uam_world_fit_error(x.w) : "");
@@ -618,6 +622,120 @@ static void test_busy(void)
     uam_world_free(x.w);
 }
 
+/* ---- an arbitrated bus ------------------------------------------------------------------ */
+
+/* a and b sending on one arbitrated bus, contending at every slot: a message held in the
+ * hub (sent, not yet settled) at a cut is the world's, in its snapshot. */
+static const shape arb_shape = {
+    .n = 2, .names = { "a", "b" }, .hz = { 1000000000u, 400000000u }, .period = { 700, 300 },
+    .link = true, .wires = true, .arb_slot = 3000000,
+};
+
+/* Cut the world on an arbitrated bus at every 100 ns from 10 us to 22 us (every turn there
+ * and more: the lookahead is 2 us): at each a world snapshot, then the run on to END, a
+ * restore into the world that ran past it (whole, and partial), on to END again, and every
+ * fourth cut a fresh world restored from the snapshot's file: each END the uncut run's
+ * (digest and events), and the snapshot's digest the same however reached. */
+static void test_arbitrated(void)
+{
+    static ev ref[EV_MAX];
+    for (int jit = 0; jit < 2; jit++) {
+        const char *be = jit ? "JIT" : "interpreter";
+        n_ev = 0;
+        world x = build(&arb_shape, jit);
+        if (!x.w)
+            return;
+        run_to(x.w, END, 0);
+        const uint64_t d_end = world_digest(x.w);
+        const unsigned n_ref = n_ev;
+        memcpy(ref, evs, sizeof(ev) * (n_ev < EV_MAX ? n_ev : EV_MAX));
+        unsigned lost = 0;
+        for (unsigned i = 0; i < n_ref && i < EV_MAX; i++)
+            lost += ref[i].kind == 'l' && (ref[i].val & 0x80000000u);
+        uam_world_free(x.w);
+        CHECK(lost > 5 && n_ref < EV_MAX, "arbitrated (%s): %u messages lost to contention, "
+              "%u events", be, lost, n_ref);
+        /* A snapshot holding nothing (taken before the first send) restored into the world
+         * whose hub holds messages at END: the hub lets them go. */
+        x = build(&arb_shape, jit);
+        if (!x.w)
+            return;
+        uam_world_snapshot *w0 = NULL;
+        CHECK(uam_world_snapshot_take(x.w, &w0) == UAM_OK
+              && !uam_link_hub_holds(uam_world_link_hub(x.w)), "arbitrated: taken at 0");
+        const uint64_t d0 = w0 ? uam_world_snapshot_digest(w0) : 0;
+        run_to(x.w, END, 0);
+        CHECK(uam_link_hub_holds(uam_world_link_hub(x.w)), "arbitrated: the hub holds at END");
+        CHECK(w0 && uam_world_snapshot_restore(x.w, w0) == UAM_OK
+              && !uam_link_hub_holds(uam_world_link_hub(x.w)) && world_digest(x.w) == d0
+              && (run_to(x.w, END, 0), world_digest(x.w) == d_end),
+              "arbitrated (%s): restored to 0 from END, the hub holds nothing, and END again", be);
+        uam_world_snapshot_forget(x.w, w0);
+        uam_world_snapshot_free(w0);
+        uam_world_free(x.w);
+        unsigned cuts = 0, held = 0, bad_on = 0, bad_whole = 0, bad_part = 0, bad_file = 0,
+                 bad_digest = 0, part_kept = 0;
+        for (uint64_t t1 = 10000000; t1 <= 22000000; t1 += 100000, cuts++) {
+            x = build(&arb_shape, jit);
+            if (!x.w)
+                return;
+            run_to(x.w, t1, 0);
+            const bool holds = uam_link_hub_holds(uam_world_link_hub(x.w));
+            held += holds;
+            uam_world_snapshot *ws = NULL;
+            if (uam_world_snapshot_take(x.w, &ws) != UAM_OK) {
+                CHECK(0, "arbitrated (%s): taken at %llu: %s", be, (unsigned long long)t1,
+                      uam_snapshot_error());
+                uam_world_free(x.w);
+                continue;
+            }
+            const uint64_t d_ws = uam_world_snapshot_digest(ws);
+            run_to(x.w, END, 0);
+            bad_on += world_digest(x.w) != d_end;
+            /* restored into the world that ran on, whole */
+            bad_whole += uam_world_snapshot_restore(x.w, ws) != UAM_OK
+                         || world_digest(x.w) != d_ws
+                         || (run_to(x.w, END, 0), world_digest(x.w) != d_end);
+            /* and partial: the turn that ran on is undone, whatever it touched */
+            unsigned nr = 0;
+            bad_part += uam_world_snapshot_restore(x.w, ws) != UAM_OK
+                        || (run_to(x.w, END, 0), uam_world_snapshot_restore_changed(x.w, ws, &nr)
+                            != UAM_OK)
+                        || world_digest(x.w) != d_ws
+                        || (run_to(x.w, END, 0), world_digest(x.w) != d_end);
+            part_kept += nr < 2;
+            if (cuts % 4 == 0) {
+                const char *file = tmp_path("arb.snap");
+                world y = build(&arb_shape, jit);
+                bad_file += !y.w || uam_world_snapshot_save(ws, file) != UAM_OK
+                            || uam_world_load_snapshot(y.w, file) != UAM_OK
+                            || world_digest(y.w) != d_ws
+                            || (run_to(y.w, END, 0), world_digest(y.w) != d_end);
+                remove(file);
+                uam_world_free(y.w);
+            }
+            /* reached in pieces of 300 ns, the snapshot's digest the same */
+            world z = build(&arb_shape, jit);
+            if (z.w) {
+                run_to(z.w, t1, 300000);
+                bad_digest += world_digest(z.w) != d_ws;
+                uam_world_free(z.w);
+            }
+            uam_world_snapshot_forget(x.w, ws);
+            uam_world_snapshot_free(ws);
+            uam_world_free(x.w);
+        }
+        CHECK(held > 10, "arbitrated (%s): the hub held a message at %u of %u cuts", be, held,
+              cuts);
+        CHECK(!bad_on && !bad_whole && !bad_part && !bad_file && !bad_digest,
+              "arbitrated (%s): of %u cuts (%u with a message held), END differs from the "
+              "uncut run's: run on %u, restored whole %u, partial %u, from the file %u; the "
+              "snapshot's digest reached in pieces differs %u", be, cuts, held, bad_on,
+              bad_whole, bad_part, bad_file, bad_digest);
+        (void)part_kept;
+    }
+}
+
 /* ---- refusals ---------------------------------------------------------------------------- */
 
 static void test_shapes(void)
@@ -876,6 +994,7 @@ int main(void)
     test_pair();
     test_window();
     test_busy();
+    test_arbitrated();
     test_shapes();
     test_one();
     rmdir(tmpdir);

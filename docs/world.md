@@ -412,8 +412,10 @@ In a program: `uam_world_snapshot_take(w)` between two calls of `uam_world_run`,
   write, clock skip or reset); this is how the fuzz harness restores. It does not see a
   change made from outside a run of the world (a tool's write, a line driven, an input
   delivered): after one, restore whole.
-- A message held on an arbitrated bus is not in the snapshot: a restore with one held loses
-  it.
+- **A message held on an arbitrated bus** (sent, not yet settled) is the world's: the
+  snapshot holds it (the world state's record `held`, written only when the hub holds
+  any, so a world on other buses saves and digests what it did), and a restore, whole or
+  partial, puts the hub back as it held, the nodes staying attached.
 - An older file is refused with one line: `the file is from an older ember (format version
   5; this one reads version 6)`.
 

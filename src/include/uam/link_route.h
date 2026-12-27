@@ -35,4 +35,17 @@ uam_link_medium uam_link_hub_bus_medium(const uam_link_hub *h, const char *bus);
 void uam_link_hub_route_via(uam_link_hub *h, unsigned from, unsigned to, uam_link_put_fn put,
                             void *ctx);
 
+/* What the hub holds for a time (messages on an arbitrated bus not yet settled), for a
+ * world's snapshot (snapshot.c): how many, and the i-th in the order held (its bus's name,
+ * its sender's member name and port, the message as held: its data the hub's, valid until
+ * the hub changes). Drop all (the hub as if it held nothing), and hold one again by names
+ * (UAM_ERR_INVALID: no such bus, no live member of that name with that port on it; m NULL:
+ * only that checked). */
+unsigned   uam_link_hub_held_count(const uam_link_hub *h);
+bool       uam_link_hub_held_get(const uam_link_hub *h, unsigned i, const char **bus,
+                                 const char **member, unsigned *port, uam_link_msg *m);
+void       uam_link_hub_held_drop(uam_link_hub *h);
+uam_status uam_link_hub_held_put(uam_link_hub *h, const char *bus, const char *member,
+                                 unsigned port, const uam_link_msg *m);
+
 #endif /* UAM_LINK_ROUTE_H */

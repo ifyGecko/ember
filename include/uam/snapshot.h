@@ -218,7 +218,7 @@ uam_status uam_world_snapshot_restore(uam_world *w, const uam_world_snapshot *ws
  * memory and no reset: everything else of a machine changes only in its own run. A change
  * made to a machine from outside a run of the world (an input delivered, a tool's write, a
  * line driven) is not seen: after one, restore that world with uam_world_snapshot_restore.
- * The turns are put back whole; a hub holding a message restores every machine. *restored
+ * The turns, and what the world's hub holds for a time, are put back whole. *restored
  * (NULL: not wanted): how many machines were restored. A world of one machine: its
  * machine, as uam_world_snapshot_restore.
  */
