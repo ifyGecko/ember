@@ -6290,6 +6290,32 @@ a guest sees on a default board; each fix is a gated change of its own.
     `ahead-` and `aheadu-` Book E rows run (`test_cut --ahead --seed 0..15` all pass). The
     identity gate against `3cb9d5c`'s base: the state digest line of the five `*-unit` SMP
     rows and of `ppc-selftest-booke` only (12 files, 24 lines), the latter accepted once.
+  - *(Fixed in clean-up stage 4a.)* The generic hole behind the x86 one: a region's place
+    and enable bit (`uam_space_region_move`, `_enable`) were bus state no snapshot held, so
+    a restore left wherever the later run put them every region whose device does not place
+    it again from its restored registers. Callers in the tree: PCI's BARs (`decode_bar`,
+    placed again by `bus_restore` through `update_all`), x86_64-ref's APIC page
+    (`apic_base_write`, told again by `x86_restored`), and the tests'. Other run-time bus
+    changes were held already: a ROMD region's mode (its region record), an instrument's
+    MMIO region (the brick list's altering instruments); aliases and remote windows change
+    only through the same two calls. Now each bus notes, after sealing, the regions whose
+    place or enable bit changes (`uam_bus_seal_places` at the end of `uam_world_seal`, after
+    the first reset), and a snapshot holds the place of each one away from its sealed place
+    in a record `places`, written last and only then, so a machine whose regions are where
+    sealing left them saves the bytes it saved; format 6 kept, as `ae63761` kept it for
+    `backend/NAME`. The record is left out of the state digest: put in, it changes
+    `x86-selftest`'s digest (its APIC page is off at the end, in x2APIC mode), and a
+    region's place follows from the state of the device or hart that set it, which the
+    digest holds. A restore puts every region back first (the snapshot's place, or the
+    sealed one), before memory and every record: a restore op that places regions again
+    finds them so, one that does not is right. A machine whose regions never changed pays
+    one compare a restore (`s->n_places | m->n_moved`); the regions a snapshot's places
+    name are resolved once per snapshot and kept. A backed region's base in the region
+    records may be its moved one. `x86_restored` is kept: it is what places the APIC page
+    for a snapshot taken before the record (TODO.md), and SMM's port has no region. Tests:
+    `test_snapshot` `test_places`; rv32-test `-o window=1` with `windowtest.c` (a device that
+    does not place its two windows again): the run, `rv32-window-snapshot`, `cut-`,
+    `ahead-`, `cutu-`, `aheadu-rv32-window`, `restore-repeat-window` (suite `places`).
 - *(Fixed in step 9's T1, `0128286`, 22.13.)* A stop requested from a timer callback,
   followed by a spin skip in the same pass of the run loop, jumped the hart to the time
   horizon before the stop was seen; the default clock did it too (the pass's spin skip did

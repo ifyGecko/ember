@@ -262,6 +262,9 @@ more code; `examples/soc_uart.c` and `examples/soc_timer.c` show a device's own
 - After restoring a receive buffer, call `uam_chardev_accept_input` / `uam_netdev_accept_input`:
   its free space changed.
 - ROM/RAM/ROMD contents and the ROMD mode are memory, restored before `restore` is called.
+  So are the places of regions a device moves or enables at run time
+  (`uam_space_region_move`, `_enable`: a BAR, a window): the snapshot holds them, and
+  `restore` need not place them again from the restored registers.
   A device that writes a backing store directly reports it (`uam_space_romd_dirty`,
   `uam_space_mark_dirty`) or an incremental restore keeps the change.
 - A device that reaches another device of the machine (`reg_stride` forwards to the 16550

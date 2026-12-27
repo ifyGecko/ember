@@ -473,6 +473,14 @@ struct uam_machine {
     void           *snap_devs;
     uint32_t        snap_devs_n;
     uint64_t        snap_devs_id;
+    /* Regions whose place or enable bit changed after sealing, over every space
+     * (uam_bus_seal_places): 0, and a restore leaves every place alone unless its snapshot
+     * holds one. snap_places: the regions a snapshot's "places" record names, resolved for
+     * snapshot snap_places_id while the spaces' layouts stay snap_places_layout. */
+    uint32_t        n_moved;
+    void           *snap_places;
+    uint32_t        snap_places_n;
+    uint64_t        snap_places_id, snap_places_layout;
     bool            instr_recheck;       /* the cached restore compares the altering
                                           * instruments again (uam_machine_recheck_instruments) */
     /* Named inputs (uam_machine_add_input). */

@@ -1139,7 +1139,11 @@ devices.
   timer's clock, and with cycle clocks `timeline` and `rounds` in place of `sched` and
   `smp`), `dev/NAME` per device, `state/NAME` per extra state (`state/mmio:NAME`,
   `state/rules-NAME`, `state/frames`, ...), `backend/NAME` per stream with input on its
-  way, and last a digest sink's chain (`backend/NAME` of class video or audio, left out of the
+  way, a digest sink's chain (`backend/NAME` of class video or audio), and last, only when a
+  run moved or enabled a region away from where sealing left it (`uam_space_region_move`,
+  `_enable`), `places`: each such region's place and enable bit, which a restore puts back
+  before memory and every record (every other region to its sealed place), so a device's
+  restore op need not place its regions again (both of the last kinds are left out of the
   state digest). Taking or restoring a snapshot makes it the machine's baseline
   and turns on the bus's per-4 KiB dirty bitmap: `uam_bus_page_host` withholds write access to
   clean pages, so an executor's first store to a page (JIT fast path included) goes through

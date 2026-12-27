@@ -21,7 +21,8 @@ fails, naming the culprit:
 | load: `the file is from an older ember (format version 5; this one reads version 6)`, `truncated or unreadable`, `checksum mismatch` | take the snapshot again with this ember; snapshots are not carried across format versions |
 
 What the snapshot covers by itself: RAM/ROM/ROMD contents (and each ROMD region's mode),
-every processor's state (registers, CP0/CSRs/SPRs/MSRs, TLBs), virtual time, every device's `save` stream, extra state
+the place and enable bit of every region moved or enabled at run time (`uam_space_region_move`,
+`_enable`: put back before any device's `restore` runs), every processor's state (registers, CP0/CSRs/SPRs/MSRs, TLBs), virtual time, every device's `save` stream, extra state
 registered with `uam_machine_add_state`, and the MMIO-rule input position. What it does
 **not** cover: configuration (PC hooks, watchpoints, trace flags, `--jit`), host backends,
 and anything a board or device keeps outside those. So:

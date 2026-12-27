@@ -1609,6 +1609,35 @@ foreach c : mixed_cuts
   test('ahead-' + c[0], test_cut, args: ['--ahead', '--pin', cut_pins[c[0]], c[0],
     'rv32-mips-test', c[1]] + c[2], suite: 'cut', kwargs: std)
 endforeach
+
+# Regions a guest places at run time (rv32-test -o window=1, tests/firmware/windowtest.c): a
+# device whose restore does not place its windows again, so only the snapshot's places put
+# them back (snapshot.c, "places"). The run on each backend, split by a snapshot into
+# another process, cut anywhere and restored into a machine that ran past (test_cut, the
+# instruction and the unit clock), and fuzz iterations restored to their begin snapshot
+# (kept out of the identity gate's table: its rows are the reference boards').
+if have_rv
+  window = ['-b', 'rv32-test', '-o', 'window=1']
+  foreach mode : both
+    test('rv32-window-' + mode, uam_test_run,
+      args: window + (mode == 'jit' ? ['--jit'] : []) + [rv['windowtest']], suite: 'places',
+      kwargs: std)
+  endforeach
+  test('rv32-window-snapshot', sh,
+    args: [snapshot_check, uam_test_run, 'rv32-test', rv['windowtest'], '1', '700', '3001',
+           '6500', '9000', '--', '-o', 'window=1'],
+    suite: 'places', kwargs: std)
+  foreach clk : [['', []], ['u', ['-o', 'clock=unit']]]
+    foreach how : [['cut', []], ['ahead', ['--ahead']]]
+      test(how[0] + clk[0] + '-rv32-window', test_cut,
+        args: how[1] + ['rv32-window', 'rv32-test', rv['windowtest'], '-o', 'window=1'] + clk[1],
+        suite: ['cut', 'places'], kwargs: std)
+    endforeach
+  endforeach
+  test('restore-repeat-window', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
+    rv['windowtest'], 'sym:work'] + window + ['--fuzz-input', 'mem:0x80f00000,max=4'],
+    suite: ['fuzz', 'places'], kwargs: std)
+endif
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
 # as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).

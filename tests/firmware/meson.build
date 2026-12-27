@@ -1,8 +1,9 @@
 # The bare-metal RV32IMAC images: the self-test, the network test, the fuzz targets, the
 # multiprocessor self-test, the scripted-console test, the reset domain test, the RV32
 # machines of the test boards of several machines (pairtest.c, and fuzzpair.c for the fuzz
-# harness on one), a machine that sleeps until console input comes (echotest.c) and a
-# guest reading an 8042 keyboard controller (kbdtest.c).
+# harness on one), a machine that sleeps until console input comes (echotest.c), a
+# guest reading an 8042 keyboard controller (kbdtest.c) and one moving windows at run time
+# (windowtest.c).
 # Any riscv64 GCC works (rv64 toolchains build rv32 freestanding code fine).
 
 rv_prefixes = get_option('riscv_cross') != '' ? [get_option('riscv_cross')] : [
@@ -29,7 +30,7 @@ if have_rv
     'selftest': 'start.S', 'nettest': 'start.S', 'fuzztarget': 'start.S',
     'irqtarget': 'start.S', 'heaptarget': 'start.S', 'consoletest': 'start.S',
     'smptest': 'smpstart.S', 'linktest': 'start.S', 'domaintest': 'smpstart.S',
-    'echotest': 'start.S', 'kbdtest': 'start.S',
+    'echotest': 'start.S', 'kbdtest': 'start.S', 'windowtest': 'start.S',
   }
     fw_rv += {name: custom_target('rv32-' + name,
       output: name + '.elf',

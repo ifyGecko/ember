@@ -276,7 +276,12 @@ void            uam_machine_dump_map(uam_machine *m, FILE *out);
  * region after sealing. Enabling a region, or moving an enabled one, where it would
  * overlap another enabled region of its priority is refused as mapping there is
  * (UAM_ERR_INVALID, an error line naming both): the region stays as it was. Translated
- * code is revalidated against the new map.
+ * code is revalidated against the new map. A snapshot holds the place and enable bit of
+ * every region changed away from where sealing left it, and a restore puts every region
+ * back (to the snapshot's place, or the sealed one) before any device's or hart's restore
+ * op runs: a device need not place its regions again from its restored registers, and one
+ * that does finds them there already. UAM_ERR_NOMEM: the change could not be noted for
+ * snapshots, and is not made.
  */
 uam_status uam_space_region_enable(uam_space *s, uam_region *r, bool on);
 uam_status uam_space_region_move(uam_space *s, uam_region *r, uint64_t base);

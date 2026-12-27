@@ -1182,6 +1182,10 @@ uam_status uam_world_seal(uam_world *w)
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
         uam_machine_reset(m, m->reset_pc);
+        /* The places the regions decode at now are the sealed ones: a snapshot holds the
+         * place of each region a run moves or enables away from it (snapshot.c). */
+        for (unsigned k = 0; k < uam_machine_nspaces(m); k++)
+            uam_bus_seal_places(uam_space_bus(uam_machine_space_at(m, k)), &m->n_moved);
     }
     atomic_fetch_add(&g_sealed_worlds, 1);
     return UAM_OK;

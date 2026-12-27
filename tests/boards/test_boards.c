@@ -48,6 +48,13 @@
  * wired (a guest polls the status); it takes the world's input stream "/input" if there is
  * one (uam-run --input FILE opens it), whose key and pointer events it turns into scan
  * codes and mouse reports. The firmware is tests/firmware/kbdtest.c.
+ * -o window=1 places two windows whose place a register sets at run time, as a bus bridge
+ * places a BAR: "win", the registers of a device "winregs" (16 words), and "winram", a page
+ * of RAM. The control "winctl" at 0x10050000 places "win" when +0 is written and "winram"
+ * when +4 is: bit 0 on, bits 4-7 the slot (win at 0x20000000 + 0x1000 * slot, winram at
+ * 0x21000000 + 0x1000 * slot); both off at slot 0 after a reset. Its restore puts its
+ * registers back and deliberately does not place the windows again: a snapshot's places do
+ * (snapshot.c, "places"). The firmware is tests/firmware/windowtest.c.
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
@@ -633,6 +640,148 @@ static uam_status vga_mmio_add(uam_machine *m, const uam_board_config *cfg, cons
     return vga_presenter_add(m, cfg, key, board, vga);
 }
 
+/* -o window=1: two windows a register places (the header above). */
+#define RV32TEST_WINCTL_BASE  UINT64_C(0x10050000)
+#define RV32TEST_WIN_AREA     UINT64_C(0x20000000)
+#define RV32TEST_WINRAM_AREA  UINT64_C(0x21000000)
+#define RV32TEST_WIN_SIZE     UINT64_C(0x1000)
+
+typedef struct winregs {
+    uam_device dev;
+    uint32_t   reg[16];
+} winregs;
+
+static uam_status winregs_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)size;
+    *val = UAM_CONTAINER_OF(dev, winregs, dev)->reg[(off >> 2) & 15];
+    return UAM_OK;
+}
+
+static uam_status winregs_write(uam_device *dev, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)size;
+    UAM_CONTAINER_OF(dev, winregs, dev)->reg[(off >> 2) & 15] = (uint32_t)val;
+    return UAM_OK;
+}
+
+static void winregs_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    (void)kind;
+    memset(UAM_CONTAINER_OF(uam_device_of(brick), winregs, dev)->reg, 0, sizeof(uint32_t) * 16);
+}
+
+static void winregs_save(uam_brick *brick, uam_state_writer *w)
+{
+    const winregs *g = UAM_CONTAINER_OF(uam_device_of(brick), winregs, dev);
+    for (unsigned i = 0; i < 16; i++)
+        uam_state_put_u32(w, g->reg[i]);
+}
+
+static void winregs_restore(uam_brick *brick, uam_state_reader *r)
+{
+    winregs *g = UAM_CONTAINER_OF(uam_device_of(brick), winregs, dev);
+    for (unsigned i = 0; i < 16; i++)
+        g->reg[i] = uam_state_get_u32(r);
+}
+
+static const uam_device_ops winregs_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,winregs", .reset = winregs_reset,
+               .save = winregs_save, .restore = winregs_restore },
+    .read = winregs_read, .write = winregs_write,
+};
+
+typedef struct winctl {
+    uam_device  dev;
+    uam_space  *space;
+    uam_region *win[2];   /* "win", "winram": looked up when first placed */
+    uint32_t    ctl[2];
+} winctl;
+
+/* Window i where control word v says: moved to its slot, then on or off. */
+static void winctl_place(winctl *c, unsigned i, uint32_t v)
+{
+    static const char *const names[2] = { "win", "winram" };
+    static const uint64_t areas[2] = { RV32TEST_WIN_AREA, RV32TEST_WINRAM_AREA };
+    if (!c->win[i] && !(c->win[i] = uam_space_region(c->space, names[i])))
+        return;
+    uam_space_region_move(c->space, c->win[i], areas[i] + RV32TEST_WIN_SIZE * ((v >> 4) & 15));
+    uam_space_region_enable(c->space, c->win[i], v & 1);
+}
+
+static uam_status winctl_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)size;
+    *val = off < 8 ? UAM_CONTAINER_OF(dev, winctl, dev)->ctl[off >> 2] : 0;
+    return UAM_OK;
+}
+
+static uam_status winctl_write(uam_device *dev, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)size;
+    winctl *c = UAM_CONTAINER_OF(dev, winctl, dev);
+    if (off < 8) {
+        c->ctl[off >> 2] = (uint32_t)val & 0xF1u;
+        winctl_place(c, (unsigned)(off >> 2), c->ctl[off >> 2]);
+    }
+    return UAM_OK;
+}
+
+static void winctl_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    (void)kind;
+    winctl *c = UAM_CONTAINER_OF(uam_device_of(brick), winctl, dev);
+    for (unsigned i = 0; i < 2; i++)
+        winctl_place(c, i, c->ctl[i] = 0);
+}
+
+static void winctl_save(uam_brick *brick, uam_state_writer *w)
+{
+    const winctl *c = UAM_CONTAINER_OF(uam_device_of(brick), winctl, dev);
+    uam_state_put_u32(w, c->ctl[0]);
+    uam_state_put_u32(w, c->ctl[1]);
+}
+
+/* The registers only: the windows' places are not derived again from them here (the
+ * snapshot's places put them back, before this runs). */
+static void winctl_restore(uam_brick *brick, uam_state_reader *r)
+{
+    winctl *c = UAM_CONTAINER_OF(uam_device_of(brick), winctl, dev);
+    c->ctl[0] = uam_state_get_u32(r);
+    c->ctl[1] = uam_state_get_u32(r);
+}
+
+static const uam_device_ops winctl_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,winctl", .reset = winctl_reset,
+               .save = winctl_save, .restore = winctl_restore },
+    .read = winctl_read, .write = winctl_write,
+};
+
+static uam_status window_add(uam_machine *m, const uam_board_config *cfg)
+{
+    const char *v = uam_board_config_option(cfg, "window");
+    if (!v || !strcmp(v, "0"))
+        return UAM_OK;
+    if (strcmp(v, "1")) {
+        uam_log(UAM_LOG_ERROR, "rv32-test", "bad -o window=%s: 1 or 0", v);
+        return UAM_ERR_INVALID;
+    }
+    uam_space *space = uam_machine_space(m);
+    winregs *g = uam_device_new(m, "winregs", sizeof(*g), &winregs_ops);
+    winctl *c = uam_device_new(m, "winctl", sizeof(*c), &winctl_ops);
+    if (!g || !c)
+        return UAM_ERR_INVALID;
+    c->space = space;
+    const uam_map_attrs off = { .disabled = true, .name = "win" };
+    uam_status st;
+    if ((st = uam_space_map_device(space, &c->dev, RV32TEST_WINCTL_BASE, 0x100, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, &g->dev, RV32TEST_WIN_AREA, RV32TEST_WIN_SIZE,
+                                      &off)) != UAM_OK)
+        return st;
+    return uam_space_map_ram_ex(space, "winram", RV32TEST_WINRAM_AREA, RV32TEST_WIN_SIZE,
+                                &(uam_map_attrs){ .disabled = true }, NULL);
+}
+
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
@@ -688,7 +837,8 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
             return st;
     }
     if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK
-        || (st = kbd_add(w, m, cfg)) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK)
+        || (st = kbd_add(w, m, cfg)) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK
+        || (st = window_add(m, cfg)) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
 }
@@ -700,8 +850,8 @@ const uam_board test_board_rv32 = {
                    "heap behind -o malloc=ADDR, free=ADDR, realloc=ADDR, and with -o "
                    "stop-at=TICK a timer stopping the machine, with -o tone=1 a "
                    "sample-generating device, the board's audio (--audio), and with -o kbd=1 "
-                   "an 8042 keyboard controller taking the board's input (--input) (tests "
-                   "only)",
+                   "an 8042 keyboard controller taking the board's input (--input), and with "
+                   "-o window=1 two windows a register places (tests only)",
     .build = rv32_test_build,
 };
 

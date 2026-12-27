@@ -113,6 +113,7 @@ void uam_bus_fini(uam_bus *bus)
         region_free(r);
     }
     free(bus->regions);
+    free(bus->moved);
     free(bus->watches);
     uam_subs_free(&bus->dev_obs);
     uam_subs_free(&bus->dma_obs);
@@ -205,6 +206,10 @@ static uam_status add_region(uam_bus *bus, const uam_region *proto, uam_region *
     }
     *r = *proto;
     r->name = name;
+    r->seal_base = r->base;
+    r->seal_disabled = r->disabled;
+    r->moved = false;
+    bus->layout_gen++;
     memmove(&bus->regions[pos + 1], &bus->regions[pos], sizeof(*bus->regions) * (bus->n_regions - pos));
     bus->regions[pos] = r;
     bus->n_regions++;
@@ -1363,6 +1368,38 @@ static uam_status refuse_overlap(const uam_region *r, const uam_region *o)
     return UAM_ERR_INVALID;
 }
 
+/* Region r is about to change its place or enable bit: before the places are sealed, the
+ * change is part of the sealed place; after, r joins the bus's list of changed regions
+ * (once). UAM_ERR_NOMEM: the list cannot grow, and the change is not made (a place no
+ * snapshot would hold). */
+static uam_status note_change(uam_bus *bus, uam_region *r)
+{
+    if (!bus->places_sealed || r->moved)
+        return UAM_OK;
+    if (bus->n_moved == bus->cap_moved) {
+        uint32_t ncap = bus->cap_moved ? bus->cap_moved * 2 : 4;
+        uam_region **nm = realloc(bus->moved, sizeof(*nm) * ncap);
+        if (!nm)
+            return UAM_ERR_NOMEM;
+        bus->moved = nm;
+        bus->cap_moved = ncap;
+    }
+    bus->moved[bus->n_moved++] = r;
+    r->moved = true;
+    if (bus->moved_count)
+        ++*bus->moved_count;
+    return UAM_OK;
+}
+
+/* The places changed before sealing are the sealed ones. */
+static void sealed_follows(const uam_bus *bus, uam_region *r)
+{
+    if (!bus->places_sealed) {
+        r->seal_base = r->base;
+        r->seal_disabled = r->disabled;
+    }
+}
+
 uam_status uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on)
 {
     if (r->disabled == !on)
@@ -1370,7 +1407,11 @@ uam_status uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on)
     const uam_region *o = on ? same_prio_overlap(bus, r, r->base) : NULL;
     if (o)
         return refuse_overlap(r, o);
+    uam_status st = note_change(bus, r);
+    if (st != UAM_OK)
+        return st;
     r->disabled = !on;
+    sealed_follows(bus, r);
     regions_changed(bus, r->base & UAM_PAGE_MASK);
     return UAM_OK;
 }
@@ -1384,9 +1425,28 @@ uam_status uam_bus_region_move(uam_bus *bus, uam_region *r, uint64_t base)
     const uam_region *o = !r->disabled ? same_prio_overlap(bus, r, base) : NULL;
     if (o)
         return refuse_overlap(r, o);
+    uam_status st = note_change(bus, r);
+    if (st != UAM_OK)
+        return st;
     r->base = base;
+    sealed_follows(bus, r);
     regions_changed(bus, base & UAM_PAGE_MASK);
     return UAM_OK;
+}
+
+void uam_bus_seal_places(uam_bus *bus, uint32_t *count)
+{
+    for (uint32_t i = 0; i < bus->n_regions; i++) {
+        uam_region *r = bus->regions[i];
+        r->seal_base = r->base;
+        r->seal_disabled = r->disabled;
+        r->moved = false;
+    }
+    if (bus->moved_count)
+        *bus->moved_count -= bus->n_moved;
+    bus->n_moved = 0;
+    bus->places_sealed = true;
+    bus->moved_count = count;
 }
 
 void uam_bus_unmap_mmio(uam_bus *bus, uam_region *r)
@@ -1402,6 +1462,16 @@ void uam_bus_unmap_mmio(uam_bus *bus, uam_region *r)
         memmove(&bus->regions[i], &bus->regions[i + 1],
                 sizeof(*bus->regions) * (bus->n_regions - i - 1));
         bus->n_regions--;
+        for (uint32_t k = 0; r->moved && k < bus->n_moved; k++)
+            if (bus->moved[k] == r) {
+                memmove(&bus->moved[k], &bus->moved[k + 1],
+                        sizeof(*bus->moved) * (bus->n_moved - k - 1));
+                bus->n_moved--;
+                if (bus->moved_count)
+                    --*bus->moved_count;
+                break;
+            }
+        bus->layout_gen++;
         regions_changed(bus, r->base & UAM_PAGE_MASK);
         region_free(r);
         return;

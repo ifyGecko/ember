@@ -1654,6 +1654,112 @@ static void test_instruments(void)
     tm_free(m);
 }
 
+/* A region's place and enable bit a run changes (uam_space_region_move, _enable): a
+ * snapshot holds the place of each away from where sealing left it, and a restore puts every
+ * region back to the snapshot's place or its sealed one, before any record is read (so a
+ * device that does not place its regions again is right). The record is left out of the
+ * state digest, and a machine whose regions are where sealing left them saves none. */
+static bool at(uam_machine *m, const char *name, uint64_t base, bool on)
+{
+    const uam_region *r = uam_space_region(uam_machine_space(m), name);
+    if (!r)
+        return false;
+    const uam_region_info i = uam_region_info_of(r);
+    return i.base == base && i.disabled == !on;
+}
+
+static uam_machine *build_places(void)
+{
+    uam_machine *m = build_open(RAM_SIZE);
+    uam_device *tick = uam_brick_device(uam_machine_find(m, "tick"));
+    uam_space *sp = uam_machine_space(m);
+    CHECK(uam_space_map_device(sp, tick, 0x1E000000u, 0x100,
+                               &(uam_map_attrs){ .disabled = true, .name = "win" }) == UAM_OK,
+          "places: map the device's window, off");
+    CHECK(uam_space_map_ram_ex(sp, "wram", 0x1D000000u, 0x1000,
+                               &(uam_map_attrs){ .disabled = true }, NULL) == UAM_OK,
+          "places: map the RAM window, off");
+    return build_ready(m, false);
+}
+
+static void test_places(void)
+{
+    uam_machine *m = build_places();
+    uam_space *sp = uam_machine_space(m);
+    uam_region *win = uam_space_region(sp, "win"), *wram = uam_space_region(sp, "wram");
+    CHECK(win && wram, "places: the windows");
+    if (!win || !wram)
+        return;
+    uam_snapshot *s0, *s1, *s2;
+    char p0[512], p1[512], p2[512];
+    snprintf(p0, sizeof(p0), "%s/uam-places0-%d.snap", scratch_dir(), (int)getpid());
+    snprintf(p1, sizeof(p1), "%s/uam-places1-%d.snap", scratch_dir(), (int)getpid());
+    snprintf(p2, sizeof(p2), "%s/uam-places2-%d.snap", scratch_dir(), (int)getpid());
+    CHECK(uam_snapshot_take(m, &s0) == UAM_OK, "places: take s0 (as sealed)");
+    CHECK(uam_space_region_move(sp, win, 0x1E100000u) == UAM_OK
+          && uam_space_region_enable(sp, win, true) == UAM_OK
+          && uam_space_region_move(sp, wram, 0x1D200000u) == UAM_OK
+          && uam_space_region_enable(sp, wram, true) == UAM_OK, "places: both moved and on");
+    put32(m, 0x1D200000u, 0x5a5a1234u);
+    CHECK(uam_snapshot_take(m, &s1) == UAM_OK, "places: take s1 (moved)");
+    CHECK(uam_snapshot_digest(s1) != uam_snapshot_digest(s0), "places: the RAM window's word");
+    CHECK(uam_snapshot_restore(m, s0) == UAM_OK, "places: restore s0");
+    CHECK(at(m, "win", 0x1E000000u, false) && at(m, "wram", 0x1D000000u, false),
+          "places: s0 puts both back where sealing left them");
+    CHECK(uam_snapshot_restore(m, s1) == UAM_OK, "places: restore s1");
+    CHECK(at(m, "win", 0x1E100000u, true) && at(m, "wram", 0x1D200000u, true),
+          "places: s1 puts both where it was taken");
+    uint64_t v = 0;
+    CHECK(uam_space_read(sp, 0x1D200000u, 4, UAM_ACC_BE, &v) == UAM_OK && v == 0x5a5a1234u,
+          "places: the RAM window holds its word where s1 has it");
+    /* Moved away and back: nothing away, no record; and only the word differs from s0. */
+    put32(m, 0x1D200000u, 0);
+    CHECK(uam_space_region_enable(sp, win, false) == UAM_OK
+          && uam_space_region_move(sp, win, 0x1E000000u) == UAM_OK
+          && uam_space_region_enable(sp, wram, false) == UAM_OK
+          && uam_space_region_move(sp, wram, 0x1D000000u) == UAM_OK, "places: both back");
+    CHECK(uam_snapshot_take(m, &s2) == UAM_OK, "places: take s2 (back as sealed)");
+    CHECK(uam_snapshot_digest(s2) == uam_snapshot_digest(s0), "places: s2's digest is s0's");
+    CHECK(uam_snapshot_save(s0, p0) == UAM_OK && uam_snapshot_save(s1, p1) == UAM_OK
+          && uam_snapshot_save(s2, p2) == UAM_OK, "places: save the three");
+    FILE *f0 = fopen(p0, "rb"), *f2 = fopen(p2, "rb");
+    bool same = f0 && f2;
+    for (int a = 0, b = 0; same && (a != EOF || b != EOF);)
+        same = (a = fgetc(f0)) == (b = fgetc(f2));
+    CHECK(same, "places: s2's file is s0's, byte for byte (no record when nothing is away)");
+    if (f0)
+        fclose(f0);
+    if (f2)
+        fclose(f2);
+    /* The record is out of the digest: a snapshot moved but otherwise equal digests alike. */
+    CHECK(uam_space_region_move(sp, win, 0x1E200000u) == UAM_OK, "places: win moved, off");
+    uam_snapshot *s3;
+    CHECK(uam_snapshot_take(m, &s3) == UAM_OK, "places: take s3");
+    CHECK(uam_snapshot_digest(s3) == uam_snapshot_digest(s2),
+          "places: the places record is left out of the state digest");
+    tm_free(m);
+
+    /* A fresh machine (its regions as sealed) takes the place from the file, and a restore
+     * of s0 after it puts them back. */
+    m = build_places();
+    CHECK(uam_machine_load_snapshot(m, p1) == UAM_OK, "places: load s1 into a fresh machine");
+    CHECK(at(m, "win", 0x1E100000u, true) && at(m, "wram", 0x1D200000u, true),
+          "places: the file's places");
+    CHECK(uam_space_read(uam_machine_space(m), 0x1D200000u, 4, UAM_ACC_BE, &v) == UAM_OK
+          && v == 0x5a5a1234u, "places: the RAM window's word from the file");
+    CHECK(uam_machine_load_snapshot(m, p0) == UAM_OK, "places: load s0 after it");
+    CHECK(at(m, "win", 0x1E000000u, false) && at(m, "wram", 0x1D000000u, false),
+          "places: back where sealing left them");
+    tm_free(m);
+    remove(p0);
+    remove(p1);
+    remove(p2);
+    uam_snapshot_free(s0);
+    uam_snapshot_free(s1);
+    uam_snapshot_free(s2);
+    uam_snapshot_free(s3);
+}
+
 int main(void)
 {
     test_stream();
@@ -1680,6 +1786,7 @@ int main(void)
         test_hook_stop_digest(true, smp);
     }
     test_instruments();
+    test_places();
     printf("test_snapshot: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

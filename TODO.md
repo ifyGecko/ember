@@ -44,6 +44,11 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 - **`fres`/`frsqrte` flags and the invalid flag of ∞×0 with a NaN addend** were fixed from
   memory of the architecture text, not from a hardware trace: confirm against one. *(read)*
 - **AHCI and NVMe do not save their signal levels in a snapshot.** *(read)*
+- **A snapshot from before the `places` record holds no region's place** (any ember before
+  clean-up stage 4a, format 6 all the same): restored, every region goes to where sealing
+  left it, and only a device or ISA that places its regions again from its own restored
+  state is right (PCI's BARs, `bus_restore`; x86's APIC page, `x86_restored`). An older ember
+  refuses a snapshot that holds a `places` record ("holds state for 'places'"). *(read)*
 - **A leak in `tests/unit/test_core.c`, `test_subpage_cache`.** *(seen, ASan)*
 - **Freeing a world before the host loop attached to it is a use after free:**
   `uam_host_destroy` tells the world it lets go (`uam_world_drop_host`). Only the order

@@ -246,6 +246,9 @@ reset pc, the first reset it sees. With `--load-snapshot` the snapshot is restor
 sealed machine. After sealing, a mapping or a wire (`uam_space_map_device`, `uam_wire`,
 `uam_space_set_unmapped`) and a CPU model setter fail with `UAM_ERR_SEALED`; enabling, moving
 and disabling regions (`uam_space_region_enable/_move`), hooks and resets work as before. A
+snapshot holds the place and enable bit of each region moved or enabled away from where
+sealing left it, and a restore puts every region back before any device's restore op runs:
+a device's `restore` need not place its regions again (doing so is harmless). A
 region handle of a device mapping exists from sealing on: look it up
 (`uam_space_region(space, name)`) when it is first needed. Who answers an address, highest
 priority first:

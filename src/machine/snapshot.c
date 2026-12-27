@@ -14,7 +14,14 @@
  *     a bus-timed hart that holds an interrupt change, a hart on a cycle clock that
  *     holds a steal not yet taken, or a bus-timed hart whose last instruction's stalls or
  *     steals its boundary has not yet read (exec.h, uam_bus_hart) adds "bus/<hart>" after
- *     its "exec" record, and only then;
+ *     its "exec" record, and only then; last of all (after a digest sink's "backend/NAME"
+ *     records), a machine with a region a run moved or enabled away from where sealing left
+ *     it (uam_space_region_move, _enable) adds "places": each such region's space, name,
+ *     place among the regions of that name, base and enable bit. It is decoded when the
+ *     snapshot is taken or loaded, and a restore puts every region back first (to its place
+ *     there, or where sealing left it), before memory and every record; it is left out of
+ *     the state digest, as the media records are. A machine whose regions are where sealing
+ *     left them saves what it saved before;
  *   - memory: a copy of each RAM/ROM/ROMD backing store, held in an anonymous
  *     mapping so that all-zero pages, which are never copied, cost nothing. The regions
  *     are those of every address space of the machine, in the order the spaces were
@@ -98,6 +105,15 @@ typedef struct snap_region {
     uint64_t  n_present;
 } snap_region;
 
+/* A region's place a snapshot holds (its record "places"): a region whose place or enable
+ * bit a run changed away from where sealing left it (uam_space_region_move, _enable). */
+typedef struct snap_place {
+    char     *space, *name;
+    uint32_t  nth;         /* among its space's regions of that name, in decode order */
+    uint64_t  base;
+    bool      enabled;
+} snap_place;
+
 typedef struct snap_brick {
     uint8_t kind;          /* uam_kind */
     char   *type, *name;
@@ -117,6 +133,8 @@ struct uam_snapshot {
     size_t       state_len;
     uint32_t     n_regions;
     snap_region *regions;
+    uint32_t     n_places; /* its "places" record, decoded (none: every region as sealed) */
+    snap_place  *places;
 };
 
 /* A machine's turns in a world's snapshot (its record "turn/NAME"). */
@@ -231,6 +249,159 @@ static const char *space_name(const uam_space *sp)
     return str_or_empty(sp->brick.name);
 }
 
+/* ---- region places --------------------------------------------------------- */
+
+#define SNAP_MAX_PLACES 4096u
+
+/* Away from the place sealing left it at (bus.h, uam_bus_seal_places). */
+static bool place_away(const uam_region *r)
+{
+    return r->base != r->seal_base || r->disabled != r->seal_disabled;
+}
+
+/* How many regions of bus before r, in decode order, share its name. */
+static uint32_t region_nth(const uam_bus *bus, const uam_region *r)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < bus->n_regions && bus->regions[i] != r; i++)
+        n += !strcmp(str_or_empty(bus->regions[i]->name), str_or_empty(r->name));
+    return n;
+}
+
+/* The space of m that a snapshot names `name`, or NULL. */
+static uam_space *space_named(uam_machine *m, const char *name)
+{
+    for (unsigned k = 0; k < uam_machine_nspaces(m); k++)
+        if (!strcmp(space_name(uam_machine_space_at(m, k)), name))
+            return uam_machine_space_at(m, k);
+    return NULL;
+}
+
+/* The region a place names in m, or NULL. */
+static uam_region *place_region(uam_machine *m, const snap_place *p)
+{
+    uam_space *sp = space_named(m, p->space);
+    if (!sp)
+        return NULL;
+    uam_bus *bus = uam_space_bus(sp);
+    for (uint32_t i = 0, n = 0; i < bus->n_regions; i++)
+        if (!strcmp(str_or_empty(bus->regions[i]->name), p->name) && n++ == p->nth)
+            return bus->regions[i];
+    return NULL;
+}
+
+/* "places": every region of m away from its sealed place, the spaces in the order placed and
+ * each one's regions in decode order (u32 count; per region: bytes space, bytes name, u32
+ * nth, u64 base, bool enabled). Only when there is one: a machine whose regions decode
+ * where sealing left them saves what it saved before. Written last (after the media
+ * records), left out of the state digest with them: a region's place follows from the state
+ * of the device or hart that set it, which the digest holds. */
+static bool save_places(uam_machine *m, uam_state_writer *w)
+{
+    if (!m->n_moved)
+        return false;
+    uint32_t n = 0;
+    for (unsigned k = 0; k < uam_machine_nspaces(m); k++) {
+        const uam_bus *bus = uam_space_bus(uam_machine_space_at(m, k));
+        for (uint32_t i = 0; i < bus->n_moved; i++)
+            n += place_away(bus->moved[i]);
+    }
+    if (!n)
+        return false;
+    uam_state_begin(w, "places");
+    uam_state_put_u32(w, n);
+    for (unsigned k = 0; k < uam_machine_nspaces(m); k++) {
+        const uam_space *sp = uam_machine_space_at(m, k);
+        const uam_bus *bus = uam_space_bus((uam_space *)sp);
+        for (uint32_t i = 0; i < bus->n_regions; i++) {
+            const uam_region *r = bus->regions[i];
+            if (!r->moved || !place_away(r))
+                continue;
+            const char *sn = space_name(sp), *rn = str_or_empty(r->name);
+            uam_state_put_bytes(w, sn, strlen(sn));
+            uam_state_put_bytes(w, rn, strlen(rn));
+            uam_state_put_u32(w, region_nth(bus, r));
+            uam_state_put_u64(w, r->base);
+            uam_state_put_bool(w, !r->disabled);
+        }
+    }
+    uam_state_end(w);
+    return true;
+}
+
+static char *dup_ref(uam_state_reader *rd)
+{
+    size_t n;
+    const void *p = uam_state_get_ref(rd, &n);
+    if (!p || n > UINT16_MAX)
+        return NULL;
+    char *t = malloc(n + 1);
+    if (t) {
+        memcpy(t, p, n);
+        t[n] = 0;
+        if (memchr(t, 0, n)) {
+            free(t);
+            t = NULL;
+        }
+    }
+    return t;
+}
+
+/* s's "places" record into s->places (a snapshot taken or loaded). False, with why: a
+ * corrupt record (or none could be held: out of memory). */
+static bool places_decode(uam_snapshot *s, char *why, size_t nwhy)
+{
+    uam_state_reader *rd = uam_state_reader_new(s->state, s->state_len, NULL);
+    if (!rd) {
+        snprintf(why, nwhy, "out of memory");
+        return false;
+    }
+    bool ok = true;
+    const char *name;
+    while (ok && (name = uam_state_next(rd))) {
+        if (strcmp(name, "places")) {
+            uam_state_skip(rd);
+            continue;
+        }
+        const uint32_t n = uam_state_get_u32(rd);
+        if (s->places || !uam_state_ok(rd) || !n || n > SNAP_MAX_PLACES) {
+            snprintf(why, nwhy, "corrupt places record");
+            ok = false;
+            break;
+        }
+        s->places = calloc(n, sizeof(*s->places));
+        if (!s->places) {
+            snprintf(why, nwhy, "out of memory");
+            ok = false;
+            break;
+        }
+        for (uint32_t i = 0; i < n && ok; i++) {
+            snap_place *p = &s->places[i];
+            s->n_places = i + 1;
+            p->space = dup_ref(rd);
+            p->name = p->space ? dup_ref(rd) : NULL;
+            p->nth = uam_state_get_u32(rd);
+            p->base = uam_state_get_u64(rd);
+            p->enabled = uam_state_get_bool(rd);
+            if (!p->name || !uam_state_ok(rd)) {
+                snprintf(why, nwhy, "corrupt places record");
+                ok = false;
+            }
+        }
+        if (ok && !uam_state_at_end(rd)) {
+            snprintf(why, nwhy, "corrupt places record");
+            ok = false;
+        }
+        uam_state_skip(rd);
+    }
+    if (ok && !uam_state_ok(rd)) {
+        snprintf(why, nwhy, "corrupt state: %s", uam_state_error(rd));
+        ok = false;
+    }
+    uam_state_reader_free(rd);
+    return ok;
+}
+
 static bool page_is_zero(const uint8_t *p, size_t n)
 {
     size_t i = 0;
@@ -273,6 +444,11 @@ void uam_snapshot_free(uam_snapshot *s)
     free(s->bricks);
     free(s->state);
     free_regions(s->regions, s->n_regions);
+    for (uint32_t i = 0; s->places && i < s->n_places; i++) {
+        free(s->places[i].space);
+        free(s->places[i].name);
+    }
+    free(s->places);
     free(s);
 }
 
@@ -976,7 +1152,7 @@ static void streams_restored(uam_machine *m)
     }
 }
 
-static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs)
+static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs, bool *placed)
 {
     for (uint32_t i = 0; i < m->nharts; i++) {
         const uam_isa *isa = m->harts[i]->cpu->isa;
@@ -1121,8 +1297,10 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
     /* The places of the streams a recorder or replayer takes (record.h): "replay/STREAM". */
     if (m->world->rec)
         uam_record_save_(m, w);
-    /* Last, the chains of the digest sinks a brick of m took (left out of the digest). */
+    /* Last, the chains of the digest sinks a brick of m took, then the regions' places away
+     * from their sealed ones (both left out of the digest). */
     save_media(m, w);
+    *placed = save_places(m, w);
     if (!uam_state_writer_ok(w)) {
         snap_err("out of memory saving the machine state");
         return false;
@@ -1213,7 +1391,8 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
      * restored to the state it saved (state.h). */
     const uint64_t id = new_snapshot_id();
     uam_state_writer_set_id(w, id);
-    bool saved = save_components(m, w, &devs);
+    bool placed = false;
+    bool saved = save_components(m, w, &devs, &placed);
     free(devs.e);
     if (!saved) {
         uam_state_writer_free(w);
@@ -1227,6 +1406,12 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
         memcpy(s->state, data, len);
     s->state_len = len;
     uam_state_writer_free(w);
+    char pwhy[120];
+    if (s->state && placed && !places_decode(s, pwhy, sizeof(pwhy))) {
+        uam_snapshot_free(s);
+        snap_err("%s", pwhy);
+        return UAM_ERR_NOMEM;
+    }
 
     s->board = strdup(str_or_empty(m->board_name));
     s->machine = strdup(uam_machine_name(m));
@@ -1282,7 +1467,7 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
 /* ---- restore -------------------------------------------------------------- */
 
 typedef enum { REC_CPU, REC_ISA, REC_SCHED, REC_TIMELINE, REC_EXEC, REC_SMP, REC_CLOCK, REC_DEV, REC_PART,
-               REC_STREAM, REC_UNKNOWN, REC_ROUNDS, REC_REPLAY, REC_BUS } rec_kind;
+               REC_STREAM, REC_UNKNOWN, REC_ROUNDS, REC_REPLAY, REC_BUS, REC_PLACES } rec_kind;
 
 /* "base" (processor 0) or "base/<n>" for a processor this machine has: its number in *idx. */
 static bool per_cpu(const uam_machine *m, const char *name, const char *base, uint32_t *idx)
@@ -1343,6 +1528,8 @@ static rec_kind classify(uam_machine *m, dev_table *devs, const char *name, uam_
         return REC_STREAM;
     if (!strncmp(name, "replay/", 7))
         return REC_REPLAY;   /* a stream's place (record.h): the recorder's or replayer's */
+    if (!strcmp(name, "places"))
+        return REC_PLACES;   /* decoded when taken or loaded (s->places), put back first */
     return REC_UNKNOWN;
 }
 
@@ -1396,8 +1583,20 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         const uam_region *r = ml.e[i].r;
         const snap_region *sr = &s->regions[i];
         const char *sp = space_name(ml.e[i].space);
+        /* A region a run moved is where the snapshot's place for it says, or (none) where
+         * sealing left it: a restore puts it there (restore_places). */
+        bool base_ok = sr->base == r->base;
+        if (!base_ok) {
+            const snap_place *pl = NULL;
+            const uint32_t nth = region_nth(ml.e[i].bus, r);
+            for (uint32_t k = 0; k < s->n_places && !pl; k++)
+                if (!strcmp(s->places[k].space, sp) && !strcmp(s->places[k].name, sr->name)
+                    && s->places[k].nth == nth)
+                    pl = &s->places[k];
+            base_ok = sr->base == (pl ? pl->base : r->seal_base);
+        }
         if (strcmp(sr->name, str_or_empty(r->name)) || strcmp(sr->space, sp)
-            || sr->base != r->base || sr->size != r->size || sr->kind != (uint8_t)r->kind) {
+            || !base_ok || sr->size != r->size || sr->kind != (uint8_t)r->kind) {
             snap_err("memory region %u differs: snapshot '%s/%s' at 0x%llx "
                     "(0x%llx bytes), machine '%s/%s' at 0x%llx (0x%llx bytes)", (unsigned)i,
                     sr->space, sr->name, (unsigned long long)sr->base,
@@ -1421,6 +1620,14 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         }
     }
     free(ml.e);
+    for (uint32_t i = 0; i < s->n_places; i++) {
+        const snap_place *p = &s->places[i];
+        if (!place_region(m, p)) {
+            snap_err("the snapshot holds the place of region %s/%s (%u), which this machine "
+                     "does not have", p->space, p->name, (unsigned)p->nth);
+            return false;
+        }
+    }
 
     /* Records and components must match one to one. */
     uam_state_reader *rd = uam_state_reader_new(s->state, s->state_len, NULL);
@@ -1446,7 +1653,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
             }
             break;
         case REC_PART: n_part++; break;
-        case REC_REPLAY: case REC_BUS: break;
+        case REC_REPLAY: case REC_BUS: case REC_PLACES: break;
         case REC_STREAM: {
             const uint8_t cls = uam_state_get_u8(rd);
             if (media_class(cls))   /* a digest sink's chain: media_restored */
@@ -1602,6 +1809,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
             uam_bus_restore(m->harts[i]->exec, r);
             bus_rec[i] = m->harts[i]->exec->bt;
             break;
+        case REC_PLACES: uam_state_skip(r); continue;   /* put back first (restore_places) */
         case REC_UNKNOWN: uam_state_fail(r, "unexpected record"); break;
         }
         uam_state_leave(r, name);
@@ -1766,6 +1974,110 @@ static inline __attribute__((always_inline)) uam_status restore_prepare(uam_mach
     return UAM_OK;
 }
 
+/* The sum of m's spaces' layout generations: the regions resolved for a snapshot's places
+ * stand while it holds (a region added or removed moves it). */
+static uint64_t places_layout(const uam_machine *m)
+{
+    uint64_t g = 0;
+    for (unsigned k = 0; k < uam_machine_nspaces(m); k++)
+        g += uam_space_bus(uam_machine_space_at((uam_machine *)m, k))->layout_gen;
+    return g;
+}
+
+/* Where r is to decode after restoring s (pr: the regions s's places name in m): its place
+ * in s, or where sealing left it. */
+static void place_target(const uam_snapshot *s, uam_region *const *pr, const uam_region *r,
+                         uint64_t *base, bool *on)
+{
+    for (uint32_t i = 0; i < s->n_places; i++)
+        if (pr[i] == r) {
+            *base = s->places[i].base;
+            *on = s->places[i].enabled;
+            return;
+        }
+    *base = r->seal_base;
+    *on = !r->seal_disabled;
+}
+
+/* One step of putting places back for every region that may be away: the regions s's
+ * places name, then those m moved since sealing that s names none of. Step 0 turns off each
+ * region that is to decode elsewhere or not at all, 1 moves them (off, so no overlap is met
+ * on the way), 2 turns on those to decode; only step 2 can be refused (an overlap: a
+ * snapshot not of this machine's map). */
+static bool places_step(uam_machine *m, const uam_snapshot *s, uam_region *const *pr,
+                        unsigned step)
+{
+    for (unsigned k = 0; k <= uam_machine_nspaces(m); k++) {
+        uam_bus *bus = k ? uam_space_bus(uam_machine_space_at(m, k - 1)) : NULL;
+        const uint32_t n = bus ? bus->n_moved : s->n_places;
+        for (uint32_t i = 0; i < n; i++) {
+            uam_region *r = bus ? bus->moved[i] : pr[i];
+            uam_bus *rb = bus;
+            if (!bus) {
+                rb = uam_space_bus(space_named(m, s->places[i].space));
+            } else {
+                bool named = false;
+                for (uint32_t j = 0; j < s->n_places && !named; j++)
+                    named = pr[j] == r;
+                if (named)
+                    continue;   /* put back with the places */
+            }
+            uint64_t base;
+            bool on;
+            place_target(s, pr, r, &base, &on);
+            uam_status st = UAM_OK;
+            if (step == 0 && !r->disabled && (!on || r->base != base))
+                st = uam_bus_region_enable(rb, r, false);
+            else if (step == 1 && r->base != base)
+                st = uam_bus_region_move(rb, r, base);
+            else if (step == 2 && on && r->disabled)
+                st = uam_bus_region_enable(rb, r, true);
+            if (st != UAM_OK) {
+                snap_err("restore: region %s cannot decode %s 0x%llx, where the snapshot "
+                         "has it", str_or_empty(r->name), step == 2 ? "at" : "moved to",
+                         (unsigned long long)base);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* Every region at the place s holds for it, or where sealing left it (s names none): before
+ * memory and every record, so a device or ISA restore op that derives a region's place
+ * again from its own state finds it so, and one that does not leaves it right. */
+static bool restore_places(uam_machine *m, const uam_snapshot *s)
+{
+    uam_region **pr = NULL;
+    if (s->n_places) {
+        const uint64_t layout = places_layout(m);
+        if (!m->snap_places || m->snap_places_id != s->id || m->snap_places_layout != layout
+            || m->snap_places_n != s->n_places) {
+            free(m->snap_places);
+            m->snap_places = pr = calloc(s->n_places, sizeof(*pr));
+            if (!pr) {
+                snap_err("out of memory");
+                return false;
+            }
+            m->snap_places_n = s->n_places;
+            m->snap_places_id = 0;
+            for (uint32_t i = 0; i < s->n_places; i++)
+                if (!(pr[i] = place_region(m, &s->places[i]))) {
+                    snap_err("the snapshot holds the place of region %s/%s, which this machine "
+                             "does not have", s->places[i].space, s->places[i].name);
+                    return false;
+                }
+            m->snap_places_id = s->id;
+            m->snap_places_layout = layout;
+        }
+        pr = m->snap_places;
+    }
+    for (unsigned step = 0; step < 3; step++)
+        if (!places_step(m, s, pr, step))
+            return false;
+    return true;
+}
+
 /* Bring m to s, which restore_prepare found to fit. */
 static inline __attribute__((always_inline)) uam_status restore_apply(uam_machine *m,
                                                                      const uam_snapshot *s)
@@ -1774,6 +2086,11 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
     /* Memory first, so that device and extra-state restore callbacks see the
      * restored memory (to resync a flash file, re-read descriptors, ...). */
     const bool same_base = m->snap_base == s->id;
+    /* Regions a run moved or enabled (none: one compare): back to their places first. */
+    if (__builtin_expect((s->n_places | m->n_moved) != 0, 0) && !restore_places(m, s)) {
+        m->snap_base = 0;
+        return UAM_ERR_INVALID;
+    }
     restore_memory(m, s);
     devs.cursor = 0;
     bool ok = restore_components(m, s, &devs);
@@ -1910,8 +2227,8 @@ static void hash_le(hasher *hs, uint64_t v)
 }
 
 /* Where the digest sinks' records begin in a machine's state (save_media writes them
- * last), or its end: each record is a u16 name length, the name, a u64 payload length and
- * the payload (state.c). */
+ * last, and "places" after them, save_places), or its end: each record is a u16 name length,
+ * the name, a u64 payload length and the payload (state.c). */
 static size_t media_at(const uint8_t *p, size_t len)
 {
     size_t pos = 0;
@@ -1926,6 +2243,8 @@ static size_t media_at(const uint8_t *p, size_t len)
         if (plen > len - q)
             break;
         if (n > 8 && !memcmp(p + pos + 2, "backend/", 8) && plen && media_class(p[q]))
+            return pos;
+        if (n == 6 && !memcmp(p + pos + 2, "places", 6))
             return pos;
         pos = q + (size_t)plen;
     }
@@ -2503,6 +2822,11 @@ static uam_status load_file(const char *path, bool one, uam_world_snapshot **out
                          s->machine ? s->machine : "?", mwhy);
             else
                 snprintf(why, sizeof(why), "%s", mwhy);
+            goto fail;
+        }
+        if (!places_decode(s, mwhy, sizeof(mwhy))) {
+            st = UAM_ERR_INVALID;
+            snprintf(why, sizeof(why), "%s", mwhy);
             goto fail;
         }
         s->wtime = ws->time;

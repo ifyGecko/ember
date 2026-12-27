@@ -663,6 +663,7 @@ void uam_machine_destroy(uam_machine *m)
     uam_run_fini(&m->run);
     uam_subs_free(&m->reset_hooks);
     free(m->snap_devs);
+    free(m->snap_places);
     /* The devices go in the reverse of the order placed (a device before the ones placed
      * ahead of it, which it may have been given): each one's destroy op, if it has one,
      * then the machine frees the allocation uam_device_new made. The harts, the space and
