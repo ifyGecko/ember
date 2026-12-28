@@ -468,6 +468,7 @@ static int run_row(const row *rw, const char *pin)
     uam_board_register(&test_board_x86_64);
     uam_board_register(&test_board_rv32);
     uam_board_register(&test_board_rv32_mips);
+    uam_board_register(&test_board_rv32_gfx);
 
     const ending whole = whole_run(rw, false), whole_jit = whole_run(rw, true);
     uint64_t total = 0;   /* every hart's instructions in the whole run */
