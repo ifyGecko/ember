@@ -684,6 +684,7 @@ test('no-host-float', sh, args: [files('fp/no-host-float.sh'), src_root, module_
 # (rewritten only by hand: build/tests/test_gfx --write tests/unit/gfx_golden.txt); shader
 # programs and vertex streams (uam/gfx_ir.h), the same way (gfx_ir_golden.txt); textures
 # (gfx_tex_golden.txt); the pixel tests, blending and several targets (gfx_out_golden.txt);
+# layouts, packed targets and compressed blocks (gfx_layout_golden.txt);
 # no libm and no fused multiply-add in the library (tests/gfx/arith-check.sh).
 test('gfx', executable('test_gfx', 'unit/test_gfx.c', dependencies: [uam_dep, m_dep]),
   args: [files('unit/gfx_golden.txt')], suite: 'unit', kwargs: std)
@@ -693,6 +694,8 @@ test('gfx-tex', executable('test_gfx_tex', 'unit/test_gfx_tex.c', dependencies: 
   args: [files('unit/gfx_tex_golden.txt')], suite: 'unit', kwargs: std)
 test('gfx-out', executable('test_gfx_out', 'unit/test_gfx_out.c', dependencies: [uam_dep, m_dep]),
   args: [files('unit/gfx_out_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-layout', executable('test_gfx_layout', 'unit/test_gfx_layout.c', dependencies: [uam_dep, m_dep]),
+  args: [files('unit/gfx_layout_golden.txt')], suite: 'unit', kwargs: std)
 test('gfx-arith', sh, args: [files('gfx/arith-check.sh'), module_libs['gfx']] + cc_cmd,
   suite: 'unit', kwargs: std)
 test('headers', sh, args: [header_check, 'headers', src_root] + cc_cmd, suite: 'unit', kwargs: std)
