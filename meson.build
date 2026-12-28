@@ -160,7 +160,7 @@ modules = {
     'devices/i8237.c', 'devices/vga.c', 'devices/vga_present.c', 'devices/fdc.c', 'devices/lpt.c', 'devices/i8042.c',
     'devices/hpet.c', 'devices/gptimer.c', 'devices/avr32_intc.c', 'devices/mcs51_timer.c',
     'devices/mcs51_serial.c', 'devices/mcs51_port.c', 'devices/pic32_intc.c', 'devices/z80_ctc.c',
-    'devices/scanout_present.c'),
+    'devices/scanout_present.c', 'devices/gfx_capture.c'),
   'boards': files('boards/rv32_ref.c', 'boards/mips_ref.c', 'boards/arm_ref.c',
     'boards/x86_64_ref.c', 'boards/ppc_ref.c', 'boards/avr_ref.c', 'boards/avr32_ref.c',
     'boards/pic_ref.c', 'boards/mcs51_ref.c', 'boards/pic32_ref.c', 'boards/m6502_ref.c',
@@ -170,6 +170,7 @@ modules = {
     'fuzz/cov_region.c', 'fuzz/mutate.c', 'fuzz/campaign.c', 'fuzz/i2s.c'),
   'host': files('src/host/chardev_backends.c', 'src/host/netdev_backends.c',
     'src/host/blockdev_file.c', 'src/host/video_backends.c', 'src/host/audio_backends.c',
+    'src/host/gfx_backends.c',
     'src/host/media_sink.c', 'src/host/link_adapters.c', 'src/host/link_wire.c',
     'src/host/script_text.c', 'src/host/input_script.c', 'src/debug/gdbstub.c',
     'src/debug/debug.c',
@@ -231,6 +232,11 @@ uam_run = executable('uam-run', 'tools/uam-run.c',
   install: true)
 
 uam_link_hub = executable('uam-link-hub', 'tools/uam-link-hub.c',
+  dependencies: uam_dep,
+  install: true)
+
+# What a stream of 3D calls (uam-run --gfx SINK) shows, drawn by the reference rasteriser.
+uam_gfx_replay = executable('uam-gfx-replay', 'tools/uam-gfx-replay.c',
   dependencies: uam_dep,
   install: true)
 

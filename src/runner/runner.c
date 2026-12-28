@@ -32,6 +32,7 @@
 
 #include "uam/audio.h"
 #include "uam/video.h"
+#include "uam/gfx_sink.h"
 #include "uam/input.h"
 #include "uam/boards.h"
 #include "uam/coverage.h"
@@ -685,6 +686,15 @@ static void usage(FILE *out)
         "                          (raw frames with a header, uam/video.h; never blocks: a\n"
         "                          frame a reader has no room for is dropped). The world's\n"
         "                          stream /video; a board with no presenter to take it is\n"
+        "                          refused. The guest's run is the same with any sink or none.\n"
+        "                          Not with fuzzing\n"
+        "      --gfx SINK          the calls of the board's 3D device as a stream for a program\n"
+        "                          that draws (uam/gfx_stream.h, uam-gfx-replay) to SINK:\n"
+        "                          digest (at exit, one line: bytes and their digest, to\n"
+        "                          compare runs), file:PATH, or pipe:PATH[,timeout=SECONDS]\n"
+        "                          (a FIFO; a slow reader is waited for, one that takes\n"
+        "                          nothing for SECONDS, 10, is dropped with a warning). The\n"
+        "                          world's stream /gfx; a board with no device to take it is\n"
         "                          refused. The guest's run is the same with any sink or none.\n"
         "                          Not with fuzzing\n"
         "      --nic PORT=SPEC     attach the board's network port PORT (repeatable; port names\n"
@@ -3222,7 +3232,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
            OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
            OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_MAX_TIME, OPT_THREADS, OPT_THREADS_GROUP,
-           OPT_RECORD, OPT_REPLAY, OPT_REPLAY_MEDIA, OPT_AUDIO, OPT_VIDEO, OPT_INPUT,
+           OPT_RECORD, OPT_REPLAY, OPT_REPLAY_MEDIA, OPT_AUDIO, OPT_VIDEO, OPT_GFX, OPT_INPUT,
            OPT_EXT_BASE = 1000 };
     static const struct option opts[] = {
         { "board", required_argument, NULL, 'b' },
@@ -3240,6 +3250,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "replay-media", no_argument, NULL, OPT_REPLAY_MEDIA },
         { "audio", required_argument, NULL, OPT_AUDIO },
         { "video", required_argument, NULL, OPT_VIDEO },
+        { "gfx", required_argument, NULL, OPT_GFX },
         { "input", required_argument, NULL, OPT_INPUT },
         { "max-stall", required_argument, NULL, OPT_MAX_STALL },
         { "quantum", required_argument, NULL, OPT_QUANTUM },
@@ -3339,6 +3350,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
     uam_audio *audio = NULL;
     const char *video_spec = NULL;   /* --video SINK (video.h) */
     uam_video *video = NULL;
+    const char *gfx_spec = NULL;     /* --gfx SINK (gfx_sink.h) */
+    uam_gfx_sink *gfx = NULL;
     const char *input_path = NULL;   /* --input FILE (input.h) */
     uam_input *input = NULL;
     uam_recorder *recorder = NULL;
@@ -3897,6 +3910,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         case OPT_REPLAY_MEDIA: replay_media = true; break;
         case OPT_AUDIO: audio_spec = optarg; break;
         case OPT_VIDEO: video_spec = optarg; break;
+        case OPT_GFX: gfx_spec = optarg; break;
         case OPT_INPUT: input_path = optarg; break;
         case OPT_SAVE_SNAP: save_snap = optarg; break;
         case OPT_STATE_DIGEST: state_digest = true; break;
@@ -4231,6 +4245,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 ? "--fuzz-snapshot" : "fuzzing");
         return 2;
     }
+    if (gfx_spec && (fuzzing || fuzz_replay || fuzz_snapshot)) {
+        fprintf(stderr, "uam-run: --gfx does not combine with %s: every input's run would "
+                "write to the one sink\n", fuzz_snapshot && !fuzzing && !fuzz_replay
+                ? "--fuzz-snapshot" : "fuzzing");
+        return 2;
+    }
     if (replay_media && !replay_path) {
         fprintf(stderr, "uam-run: --replay-media: compares a replay's media digests; give "
                 "--replay FILE\n");
@@ -4458,6 +4478,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fprintf(stderr, "uam-run: --video %s: cannot open the sink\n", video_spec);
         goto out_world;
     }
+    /* --gfx SINK: the world's stream "/gfx", which a board's 3D device takes (gfx_sink.h). */
+    if (gfx_spec && !(gfx = uam_gfx_sink_open(w, "gfx", gfx_spec))) {
+        fprintf(stderr, "uam-run: --gfx %s: cannot open the sink\n", gfx_spec);
+        goto out_world;
+    }
 
     uam_status st = board->build(w, &cfg);
     if (st != UAM_OK) {
@@ -4474,6 +4499,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fprintf(stderr, "uam-run: --video %s: board '%s' offers no video stream (no presenter "
                 "of it takes /video)\n", video_spec, board_name);
         video = NULL;
+        goto out_world;
+    }
+    if (gfx && !uam_backend_taker(&gfx->backend)) {
+        fprintf(stderr, "uam-run: --gfx %s: board '%s' offers no 3D calls (no device of it "
+                "takes /gfx)\n", gfx_spec, board_name);
+        gfx = NULL;
         goto out_world;
     }
     /* An option the board never asked for is a mistake (a misspelt key, one of another
@@ -5513,6 +5544,13 @@ out_world:
         if (video && uam_video_digest_get(video, &frames, &running))
             fprintf(stderr, "uam-run: video: %llu frames, digest 0x%016llx\n",
                     (unsigned long long)frames, (unsigned long long)running);
+    }
+    /* --gfx digest: the calls written, without the stream's closing record, one line. */
+    {
+        uint64_t bytes, digest;
+        if (gfx && uam_gfx_sink_digest_get(gfx, &bytes, &digest))
+            fprintf(stderr, "uam-run: gfx: %llu bytes, digest 0x%016llx\n",
+                    (unsigned long long)bytes, (unsigned long long)digest);
     }
     /* The --link nodes outlive the world (its backends sit on them), but their timers are
      * on the machine's clock, which goes with it: off the clock first. */
