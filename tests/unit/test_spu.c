@@ -7,8 +7,10 @@
  * byte 0 first, computes an element at a time from the ISA's formulas and shares only the
  * decoder (test_spu_decode.c's subject) with the module:
  *
- *   - every constant, logical, add and subtract instruction on written-out values, and on
- *     edges and random values against the model, with RT each of the sources
+ *   - every instruction that computes a register from registers and immediates on written-out
+ *     values, and on edges and random values against the model, with RT each of the sources;
+ *     every count of the shifts and rotates, every control byte of a shuffle, every pair of
+ *     bytes of the byte instructions, every bit pattern of the masks
  *   - loads and stores: the four address forms, the 4 ignored bits, addresses beyond the
  *     local store at either end, two sizes of it, the byte order
  *   - branches: every condition on values that differ in one half of the preferred slot,
@@ -173,12 +175,96 @@ static quad halfwords(const uint32_t h[8])
                  h[6] << 16 | (h[7] & 0xFFFF));
 }
 
+/* The carry out of the 32-bit sum x + y + c. */
+static uint32_t carry(uint32_t x, uint32_t y, uint32_t c) { return (uint32_t)(((uint64_t)x + y + c) >> 32); }
+
+static int32_t s16(uint32_t v) { return (int32_t)(v & 0xFFFF) - ((v & 0x8000) ? 0x10000 : 0); }
+static int32_t s8(uint32_t v) { return (int32_t)(v & 0xFF) - ((v & 0x80) ? 0x100 : 0); }
+
+/* The ISA's loops over the bits of an element of w bits, bit 0 its first (section 6). `s` is
+ * the count that the instruction's page computes. */
+typedef enum { SHL, ROT, ROTM, ROTMA } shift_op;
+static uint32_t shifted(shift_op op, unsigned w, uint32_t t, uint32_t s)
+{
+    uint32_t r = 0;
+    for (unsigned b = 0; b < w; b++) {
+        bool from;
+#define BIT(n) (t >> (w - 1 - (n)) & 1)
+        if (op == SHL)
+            from = b + s < w && BIT(b + s);
+        else if (op == ROT)
+            from = b + s < w ? BIT(b + s) : BIT(b + s - w);
+        else
+            from = b >= s ? BIT(b - s) : op == ROTMA && BIT(0);
+#undef BIT
+        r = r << 1 | from;
+    }
+    return r;
+}
+
+/* and over the quadword's: s counts bits */
+static quad quad_shifted(shift_op op, quad a, uint32_t s)
+{
+    quad r = { { 0 } };
+    for (unsigned b = 0; b < 128; b++) {
+        int from = op == ROTM ? (int)b - (int)s : (int)(b + s);
+        if (op == ROT)
+            from %= 128;
+        if (from >= 0 && from < 128 && (a.b[from / 8] >> (7 - from % 8) & 1))
+            r.b[b / 8] |= (uint8_t)(0x80 >> b % 8);
+    }
+    return r;
+}
+
+/* ISA 3: the control for shufb that inserts `size` bytes at `address`; its Appendix B */
+static quad insertion(unsigned size, uint32_t address)
+{
+    quad q;
+    const unsigned t = address & 15 & ~(size - 1);
+    for (unsigned k = 0; k < 16; k++)
+        q.b[k] = (uint8_t)(0x10 + k);
+    for (unsigned k = 0; k < size; k++)
+        q.b[t + k] = (uint8_t)(size >= 4 ? k : 4 - size + k);
+    return q;
+}
+
+/* fsm, fsmh, fsmb: n elements by the last n bits of v; gb, gbh, gbb: the opposite */
+static quad form(unsigned n, uint32_t v)
+{
+    quad q;
+    for (unsigned k = 0; k < 16; k++)
+        q.b[k] = v >> (n - 1 - k * n / 16) & 1 ? 0xFF : 0;
+    return q;
+}
+static quad gather(unsigned n, quad a)
+{
+    uint32_t v = 0;
+    for (unsigned k = 1; k <= n; k++)
+        v = v << 1 | (a.b[k * 16 / n - 1] & 1);
+    return words(v, 0, 0, 0);
+}
+
+static unsigned ones(uint32_t v) { return v ? (v & 1) + ones(v >> 1) : 0; }
+static unsigned leading_zeros(uint32_t v) { return v >> 31 ? 0 : v ? 1 + leading_zeros(v << 1) : 32; }
+
+static uint8_t shuffled(quad a, quad b, uint8_t c)   /* ISA Table 5-1 */
+{
+    if ((c & 0xC0) == 0x80)
+        return 0;
+    if ((c & 0xE0) == 0xC0)
+        return 0xFF;
+    if ((c & 0xE0) == 0xE0)
+        return 0x80;
+    return (c & 0x1F) < 16 ? a.b[c & 0x1F] : b.b[(c & 0x1F) - 16];
+}
+
 /* An instruction on registers alone: its RT. False if it is no such instruction. */
 static bool model_data(spu_insn i, quad a, quad b, quad c, quad t, quad *out)
 {
-    const uint32_t s = (uint32_t)i.imm, a0 = word_of(a, 0);
+    const uint32_t s = (uint32_t)i.imm, a0 = word_of(a, 0), b0 = word_of(b, 0);
     uint32_t w[4], h[8];
     quad q = t;
+/* x, y, z: the element of RA, RB and RC */
 #define EACH_WORD(e) for (unsigned k = 0; k < 4; k++) { const uint32_t x = word_of(a, k), y = word_of(b, k); \
                          (void)x; (void)y; w[k] = (e); } q = words(w[0], w[1], w[2], w[3]); break
 #define EACH_HALF(e) for (unsigned k = 0; k < 8; k++) { const uint32_t x = halfword_of(a, k), y = halfword_of(b, k); \
@@ -219,6 +305,105 @@ static bool model_data(spu_insn i, quad a, quad b, quad c, quad t, quad *out)
     case SPU_OP_ori:   EACH_WORD(x | s);
     case SPU_OP_xori:  EACH_WORD(x ^ s);
     case SPU_OP_orx:   q = words(a0 | word_of(a, 1) | word_of(a, 2) | word_of(a, 3), 0, 0, 0); break;
+    case SPU_OP_cbd: q = insertion(1, a0 + s); break;
+    case SPU_OP_cbx: q = insertion(1, a0 + b0); break;
+    case SPU_OP_chd: q = insertion(2, a0 + s); break;
+    case SPU_OP_chx: q = insertion(2, a0 + b0); break;
+    case SPU_OP_cwd: q = insertion(4, a0 + s); break;
+    case SPU_OP_cwx: q = insertion(4, a0 + b0); break;
+    case SPU_OP_cdd: q = insertion(8, a0 + s); break;
+    case SPU_OP_cdx: q = insertion(8, a0 + b0); break;
+#define CARRY_IN (word_of(t, k) & 1)
+#define RT_WORD  word_of(t, k)
+    case SPU_OP_addx: EACH_WORD(x + y + CARRY_IN);
+    case SPU_OP_sfx: EACH_WORD(y + ~x + CARRY_IN);
+    case SPU_OP_cg: EACH_WORD(carry(x, y, 0));
+    case SPU_OP_cgx: EACH_WORD(carry(x, y, CARRY_IN));
+    case SPU_OP_bg: EACH_WORD(y >= x);
+    case SPU_OP_bgx: EACH_WORD(CARRY_IN ? y >= x : y > x);
+    case SPU_OP_mpy: EACH_WORD((uint32_t)(s16(x) * s16(y)));
+    case SPU_OP_mpyu: EACH_WORD((x & 0xFFFF) * (y & 0xFFFF));
+    case SPU_OP_mpyi: EACH_WORD((uint32_t)(s16(x) * i.imm));
+    case SPU_OP_mpyui: EACH_WORD((x & 0xFFFF) * (s & 0xFFFF));
+    case SPU_OP_mpya: EACH_WORD((uint32_t)(s16(x) * s16(y)) + word_of(c, k));
+    case SPU_OP_mpyh: EACH_WORD((uint32_t)(s16(x >> 16) * s16(y)) << 16);
+    case SPU_OP_mpys: EACH_WORD((uint32_t)s16((uint32_t)(s16(x) * s16(y)) >> 16));
+    case SPU_OP_mpyhh: EACH_WORD((uint32_t)(s16(x >> 16) * s16(y >> 16)));
+    case SPU_OP_mpyhhu: EACH_WORD((x >> 16) * (y >> 16));
+    case SPU_OP_mpyhha: EACH_WORD((uint32_t)(s16(x >> 16) * s16(y >> 16)) + RT_WORD);
+    case SPU_OP_mpyhhau: EACH_WORD((x >> 16) * (y >> 16) + RT_WORD);
+#undef CARRY_IN
+#undef RT_WORD
+    case SPU_OP_clz: EACH_WORD(leading_zeros(x));
+    case SPU_OP_cntb: EACH_BYTE(ones(x));
+    case SPU_OP_fsmb: q = form(16, a0); break;
+    case SPU_OP_fsmh: q = form(8, a0); break;
+    case SPU_OP_fsm: q = form(4, a0); break;
+    case SPU_OP_gbb: q = gather(16, a); break;
+    case SPU_OP_gbh: q = gather(8, a); break;
+    case SPU_OP_gb: q = gather(4, a); break;
+    case SPU_OP_avgb: EACH_BYTE((x + y + 1) / 2);
+    case SPU_OP_absdb: EACH_BYTE(y > x ? y - x : x - y);
+    case SPU_OP_sumb:
+        for (unsigned k = 0; k < 8; k++) {   /* RB's sums on the left */
+            const uint8_t *from = (k & 1 ? a.b : b.b) + k / 2 * 4;
+            h[k] = (uint32_t)from[0] + from[1] + from[2] + from[3];
+        }
+        q = halfwords(h);
+        break;
+    case SPU_OP_xsbh: EACH_HALF((uint32_t)s8(x));
+    case SPU_OP_xshw: EACH_WORD((uint32_t)s16(x));
+    case SPU_OP_xswd: EACH_WORD(k & 1 ? x : word_of(a, k + 1) >> 31 ? 0xFFFFFFFF : 0);
+    case SPU_OP_shufb: EACH_BYTE(shuffled(a, b, z));
+    case SPU_OP_shlh: EACH_HALF(shifted(SHL, 16, x, y & 31));
+    case SPU_OP_shlhi: EACH_HALF(shifted(SHL, 16, x, s & 31));
+    case SPU_OP_roth: EACH_HALF(shifted(ROT, 16, x, y & 15));
+    case SPU_OP_rothi: EACH_HALF(shifted(ROT, 16, x, s & 15));
+    case SPU_OP_rothm: EACH_HALF(shifted(ROTM, 16, x, (0 - y) & 31));
+    case SPU_OP_rothmi: EACH_HALF(shifted(ROTM, 16, x, (0 - s) & 31));
+    case SPU_OP_rotmah: EACH_HALF(shifted(ROTMA, 16, x, (0 - y) & 31));
+    case SPU_OP_rotmahi: EACH_HALF(shifted(ROTMA, 16, x, (0 - s) & 31));
+    case SPU_OP_shl: EACH_WORD(shifted(SHL, 32, x, y & 63));
+    case SPU_OP_shli: EACH_WORD(shifted(SHL, 32, x, s & 63));
+    case SPU_OP_rot: EACH_WORD(shifted(ROT, 32, x, y & 31));
+    case SPU_OP_roti: EACH_WORD(shifted(ROT, 32, x, s & 31));
+    case SPU_OP_rotm: EACH_WORD(shifted(ROTM, 32, x, (0 - y) & 63));
+    case SPU_OP_rotmi: EACH_WORD(shifted(ROTM, 32, x, (0 - s) & 63));
+    case SPU_OP_rotma: EACH_WORD(shifted(ROTMA, 32, x, (0 - y) & 63));
+    case SPU_OP_rotmai: EACH_WORD(shifted(ROTMA, 32, x, (0 - s) & 63));
+    case SPU_OP_shlqbi: q = quad_shifted(SHL, a, (b0 & 7)); break;
+    case SPU_OP_shlqbii: q = quad_shifted(SHL, a, (s & 7)); break;
+    case SPU_OP_shlqby: q = quad_shifted(SHL, a, (b0 & 31) * 8); break;
+    case SPU_OP_shlqbyi: q = quad_shifted(SHL, a, (s & 31) * 8); break;
+    case SPU_OP_shlqbybi: q = quad_shifted(SHL, a, ((b0 >> 3) & 31) * 8); break;
+    case SPU_OP_rotqbi: q = quad_shifted(ROT, a, (b0 & 7)); break;
+    case SPU_OP_rotqbii: q = quad_shifted(ROT, a, (s & 7)); break;
+    case SPU_OP_rotqby: q = quad_shifted(ROT, a, (b0 & 15) * 8); break;
+    case SPU_OP_rotqbyi: q = quad_shifted(ROT, a, (s & 15) * 8); break;
+    case SPU_OP_rotqbybi: q = quad_shifted(ROT, a, ((b0 >> 3) & 15) * 8); break;
+    case SPU_OP_rotqmbi: q = quad_shifted(ROTM, a, ((0 - b0) & 7)); break;
+    case SPU_OP_rotqmbii: q = quad_shifted(ROTM, a, ((0 - s) & 7)); break;
+    case SPU_OP_rotqmby: q = quad_shifted(ROTM, a, ((0 - b0) & 31) * 8); break;
+    case SPU_OP_rotqmbyi: q = quad_shifted(ROTM, a, ((0 - s) & 31) * 8); break;
+    case SPU_OP_rotqmbybi: q = quad_shifted(ROTM, a, ((0 - (b0 >> 3)) & 31) * 8); break;
+    case SPU_OP_ceqb: EACH_BYTE(x == y ? 0xFF : 0);
+    case SPU_OP_cgtb: EACH_BYTE(s8(y) < s8(x) ? 0xFF : 0);
+    case SPU_OP_clgtb: EACH_BYTE(x > y ? 0xFF : 0);
+    case SPU_OP_ceqbi: EACH_BYTE(x == (uint8_t)s ? 0xFF : 0);
+    case SPU_OP_cgtbi: EACH_BYTE(s8((uint8_t)s) < s8(x) ? 0xFF : 0);
+    case SPU_OP_clgtbi: EACH_BYTE(x > (uint8_t)s ? 0xFF : 0);
+    case SPU_OP_ceqh: EACH_HALF(x == y ? 0xFFFF : 0);
+    case SPU_OP_cgth: EACH_HALF(s16(y) < s16(x) ? 0xFFFF : 0);
+    case SPU_OP_clgth: EACH_HALF(x > y ? 0xFFFF : 0);
+    case SPU_OP_ceqhi: EACH_HALF(x == (s & 0xFFFF) ? 0xFFFF : 0);
+    case SPU_OP_cgthi: EACH_HALF(s16((s & 0xFFFF)) < s16(x) ? 0xFFFF : 0);
+    case SPU_OP_clgthi: EACH_HALF(x > (s & 0xFFFF) ? 0xFFFF : 0);
+    case SPU_OP_ceq: EACH_WORD(x == y ? 0xFFFFFFFF : 0);
+    case SPU_OP_cgt: EACH_WORD((int32_t)x > (int32_t)y ? 0xFFFFFFFF : 0);
+    case SPU_OP_clgt: EACH_WORD(x > y ? 0xFFFFFFFF : 0);
+    case SPU_OP_ceqi: EACH_WORD(x == s ? 0xFFFFFFFF : 0);
+    case SPU_OP_cgti: EACH_WORD((int32_t)x > (int32_t)s ? 0xFFFFFFFF : 0);
+    case SPU_OP_clgti: EACH_WORD(x > s ? 0xFFFFFFFF : 0);
     case SPU_OP_mfspr: q = splat(0); break;
     default:           return false;
     }
@@ -337,6 +522,111 @@ static void test_written_out(uam_machine *m)
         { "nor", spu_nor(3, 4, 5), words(0x7FFFFFFF, 0x80000000, 0x00007FFF, 0) },
         { "eqv", spu_eqv(3, 4, 5), words(0xFFFFFFFF, 0x80000001, 0x0001FFFF, 0x00010001) },
         { "selb", spu_selb(3, 4, 5, 6), words(0x80000000, 0x7F00FF01, 0x00018000, 0x0001FFFF) },
+        /* the rest of ISA 3 and 5 to 7, computed apart from the model: also of register 8, a
+         * count in each element, 9, a shuffle's control, 10 and 11, and 12, a count and address */
+        { "addx", spu_addx(3, 4, 5), words(0x00000000, 0x80000000, 0x00010001, 0x00010001) },
+        { "sfx", spu_sfx(3, 4, 5), words(0xFFFFFFFF, 0x80000001, 0xFFFE0000, 0x0002FFFE) },
+        { "cg", spu_cg(3, 4, 5), words(0x00000001, 0x00000000, 0x00000001, 0x00000001) },
+        { "cgx", spu_cgx(3, 4, 5), words(0x00000001, 0x00000000, 0x00000001, 0x00000001) },
+        { "bg", spu_bg(3, 4, 5), words(0x00000001, 0x00000000, 0x00000001, 0x00000000) },
+        { "bgx", spu_bgx(3, 4, 5), words(0x00000000, 0x00000000, 0x00000001, 0x00000000) },
+        { "mpy", spu_mpy(3, 10, 11), words(0xFFBA9900, 0x18EF456F, 0x08268680, 0xEB5FC670) },
+        { "mpyu", spu_mpyu(3, 10, 11), words(0x45219900, 0x675F456F, 0xA4AE8680, 0x1D6FC670) },
+        { "mpyi", spu_mpyi(3, 10, -2), words(0xFFFF7532, 0x00006422, 0x00008AD0, 0xFFFF9BE0) },
+        { "mpyui", spu_mpyui(3, 10, -2), words(0x45667532, 0xCDED6422, 0xBA968AD0, 0x320F9BE0) },
+        { "mpya", spu_mpya(3, 10, 11, 5), words(0x7FBA9900, 0x18EF4570, 0x08260680, 0xEB61C66F) },
+        { "mpyh", spu_mpyh(3, 10, 11), words(0xDD000000, 0xDF2B0000, 0x4A400000, 0x9E4C0000) },
+        { "mpys", spu_mpys(3, 10, 11), words(0xFFFFFFBA, 0x000018EF, 0x00000826, 0xFFFFEB5F) },
+        { "mpyhh", spu_mpyhh(3, 10, 11), words(0x0090EE80, 0xFF1442AA, 0x0044A478, 0xD6435710) },
+        { "mpyhhu", spu_mpyhhu(3, 10, 11), words(0x0090EE80, 0x011242AA, 0xC2F2A478, 0x4C975710) },
+        { "mpyhha", spu_mpyhha(3, 10, 11), words(0x12C4EE80, 0xFF149922, 0x0044A477, 0x56435711) },
+        { "mpyhhau", spu_mpyhhau(3, 10, 11), words(0x12C4EE80, 0x01129922, 0xC2F2A477, 0xCC975711) },
+        { "clz", spu_clz(3, 4), words(0x00000000, 0x00000001, 0x0000000F, 0x00000000) },
+        { "cntb", spu_cntb(3, 11), words(0x07010800, 0x01070102, 0x04040404, 0x04040404) },
+        { "fsmb", spu_fsmb(3, 9), words(0x000000FF, 0x00000000, 0xFF000000, 0x00000000) },
+        { "fsmh", spu_fsmh(3, 9), words(0xFFFF0000, 0x00000000, 0x00000000, 0x00000000) },
+        { "fsm", spu_fsm(3, 10), words(0x00000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF) },
+        { "gbb", spu_gbb(3, 9), words(0x000042FA, 0x00000000, 0x00000000, 0x00000000) },
+        { "gbh", spu_gbh(3, 9), words(0x0000008C, 0x00000000, 0x00000000, 0x00000000) },
+        { "gb", spu_gb(3, 4), words(0x00000005, 0x00000000, 0x00000000, 0x00000000) },
+        { "avgb", spu_avgb(3, 10, 11), words(0x4052A234, 0x45D5A7B8, 0xE1D7CEC4, 0x8E84644C) },
+        { "absdb", spu_absdb(3, 10, 11), words(0x7E5DBA67, 0x88534D6E, 0x3B0A2758, 0x2F606477) },
+        { "sumb", spu_sumb(3, 10, 11), words(0x01FE00D0, 0x020002F0, 0x0366032C, 0x0276010C) },
+        { "xsbh", spu_xsbh(3, 11), words(0xFF800000, 0xFFFEFF81, 0xFFD2FFF0, 0xFFB4FF87) },
+        { "xshw", spu_xshw(3, 11), words(0xFFFFFF00, 0xFFFF8081, 0xFFFFE1F0, 0xFFFF9687) },
+        { "xswd", spu_xswd(3, 5), words(0x00000000, 0x00000001, 0x00000000, 0x0001FFFF) },
+        { "shufb", spu_shufb(3, 10, 11, 9), words(0x01877F00, 0xFF808701, 0x00FF8010, 0xAB0100E1) },
+        { "shlh", spu_shlh(3, 10, 8), words(0x01238ACE, 0x00000000, 0x00000000, 0x00003210) },
+        { "roth", spu_roth(3, 10, 8), words(0x01238ACE, 0xC4D5E6F7, 0xFEDCA98B, 0x3B2A3210) },
+        { "rothm", spu_rothm(3, 10, 8), words(0x01230000, 0x44D566F7, 0x0000000B, 0x3B2A3210) },
+        { "rotmah", spu_rotmah(3, 10, 8), words(0x01230000, 0xC4D5E6F7, 0xFFFFFFFB, 0x3B2A3210) },
+        { "shlhi", spu_shlhi(3, 10, 4), words(0x12305670, 0x9AB0DEF0, 0xEDC0A980, 0x65402100) },
+        { "rothi", spu_rothi(3, 10, 4), words(0x12305674, 0x9AB8DEFC, 0xEDCFA98B, 0x65472103) },
+        { "rothmi", spu_rothmi(3, 10, -4), words(0x00120456, 0x089A0CDE, 0x0FED0BA9, 0x07650321) },
+        { "rotmahi", spu_rotmahi(3, 10, -4), words(0x00120456, 0xF89AFCDE, 0xFFEDFBA9, 0x07650321) },
+        { "shlhi", spu_shlhi(3, 10, 16), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "rothi", spu_rothi(3, 10, 16), words(0x01234567, 0x89ABCDEF, 0xFEDCBA98, 0x76543210) },
+        { "rothmi", spu_rothmi(3, 10, -16), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "rotmahi", spu_rotmahi(3, 10, -16), words(0x00000000, 0xFFFFFFFF, 0xFFFFFFFF, 0x00000000) },
+        { "shl", spu_shl(3, 10, 8), words(0x00000000, 0x00000000, 0x00000000, 0x76543210) },
+        { "rot", spu_rot(3, 10, 8), words(0x02468ACE, 0xC4D5E6F7, 0xA98FEDCB, 0x76543210) },
+        { "rotm", spu_rotm(3, 10, 8), words(0x00000000, 0x44D5E6F7, 0x000FEDCB, 0x76543210) },
+        { "rotma", spu_rotma(3, 10, 8), words(0x00000000, 0xC4D5E6F7, 0xFFFFEDCB, 0x76543210) },
+        { "shli", spu_shli(3, 10, 4), words(0x12345670, 0x9ABCDEF0, 0xEDCBA980, 0x65432100) },
+        { "roti", spu_roti(3, 10, 4), words(0x12345670, 0x9ABCDEF8, 0xEDCBA98F, 0x65432107) },
+        { "rotmi", spu_rotmi(3, 10, -4), words(0x00123456, 0x089ABCDE, 0x0FEDCBA9, 0x07654321) },
+        { "rotmai", spu_rotmai(3, 10, -4), words(0x00123456, 0xF89ABCDE, 0xFFEDCBA9, 0x07654321) },
+        { "shli", spu_shli(3, 10, 32), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "roti", spu_roti(3, 10, 32), words(0x01234567, 0x89ABCDEF, 0xFEDCBA98, 0x76543210) },
+        { "rotmi", spu_rotmi(3, 10, -32), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "rotmai", spu_rotmai(3, 10, -32), words(0x00000000, 0xFFFFFFFF, 0xFFFFFFFF, 0x00000000) },
+        { "shlqbi", spu_shlqbi(3, 10, 12), words(0x12345678, 0x9ABCDEFF, 0xEDCBA987, 0x65432100) },
+        { "shlqbii", spu_shlqbii(3, 10, 7), words(0x91A2B3C4, 0xD5E6F7FF, 0x6E5D4C3B, 0x2A190800) },
+        { "shlqby", spu_shlqby(3, 10, 12), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "shlqbyi", spu_shlqbyi(3, 10, 3), words(0x6789ABCD, 0xEFFEDCBA, 0x98765432, 0x10000000) },
+        { "shlqbyi", spu_shlqbyi(3, 10, 16), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "shlqbybi", spu_shlqbybi(3, 10, 12), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "rotqbi", spu_rotqbi(3, 10, 12), words(0x12345678, 0x9ABCDEFF, 0xEDCBA987, 0x65432100) },
+        { "rotqbii", spu_rotqbii(3, 10, 7), words(0x91A2B3C4, 0xD5E6F7FF, 0x6E5D4C3B, 0x2A190800) },
+        { "rotqby", spu_rotqby(3, 10, 12), words(0x89ABCDEF, 0xFEDCBA98, 0x76543210, 0x01234567) },
+        { "rotqbyi", spu_rotqbyi(3, 10, 19), words(0x6789ABCD, 0xEFFEDCBA, 0x98765432, 0x10012345) },
+        { "rotqbybi", spu_rotqbybi(3, 10, 12), words(0x32100123, 0x456789AB, 0xCDEFFEDC, 0xBA987654) },
+        { "rotqmbi", spu_rotqmbi(3, 10, 12), words(0x00123456, 0x789ABCDE, 0xFFEDCBA9, 0x87654321) },
+        { "rotqmbii", spu_rotqmbii(3, 10, -1), words(0x0091A2B3, 0xC4D5E6F7, 0xFF6E5D4C, 0x3B2A1908) },
+        { "rotqmby", spu_rotqmby(3, 10, 12), words(0x00000000, 0x00000000, 0x00000000, 0x01234567) },
+        { "rotqmbyi", spu_rotqmbyi(3, 10, -15), words(0x00000000, 0x00000000, 0x00000000, 0x00000001) },
+        { "rotqmbyi", spu_rotqmbyi(3, 10, 16), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "rotqmbybi", spu_rotqmbybi(3, 10, 12), words(0x00000123, 0x456789AB, 0xCDEFFEDC, 0xBA987654) },
+        { "ceqb", spu_ceqb(3, 4, 5), words(0xFFFFFFFF, 0x00000000, 0x0000FFFF, 0x00000000) },
+        { "cgtb", spu_cgtb(3, 10, 11), words(0x00FFFFFF, 0x0000FFFF, 0xFFFF0000, 0xFFFFFFFF) },
+        { "clgtb", spu_clgtb(3, 10, 11), words(0x000000FF, 0xFF00FFFF, 0xFFFF0000, 0x00000000) },
+        { "ceqbi", spu_ceqbi(3, 4, -1), words(0x00000000, 0x00FFFFFF, 0x00000000, 0xFFFF0000) },
+        { "cgtbi", spu_cgtbi(3, 4, -1), words(0x00FFFFFF, 0xFF000000, 0xFFFF00FF, 0x0000FFFF) },
+        { "clgtbi", spu_clgtbi(3, 4, -2), words(0x00000000, 0x00FFFFFF, 0x00000000, 0xFFFF0000) },
+        { "ceqh", spu_ceqh(3, 4, 5), words(0xFFFFFFFF, 0x00000000, 0x0000FFFF, 0x00000000) },
+        { "cgth", spu_cgth(3, 10, 11), words(0x0000FFFF, 0x0000FFFF, 0xFFFF0000, 0xFFFFFFFF) },
+        { "clgth", spu_clgth(3, 10, 11), words(0x00000000, 0xFFFFFFFF, 0xFFFF0000, 0x00000000) },
+        { "ceqhi", spu_ceqhi(3, 4, -1), words(0x00000000, 0x0000FFFF, 0x00000000, 0xFFFF0000) },
+        { "cgthi", spu_cgthi(3, 4, -1), words(0x0000FFFF, 0xFFFF0000, 0xFFFF0000, 0x0000FFFF) },
+        { "clgthi", spu_clgthi(3, 4, -2), words(0x00000000, 0x0000FFFF, 0x00000000, 0xFFFF0000) },
+        { "ceq", spu_ceq(3, 4, 5), words(0xFFFFFFFF, 0x00000000, 0x00000000, 0x00000000) },
+        { "cgt", spu_cgt(3, 10, 11), words(0x00000000, 0x00000000, 0xFFFFFFFF, 0xFFFFFFFF) },
+        { "clgt", spu_clgt(3, 10, 11), words(0x00000000, 0xFFFFFFFF, 0xFFFFFFFF, 0x00000000) },
+        { "ceqi", spu_ceqi(3, 4, -1), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "cgti", spu_cgti(3, 4, -1), words(0x00000000, 0xFFFFFFFF, 0xFFFFFFFF, 0x00000000) },
+        { "clgti", spu_clgti(3, 4, -2), words(0x00000000, 0x00000000, 0x00000000, 0x00000000) },
+        { "cbd", spu_cbd(3, 12, 7), words(0x10111213, 0x14151617, 0x18191A03, 0x1C1D1E1F) },
+        { "cbd", spu_cbd(3, 12, -1), words(0x10111203, 0x14151617, 0x18191A1B, 0x1C1D1E1F) },
+        { "cbx", spu_cbx(3, 12, 5), words(0x10111213, 0x03151617, 0x18191A1B, 0x1C1D1E1F) },
+        { "chd", spu_chd(3, 12, 7), words(0x10111213, 0x14151617, 0x18190203, 0x1C1D1E1F) },
+        { "chd", spu_chd(3, 12, -1), words(0x10110203, 0x14151617, 0x18191A1B, 0x1C1D1E1F) },
+        { "chx", spu_chx(3, 12, 5), words(0x10111213, 0x02031617, 0x18191A1B, 0x1C1D1E1F) },
+        { "cwd", spu_cwd(3, 12, 7), words(0x10111213, 0x14151617, 0x00010203, 0x1C1D1E1F) },
+        { "cwd", spu_cwd(3, 12, -1), words(0x00010203, 0x14151617, 0x18191A1B, 0x1C1D1E1F) },
+        { "cwx", spu_cwx(3, 12, 5), words(0x10111213, 0x00010203, 0x18191A1B, 0x1C1D1E1F) },
+        { "cdd", spu_cdd(3, 12, 7), words(0x10111213, 0x14151617, 0x00010203, 0x04050607) },
+        { "cdd", spu_cdd(3, 12, -1), words(0x00010203, 0x04050607, 0x18191A1B, 0x1C1D1E1F) },
+        { "cdx", spu_cdx(3, 12, 5), words(0x00010203, 0x04050607, 0x18191A1B, 0x1C1D1E1F) },
         { "mfspr", spu_mfspr(3, 5), splat(0) },
         { "mtspr", spu_mtspr(3, 5), T },
         { "nop", spu_nop(3), T },
@@ -355,6 +645,11 @@ static void test_written_out(uam_machine *m)
         set_r(m, 5, B);
         set_r(m, 6, C);
         set_r(m, 7, words(0x00010000, 0, 0, 0x00000001));
+        set_r(m, 8, words(0x00000021, 0xFFFFFFFF, 0xFFF0FFF4, 0x001F0040));
+        set_r(m, 9, words(0x001F1080, 0xC0E07F20, 0xBFDFFF0F, 0x05608F1A));
+        set_r(m, 10, words(0x01234567, 0x89ABCDEF, 0xFEDCBA98, 0x76543210));
+        set_r(m, 11, words(0x7F80FF00, 0x01FE8081, 0xC3D2E1F0, 0xA5B49687));
+        set_r(m, 12, words(0xFFF0FFF4, 1, 2, 3));
         run_at(m, 0x1000, 1);
         check_r(m, 3, t[k].want, t[k].name);
         check_r(m, 4, A, "RA is left");
@@ -362,11 +657,15 @@ static void test_written_out(uam_machine *m)
     }
 }
 
+/* Every instruction of ISA 3 to 7 that only computes a register. */
 static const spu_op data_ops[] = {
-    SPU_OP_ilh, SPU_OP_ilhu, SPU_OP_il, SPU_OP_ila, SPU_OP_iohl, SPU_OP_fsmbi, SPU_OP_a, SPU_OP_ai, SPU_OP_ah,
-    SPU_OP_ahi, SPU_OP_sf, SPU_OP_sfi, SPU_OP_sfh, SPU_OP_sfhi, SPU_OP_and, SPU_OP_andc, SPU_OP_or, SPU_OP_orc,
-    SPU_OP_xor, SPU_OP_nand, SPU_OP_nor, SPU_OP_eqv, SPU_OP_selb, SPU_OP_andbi, SPU_OP_andhi, SPU_OP_andi,
-    SPU_OP_orbi, SPU_OP_orhi, SPU_OP_ori, SPU_OP_xorbi, SPU_OP_xorhi, SPU_OP_xori, SPU_OP_orx, SPU_OP_mfspr,
+    SPU_OP_cbd, SPU_OP_cbx, SPU_OP_chd, SPU_OP_chx, SPU_OP_cwd, SPU_OP_cwx, SPU_OP_cdd, SPU_OP_cdx,
+    SPU_OP_ceqb, SPU_OP_ceqbi, SPU_OP_ceqh, SPU_OP_ceqhi, SPU_OP_ceq, SPU_OP_ceqi, SPU_OP_cgtb, SPU_OP_cgtbi,
+    SPU_OP_cgth, SPU_OP_cgthi, SPU_OP_cgt, SPU_OP_cgti, SPU_OP_clgtb, SPU_OP_clgtbi, SPU_OP_clgth, SPU_OP_clgthi,
+    SPU_OP_clgt, SPU_OP_clgti, SPU_OP_mfspr,
+#define X(name, fmt, op) SPU_OP_##name,
+    SPU_OPS_CONST(X) SPU_OPS_INTEGER(X) SPU_OPS_SHIFT(X)
+#undef X
 };
 #define N_DATA (sizeof(data_ops) / sizeof(data_ops[0]))
 
@@ -432,6 +731,118 @@ static void test_data(uam_machine *m)
             CHECK(model_data(i, r[i.ra], r[i.rb], r[i.rc], r[i.rt], &want), "the model has %s", spu_op_name(i.op));
             check_r(m, (unsigned)rt, want, spu_op_name(i.op));
         }
+}
+
+/* One instruction on these operands (RT, RA, RB, RC in registers 3 to 6) against the model. */
+static void data_case(uam_machine *m, uint32_t w, quad t, quad a, quad b, quad c)
+{
+    const spu_insn i = spu_decode(w);
+    static uam_machine *in;
+    static uint32_t at_1000;
+    quad want;
+    if (in != m || at_1000 != w)   /* else it is there, and translated */
+        put32(m, 0x1000, at_1000 = w);
+    in = m;
+    set_r(m, 3, t);
+    set_r(m, 4, a);
+    set_r(m, 5, b);
+    set_r(m, 6, c);
+    run_at(m, 0x1000, 1);
+    CHECK(model_data(i, a, b, c, t, &want), "the model has %s", spu_op_name(i.op));
+    char what[32];
+    snprintf(what, sizeof(what), "%s, word %08x", spu_op_name(i.op), w);
+    check_r(m, 3, want, what);
+}
+
+/* Operands taken through all their values where these are few. */
+static void test_sweeps(uam_machine *m)
+{
+    const quad P = words(0x8123C567, 0x7654BA98, 0xFFFF0001, 0x80010000);
+    const quad Q = words(0x7F80FF00, 0x01FE8081, 0xC3D2E1F0, 0xA5B49687), O = splat(0);
+    /* every count, in every element, below garbage that is no part of it */
+    static const spu_op by_register[] = {
+#define X(name, fmt, op) X_##fmt(SPU_OP_##name)
+#define X_RR(o) o,
+#define X_RI7(o)
+        SPU_OPS_SHIFT(X)
+#undef X_RR
+#undef X_RI7
+    };
+    static const spu_op by_immediate[] = {
+#define X_RR(o)
+#define X_RI7(o) o,
+        SPU_OPS_SHIFT(X) SPU_OP_cbd, SPU_OP_chd, SPU_OP_cwd, SPU_OP_cdd,
+#undef X_RR
+#undef X_RI7
+#undef X
+    };
+    for (unsigned k = 0; k < sizeof(by_register) / sizeof(by_register[0]); k++) {
+        const uint32_t w = assemble(by_register[k], 3, 4, 5, 6);
+        for (uint32_t n = 0; n < 512; n++) {
+            uint32_t h[8];
+            for (unsigned e = 0; e < 8; e++)
+                h[e] = (n * (e == 1 ? 1 : 2 * e + 1)) & 0xFFFF;   /* element 1: the preferred slot's */
+            data_case(m, w, O, n & 1 ? P : Q, halfwords(h), O);
+        }
+    }
+    for (unsigned k = 0; k < sizeof(by_immediate) / sizeof(by_immediate[0]); k++)
+        for (uint32_t n = 0; n < 128; n++) {
+            const uint32_t w = (assemble(by_immediate[k], 3, 4, 0, 0) & ~(0x7Fu << 14)) | n << 14;
+            data_case(m, w, O, P, O, O);
+            data_case(m, w, O, Q, O, O);
+        }
+    for (uint32_t n = 0; n < 256; n += 16) {   /* every control byte of a shuffle, twice over */
+        quad c, r;
+        for (unsigned k = 0; k < 16; k++) {
+            c.b[k] = (uint8_t)(n + k);
+            r.b[15 - k] = c.b[k];
+        }
+        data_case(m, spu_shufb(3, 4, 5, 6), O, P, Q, c);
+        data_case(m, spu_shufb(3, 4, 5, 6), O, P, Q, r);
+    }
+    /* every pair of bytes */
+    const uint32_t bytes[] = { spu_ceqb(3, 4, 5), spu_cgtb(3, 4, 5), spu_clgtb(3, 4, 5), spu_avgb(3, 4, 5),
+                               spu_absdb(3, 4, 5), spu_sumb(3, 4, 5) };
+    for (unsigned k = 0; k < sizeof(bytes) / 4; k++)
+        for (uint32_t n = 0; n < 0x10000; n += 16) {
+            quad a, b;
+            for (unsigned e = 0; e < 16; e++) {   /* neighbours that differ, for a carry between them */
+                a.b[e] = (uint8_t)((n + e) >> 8 ^ (e & 3) * 0x55);
+                b.b[e] = (uint8_t)(n + e);
+            }
+            data_case(m, bytes[k], O, a, b, O);
+        }
+    /* every mask */
+    for (uint32_t n = 0; n < 0x10000; n += n < 0x400 ? 1 : 0x11) {
+        data_case(m, spu_fsmb(3, 4), O, words(n | 0xFFFF0000, n, 0, 0), O, O);
+        data_case(m, spu_fsmh(3, 4), O, words(n, 0, 0, 0), O, O);
+        data_case(m, spu_fsm(3, 4), O, words(n, 0, 0, 0), O, O);
+        const quad g = form(16, n);
+        data_case(m, spu_gbb(3, 4), O, g, O, O);
+        data_case(m, spu_gbh(3, 4), O, g, O, O);
+        data_case(m, spu_gb(3, 4), O, g, O, O);
+    }
+    /* words and halfwords at their edges, each with each, with both carries in and words
+     * around them that carry and that do not */
+    static const uint32_t edge[] = { 0, 1, 2, 0x7FFF, 0x8000, 0x8001, 0xFFFF, 0x10000, 0x7FFF8000, 0x7FFFFFFF, 0x80000000,
+                                     0x80000001, 0x80008000, 0xFFFE0001, 0xFFFF0000, 0xFFFF7FFF, 0xFFFFFFFE, 0xFFFFFFFF };
+#define N_EDGE (sizeof(edge) / 4)
+    static const spu_op pairs[] = {
+        SPU_OP_addx, SPU_OP_cg, SPU_OP_cgx, SPU_OP_sfx, SPU_OP_bg, SPU_OP_bgx, SPU_OP_mpy, SPU_OP_mpyu, SPU_OP_mpya,
+        SPU_OP_mpyh, SPU_OP_mpys, SPU_OP_mpyhh, SPU_OP_mpyhha, SPU_OP_mpyhhu, SPU_OP_mpyhhau, SPU_OP_ceqh, SPU_OP_ceq,
+        SPU_OP_cgth, SPU_OP_cgt, SPU_OP_clgth, SPU_OP_clgt, SPU_OP_a, SPU_OP_ah, SPU_OP_sf, SPU_OP_sfh, SPU_OP_clz,
+        SPU_OP_xsbh, SPU_OP_xshw, SPU_OP_xswd, SPU_OP_cntb,
+    };
+    for (unsigned k = 0; k < sizeof(pairs) / sizeof(pairs[0]); k++) {
+        const uint32_t w = assemble(pairs[k], 3, 4, 5, 6);
+        for (unsigned x = 0; x < N_EDGE; x++)
+            for (unsigned y = 0; y < N_EDGE; y++)
+                for (uint32_t c = 0; c < 4; c++) {
+                    const uint32_t f = 0 - (c >> 1);
+                    const quad a = words(edge[x], f, f, edge[x]), b = words(edge[y], f, f, edge[y]);
+                    data_case(m, w, splat((c & 1) | 0xFFFFFFFE), a, b, words(edge[y], c, ~c, edge[x]));
+                }
+    }
 }
 
 /* ---- memory ---- */
@@ -1029,6 +1440,7 @@ int main(void)
         uam_machine *m = machine();
         test_written_out(m);
         test_data(m);
+        test_sweeps(m);
         test_memory(m);
         test_branches(m);
         test_self_modified(m);
