@@ -318,8 +318,8 @@ isa/mips32/       mips_lift.c mips_system.c mips16.c (MIPS16e) mips_umips.c (mic
                   mips_fpu.c mips_dsp.c (the DSP ASE) umips_dsp.h mips.h (private)
 isa/arm/          arm_lift.c (A32 and the shared emitters) arm_thumb.c (T16/T32) arm_system.c
                   arm.h (private)
-isa/ppc32/        ppc_lift.c ppc_fpu.c ppc_vec.c ppc_vec_ops.c ppc_mmu.c ppc_booke.c ppc_system.c
-                  ppc.h ppc_vec.h (private)
+isa/ppc32/        ppc_lift.c ppc_fpu.c ppc_vec.c ppc_vec_ops.c ppc_vec_fp.c ppc_mmu.c ppc_booke.c
+                  ppc_system.c ppc.h ppc_vec.h (private)
 isa/avr8/         avr_lift.c avr_system.c avr_des.c avr.h (private)
 isa/avr32/        avr32_dec.c avr32_op.h avr32_lift.c avr32_dsp.c avr32_system.c avr32.h (private)
 isa/pic8/         pic_lift.c pic_system.c pic.h (private)
@@ -847,10 +847,10 @@ devices.
   eight wired-OR inputs; an interrupt controller (OpenPIC, a SoC's own) is the board's.
   The vector facility (AltiVec) is a descriptor of its own, `uam_isa_ppc32v` (`ppc-ref -o
   altivec=1`): the classic processor with the vector registers, the VSCR, VRSAVE, MSR[VEC]
-  and the vector-unavailable interrupt; all its instructions but the
-  floating-point ones, which are illegal so far. The unaligned loads and stores some
-  implementations add (`lvlx`, `lvrx`, `stvlx`, `stvrx` and their `l` forms) exist with
-  `UAM_PPC_EXTRA_VLX` in the model's `extras`, which no reference identity has.
+  and the vector-unavailable interrupt, and all its instructions, floating point included
+  ([`uam-isa.md`](uam-isa.md) 10c: NJ, NaNs, what the estimates give). The unaligned loads
+  and stores some implementations add (`lvlx`, `lvrx`, `stvlx`, `stvrx` and their `l` forms)
+  exist with `UAM_PPC_EXTRA_VLX` in the model's `extras`, which no reference identity has.
   `cpu->priv` carries MSR[PR], MSR[FP] and the trace (Book E: debug event) enables, so
   privileged and FP-unavailable checks are made when a block is lifted, and MSR[IR] and
   MSR[DR] (Book E: IS and DS), so that a change of them or of PR alone (every exception and
@@ -861,7 +861,7 @@ devices.
   translations, and one written with the value it holds drops nothing. MSR[POW] (Book E: MSR[WE]) sleeps until an interrupt the processor can
   take. A Book E timer has a scheduler event only while its interrupt or reset could happen.
   Not modelled: Book E little-endian pages (E), debug address compares, the 40x and 8xx
-  privileged architectures, AltiVec and SPE.
+  privileged architectures, AltiVec with Book E, and SPE.
 - **8-bit AVR** (`isa/avr8`, `uam/isa/avr.h`): one descriptor for every core family of the AVR
   Instruction Set Manual; the CPU model (`uam_avr_configure`) names the family (AVRe, AVRe+,
   AVRxm, AVRxt, AVRrc), the optional instructions, the program memory size (above 128 KiB
@@ -1631,9 +1631,11 @@ Implemented (`meson test -C build`):
 - PowerPC vector facility (`test_ppc_vec`, on the interpreter and the JIT): availability,
   every form at every offset of a quadword, faults, the integer arithmetic over every pair
   of bytes and the edges of wider elements with SAT and CR6, the permutes, packs, multiplies
-  and sums across likewise, the unaligned loads and stores, random programs against a model that
-  works on bytes and numbers, snapshots, the debugger view and what `uam_ppc_configure` refuses; the
-  firmware `vectest` does the same with a compiler's code on `ppc-ref -o altivec=1`.
+  and sums across likewise, the floating point with NJ 0 and 1 over every pair (triple) of
+  edge values and against the manual's tables, with a digest that is the same on every host,
+  the unaligned loads and stores, random programs against a model that works on bytes and
+  numbers, snapshots, the debugger view and what `uam_ppc_configure` refuses; the firmware
+  `vectest` does the same with a compiler's code on `ppc-ref -o altivec=1`.
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC
   under every backend: each verdict and its detail, identical maps and results across
   backends and across restores, paired and begin-only modes, the exception-class policy,

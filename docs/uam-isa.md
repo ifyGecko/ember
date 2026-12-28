@@ -1077,6 +1077,22 @@ PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32
   modulo packs (the same steps backwards). The helper has `vperm`, the saturating and pixel
   packs, the pixel unpacks, the multiplies, multiply-sums and sums across. A sum is exact until
   it is whole; only then does it saturate or wrap.
+- **Vector floating point: the helper, on the software floating-point core**
+  (`isa/ppc32/ppc_vec_fp.c`), not F ops: an F op's flags end up in the FPSCR, which no vector
+  instruction may touch. Four binary32 elements, rounded to nearest, nothing raised but
+  VSCR[SAT] by the conversions to integers. `vmaddfp` and `vnmsubfp` round once. A NaN operand
+  is the result, quieted, vA's before vB's before vC's (vB is the addend); an invalid operation
+  gives 0x7FC00000. With VSCR[NJ] set a denormal operand is a zero of its sign, and so is a
+  result below 2^-126 before rounding. The editions of the manual differ on whether `vrfip` and
+  `vrfim` flush their operand; they do here, as its general rule has it. -2^31 converts to a
+  signed word without SAT, being in range.
+- **The estimates are ember's own definition**, one value on every host, where the architecture
+  only bounds the error: `vrefp` is the correctly rounded 1/x; `vrsqrtefp` the correctly
+  rounded reciprocal of the correctly rounded square root, within 1.5 units in the last place;
+  `vexptefp` the correctly rounded 2^x and `vlogefp` the correctly rounded log2(x), from the
+  core's 80-bit functions (every operand was checked: none lies near enough to a tie for their
+  error to matter). NJ applies as to the arithmetic. A processor's own estimates are coarser
+  and differ from these, so a guest that depends on their exact bits does too.
 - **Unaligned vector loads and stores** (`UAM_PPC_EXTRA_VLX`). `lvlx` and `lvrx` load the
   aligned quadword and shift it as one 128-bit integer, `lvrx` of an aligned address under a
   false guard, since it accesses nothing. `stvlx` and `stvrx` are guarded `ST`s of 1, 2, 4 and 8
