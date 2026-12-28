@@ -28,6 +28,12 @@
 #define PPC_CR_OFF(f)    (144u + (uint32_t)(f))
 #define PPC_FPR_OFF(i)   (152u + (uint32_t)(i) * 8u)
 #define PPC_REGFILE_SIZE (152u + 32u * 8u)
+/* The 32-bit descriptor with the vector facility (ppc32v): the same, then the VSCR, VRSAVE
+ * and the 32 vector registers, each a 128-bit little-endian integer on a 16-byte boundary. */
+#define PPC_VSCR_OFF     408u
+#define PPC_VRSAVE_OFF   412u
+#define PPC_VR_OFF(i)    (416u + (uint32_t)(i) * 16u)
+#define PPCV_REGFILE_SIZE (416u + 32u * 16u)
 
 /*
  * A descriptor's register layout: the width of a GPR, LR and CTR (and of the MSR, SRR0,
@@ -44,9 +50,11 @@ typedef struct ppc_layout {
     uint32_t so, ov, ca, bc;
     uint32_t cr;            /* CR0; field n lies n bytes on */
     uint32_t fpr;           /* FPR0; FPR n lies 8 * n bytes on */
+    uint32_t vscr, vrsave;  /* 32 bits each */
+    uint32_t vr;            /* VR0; VR n lies 16 * n bytes on. 0: no vector registers */
 } ppc_layout;
 
-extern const ppc_layout ppc_layout32, ppc_layout64;   /* ppc_system.c */
+extern const ppc_layout ppc_layout32, ppc_layout32v, ppc_layout64;   /* ppc_system.c */
 
 /*
  * Register file of the 64-bit descriptor: the same registers in the same order, GPRs, LR
@@ -68,6 +76,14 @@ extern const ppc_layout ppc_layout32, ppc_layout64;   /* ppc_system.c */
 static inline uint32_t ppc_gpr_off(const ppc_layout *l, unsigned n) { return l->gpr + n * (l->reg_bits / 8); }
 static inline uint32_t ppc_cr_off(const ppc_layout *l, unsigned f) { return l->cr + f; }
 static inline uint32_t ppc_fpr_off(const ppc_layout *l, unsigned n) { return l->fpr + n * 8; }
+/* VR n: its doubleword 0 (the most significant) at + 8, its byte element k at + 15 - k. */
+static inline uint32_t ppc_vr_off(const ppc_layout *l, unsigned n) { return l->vr + n * 16; }
+static inline uint32_t ppc_vr_byte(const ppc_layout *l, unsigned n, unsigned k) { return ppc_vr_off(l, n) + 15 - k; }
+
+/* The VSCR's defined bits, NJ and SAT; the others are kept 0. */
+#define PPC_VSCR_NJ   0x00010000u
+#define PPC_VSCR_SAT  0x00000001u
+#define PPC_VSCR_MASK (PPC_VSCR_NJ | PPC_VSCR_SAT)
 
 /* CR field bits (in a field's byte). */
 #define CR_LT 8u
@@ -79,6 +95,7 @@ static inline uint32_t ppc_fpr_off(const ppc_layout *l, unsigned n) { return l->
  * 64-bit MSR. */
 #define MSR_SF  (UINT64_C(1) << 63)   /* 64-bit mode */
 #define MSR_HV  (UINT64_C(1) << 60)   /* hypervisor state */
+#define MSR_VEC (UINT64_C(1) << 25)   /* the vector facility is available */
 #define MSR_POW (UINT64_C(1) << 18)
 #define MSR_ILE (UINT64_C(1) << 16)
 #define MSR_EE  (UINT64_C(1) << 15)
@@ -101,7 +118,8 @@ static inline uint32_t ppc_fpr_off(const ppc_layout *l, unsigned n) { return l->
 #define MSR_DE  (UINT64_C(1) << 9)
 #define MSR_IS  (UINT64_C(1) << 5)
 #define MSR_DS  (UINT64_C(1) << 4)
-/* MSR bits saved in SRR1 by an interrupt and restored by rfi: 16-23, 25-27, 30-31. */
+/* MSR bits saved in SRR1 by an interrupt and restored by rfi: 16-23, 25-27, 30-31 (and 6,
+ * VEC, on a hart with the vector facility: ppc_srr1_mask). */
 #define MSR_SRR1_MASK UINT64_C(0xFF73)
 /* The same on the 64-bit descriptor: bits 0-32, 37-41, 48-63 (33-36 and 42-47 are the
  * interrupt's own). */
@@ -138,6 +156,7 @@ static inline uint32_t ppc_fpr_off(const ppc_layout *l, unsigned n) { return l->
 #define PPC_PRIV_IR 16u   /* MSR[IR], Book E MSR[IS] */
 #define PPC_PRIV_DR 32u   /* MSR[DR], Book E MSR[DS] */
 #define PPC_PRIV_SF 64u   /* MSR[SF]: 64-bit mode; never set on the 32-bit descriptor */
+#define PPC_PRIV_VEC 128u /* MSR[VEC]: the vector facility is available */
 
 /* cpu->code_key (ppc_update_code_key): the FPSCR enables an exception (VE, OE, UE, ZE or
  * XE), so the floating-point forms stay on the PPC_HELPER_FP helper (REDESIGN 20.16
@@ -155,6 +174,7 @@ enum {
     SPR_SPRG0 = 272, SPR_SPRG3 = 275, SPR_EAR = 282, SPR_TBL_W = 284, SPR_TBU_W = 285,
     SPR_PVR = 287, SPR_IBAT0U = 528, SPR_DBAT3L = 543, SPR_IBAT4U = 560, SPR_DBAT7L = 575,
     SPR_PIR = 1023,
+    SPR_VRSAVE = 256,        /* the vector facility's (Book E: USPRG0) */
     /* Book E */
     SPR_PID0 = 48, SPR_DECAR = 54, SPR_CSRR0 = 58, SPR_CSRR1 = 59, SPR_DEAR = 61, SPR_ESR = 62,
     SPR_IVPR = 63, SPR_USPRG0 = 256, SPR_SPRG4_R = 260, SPR_SPRG7_R = 263, SPR_SPRG4_W = 276,
@@ -180,6 +200,7 @@ enum {
     PPC_TRAP_TRAP,          /* program, trap (tw/twi) */
     PPC_TRAP_SC,            /* system call; tval = its LEV on the 64-bit descriptor (else 0) */
     PPC_TRAP_FPU,           /* floating point unavailable */
+    PPC_TRAP_VEC,           /* vector facility unavailable */
 };
 
 /* Translation fault sub-causes (uam_xlate.fault): DSISR-style bits. */
@@ -212,6 +233,7 @@ enum {
     PPC_HELPER_TLBIVAX,     /* (EA) */
     PPC_HELPER_MFDCR,       /* (dcrn) -> value */
     PPC_HELPER_MTDCR,       /* (dcrn, value) */
+    PPC_HELPER_VEC,         /* (insn): a vector instruction (ppc_vec.h) */
     PPC_HELPER__COUNT
 };
 
@@ -329,8 +351,31 @@ static inline uint64_t ppc_ea_val(const ppc_state *s, uint64_t v)
     return ppc_narrow(s) ? (uint32_t)v : ppc_reg_val(s, v);
 }
 
+/* The MSR bits an interrupt saves in SRR1 and rfi restores. */
+static inline uint64_t ppc_srr1_mask(const ppc_state *s)
+{
+    return (ppc_is64(s) ? MSR_SRR1_MASK64 : MSR_SRR1_MASK) | (s->cfg.altivec ? MSR_VEC : 0);
+}
+
 /* ppc_lift.c */
 uam_status ppc_lift(uam_lift_ctx *lc);
+
+/* ppc_vec.c: the vector facility */
+typedef enum ppc_vec_form {
+    PPC_VEC_NONE,     /* not a vector instruction, or one that is not implemented */
+    PPC_VEC_STREAM,   /* a data-stream touch: never unavailable */
+    PPC_VEC_REG,      /* works on registers alone */
+    PPC_VEC_EA,       /* has an effective address (rA|0) + rB */
+} ppc_vec_form;
+/* What instruction i, of primary opcode 4 or 31, is on a processor with `extras`
+ * (UAM_PPC_EXTRA_*). */
+ppc_vec_form ppc_vec_decode(uint32_t i, unsigned extras);
+/* Emit i, whose form is not PPC_VEC_NONE; helpers: the descriptor's; ea: its address, a
+ * register wide (PPC_VEC_EA). */
+void         ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table *helpers,
+                          uint32_t i, uam_ref ea);
+void         ppc_vec_dump(uam_cpu *cpu, FILE *out);
+extern const uam_gdb_arch ppc_vec_gdb;   /* the 32-bit view and the vector registers */
 
 /* ppc_fpu.c */
 uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
@@ -352,6 +397,9 @@ bool       ppc_peek_insn(uam_cpu *cpu, uint64_t pc, uint32_t *insn);
 
 /* ppc_system.c */
 extern const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT], ppc64_helpers[PPC_HELPER__COUNT];
+#define PPC_GDB_NREGS 71u   /* the 32-bit descriptor's debugger view */
+bool       ppc_gdb_read(uam_cpu *cpu, unsigned n, uint64_t *v);
+bool       ppc_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v);
 void       ppc_msr_write(uam_cpu *cpu, uint64_t v);
 uint64_t   ppc_ticks_now(uam_cpu *cpu);
 uint64_t   ppc_tb_now(uam_cpu *cpu);

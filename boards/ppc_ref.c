@@ -25,6 +25,9 @@
  * (TLB1 entry 0, 0xfffff000), and a watchdog reset resets the machine (a core
  * reset, TCR[WRC] = 1, only the processors). -o model=classic is the default.
  *
+ * -o altivec=1 gives the (classic) processors the vector facility: uam_isa_ppc32v with
+ * the identity uam_ppc_vec_ref. -o altivec=0 is the default.
+ *
  * The board places and records; the caller seals the world, which maps the devices,
  * connects the lines and resets the machine (uam/world.h).
  */
@@ -62,10 +65,16 @@ static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
         uam_log(UAM_LOG_ERROR, "ppc-ref", "cpus=%s: 1..%u", ncpu_opt, PPC_MAX_CPUS);
         return UAM_ERR_INVALID;
     }
+    const char *vec_opt = uam_board_config_option(cfg, "altivec");
+    const bool altivec = vec_opt && !strcmp(vec_opt, "1");
+    if (vec_opt && !altivec && strcmp(vec_opt, "0")) {
+        uam_log(UAM_LOG_ERROR, "ppc-ref", "altivec=%s: 0 or 1", vec_opt);
+        return UAM_ERR_INVALID;
+    }
     uam_machine *m = uam_machine_new(w, "main");
     if (!m)
         return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_harts(m, &uam_isa_ppc32, ncpu);
+    uam_status st = uam_machine_add_harts(m, altivec ? &uam_isa_ppc32v : &uam_isa_ppc32, ncpu);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "ppc-ref");
@@ -74,6 +83,10 @@ static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
     bool booke = model && !strcmp(model, "booke");
     if (model && !booke && strcmp(model, "classic")) {
         uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "model=%s: classic or booke", model);
+        return UAM_ERR_INVALID;
+    }
+    if (booke && altivec) {
+        uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "altivec=1 needs model=classic");
         return UAM_ERR_INVALID;
     }
     if (booke) {
@@ -146,6 +159,6 @@ static uam_status ppc_ref_build_clocked(uam_world *w, const uam_board_config *cf
 const uam_board uam_board_ppc_ref = {
     .name = "ppc-ref",
     .description = "32-bit PowerPC reference board (NS16550A UART, test finisher, boot ROM; "
-                   "-o cpus=N, -o model=classic|booke)",
+                   "-o cpus=N, -o model=classic|booke, -o altivec=1)",
     .build = ppc_ref_build_clocked,
 };

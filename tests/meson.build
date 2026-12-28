@@ -203,7 +203,7 @@ uam_test_run = executable('uam-test-run',
 m_dep = cc.find_library('m', required: false)
 core_dep = declare_dependency(include_directories: core_inc, dependencies: [uam_dep, m_dep])
 foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'fuzz',
-             'mutate', 'oracles', 'smp', 'ppc', 'ppc64', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
+             'mutate', 'oracles', 'smp', 'ppc', 'ppc64', 'ppc_vec', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
              'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link', 'xlate', 'bricks',
              'world', 'seal', 'clock', 'space', 'wire', 'cross_wire', 'world_snapshot', 'port',
              'instrument',
@@ -1099,7 +1099,9 @@ endif
 
 if have_ppc
   booke = ['-o', 'model=booke']
+  vec = ['-o', 'altivec=1']
   runs += [
+    ['ppc', 'vectest', uam_run, ['-b', 'ppc-ref'] + vec + ['--stats'], fw_ppc['vectest'], both],
     ['ppc', 'selftest', uam_run, ['-b', 'ppc-ref', '--stats'], fw_ppc['selftest'], both],
     ['ppc', 'smptest', uam_run, ['-b', 'ppc-ref', '-o', 'cpus=4'], fw_ppc['smptest'], both],
     ['ppc', 'smptest-unit', uam_run, ['-b', 'ppc-ref', '-o', 'cpus=4', '-o', 'clock=unit'],
@@ -1114,6 +1116,7 @@ if have_ppc
      ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
     ['ppc-selftest-booke', uam_run, 'ppc-ref', fw_ppc['selftest-booke'],
      ['1', '8000', '8400', '9500', '11900', '13000', '14850', '--'] + booke],
+    ['ppc-vectest', uam_run, 'ppc-ref', fw_ppc['vectest'], ['900', '60000', '150000', '195000', '500000', '832000', '880000', '930000', '970000', '1000000', '1060000', '1104000', '--'] + vec],
   ]
   # -n N on several harts (runner/insn-limit-check.sh)
   test('insn-limit-ppc', sh,
@@ -1122,6 +1125,7 @@ if have_ppc
   covs += [
     ['ppc-selftest', 'ppc-ref', fw_ppc['selftest'], []],
     ['ppc-selftest-booke', 'ppc-ref', fw_ppc['selftest-booke'], ['--'] + booke],
+    ['ppc-vectest', 'ppc-ref', fw_ppc['vectest'], ['--'] + vec],
   ]
   fuzzes += [['ppc', 'ppc-ref', [fw_ppc['fuzztarget'], fw_ppc['fuzztarget.bin']], {}, []]]
   test('uninit-ppc', sh, args: [uninit_check, uam_run, 'ppc-ref', fw_ppc['fuzztarget'], '0x800000'],

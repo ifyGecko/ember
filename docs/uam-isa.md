@@ -1053,6 +1053,50 @@ PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32
   helper).
 - **No delay slots, no IT state**: every branch ends its block with guarded `EXIT`s;
   `bc` decrements CTR with a `PUT` before them.
+- **Vector registers as pairs of doublewords** (`uam_isa_ppc32v`, `isa/ppc32/ppc_vec.c`). A
+  vector register is a 128-bit little-endian integer in the register file, as an x86 XMM
+  register is, so the architecture's byte element k lies at offset 15 - k. The loads and
+  stores, the logical instructions, `vsel`, the splats of immediates, `lvsl`/`lvsr` and the
+  VSCR moves are 64-bit `GET`/`PUT`/`LD`/`ST` and pure ops on the two halves. An element
+  load or store shifts by the address's place in its quadword: a shift of 64 or more gives
+  0, so each half takes one shift and nothing is tested. MSR[VEC] is in `cpu->priv`, as
+  MSR[FP] is.
+- **Vector integer arithmetic: IR where a few ops do a whole half, else one helper.** Pure
+  64-bit ops, the elements side by side and kept apart by masking their top bits: the modulo
+  sums and differences (`vaddu*m`, `vsubu*m`), the averages (`vavg*`) and the compares for
+  equality (`vcmpequ*`, CR6 from the two halves of the result). `vsl`, `vsr`, `vslo` and
+  `vsro` shift the two halves as one 128-bit integer. One `HELPER` with the instruction word
+  (`isa/ppc32/ppc_vec_ops.c`, plain integer C): the saturating sums and differences, the
+  carries (`vaddcuw`, `vsubcuw`), minimum, maximum, the compares for greater, and the shifts
+  and rotates by element. It reads and writes the vector registers, VSCR[SAT] and CR6 in the
+  register file itself. For `vsl` and `vsr` the architecture leaves the result undefined
+  unless every byte of vB has the same three low bits; here the last byte's always count.
+- **Vector permutes, packs and multiplies: the same rule.** What moves elements by fixed
+  distances is pure ops on the halves: `vsldoi`, `vsplt*`, the merges and the unpacks of signed
+  elements (a word's elements are moved apart by shift-or-mask steps, 16 bits, then 8), the
+  modulo packs (the same steps backwards). The helper has `vperm`, the saturating and pixel
+  packs, the pixel unpacks, the multiplies, multiply-sums and sums across. A sum is exact until
+  it is whole; only then does it saturate or wrap.
+- **Vector floating point: the helper, on the software floating-point core**
+  (`isa/ppc32/ppc_vec_fp.c`), not F ops: an F op's flags end up in the FPSCR, which no vector
+  instruction may touch. Four binary32 elements, rounded to nearest, nothing raised but
+  VSCR[SAT] by the conversions to integers. `vmaddfp` and `vnmsubfp` round once. A NaN operand
+  is the result, quieted, vA's before vB's before vC's (vB is the addend); an invalid operation
+  gives 0x7FC00000. With VSCR[NJ] set a denormal operand is a zero of its sign, and so is a
+  result below 2^-126 before rounding. The editions of the manual differ on whether `vrfip` and
+  `vrfim` flush their operand; they do here, as its general rule has it. -2^31 converts to a
+  signed word without SAT, being in range.
+- **The estimates are ember's own definition**, one value on every host, where the architecture
+  only bounds the error: `vrefp` is the correctly rounded 1/x; `vrsqrtefp` the correctly
+  rounded reciprocal of the correctly rounded square root, within 1.5 units in the last place;
+  `vexptefp` the correctly rounded 2^x and `vlogefp` the correctly rounded log2(x), from the
+  core's 80-bit functions (every operand was checked: none lies near enough to a tie for their
+  error to matter). NJ applies as to the arithmetic. A processor's own estimates are coarser
+  and differ from these, so a guest that depends on their exact bits does too.
+- **Unaligned vector loads and stores** (`UAM_PPC_EXTRA_VLX`). `lvlx` and `lvrx` load the
+  aligned quadword and shift it as one 128-bit integer, `lvrx` of an aligned address under a
+  false guard, since it accesses nothing. `stvlx` and `stvrx` are guarded `ST`s of 1, 2, 4 and 8
+  bytes, one for each bit of the number of bytes, so that no byte beside them is written.
 
 ## 10d. Two address spaces and registers in memory (8-bit AVR)
 

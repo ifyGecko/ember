@@ -22,10 +22,10 @@
  * exception, else ppc_fpu.c's helper, as are the forms left on it). Supervisor instructions (mfmsr/mtmsr, rfi, supervisor SPRs, segment
  * registers, tlbie/tlbia/tlbsync, dcbi) take the privileged-instruction program
  * exception in problem state; cpu->priv carries MSR[PR] and MSR[FP] so that this
- * is decided when the block is lifted. Anything else (64-bit instructions on a
- * 32-bit processor, AltiVec, Book E) is an illegal instruction; so are, on a 64-bit
- * processor, rfi and the segment register instructions, and for now the segment
- * lookaside buffer's.
+ * is decided when the block is lifted. The vector facility's instructions, on a hart that
+ * has it, are ppc_vec.c's. Anything else (64-bit instructions on a 32-bit processor,
+ * Book E) is an illegal instruction; so are, on a 64-bit processor, rfi and the segment
+ * register instructions, and for now the segment lookaside buffer's.
  *
  * The CPU model decides the rest: the classic MMU instructions (mfsr, mtsr,
  * mfsrin, mtsrin, tlbie, tlbia) exist only in the classic model, and the Book E
@@ -809,6 +809,23 @@ static lift_result lift_fp_arith(pl *L, uint32_t i)
     return LIFT_SEQ;
 }
 
+/* ---- the vector facility ------------------------------------------------ */
+
+/* An instruction of opcode 4 or 31 that nothing else is. With MSR[VEC] = 0 the vector
+ * instructions but the data-stream touches are unavailable. */
+static lift_result lift_vec(pl *L, uint32_t i)
+{
+    const ppc_vec_form f = L->s->cfg.altivec ? ppc_vec_decode(i, L->s->cfg.extras) : PPC_VEC_NONE;
+    if (f == PPC_VEC_NONE)
+        return illegal(L);
+    if (f != PPC_VEC_STREAM && !(L->priv & PPC_PRIV_VEC)) {
+        trap(L, NONE, PPC_TRAP_VEC, imm(L, 0));
+        return LIFT_DONE;
+    }
+    ppc_vec_lift(L->b, L->lay, &L->lc->cpu->isa->helpers, i, f == PPC_VEC_EA ? ea_x(L, i) : NONE);
+    return LIFT_SEQ;
+}
+
 /* ---- branches ---------------------------------------------------------- */
 
 /* The condition of a bc/bclr/bcctr, decrementing CTR when BO says so. NONE means
@@ -967,6 +984,12 @@ static lift_result lift_mfspr(pl *L, uint32_t i, unsigned n)
     case SPR_XER: v = wz(L, xer_read(L)); break;
     case SPR_LR:  v = uam_get(L->b, L->rw, L->lay->lr); break;
     case SPR_CTR: v = uam_get(L->b, L->rw, L->lay->ctr); break;
+    case SPR_VRSAVE:   /* in any state, whatever MSR[VEC] */
+        if (L->s->cfg.altivec) {
+            v = wz(L, uam_get(L->b, 32, L->lay->vrsave));
+            break;
+        }
+        /* fall through */
     default:
         if (SPR_PRIVILEGED(n) && privileged(L))
             return LIFT_DONE;
@@ -984,6 +1007,12 @@ static lift_result lift_mtspr(pl *L, uint32_t i, unsigned n)
     case SPR_XER: xer_write(L, v); return LIFT_SEQ;
     case SPR_LR:  uam_put(L->b, L->rw, L->lay->lr, v, NONE); return LIFT_SEQ;
     case SPR_CTR: uam_put(L->b, L->rw, L->lay->ctr, v, NONE); return LIFT_SEQ;
+    case SPR_VRSAVE:
+        if (L->s->cfg.altivec) {
+            uam_put(L->b, 32, L->lay->vrsave, gpr32(L, RD(i)), NONE);
+            return LIFT_SEQ;
+        }
+        /* fall through */
     default:
         if (SPR_PRIVILEGED(n) && privileged(L))
             return LIFT_DONE;
@@ -1353,7 +1382,7 @@ static lift_result lift_op31(pl *L, uint32_t i)
     case 983: return fp_store(L, i, ea_x(L, i), 2, false);                   /* stfiwx */
 
     default:
-        return illegal(L);
+        return lift_vec(L, i);
     }
 }
 
@@ -1365,6 +1394,7 @@ static lift_result lift_insn(pl *L, uint32_t i)
     case 2: /* tdi */
         return is64(L) ? lift_tw(L, 64, RD(i), gpr(L, RA(i)), simm(L, i)) : illegal(L);
     case 3: return lift_tw(L, 32, RD(i), gpr32(L, RA(i)), imm(L, SIMM(i)));      /* twi */
+    case 4: return lift_vec(L, i);
     case 7: { /* mulli */
         gpr_w(L, RD(i), bin(L, UAM_OP_MUL, gpr(L, RA(i)), simm(L, i)));
         return LIFT_SEQ;
