@@ -99,6 +99,39 @@ static const char *refused(const uam_world *w, bool replay, char *buf, size_t n)
     return NULL;
 }
 
+/* Whether what comes over port p enters through a stream the recorder or the replayer rb
+ * took. */
+static bool taken_port(const struct uam_record_brick *rb, const uam_link_port *p);
+
+/* The ports of the caller's nodes on a hub outside this process whose input no log can give
+ * back (record.h, "Refused"): any port where the hub keeps time, and one no stream of rb's
+ * takes. Known from the node and the port alone, whatever the guest does with them. NULL:
+ * none; else the first, as a reason. */
+static const char *refused_port(const struct uam_record_brick *rb, char *buf, size_t n)
+{
+    const uam_world *w = rb->w;
+    for (unsigned i = 0; i < w->n; i++) {
+        const uam_link_node *ln;
+        for (unsigned k = 0; (ln = uam_machine_bound_node(w->machines[i], k)); k++) {
+            if (!uam_link_node_outside(ln))
+                continue;
+            const bool timed = uam_link_node_sync(ln) != UAM_LINK_FREE;
+            for (unsigned j = 0; j < uam_link_node_ports(ln); j++) {
+                const uam_link_port *p = uam_link_node_port(ln, j);
+                if (!timed && taken_port(rb, p))
+                    continue;
+                snprintf(buf, n, timed
+                         ? "link port %s: a hub that keeps time cannot be replayed from a "
+                           "recording yet"
+                         : "link port %s: what a hub sends to a port no recorded stream takes "
+                           "cannot be replayed from a recording yet", uam_link_port_name(p));
+                return buf;
+            }
+        }
+    }
+    return NULL;
+}
+
 static void record_fit(uam_brick *b, uam_fit *f)
 {
     const struct uam_record_brick *rb = (const struct uam_record_brick *)(const void *)b;
@@ -649,6 +682,10 @@ uam_status uam_recorder_begin(uam_recorder *r, uam_record_start start)
         return UAM_ERR_INVALID;
     }
     if (refused(w, false, why, sizeof(why))) {
+        uam_log(UAM_LOG_ERROR, "record", "recorder /%s: %s", nm, why);
+        return UAM_ERR_INVALID;
+    }
+    if (refused_port(&r->head, why, sizeof(why))) {
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: %s", nm, why);
         return UAM_ERR_INVALID;
     }
@@ -1507,6 +1544,8 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
         else
             s->b = be;
     }
+    if (!why[0] && refused_port(&p->head, a, sizeof(a)))
+        snprintf(why, n, "%s", a);
     for (uint32_t i = 0; !why[0] && i < p->nscripts; i++) {
         const log_script *sc = &p->scripts[i];
         char path[UAM_NAME_MAX + 2];
@@ -1733,6 +1772,22 @@ void uam_replayer_result(uam_replayer *p, uam_replay_result *out)
                  (unsigned long long)mdiff->c[2], (unsigned long long)mdiff->c[0]);
     free(each);
     out->agree = !out->why[0];
+}
+
+static bool taken_port(const struct uam_record_brick *rb, const uam_link_port *port)
+{
+    if (rb->replay) {
+        const uam_replayer *p = (const uam_replayer *)(const void *)rb;
+        for (uint32_t i = 0; i < p->ns; i++)
+            if (uam_link_port_feeds(port, p->s[i].b))
+                return true;
+        return false;
+    }
+    const uam_recorder *r = (const uam_recorder *)(const void *)rb;
+    for (uint32_t i = 0; i < r->n; i++)
+        if (uam_link_port_feeds(port, r->s[i]->b))
+            return true;
+    return false;
 }
 
 static void replayer_free(uam_replayer *p)

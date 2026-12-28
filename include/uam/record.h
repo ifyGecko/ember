@@ -156,9 +156,14 @@
  * there in the same state.
  *
  * Refused, with a line rather than run inexactly: recording on the threaded runner (for
- * good with live input, decision 9). A snapshot may be taken while recording or replaying
- * (its digest is the run's); the recorder's and the replayer's timers are the host's
- * (uam_timer.host): not in it, the places are.
+ * good with live input, decision 9); and, by uam_recorder_begin (before the log is made) and
+ * uam_replayer_begin, a link port of the caller's own node (uam_link_node_bind) connected to a
+ * hub outside this process, where the hub keeps time (exact or loose), or where no stream
+ * watched or replayed takes the port (a device's own port): what comes over it is, in part
+ * or whole, in no log. Decided from the port and its hub, whatever the guest does; the
+ * world's own links and a port on no hub are taken. A snapshot may be taken while recording
+ * or replaying (its digest is the run's); the recorder's and the replayer's timers are the
+ * host's (uam_timer.host): not in it, the places are.
  *
  * Threads: the world's thread, as its backends; a replay's timers each machine's.
  *

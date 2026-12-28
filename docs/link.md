@@ -307,6 +307,19 @@ Rules:
   start a new hub and every node with `--load-snapshot`; the run continues
   exactly as the uninterrupted one would have. The hub needs no file.
 
+**Recording** (`uam-run --record`, [`record.md`](record.md#several-harts-several-machines-threads)).
+A console or network port on a `free` hub of another process is recorded and replayed.
+Refused before the run, by `--record` and `--replay` alike, naming the port:
+
+- any port on an `exact` or `loose` hub: a message waits in the node for its tick, which adds
+  an idle round where the guest sleeps, and one under way where the recording ends stands
+  in the node's queue. Both are in the machine's saved state, and in no log;
+- a port no console or network port sits on (a device's own, or one nothing takes), on any
+  hub: what it hears is in no log.
+
+A port on no hub, and the ports of a world's own machines, are not touched by this. An
+`exact` hub gives the same run again without a recording.
+
 ## Fuzzing
 
 A fuzz run restores a snapshot for every input, and whatever is at the other

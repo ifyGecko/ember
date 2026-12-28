@@ -190,12 +190,27 @@ status: bound such a run in world time (`--max-time`) to compare them ([`threads
 - *A console or network port on a `--link` port of an outside hub that keeps no time*
   (`free`): its bytes or frames are entries too. The replay needs a hub to connect to (the
   port's state is part of the machine's), with nobody else on it.
-- *Not replayable today:* a **device's own link port** on an outside hub (`msg0` of
-  `rv32-test`): what it hears is in no log, and the replay leaves the recording's run where
-  the first message came. And an outside hub that keeps **exact** time: the replay prints
-  what the recording did and ends at the same instruction, but its digest differs (exit 133:
-  the count of idle rounds, one more for each delivery the hub timed). Run the emulations on
-  that hub again instead: an exact hub gives the same run each time.
+- *Refused, as the recording begins and before anything runs* (exit 2, no log made): a port
+  whose input no log can give back yet, decided from the port and its hub alone, whatever
+  the guest does:
+  - **any port on an outside hub that keeps time** (`exact` or `loose`), a console's or a
+    network port's too (`link port net0: a hub that keeps time cannot be replayed from a
+    recording yet`). Such a hub's message waits in the machine's link node for its tick, and
+    two things of that wait are state no entry holds: while the guest sleeps, each delivery is
+    an idle round more than the replay has (the stall count of the machine's snapshot); and
+    a message under way where the recording ends stands in the node's queue, in the closing
+    digest. A guest that polls, stopped with nothing under way, would replay; nothing known
+    when the recording begins tells it from the others;
+  - **a port no recorded stream takes** on an outside hub of any kind: a device's own (`msg0`
+    of `rv32-test`), or one nothing uses (`link port msg0: what a hub sends to a port no
+    recorded stream takes cannot be replayed from a recording yet`). What comes over it
+    enters the machine and is in no log.
+
+  A replay with such a port is refused in the same words (a log an older ember recorded so, or
+  any log replayed on a hub that keeps time: use one that keeps none). A port on no hub
+  (`--link msg0=none`) is taken. Instead of a recording, run the emulations on an `exact`
+  hub again: it gives the same run each time. Log entries for these ports are step 11's
+  (`REDESIGN.md` section 12).
 
 ## Snapshots during a recording and a replay
 
@@ -332,6 +347,7 @@ before; they hold no digest sink's chain, so `--replay-media` refuses them (`the
 | another script | before the run (exit 2) | `the scripted stream /input differs from the log's (keys.txt): digest 0x..., the log's 0x...` | the recording's script |
 | a stream recorded but scripted now, or the reverse | before the run (exit 2) | `/console is recorded in the log, scripted in the world` | a live console spec (`stdio`, `stdout`, `null`, `pty`) |
 | `--record --threads` | before the run (exit 2) | `recording on threads is refused, as live input is (decision 9)` | record without `--threads`, replay with it |
+| `--record` or `--replay` with a `--link` port on a hub that keeps time, or one no recorded stream takes | before the run (exit 2) | `link port net0: a hub that keeps time cannot be replayed from a recording yet` | a hub that keeps no time (`free`), or `none`; see [links](#several-harts-several-machines-threads) |
 | `--record` or `--replay` with fuzzing | before the run (exit 2) | `a fuzz input changes the run, which then leaves the log's` | see [fuzzing](#fuzzing-and-recording) |
 | a tool's write during a replay | at the write; **exit 133** | `replay of session.log diverged: write: a memory write by the monitor` | none: the run is not the recording's from there on |
 | a digest that differs, or a stop by the guest short of the log's end (its status, a deadlock, a livelock) | at the end; **exit 133** | `replay of x.log disagrees: machine main's state digest 0x... differs from the log's 0x...`; `... stands at time 234, short of the log's end at 902` | the replay ran with something the recording did not have: an `--on` rule or a `--log-pc` (their counts are state), another option |
@@ -519,7 +535,9 @@ uam_host_destroy(host);
   whose poll passes events with `uam_input_push`, placed on the host loop with
   `uam_host_add_input`; a recorder records it as it records a console.
 
-Refused, a `fit:` line at sealing: a recorder with the threaded runner. `UAM_NEED_RESTORABLE`
+Refused, a `fit:` line at sealing: a recorder with the threaded runner; by
+`uam_recorder_begin` and `uam_replayer_begin`: a port on an outside hub whose input no log
+can give back ([links](#several-harts-several-machines-threads)). `UAM_NEED_RESTORABLE`
 and the snapshot code take a world with either placed.
 
 ## Video

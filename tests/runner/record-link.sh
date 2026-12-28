@@ -14,6 +14,11 @@
 #          arrive as the host delivers them): the frames are recorded; replayed with such a
 #          hub and nobody else on it. Without a hub the replay is refused: the port's state is
 #          another
+#   com    the console on such a port: its bytes recorded and replayed
+#   refused  what no log can give back (record.h, "Refused"), refused as the recording begins, no
+#          log made and nothing run: a stream on a hub that keeps exact or loose time, a
+#          device's own port (msg0) on any hub, a port nothing takes; a replay with such a
+#          port. A port on no hub records and replays
 #   udp    net0 on a host socket (--nic net0=udp:...): recorded, replayed with the port on null
 #          (where the host has /proc/net/udp, to see when the peer listens)
 set -u
@@ -84,7 +89,7 @@ else
 fi
 
 # ---- hub ---------------------------------------------------------------------------------
-# start_hub NAME ARGS...: a hub that keeps no time at $tmp/NAME, listening
+# start_hub NAME ARGS...: a hub (--sync free, unless ARGS say) at $tmp/NAME, listening
 start_hub() {
     n=$1
     shift
@@ -108,7 +113,7 @@ else
     fail "hub: recording: exit $rc, stderr:"
     sed 's/^/    /' "$tmp/hrec.err" | head -8
 fi
-start_hub h2
+start_hub h2 --keep
 # shellcheck disable=SC2046
 go hrep -b rv32-test $(port "unix:$tmp/h2") -o net0.mac=02:00:00:14:00:01 --link-name q \
     --replay "$tmp/h.log" </dev/null
@@ -121,6 +126,92 @@ if [ "$rc" = 2 ] && grep -q "the world's state differs from the log's start" "$t
 else
     fail "hub: a replay without a hub: exit $rc: $(head -3 "$tmp/hnone.err")"
 fi
+
+# ---- com ---------------------------------------------------------------------------------
+com() { echo "--link com=$1,bus=wire,latency=50us --console link:com --nic net0=null"; }
+start_hub h3 --nodes 2
+# shellcheck disable=SC2046
+timeout 60 "$run" -b rv32-test $(com "unix:$tmp/h3") -o net0.mac=02:00:00:14:01:02 --link-name p \
+    "$elf" </dev/null >"$tmp/peer.out" 2>"$tmp/peer.err" &
+pids="$pids $!"
+# shellcheck disable=SC2046
+go crec -b rv32-test $(com "unix:$tmp/h3") -o net0.mac=02:00:00:14:01:01 --link-name q \
+    --record "$tmp/c.log" </dev/null
+if [ "$rc" = 0 ] && [ "$(entries crec)" -ge 1 ]; then
+    ok "com: recorded, the console's bytes that came"
+else
+    fail "com: recording: exit $rc, stderr:"
+    sed 's/^/    /' "$tmp/crec.err" | head -8
+fi
+# shellcheck disable=SC2046
+go crep -b rv32-test $(com "unix:$tmp/h2") -o net0.mac=02:00:00:14:01:01 --link-name q \
+    --replay "$tmp/c.log" </dev/null
+agrees crep 0 crec "com: replayed, nobody else on the hub"
+
+# ---- refused -----------------------------------------------------------------------------
+timed="a hub that keeps time cannot be replayed from a recording yet"
+untaken="what a hub sends to a port no recorded stream takes cannot be replayed from a recording yet"
+# no_rec NAME PORT WHY WHAT ARGS...: --record with ARGS refused, one line naming PORT and WHY
+no_rec() {
+    name=$1
+    line="link port $2: $3"
+    what=$4
+    shift 4
+    rm -f "$tmp/$name.log"
+    go "$name" -b rv32-test "$@" --max-ticks 100000 --record "$tmp/$name.log" </dev/null
+    if [ "$rc" = 2 ] && [ "$(grep -c "link port [a-z0-9]*: " "$tmp/$name.err")" = 1 ] \
+        && grep -q "$line\$" "$tmp/$name.err" && [ ! -e "$tmp/$name.log" ] \
+        && [ ! -s "$tmp/$name.out" ] && ! grep -q "instructions" "$tmp/$name.err"; then
+        ok "refused: $what"
+    else
+        fail "refused: $what: exit $rc, stderr:"
+        sed 's/^/    /' "$tmp/$name.err" | head -8
+    fi
+}
+# no_rep NAME PORT WHY LOG WHAT ARGS...: --replay LOG with ARGS refused the same way
+no_rep() {
+    name=$1
+    line="link port $2: $3"
+    log=$4
+    what=$5
+    shift 5
+    go "$name" -b rv32-test "$@" --replay "$tmp/$log" </dev/null
+    if [ "$rc" = 2 ] && grep -q "refused: $line\$" "$tmp/$name.err" && [ ! -s "$tmp/$name.out" ]; then
+        ok "refused: $what"
+    else
+        fail "refused: $what: exit $rc, stderr:"
+        sed 's/^/    /' "$tmp/$name.err" | head -8
+    fi
+}
+msg() { echo "--link msg0=$1,bus=words,latency=20us --nic net0=null -o net0.mac=02:00:00:14:$2:01"; }
+nic="-o net0.mac=02:00:00:14:00:01"
+start_hub hx --keep --sync exact
+start_hub hl --keep --sync loose=1ms
+for h in hx hl; do
+    # shellcheck disable=SC2046,SC2086
+    no_rec "n$h" net0 "$timed" "net0 on a hub that keeps time ($h)" $(port "unix:$tmp/$h") $nic
+    # shellcheck disable=SC2046,SC2086
+    no_rec "c$h" com "$timed" "the console on a hub that keeps time ($h)" $(com "unix:$tmp/$h") $nic
+    # shellcheck disable=SC2046
+    no_rec "m$h" msg0 "$timed" "msg0 on a hub that keeps time ($h)" $(msg "unix:$tmp/$h" 08)
+done
+# shellcheck disable=SC2046
+no_rec mfree msg0 "$untaken" "a device's own port on a hub that keeps no time" $(msg "unix:$tmp/h2" 08)
+# shellcheck disable=SC2046,SC2086
+no_rec idle spare "$untaken" "a port nothing takes" --link "spare=unix:$tmp/h2,bus=s" --nic net0=null $nic
+# shellcheck disable=SC2046
+no_rep rtimed net0 "$timed" h.log "a replay with net0 on a hub that keeps time" \
+    $(port "unix:$tmp/hx") -o net0.mac=02:00:00:14:00:01 --link-name q
+# The console's guest never touches msg0: a run with the port on no hub is recorded as any.
+none() { echo "$(msg none 00) --console stdio"; }
+# shellcheck disable=SC2046
+go mrec -b rv32-test $(none) --max-ticks 50000 --record "$tmp/m.log" </dev/null
+mrc=$rc
+# shellcheck disable=SC2046
+go mrep -b rv32-test $(none) --max-ticks 50000 --replay "$tmp/m.log" </dev/null
+agrees mrep "$mrc" mrec "msg0 on no hub: recorded and replayed"
+# shellcheck disable=SC2046
+no_rep rmsg msg0 "$untaken" m.log "a replay with msg0 on a hub" $(msg "unix:$tmp/h2" 00) --console stdio
 
 # ---- udp ---------------------------------------------------------------------------------
 if [ -r /proc/net/udp ]; then

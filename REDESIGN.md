@@ -1840,7 +1840,13 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
     6502's and the Z80's schedules, the stepped interpreter with a bus-cycle table per ISA
     and the differential tests, `docs/clock.md` "Bus timing"; what is open is in 23.18.
 11. **Peripheral buses, storage, device bases** (6.2 to 6.6), as boards ask; **slots and
-    hot-plug** (5.1) with region add and remove, after in-machine ports.
+    hot-plug** (5.1) with region add and remove, after in-machine ports. This step also
+    designs the log entries for link ports on a hub outside the process (record log format
+    4), which `--record` and `--replay` refuse until then (23.18): a message of a device's
+    own port, which is in no log today, and on a hub that keeps time (exact or loose) the two
+    things a stream's entries do not hold: the idle round each delivery adds while the
+    guest sleeps, and a message under way at a cut, which stands in the link node's queue
+    in the machine's saved state.
 12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
     (section 9). **Q profile and word-addressed regions** with the first DSP ISA.
 13. **A prototype of the speculative hart runner,** then a decision.
@@ -10477,6 +10483,10 @@ second read of the zero page; the read of the stack in the cycle S moves; which 
 - Bus timing on one hart, on the 6502 and the Z80 only, on the model's costs; PIC, 8051
   and AVR schedules, data wait states of a region, opcode fetches seen by devices, several
   bus-timed harts and the multi-master executor are 23.17's.
+- `--record` and `--replay` refuse a link port on a hub outside the process that keeps time
+  (exact or loose), and one there that no recorded stream takes (a device's own): its input
+  is not, or not whole, in the log (`docs/record.md`, "Links and host networks";
+  `record-link`). The entries for it are step 11's (section 12).
 - A remote window's owner is brought up by whole instructions: a write inside an
   instruction that straddles the reader's time is not seen (23.5).
 - The 65C02s' unused opcodes make no access (neither transcription establishes the reads

@@ -51,5 +51,16 @@ uam_status uam_link_hub_held_put(uam_link_hub *h, const char *bus, const char *m
 /* Whether a port of node n keeps its state in `ctx` (uam_link_port_set_state): for a chardev or
  * netdev on a link port (host.h) its stream, so whether n's messages are that stream's input. */
 bool       uam_link_node_feeds(const uam_link_node *n, const void *ctx);
+/* The same of one port. */
+bool       uam_link_port_feeds(const uam_link_port *p, const void *ctx);
+
+/* Whether n is connected to a hub outside this process (its transport is not the in-process
+ * hub's): what it hears then comes from no machine of the run. */
+bool       uam_link_node_outside(const uam_link_node *n);
+
+/* The nodes bound to machine m (uam_link_node_bind, world.h: the world's own and its caller's),
+ * in the order bound: the i-th, NULL past the last. */
+struct uam_machine;
+uam_link_node *uam_machine_bound_node(const struct uam_machine *m, unsigned i);
 
 #endif /* UAM_LINK_ROUTE_H */
