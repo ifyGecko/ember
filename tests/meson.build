@@ -11,7 +11,7 @@
 #                 step 9's bench shapes (world-threads-shapes), the determinism tester's
 #                 short mode (tester-*), a stop asked while the harts wait (stop-wait*)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
-#   mips arm x86 ppc avr avr32 pic mcs51 pic32 6502 z80 xtensa
+#   mips arm x86 ppc ppc64 avr avr32 pic mcs51 pic32 6502 z80 xtensa
 #                 each ISA's firmware self-test on its reference board, every model,
 #                 interpreter and JIT
 #   mixed         an RV32 and a big-endian MIPS32 hart in one machine (tests/mixed),
@@ -132,6 +132,7 @@ subdir('firmware-mips')
 subdir('firmware-arm')
 subdir('firmware-x86')
 subdir('firmware-ppc')
+subdir('firmware-ppc64')
 subdir('firmware-pic32')
 subdir('firmware-avr')
 subdir('firmware-avr32')
@@ -175,6 +176,7 @@ summary({
   'x86 (nasm)': have_x86,
   'x86-64 OS images (gcc)': have_x86_os,
   'PowerPC': have_ppc,
+  '64-bit PowerPC': have_ppc64,
   'PIC32': have_pic32,
   'AVR': have_avr,
   'AVR32': have_avr32,
@@ -1124,6 +1126,15 @@ if have_ppc
   foreach k : ['formats', 'gen', 'brain', 'fuzz-net', 'llm']
     lists += {k: lists[k] + [['ppc', 'ppc-ref', fw_ppc['fuzztarget']]]}
   endforeach
+endif
+
+if have_ppc64
+  runs += [['ppc64', 'selftest', uam_run, ['-b', 'ppc64-ref', '--stats'], fw_ppc64['selftest'], both]]
+  snapshots += [
+    ['ppc64-selftest', uam_run, 'ppc64-ref', fw_ppc64['selftest'],
+     ['1', '777', '60000', '190000', '199500', '200500', '201500', '202100']],
+  ]
+  covs += [['ppc64-selftest', 'ppc64-ref', fw_ppc64['selftest'], []]]
 endif
 
 # PIC32: the self-test as MIPS32 on the mz model (TLB, shadow sets, the external interrupt

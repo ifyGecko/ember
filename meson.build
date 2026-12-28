@@ -16,7 +16,7 @@
 #   libuam-riscv.a    RISC-V ISA module
 #   libuam-mips.a     MIPS32 ISA module (its FPU computes on libuam-fp.a)
 #   libuam-arm.a      ARM (AArch32) ISA module
-#   libuam-ppc.a      32-bit PowerPC ISA module (its FPU computes on libuam-fp.a)
+#   libuam-ppc.a      PowerPC ISA module, 32- and 64-bit (its FPU computes on libuam-fp.a)
 #   libuam-x86.a      x86-64 ISA module
 #   libuam-avr.a      8-bit AVR ISA module       libuam-avr32.a  AVR32 (A and B) ISA module
 #   libuam-pic.a      8-bit PIC ISA module
@@ -146,7 +146,8 @@ modules = {
     'devices/hpet.c', 'devices/gptimer.c', 'devices/avr32_intc.c', 'devices/mcs51_timer.c',
     'devices/mcs51_serial.c', 'devices/mcs51_port.c', 'devices/pic32_intc.c', 'devices/z80_ctc.c'),
   'boards': files('boards/rv32_ref.c', 'boards/mips_ref.c', 'boards/arm_ref.c',
-    'boards/x86_64_ref.c', 'boards/ppc_ref.c', 'boards/avr_ref.c', 'boards/avr32_ref.c',
+    'boards/x86_64_ref.c', 'boards/ppc_ref.c', 'boards/ppc64_ref.c', 'boards/avr_ref.c',
+    'boards/avr32_ref.c',
     'boards/pic_ref.c', 'boards/mcs51_ref.c', 'boards/pic32_ref.c', 'boards/m6502_ref.c',
     'boards/z80_ref.c', 'boards/xtensa_ref.c', 'boards/stock.c', 'boards/mmio_rules.c'),
   'fuzz': files('fuzz/harness.c', 'fuzz/frontend_replay.c', 'fuzz/stock_exts.c',
