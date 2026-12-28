@@ -11,10 +11,12 @@
  * What exists as plain IR on a register's two doublewords: the loads and stores (whole
  * registers, elements), lvsl and lvsr, the data-stream touches (no-ops: memory is always
  * coherent and nothing is prefetched), mfvscr and mtvscr, the logical instructions, vsel,
- * vspltis*; and of the integer arithmetic what a few ops a doubleword give with every
- * element in its place: the modulo sums and differences, the averages, the compares for
- * equality, and the shifts of the whole register. The rest of the integer arithmetic is
- * PPC_HELPER_VEC's (ppc_vec.h, ppc_vec_ops.c). The other vector instructions are illegal.
+ * the splats; of the integer arithmetic
+ * what a few ops a doubleword give with every element in its place: the modulo sums and
+ * differences, the averages, the compares for equality, and the shifts of the whole
+ * register; and what moves elements by fixed distances: vsldoi, the merges, the modulo
+ * packs, the unpacks of signed elements. The rest of the integer instructions, vperm among
+ * them, is PPC_HELPER_VEC's (ppc_vec.h, ppc_vec_ops.c). The floating-point ones are illegal.
  *
  * The caller (ppc_lift.c) computes the effective address, so its width is the hart's, and
  * takes the vector-unavailable interrupt.
@@ -31,6 +33,10 @@
 /* Extended opcodes: of the VX forms (primary opcode 4, 11 bits), of the VA forms
  * (opcode 4, 6 bits), of the X forms (opcode 31, 10 bits). */
 enum {
+    VX_VSPLTB = 524, VX_VSPLTH = 588, VX_VSPLTW = 652,
+    VX_VMRGHB = 12, VX_VMRGHH = 76, VX_VMRGHW = 140, VX_VMRGLB = 268, VX_VMRGLH = 332, VX_VMRGLW = 396,
+    VX_VPKUHUM = 14, VX_VPKUWUM = 78,
+    VX_VUPKHSB = 526, VX_VUPKHSH = 590, VX_VUPKLSB = 654, VX_VUPKLSH = 718,
     VX_VSPLTISB = 780, VX_VSPLTISH = 844, VX_VSPLTISW = 908,
     VX_VAND = 1028, VX_VANDC = 1092, VX_VOR = 1156, VX_VXOR = 1220, VX_VNOR = 1284,
     VX_MFVSCR = 1540, VX_MTVSCR = 1604,
@@ -40,13 +46,13 @@ enum {
     VX_VAVGSB = 1282, VX_VAVGSH = 1346, VX_VAVGSW = 1410,
     VX_VCMPEQUB = 6, VX_VCMPEQUH = 70, VX_VCMPEQUW = 134,   /* and with PPC_VXR_RC */
     VX_VSL = 452, VX_VSR = 708, VX_VSLO = 1036, VX_VSRO = 1100,
-    VA_VSEL = 42,
+    VA_VSEL = 42, VA_VSLDOI = 44,
     X_LVSL = 6, X_LVEBX = 7, X_LVSR = 38, X_LVEHX = 39, X_LVEWX = 71, X_LVX = 103,
     X_STVEBX = 135, X_STVEHX = 167, X_STVEWX = 199, X_STVX = 231, X_DST = 342, X_LVXL = 359,
     X_DSTST = 374, X_STVXL = 487, X_DSS = 822,
 };
 #define XO_VX    PPC_XO_VX
-#define XO_VA(i) ((i) & 0x3Fu)
+#define XO_VA    PPC_XO_VA
 #define XO_X(i)  (((i) >> 1) & 0x3FFu)
 
 ppc_vec_form ppc_vec_decode(uint32_t i)
@@ -62,9 +68,21 @@ ppc_vec_form ppc_vec_decode(uint32_t i)
             return PPC_VEC_NONE;
         }
     }
-    if (XO_VA(i) == VA_VSEL)
-        return PPC_VEC_REG;
+#define CASE(xo, ...) case xo:
+    if (PPC_IS_VA(i)) {
+        switch (XO_VA(i)) {
+        case VA_VSEL: case VA_VSLDOI:
+        PPC_VEC_VA_OPS(CASE)
+            return PPC_VEC_REG;
+        default:
+            return PPC_VEC_NONE;
+        }
+    }
     switch (XO_VX(i)) {
+    case VX_VSPLTB: case VX_VSPLTH: case VX_VSPLTW:
+    case VX_VMRGHB: case VX_VMRGHH: case VX_VMRGHW: case VX_VMRGLB: case VX_VMRGLH: case VX_VMRGLW:
+    case VX_VPKUHUM: case VX_VPKUWUM:
+    case VX_VUPKHSB: case VX_VUPKHSH: case VX_VUPKLSB: case VX_VUPKLSH:
     case VX_VSPLTISB: case VX_VSPLTISH: case VX_VSPLTISW:
     case VX_VAND: case VX_VANDC: case VX_VOR: case VX_VXOR: case VX_VNOR:
     case VX_MFVSCR: case VX_MTVSCR:
@@ -74,9 +92,9 @@ ppc_vec_form ppc_vec_decode(uint32_t i)
     case VX_VCMPEQUB: case VX_VCMPEQUH: case VX_VCMPEQUW:
     case VX_VCMPEQUB | PPC_VXR_RC: case VX_VCMPEQUH | PPC_VXR_RC: case VX_VCMPEQUW | PPC_VXR_RC:
     case VX_VSL: case VX_VSR: case VX_VSLO: case VX_VSRO:
-#define CASE(xo, w, f) case xo:
     PPC_VEC_LANE_OPS(CASE)
     PPC_VEC_COMPARE_OPS(CASE)
+    PPC_VEC_WIDE_OPS(CASE)
 #undef CASE
 #define CASE(xo, w, f) case (xo) | PPC_VXR_RC:
     PPC_VEC_COMPARE_OPS(CASE)
@@ -132,6 +150,22 @@ static uam_ref ea_offset(vl *V, uam_ref ea, unsigned size)
     return uam_ref_is_imm(m) ? m : uam_unop(V->b, UAM_OP_ZEXT, 64, m);
 }
 
+/* a by n bits, 0 to 128, as one 128-bit integer. A shift of 64 or more, a negative count
+ * among them, gives 0 in the IR, so what crosses into the other doubleword is the OR of a
+ * shift by 64 - n one way and one by n - 64 the other, and nothing is tested. less64: n is
+ * known to be less than 64. */
+static v2 shift128(vl *V, v2 a, uam_ref n, bool left, bool less64)
+{
+    const uam_opcode with = left ? UAM_OP_SHL : UAM_OP_LSHR, against = left ? UAM_OP_LSHR : UAM_OP_SHL;
+    uam_ref from = left ? a.lo : a.hi, to = left ? a.hi : a.lo;
+    uam_ref far = op64(V, UAM_OP_OR, op64(V, with, to, n),
+                       op64(V, against, from, op64(V, UAM_OP_SUB, imm(V, 64), n)));
+    if (!less64)
+        far = op64(V, UAM_OP_OR, far, op64(V, with, from, op64(V, UAM_OP_SUB, n, imm(V, 64))));
+    uam_ref near = op64(V, with, from, n);
+    return left ? (v2){ .hi = far, .lo = near } : (v2){ .hi = near, .lo = far };
+}
+
 /* lvx, lvxl, stvx, stvxl: the aligned quadword, as two doublewords. The second lies in the
  * first one's page, and a load writes the register after both. */
 static void quad(vl *V, uint32_t i, uam_ref ea, bool store)
@@ -150,6 +184,15 @@ static void quad(vl *V, uint32_t i, uam_ref ea, bool store)
     }
 }
 
+/* The `size` bytes of v at offset o in memory order, in the low bits: `sh` bits up in the
+ * 128-bit integer, so sh - 64 in the high doubleword (element). */
+static uam_ref bytes_at(vl *V, v2 v, unsigned size, uam_ref o)
+{
+    uam_ref sh = op64(V, UAM_OP_SHL, op64(V, UAM_OP_SUB, imm(V, 16 - size), o), imm(V, 3));
+    return op64(V, UAM_OP_OR, op64(V, UAM_OP_LSHR, v.hi, op64(V, UAM_OP_SUB, sh, imm(V, 64))),
+                op64(V, UAM_OP_LSHR, v.lo, sh));
+}
+
 /*
  * lve*x, stve*x: the element of the register at the address's place in its quadword. As a
  * 128-bit integer the element lies `sh` bits up; in the high doubleword it is sh - 64 bits
@@ -161,14 +204,13 @@ static void element(vl *V, uint32_t i, uam_ref ea, unsigned size, bool store)
 {
     const unsigned w = 8 * size;
     uam_ref a = ea_align(V, ea, size);
-    uam_ref sh = op64(V, UAM_OP_SHL, op64(V, UAM_OP_SUB, imm(V, 16 - size), ea_offset(V, ea, size)),
-                      imm(V, 3));
-    uam_ref shh = op64(V, UAM_OP_SUB, sh, imm(V, 64));
     if (store) {
-        v2 v = vr(V, VD(i));
-        uam_ref e = op64(V, UAM_OP_OR, op64(V, UAM_OP_LSHR, v.hi, shh), op64(V, UAM_OP_LSHR, v.lo, sh));
+        uam_ref e = bytes_at(V, vr(V, VD(i)), size, ea_offset(V, ea, size));
         uam_st(V->b, w, UAM_ACC_BE, a, uam_unop(V->b, UAM_OP_TRUNC, w, e), NONE);
     } else {
+        uam_ref sh = op64(V, UAM_OP_SHL, op64(V, UAM_OP_SUB, imm(V, 16 - size), ea_offset(V, ea, size)),
+                          imm(V, 3));
+        uam_ref shh = op64(V, UAM_OP_SUB, sh, imm(V, 64));
         uam_ref e = uam_unop(V->b, UAM_OP_ZEXT, 64, uam_ld(V->b, w, UAM_ACC_BE, a, NONE));
         vr_w(V, VD(i), (v2){ .hi = op64(V, UAM_OP_SHL, e, shh), .lo = op64(V, UAM_OP_SHL, e, sh) });
     }
@@ -297,23 +339,96 @@ static void vcmpequ(vl *V, uint32_t i, unsigned w)
  * vsl, vsr (by 0 to 7 bits) and vslo, vsro (by 0 to 15 bytes): vA as one 128-bit integer,
  * by n = `count` bits of vB's last byte. For vsl and vsr the architecture wants the same
  * three low bits in every byte of vB and leaves vD undefined otherwise (PEM 6, vsl); here
- * the last byte's always count. A shift of 64 or more, a negative count among them, gives
- * 0 in the IR, so what crosses into the other doubleword is the OR of a shift by 64 - n one
- * way and one by n - 64 the other, and nothing is tested.
+ * the last byte's always count.
  */
 static void vshift(vl *V, uint32_t i, bool left, unsigned count)
 {
-    v2 a = vr(V, VA(i)), r;
     uam_ref n = op64(V, UAM_OP_AND, uam_get(V->b, 64, ppc_vr_off(V->lay, VB(i))), imm(V, count));
-    const uam_opcode with = left ? UAM_OP_SHL : UAM_OP_LSHR, against = left ? UAM_OP_LSHR : UAM_OP_SHL;
-    uam_ref from = left ? a.lo : a.hi, to = left ? a.hi : a.lo;
-    uam_ref far = op64(V, UAM_OP_OR, op64(V, with, to, n),
-                       op64(V, against, from, op64(V, UAM_OP_SUB, imm(V, 64), n)));
-    if (count >= 64)
-        far = op64(V, UAM_OP_OR, far, op64(V, with, from, op64(V, UAM_OP_SUB, n, imm(V, 64))));
-    uam_ref near = op64(V, with, from, n);
-    r = left ? (v2){ .hi = far, .lo = near } : (v2){ .hi = near, .lo = far };
+    vr_w(V, VD(i), shift128(V, vr(V, VA(i)), n, left, count < 64));
+}
+
+/* ---- elements moved by fixed distances ---- */
+
+/* vsldoi: 16 bytes from byte `n` of vA and vB together. (Bit 21, 0 in the form, is ignored.) */
+static void vsldoi(vl *V, uint32_t i)
+{
+    const unsigned n = VC(i) & 15u, k = n / 8, sh = 8 * (n % 8);
+    const v2 a = vr(V, VA(i)), b = vr(V, VB(i));
+    const uam_ref d[4] = { a.hi, a.lo, b.hi, b.lo };
+    uam_ref r[2];
+    for (unsigned h = 0; h < 2; h++)
+        r[h] = sh ? op64(V, UAM_OP_OR, op64(V, UAM_OP_SHL, d[k + h], imm(V, sh)),
+                         op64(V, UAM_OP_LSHR, d[k + h + 1], imm(V, 64 - sh)))
+                  : d[k + h];
+    vr_w(V, VD(i), (v2){ r[0], r[1] });
+}
+
+/* vspltb, vsplth, vspltw: element UIMM of vB (its bits beyond the last element's number are
+ * ignored) in every element. */
+static void vsplt(vl *V, uint32_t i, unsigned w)
+{
+    const unsigned at = (VA(i) * w) % 128;
+    uam_ref h = uam_get(V->b, 64, ppc_vr_off(V->lay, VB(i)) + (at < 64 ? 8 : 0));
+    uam_ref e = op64(V, UAM_OP_AND, op64(V, UAM_OP_LSHR, h, imm(V, 64 - w - at % 64)), imm(V, uam_mask(w)));
+    e = op64(V, UAM_OP_MUL, e, imm(V, each(w, 1)));
+    vr_w(V, VD(i), (v2){ e, e });
+}
+
+/* The high (low = false) or low word of x, its elements of w bits moved apart: each in the
+ * low half of 2w bits, zeros in the high one. */
+static uam_ref spread(vl *V, unsigned w, uam_ref x, bool low)
+{
+    x = low ? op64(V, UAM_OP_AND, x, imm(V, uam_mask(32))) : op64(V, UAM_OP_LSHR, x, imm(V, 32));
+    for (unsigned s = 16; s >= w; s /= 2)
+        x = op64(V, UAM_OP_AND, op64(V, UAM_OP_OR, x, op64(V, UAM_OP_SHL, x, imm(V, s))),
+                 imm(V, each(2 * s, uam_mask(s))));
+    return x;
+}
+
+/* The other way: the low halves of x's elements of 2w bits side by side in the low word. */
+static uam_ref squeeze(vl *V, unsigned w, uam_ref x)
+{
+    x = op64(V, UAM_OP_AND, x, imm(V, each(2 * w, uam_mask(w))));
+    for (unsigned s = w; s < 32; s *= 2)
+        x = op64(V, UAM_OP_AND, op64(V, UAM_OP_OR, x, op64(V, UAM_OP_LSHR, x, imm(V, s))),
+                 imm(V, each(4 * s, uam_mask(2 * s))));
+    return x;
+}
+
+/* vmrgh*, vmrgl*: the elements of one doubleword of vA and of vB in turn. */
+static void vmrg(vl *V, uint32_t i, unsigned w, bool low)
+{
+    const v2 a = vr(V, VA(i)), b = vr(V, VB(i));
+    const uam_ref x = low ? a.lo : a.hi, y = low ? b.lo : b.hi;
+    uam_ref r[2];
+    for (unsigned h = 0; h < 2; h++)
+        r[h] = op64(V, UAM_OP_OR, op64(V, UAM_OP_SHL, spread(V, w, x, h), imm(V, w)), spread(V, w, y, h));
+    vr_w(V, VD(i), (v2){ r[0], r[1] });
+}
+
+/* vpkuhum, vpkuwum: the low halves of vA's elements of 2w bits, then of vB's. */
+static void vpkum(vl *V, uint32_t i, unsigned w)
+{
+    const v2 a = vr(V, VA(i)), b = vr(V, VB(i));
+    const v2 r = {
+        .hi = op64(V, UAM_OP_OR, op64(V, UAM_OP_SHL, squeeze(V, w, a.hi), imm(V, 32)), squeeze(V, w, a.lo)),
+        .lo = op64(V, UAM_OP_OR, op64(V, UAM_OP_SHL, squeeze(V, w, b.hi), imm(V, 32)), squeeze(V, w, b.lo)),
+    };
     vr_w(V, VD(i), r);
+}
+
+/* vupkhs*, vupkls*: the elements of one doubleword of vB sign-extended to 2w bits. With s
+ * the sign bits, (s << (w + 1)) - (s << 1) is ones in the high half of each negative one. */
+static void vupks(vl *V, uint32_t i, unsigned w, bool low)
+{
+    uam_ref x = uam_get(V->b, 64, ppc_vr_off(V->lay, VB(i)) + (low ? 0 : 8)), r[2];
+    for (unsigned h = 0; h < 2; h++) {
+        uam_ref e = spread(V, w, x, h);
+        uam_ref s = op64(V, UAM_OP_AND, e, imm(V, each(2 * w, UINT64_C(1) << (w - 1))));
+        r[h] = op64(V, UAM_OP_OR, e, op64(V, UAM_OP_SUB, op64(V, UAM_OP_SHL, s, imm(V, w + 1)),
+                                          op64(V, UAM_OP_SHL, s, imm(V, 1))));
+    }
+    vr_w(V, VD(i), (v2){ r[0], r[1] });
 }
 
 void ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table *helpers, uint32_t i,
@@ -336,11 +451,25 @@ void ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table 
         }
         return;
     }
-    if (XO_VA(i) == VA_VSEL) {
-        vsel(V, i);
-        return;
-    }
-    switch (XO_VX(i)) {
+    /* a VA form's field for vC lies in the VX forms' opcode */
+    switch (PPC_IS_VA(i) ? XO_VA(i) : XO_VX(i)) {
+    case VA_VSEL:   vsel(V, i); break;
+    case VA_VSLDOI: vsldoi(V, i); break;
+    case VX_VSPLTB: vsplt(V, i, 8); break;
+    case VX_VSPLTH: vsplt(V, i, 16); break;
+    case VX_VSPLTW: vsplt(V, i, 32); break;
+    case VX_VMRGHB: vmrg(V, i, 8, false); break;
+    case VX_VMRGHH: vmrg(V, i, 16, false); break;
+    case VX_VMRGHW: vmrg(V, i, 32, false); break;
+    case VX_VMRGLB: vmrg(V, i, 8, true); break;
+    case VX_VMRGLH: vmrg(V, i, 16, true); break;
+    case VX_VMRGLW: vmrg(V, i, 32, true); break;
+    case VX_VPKUHUM: vpkum(V, i, 8); break;
+    case VX_VPKUWUM: vpkum(V, i, 16); break;
+    case VX_VUPKHSB: vupks(V, i, 8, false); break;
+    case VX_VUPKHSH: vupks(V, i, 16, false); break;
+    case VX_VUPKLSB: vupks(V, i, 8, true); break;
+    case VX_VUPKLSH: vupks(V, i, 16, true); break;
     case VX_VSPLTISB: vsplti(V, i, 8); break;
     case VX_VSPLTISH: vsplti(V, i, 16); break;
     case VX_VSPLTISW: vsplti(V, i, 32); break;

@@ -17,6 +17,11 @@
  *     pair of bytes, edges and random values of the wider elements; SAT of each element
  *     alone, and sticky; CR6; shift counts beyond the element; the whole-register shifts,
  *     also where the architecture leaves them undefined; results that overwrite an operand
+ *   - permutes, merges, splats, packs, unpacks, multiplies, multiply-sums and sums across
+ *     (PEM 4.2.1, 4.2.5 and 6), against a model that moves bytes and bits by the numbers
+ *     the PEM gives them and computes on numbers; every vsldoi count and splat element,
+ *     vperm's ignored index bits, the pixel formats bit by bit, where a sum lands, and that
+ *     only a whole sum saturates
  *   - what the vector helper reads and writes, among ops of the same block that touch the
  *     same registers
  *   - random programs of all of these with registers and memory that overlap
@@ -193,48 +198,78 @@ static uint32_t rnd(void)
 
 /* ---- the integer arithmetic: its instructions and a model ------------------------- */
 
-/* Each instruction as the GNU assembler encodes "name 2,1,3"; its element width in bits and
- * whether its elements are signed. O_WSL, O_WSR: the whole register, by the bits (width 0)
+/* Each instruction as the GNU assembler encodes "name 2,1,3", with vC = 4 where it has one;
+ * its (source) element width in bits and whether its (vA's) elements are signed. From O_PERM
+ * on `x` says more: the immediate's field (O_SLDOI, O_SPLAT: see enc), low half (O_MRG,
+ * O_UPK, O_UPKPX), signed results (O_PACK), odd elements (O_MUL), bits a sum takes in
+ * (O_SUM), saturating (O_MSUM), rounding (O_HADD). O_WSL, O_WSR: the whole register, by the bits (width 0)
  * or the bytes (width 1) that vB's last byte names. */
 enum op_kind { O_ADD, O_SUB, O_ADDS, O_SUBS, O_ADDC, O_SUBC, O_AVG, O_MAX, O_MIN, O_EQ, O_GT, O_SL, O_SR,
-               O_RL, O_WSL, O_WSR };
-static const struct op { const char *name; uint32_t insn; enum op_kind kind; unsigned w; bool sgn; } ops[] = {
-    { "vaddubm", 0x10411800u, O_ADD, 8, false }, { "vadduhm", 0x10411840u, O_ADD, 16, false },
-    { "vadduwm", 0x10411880u, O_ADD, 32, false }, { "vaddubs", 0x10411A00u, O_ADDS, 8, false },
-    { "vadduhs", 0x10411A40u, O_ADDS, 16, false }, { "vadduws", 0x10411A80u, O_ADDS, 32, false },
-    { "vaddsbs", 0x10411B00u, O_ADDS, 8, true }, { "vaddshs", 0x10411B40u, O_ADDS, 16, true },
-    { "vaddsws", 0x10411B80u, O_ADDS, 32, true }, { "vsububm", 0x10411C00u, O_SUB, 8, false },
-    { "vsubuhm", 0x10411C40u, O_SUB, 16, false }, { "vsubuwm", 0x10411C80u, O_SUB, 32, false },
-    { "vsububs", 0x10411E00u, O_SUBS, 8, false }, { "vsubuhs", 0x10411E40u, O_SUBS, 16, false },
-    { "vsubuws", 0x10411E80u, O_SUBS, 32, false }, { "vsubsbs", 0x10411F00u, O_SUBS, 8, true },
-    { "vsubshs", 0x10411F40u, O_SUBS, 16, true }, { "vsubsws", 0x10411F80u, O_SUBS, 32, true },
-    { "vaddcuw", 0x10411980u, O_ADDC, 32, false }, { "vsubcuw", 0x10411D80u, O_SUBC, 32, false },
-    { "vavgub", 0x10411C02u, O_AVG, 8, false }, { "vavguh", 0x10411C42u, O_AVG, 16, false },
-    { "vavguw", 0x10411C82u, O_AVG, 32, false }, { "vavgsb", 0x10411D02u, O_AVG, 8, true },
-    { "vavgsh", 0x10411D42u, O_AVG, 16, true }, { "vavgsw", 0x10411D82u, O_AVG, 32, true },
-    { "vmaxub", 0x10411802u, O_MAX, 8, false }, { "vmaxuh", 0x10411842u, O_MAX, 16, false },
-    { "vmaxuw", 0x10411882u, O_MAX, 32, false }, { "vmaxsb", 0x10411902u, O_MAX, 8, true },
-    { "vmaxsh", 0x10411942u, O_MAX, 16, true }, { "vmaxsw", 0x10411982u, O_MAX, 32, true },
-    { "vminub", 0x10411A02u, O_MIN, 8, false }, { "vminuh", 0x10411A42u, O_MIN, 16, false },
-    { "vminuw", 0x10411A82u, O_MIN, 32, false }, { "vminsb", 0x10411B02u, O_MIN, 8, true },
-    { "vminsh", 0x10411B42u, O_MIN, 16, true }, { "vminsw", 0x10411B82u, O_MIN, 32, true },
-    { "vcmpequb", 0x10411806u, O_EQ, 8, false }, { "vcmpequh", 0x10411846u, O_EQ, 16, false },
-    { "vcmpequw", 0x10411886u, O_EQ, 32, false }, { "vcmpgtub", 0x10411A06u, O_GT, 8, false },
-    { "vcmpgtuh", 0x10411A46u, O_GT, 16, false }, { "vcmpgtuw", 0x10411A86u, O_GT, 32, false },
-    { "vcmpgtsb", 0x10411B06u, O_GT, 8, true }, { "vcmpgtsh", 0x10411B46u, O_GT, 16, true },
-    { "vcmpgtsw", 0x10411B86u, O_GT, 32, true }, { "vcmpequb.", 0x10411C06u, O_EQ, 8, false },
-    { "vcmpequh.", 0x10411C46u, O_EQ, 16, false }, { "vcmpequw.", 0x10411C86u, O_EQ, 32, false },
-    { "vcmpgtub.", 0x10411E06u, O_GT, 8, false }, { "vcmpgtuh.", 0x10411E46u, O_GT, 16, false },
-    { "vcmpgtuw.", 0x10411E86u, O_GT, 32, false }, { "vcmpgtsb.", 0x10411F06u, O_GT, 8, true },
-    { "vcmpgtsh.", 0x10411F46u, O_GT, 16, true }, { "vcmpgtsw.", 0x10411F86u, O_GT, 32, true },
-    { "vslb", 0x10411904u, O_SL, 8, false }, { "vslh", 0x10411944u, O_SL, 16, false },
-    { "vslw", 0x10411984u, O_SL, 32, false }, { "vsrb", 0x10411A04u, O_SR, 8, false },
-    { "vsrh", 0x10411A44u, O_SR, 16, false }, { "vsrw", 0x10411A84u, O_SR, 32, false },
-    { "vsrab", 0x10411B04u, O_SR, 8, true }, { "vsrah", 0x10411B44u, O_SR, 16, true },
-    { "vsraw", 0x10411B84u, O_SR, 32, true }, { "vrlb", 0x10411804u, O_RL, 8, false },
-    { "vrlh", 0x10411844u, O_RL, 16, false }, { "vrlw", 0x10411884u, O_RL, 32, false },
-    { "vsl", 0x104119C4u, O_WSL, 0, false }, { "vsr", 0x10411AC4u, O_WSR, 0, false },
-    { "vslo", 0x10411C0Cu, O_WSL, 1, false }, { "vsro", 0x10411C4Cu, O_WSR, 1, false },
+               O_RL, O_WSL, O_WSR, O_PERM, O_SLDOI, O_SPLAT, O_MRG, O_PACKM, O_PACK, O_PACKPX, O_UPK, O_UPKPX,
+               O_MUL, O_SUM, O_MSUM, O_HADD, O_LADD };
+static const struct op {
+    const char *name; uint32_t insn; enum op_kind kind; unsigned w; bool sgn; unsigned x;
+} ops[] = {
+    { "vaddubm", 0x10411800u, O_ADD, 8, false, 0 }, { "vadduhm", 0x10411840u, O_ADD, 16, false, 0 },
+    { "vadduwm", 0x10411880u, O_ADD, 32, false, 0 }, { "vaddubs", 0x10411A00u, O_ADDS, 8, false, 0 },
+    { "vadduhs", 0x10411A40u, O_ADDS, 16, false, 0 }, { "vadduws", 0x10411A80u, O_ADDS, 32, false, 0 },
+    { "vaddsbs", 0x10411B00u, O_ADDS, 8, true, 0 }, { "vaddshs", 0x10411B40u, O_ADDS, 16, true, 0 },
+    { "vaddsws", 0x10411B80u, O_ADDS, 32, true, 0 }, { "vsububm", 0x10411C00u, O_SUB, 8, false, 0 },
+    { "vsubuhm", 0x10411C40u, O_SUB, 16, false, 0 }, { "vsubuwm", 0x10411C80u, O_SUB, 32, false, 0 },
+    { "vsububs", 0x10411E00u, O_SUBS, 8, false, 0 }, { "vsubuhs", 0x10411E40u, O_SUBS, 16, false, 0 },
+    { "vsubuws", 0x10411E80u, O_SUBS, 32, false, 0 }, { "vsubsbs", 0x10411F00u, O_SUBS, 8, true, 0 },
+    { "vsubshs", 0x10411F40u, O_SUBS, 16, true, 0 }, { "vsubsws", 0x10411F80u, O_SUBS, 32, true, 0 },
+    { "vaddcuw", 0x10411980u, O_ADDC, 32, false, 0 }, { "vsubcuw", 0x10411D80u, O_SUBC, 32, false, 0 },
+    { "vavgub", 0x10411C02u, O_AVG, 8, false, 0 }, { "vavguh", 0x10411C42u, O_AVG, 16, false, 0 },
+    { "vavguw", 0x10411C82u, O_AVG, 32, false, 0 }, { "vavgsb", 0x10411D02u, O_AVG, 8, true, 0 },
+    { "vavgsh", 0x10411D42u, O_AVG, 16, true, 0 }, { "vavgsw", 0x10411D82u, O_AVG, 32, true, 0 },
+    { "vmaxub", 0x10411802u, O_MAX, 8, false, 0 }, { "vmaxuh", 0x10411842u, O_MAX, 16, false, 0 },
+    { "vmaxuw", 0x10411882u, O_MAX, 32, false, 0 }, { "vmaxsb", 0x10411902u, O_MAX, 8, true, 0 },
+    { "vmaxsh", 0x10411942u, O_MAX, 16, true, 0 }, { "vmaxsw", 0x10411982u, O_MAX, 32, true, 0 },
+    { "vminub", 0x10411A02u, O_MIN, 8, false, 0 }, { "vminuh", 0x10411A42u, O_MIN, 16, false, 0 },
+    { "vminuw", 0x10411A82u, O_MIN, 32, false, 0 }, { "vminsb", 0x10411B02u, O_MIN, 8, true, 0 },
+    { "vminsh", 0x10411B42u, O_MIN, 16, true, 0 }, { "vminsw", 0x10411B82u, O_MIN, 32, true, 0 },
+    { "vcmpequb", 0x10411806u, O_EQ, 8, false, 0 }, { "vcmpequh", 0x10411846u, O_EQ, 16, false, 0 },
+    { "vcmpequw", 0x10411886u, O_EQ, 32, false, 0 }, { "vcmpgtub", 0x10411A06u, O_GT, 8, false, 0 },
+    { "vcmpgtuh", 0x10411A46u, O_GT, 16, false, 0 }, { "vcmpgtuw", 0x10411A86u, O_GT, 32, false, 0 },
+    { "vcmpgtsb", 0x10411B06u, O_GT, 8, true, 0 }, { "vcmpgtsh", 0x10411B46u, O_GT, 16, true, 0 },
+    { "vcmpgtsw", 0x10411B86u, O_GT, 32, true, 0 }, { "vcmpequb.", 0x10411C06u, O_EQ, 8, false, 0 },
+    { "vcmpequh.", 0x10411C46u, O_EQ, 16, false, 0 }, { "vcmpequw.", 0x10411C86u, O_EQ, 32, false, 0 },
+    { "vcmpgtub.", 0x10411E06u, O_GT, 8, false, 0 }, { "vcmpgtuh.", 0x10411E46u, O_GT, 16, false, 0 },
+    { "vcmpgtuw.", 0x10411E86u, O_GT, 32, false, 0 }, { "vcmpgtsb.", 0x10411F06u, O_GT, 8, true, 0 },
+    { "vcmpgtsh.", 0x10411F46u, O_GT, 16, true, 0 }, { "vcmpgtsw.", 0x10411F86u, O_GT, 32, true, 0 },
+    { "vslb", 0x10411904u, O_SL, 8, false, 0 }, { "vslh", 0x10411944u, O_SL, 16, false, 0 },
+    { "vslw", 0x10411984u, O_SL, 32, false, 0 }, { "vsrb", 0x10411A04u, O_SR, 8, false, 0 },
+    { "vsrh", 0x10411A44u, O_SR, 16, false, 0 }, { "vsrw", 0x10411A84u, O_SR, 32, false, 0 },
+    { "vsrab", 0x10411B04u, O_SR, 8, true, 0 }, { "vsrah", 0x10411B44u, O_SR, 16, true, 0 },
+    { "vsraw", 0x10411B84u, O_SR, 32, true, 0 }, { "vrlb", 0x10411804u, O_RL, 8, false, 0 },
+    { "vrlh", 0x10411844u, O_RL, 16, false, 0 }, { "vrlw", 0x10411884u, O_RL, 32, false, 0 },
+    { "vsl", 0x104119C4u, O_WSL, 0, false, 0 }, { "vsr", 0x10411AC4u, O_WSR, 0, false, 0 },
+    { "vslo", 0x10411C0Cu, O_WSL, 1, false, 0 }, { "vsro", 0x10411C4Cu, O_WSR, 1, false, 0 },
+    { "vperm", 0x1041192Bu, O_PERM, 8, false, 0 }, { "vsldoi", 0x1041196Cu, O_SLDOI, 8, false, 0 },
+    { "vspltb", 0x10471A0Cu, O_SPLAT, 8, false, 0 }, { "vmrghb", 0x1041180Cu, O_MRG, 8, false, 0 },
+    { "vmrglb", 0x1041190Cu, O_MRG, 8, false, 1 }, { "vsplth", 0x10471A4Cu, O_SPLAT, 16, false, 0 },
+    { "vmrghh", 0x1041184Cu, O_MRG, 16, false, 0 }, { "vmrglh", 0x1041194Cu, O_MRG, 16, false, 1 },
+    { "vspltw", 0x10431A8Cu, O_SPLAT, 32, false, 0 }, { "vmrghw", 0x1041188Cu, O_MRG, 32, false, 0 },
+    { "vmrglw", 0x1041198Cu, O_MRG, 32, false, 1 }, { "vpkuhum", 0x1041180Eu, O_PACKM, 16, false, 0 },
+    { "vpkuwum", 0x1041184Eu, O_PACKM, 32, false, 0 }, { "vpkuhus", 0x1041188Eu, O_PACK, 16, false, 0 },
+    { "vpkshus", 0x1041190Eu, O_PACK, 16, true, 0 }, { "vpkshss", 0x1041198Eu, O_PACK, 16, true, 1 },
+    { "vpkuwus", 0x104118CEu, O_PACK, 32, false, 0 }, { "vpkswus", 0x1041194Eu, O_PACK, 32, true, 0 },
+    { "vpkswss", 0x104119CEu, O_PACK, 32, true, 1 }, { "vpkpx", 0x10411B0Eu, O_PACKPX, 32, false, 0 },
+    { "vupkhsb", 0x10401A0Eu, O_UPK, 8, true, 0 }, { "vupkhsh", 0x10401A4Eu, O_UPK, 16, true, 0 },
+    { "vupklsb", 0x10401A8Eu, O_UPK, 8, true, 1 }, { "vupklsh", 0x10401ACEu, O_UPK, 16, true, 1 },
+    { "vupkhpx", 0x10401B4Eu, O_UPKPX, 16, false, 0 }, { "vupklpx", 0x10401BCEu, O_UPKPX, 16, false, 1 },
+    { "vmuleub", 0x10411A08u, O_MUL, 8, false, 0 }, { "vmuloub", 0x10411808u, O_MUL, 8, false, 1 },
+    { "vmulesb", 0x10411B08u, O_MUL, 8, true, 0 }, { "vmulosb", 0x10411908u, O_MUL, 8, true, 1 },
+    { "vmuleuh", 0x10411A48u, O_MUL, 16, false, 0 }, { "vmulouh", 0x10411848u, O_MUL, 16, false, 1 },
+    { "vmulesh", 0x10411B48u, O_MUL, 16, true, 0 }, { "vmulosh", 0x10411948u, O_MUL, 16, true, 1 },
+    { "vsum4ubs", 0x10411E08u, O_SUM, 8, false, 32 }, { "vsum4sbs", 0x10411F08u, O_SUM, 8, true, 32 },
+    { "vsum4shs", 0x10411E48u, O_SUM, 16, true, 32 }, { "vsum2sws", 0x10411E88u, O_SUM, 32, true, 64 },
+    { "vsumsws", 0x10411F88u, O_SUM, 32, true, 128 }, { "vmsumubm", 0x10411924u, O_MSUM, 8, false, 0 },
+    { "vmsummbm", 0x10411925u, O_MSUM, 8, true, 0 }, { "vmsumuhm", 0x10411926u, O_MSUM, 16, false, 0 },
+    { "vmsumuhs", 0x10411927u, O_MSUM, 16, false, 1 }, { "vmsumshm", 0x10411928u, O_MSUM, 16, true, 0 },
+    { "vmsumshs", 0x10411929u, O_MSUM, 16, true, 1 }, { "vmhaddshs", 0x10411920u, O_HADD, 16, true, 0 },
+    { "vmhraddshs", 0x10411921u, O_HADD, 16, true, 0x4000 }, { "vmladduhm", 0x10411922u, O_LADD, 16, false, 0 },
 };
 #define N_OPS UAM_ARRAY_LEN(ops)
 #define VXR_RC 0x400u
@@ -242,9 +277,13 @@ static const struct op { const char *name; uint32_t insn; enum op_kind kind; uns
 static bool op_compares(const struct op *o) { return o->kind == O_EQ || o->kind == O_GT; }
 static bool op_records(const struct op *o) { return op_compares(o) && (o->insn & VXR_RC); }
 static bool op_saturates(const struct op *o) { return o->kind == O_ADDS || o->kind == O_SUBS; }
-static uint32_t enc(const struct op *o, unsigned d, unsigned a, unsigned b)
+static bool op_in_lanes(const struct op *o) { return o->kind < O_WSL; }   /* element by element */
+static bool op_has_c(const struct op *o) { return o->insn & 0x20u; }      /* a VA form */
+/* c is the third source register, for vsldoi its count; a is a splat's element number. */
+static uint32_t enc(const struct op *o, unsigned d, unsigned a, unsigned b, unsigned c)
 {
-    return (o->insn & 0xFC0007FFu) | d << 21 | a << 16 | b << 11;
+    return (o->insn & (op_has_c(o) ? 0xFC00003Fu : 0xFC0007FFu)) | d << 21 | a << 16 | b << 11
+         | (op_has_c(o) ? c << 6 : 0);
 }
 
 /* Element k (0 first) of w bits, as the number it stands for; and put back. */
@@ -291,10 +330,115 @@ static int64_t op_elem(const struct op *o, int64_t x, int64_t y, bool *sat)
 
 static unsigned bit(const vec *v, unsigned n) { return v->b[n / 8] >> (7 - n % 8) & 1u; }
 
+static int64_t limit(int64_t v, unsigned w, bool sgn, bool *sat)
+{
+    const int64_t max = (INT64_C(1) << (sgn ? w - 1 : w)) - 1, min = sgn ? -max - 1 : 0;
+    *sat = *sat || v > max || v < min;
+    return v > max ? max : v < min ? min : v;
+}
+
+/* The bits of a 32-bit pixel, 0 the leftmost, that make the 16-bit one (PEM figure 6-86). */
+static const uint8_t pixel_bits[16] = { 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 24, 25, 26, 27, 28 };
+static void set_bit(vec *v, unsigned n) { v->b[n / 8] |= (uint8_t)(0x80u >> n % 8); }
+
+/* The instructions from O_PERM on. `insn` has the immediates. */
+static vec wide_model(const struct op *o, uint32_t insn, vec a, vec b, vec c, bool *sat)
+{
+    const unsigned w = o->w, n = 128 / w, size = w / 8;
+    vec r = { { 0 } };
+    uint8_t ab[32];   /* vA and vB together */
+    memcpy(ab, a.b, 16);
+    memcpy(ab + 16, b.b, 16);
+    switch (o->kind) {
+    case O_PERM:
+        for (unsigned i = 0; i < 16; i++)
+            r.b[i] = ab[c.b[i] % 32];
+        break;
+    case O_SLDOI:
+        memcpy(r.b, ab + (insn >> 6) % 16, 16);
+        break;
+    case O_SPLAT:
+        for (unsigned i = 0; i < 16; i++)
+            r.b[i] = b.b[(insn >> 16) % n * size + i % size];
+        break;
+    case O_MRG:   /* elements 0, 2, ... from vA, 1, 3, ... from vB */
+        for (unsigned i = 0; i < 16; i++)
+            r.b[i] = ab[(i / size % 2 ? 16 : 0) + (o->x ? 8 : 0) + i / (2 * size) * size + i % size];
+        break;
+    case O_PACKM:
+        for (unsigned i = 0; i < 16; i++)
+            r.b[i] = ab[i / (size / 2) * size + size / 2 + i % (size / 2)];
+        break;
+    case O_PACK:
+        for (unsigned k = 0; k < 2 * n; k++)
+            set_elem(&r, k, w / 2, limit(elem(k < n ? &a : &b, k % n, w, o->sgn), w / 2, o->x, sat));
+        break;
+    case O_PACKPX:
+        for (unsigned i = 0; i < 128; i++)
+            if (bit(i < 64 ? &a : &b, i / 16 % 4 * 32 + pixel_bits[i % 16]))
+                set_bit(&r, i);
+        break;
+    case O_UPK:
+        for (unsigned k = 0; k < n / 2; k++)
+            set_elem(&r, k, 2 * w, elem(&b, k + (o->x ? n / 2 : 0), w, true));
+        break;
+    case O_UPKPX:   /* bit 0 to a whole byte, fields of five to the right of theirs */
+        for (unsigned k = 0; k < 4; k++)
+            for (unsigned i = 0; i < 16; i++) {
+                if (!bit(&b, (o->x ? 64 : 0) + 16 * k + i))
+                    continue;
+                for (unsigned j = 0; j < 8 && i == 0; j++)
+                    set_bit(&r, 32 * k + j);
+                if (i > 0)
+                    set_bit(&r, 32 * k + pixel_bits[i] + 3);
+            }
+        break;
+    case O_MUL:
+        for (unsigned k = o->x; k < n; k += 2)
+            set_elem(&r, k / 2, 2 * w, elem(&a, k, w, o->sgn) * elem(&b, k, w, o->sgn));
+        break;
+    case O_SUM:
+        for (unsigned k = 1; k <= 128 / o->x; k++) {
+            const unsigned last = k * (o->x / 32) - 1;
+            int64_t v = elem(&b, last, 32, o->sgn);
+            for (unsigned i = 0; i < n; i++)
+                v += i * w / o->x == k - 1 ? elem(&a, i, w, o->sgn) : 0;
+            set_elem(&r, last, 32, limit(v, 32, o->sgn, sat));
+        }
+        break;
+    case O_MSUM:
+        for (unsigned k = 0; k < 4; k++) {
+            int64_t v = elem(&c, k, 32, o->sgn);
+            for (unsigned i = 0; i < n; i++)   /* a byte of vB is never signed */
+                v += i * w / 32 == k ? elem(&a, i, w, o->sgn) * elem(&b, i, w, o->sgn && w == 16) : 0;
+            set_elem(&r, k, 32, o->x ? limit(v, 32, o->sgn, sat) : v);
+        }
+        break;
+    case O_HADD:
+        for (unsigned k = 0; k < 8; k++) {
+            const int64_t p = elem(&a, k, 16, true) * elem(&b, k, 16, true) + o->x;
+            const int64_t high = (p - (p % 32768 + 32768) % 32768) / 32768;   /* rounded down */
+            set_elem(&r, k, 16, limit(high + elem(&c, k, 16, true), 16, true, sat));
+        }
+        break;
+    default:   /* O_LADD */
+        for (unsigned k = 0; k < 8; k++)
+            set_elem(&r, k, 16, elem(&a, k, 16, false) * elem(&b, k, 16, false) + elem(&c, k, 16, false));
+        break;
+    }
+    return r;
+}
+
 /* The result; *vscr gets SAT, *cr6 a record form's field (LT GT EQ SO). */
-static vec op_model(const struct op *o, vec a, vec b, uint32_t *vscr, unsigned *cr6)
+static vec op_model(const struct op *o, uint32_t insn, vec a, vec b, vec c, uint32_t *vscr, unsigned *cr6)
 {
     vec r = { { 0 } };
+    if (o->kind >= O_PERM) {
+        bool any = false;
+        r = wide_model(o, insn, a, b, c, &any);
+        *vscr |= any;
+        return r;
+    }
     if (o->kind == O_WSL || o->kind == O_WSR) {
         const unsigned n = o->w ? 8 * (b.b[15] >> 3 & 15u) : b.b[15] & 7u;
         for (unsigned i = 0; i < 128; i++) {
@@ -635,10 +779,10 @@ static void test_elements(bool jit, unsigned w)
     uint32_t code[30];
     unsigned n = 0;
     for (unsigned k = 0; k < N_OPS; k++)
-        if (ops[k].w == w && !op_records(&ops[k])) {
+        if (ops[k].w == w && op_in_lanes(&ops[k]) && !op_records(&ops[k])) {
             CHECK(n < 30, "registers for the results");
             sel[n] = &ops[k];
-            code[n] = enc(&ops[k], 2 + n, 0, 1);
+            code[n] = enc(&ops[k], 2 + n, 0, 1, 0);
             n++;
         }
     int64_t e[32];
@@ -665,7 +809,7 @@ static void test_elements(bool jit, unsigned w)
         uint32_t vscr = 0;
         unsigned cr6 = 5;
         for (unsigned k = 0; k < n; k++)
-            eqv(m, 2 + k, op_model(sel[k], a, b, &vscr, &cr6), sel[k]->name, round);
+            eqv(m, 2 + k, op_model(sel[k], code[k], a, b, b, &vscr, &cr6), sel[k]->name, round);
         EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), vscr, "VSCR");
         EQ64(uam_cpu_reg_read(cpu0(m), OFF_CR(6), 8), 5, "CR6: no record form");
     }
@@ -753,7 +897,7 @@ static void test_saturation(bool jit)
             set_vr(m, 3, b);
             uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, nj);
             again(m, at, 1);
-            eqv(m, 2, op_model(o, a, b, &vscr, &cr6), o->name, p);
+            eqv(m, 2, op_model(o, o->insn, a, b, b, &vscr, &cr6), o->name, p);
             EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), vscr, o->name);
         }
         set_vr(m, 1, words(0, 0, 0, 0));   /* sticky */
@@ -836,7 +980,7 @@ static void test_whole_shifts(bool jit)
             set_vr(m, 1, x);
             set_vr(m, 3, y);
             again(m, at, 1);
-            eqv(m, 2, op_model(o, x, y, &vscr, &cr6), o->name, c);
+            eqv(m, 2, op_model(o, o->insn, x, y, y, &vscr, &cr6), o->name, c);
         }
     }
 
@@ -862,20 +1006,213 @@ static void test_whole_shifts(bool jit)
     tm_free(m);
 }
 
-/* vD the same register as vA, as vB, as both. */
+/* ---- permutes, packs, multiplies, sums ------------------------------------------------ */
+
+/* An operand for elements of w bits: random, or at the edges of their ranges, or one such
+ * element alone among zeros. */
+static vec wide_operand(unsigned w, unsigned how)
+{
+    int64_t e[32];
+    const unsigned ne = edges(w, e), n = 128 / w, one = rnd() % n;
+    vec v = how == 0 ? rnd_vec() : words(0, 0, 0, 0);
+    for (unsigned k = 0; k < n && how; k++)
+        if (how == 1 || k == one)
+            set_elem(&v, k, w, e[rnd() % ne]);
+    return v;
+}
+
+static void test_wide(bool jit)
+{
+    uam_machine *m = vec_machine(jit);
+    for (unsigned k = 0; k < N_OPS && n_failed <= 20; k++) {
+        const struct op *o = &ops[k];
+        if (o->kind < O_PERM)
+            continue;
+        const uint32_t at = exec1(m, o->insn);
+        const unsigned wb = o->kind == O_SUM ? 32 : o->w;
+        unsigned n_sat = 0, n_not = 0;
+        for (unsigned p = 0; p < 3000 && n_failed <= 20; p++) {
+            const vec a = wide_operand(o->w, p % 3), b = wide_operand(wb, p / 3 % 3);
+            const vec c = wide_operand(o->kind == O_MSUM ? 32 : o->w, p / 9 % 3);
+            const uint32_t nj = p & 1 ? 0x10000u : 0;
+            uint32_t vscr = nj;
+            unsigned cr6 = 0;
+            set_vr(m, 1, a);
+            set_vr(m, 3, b);
+            set_vr(m, 4, c);
+            uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, nj);
+            uam_cpu_reg_write(cpu0(m), OFF_CR(6), 8, 5);
+            again(m, at, 1);
+            eqv(m, 2, op_model(o, o->insn, a, b, c, &vscr, &cr6), o->name, p);
+            EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), vscr, o->name);
+            EQ64(uam_cpu_reg_read(cpu0(m), OFF_CR(6), 8), 5, "CR6: none of these");
+            n_sat += vscr & 1;
+            n_not += !(vscr & 1);
+        }
+        const bool saturates = o->kind == O_PACK || o->kind == O_SUM || o->kind == O_HADD || (o->kind == O_MSUM && o->x);
+        CHECK(n_not > 20 && (saturates ? n_sat > 100 : n_sat == 0), "%s: saturated %u times, not %u", o->name, n_sat, n_not);
+        uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, 1);   /* sticky */
+        for (unsigned v = 1; v < 5; v++)
+            set_vr(m, v, words(0, 0, 0, 0));
+        again(m, at, 1);
+        EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), 1, "SAT is sticky");
+    }
+
+    /* every immediate, those with ignored bits set too (vsldoi has no more than its count) */
+    const vec a = words(0x00010203u, 0x04050607u, 0x08090A0Bu, 0x0C0D0E0Fu);
+    const vec b = words(0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu);
+    set_vr(m, 1, a);
+    set_vr(m, 3, b);
+    for (unsigned n = 0; n < 32; n++) {
+        vec w;
+        if (n < 16) {
+            for (unsigned i = 0; i < 16; i++)
+                w.b[i] = (uint8_t)(n + i);
+            exec1(m, 0x1041182Cu | n << 6);
+            eqv(m, 2, w, "vsldoi", n);
+        }
+        memset(&w, (int)(0x10 + n % 16), 16);
+        exec1(m, VX(524, 2, n, 3));
+        eqv(m, 2, w, "vspltb", n);
+        const uint32_t h = 0x1011u + 0x0202u * (n % 8), x = 0x10111213u + 0x04040404u * (n % 4);
+        exec1(m, VX(588, 2, n, 3));
+        eqv(m, 2, words(h * 0x10001u, h * 0x10001u, h * 0x10001u, h * 0x10001u), "vsplth", n);
+        exec1(m, VX(652, 2, n, 3));
+        eqv(m, 2, words(x, x, x, x), "vspltw", n);
+    }
+
+    /* vperm: every index value in every place; bits 0 to 2 of it do not count */
+    for (unsigned n = 0; n < 256; n++) {
+        vec c, w;
+        for (unsigned i = 0; i < 16; i++) {
+            c.b[i] = (uint8_t)(n + 17 * i);
+            w.b[i] = c.b[i] & 31;
+        }
+        set_vr(m, 4, c);
+        exec1(m, 0x1041192Bu);
+        eqv(m, 2, w, "vperm", n);
+    }
+
+    /* the pixel formats, one bit at a time: field by field as the PEM's text has it */
+    for (unsigned n = 0; n < 32; n++) {
+        const uint32_t p = 0x80000000u >> n;   /* bit n */
+        const uint32_t h = n == 7 ? 0x8000u : n >= 8 && n <= 12 ? 0x4000u >> (n - 8)
+                         : n >= 16 && n <= 20 ? 0x0200u >> (n - 16) : n >= 24 && n <= 28 ? 0x0010u >> (n - 24) : 0;
+        set_vr(m, 1, words(p, 0, 0, p));
+        set_vr(m, 3, words(0, p, 0, 0));
+        exec1(m, 0x10411B0Eu);
+        eqv(m, 2, words(h << 16, h, h, 0), "vpkpx", n);
+    }
+    for (unsigned n = 0; n < 16; n++) {
+        const uint32_t h = 0x8000u >> n;
+        const uint32_t p = n == 0 ? 0xFF000000u : n <= 5 ? 0x00100000u >> (n - 1) : n <= 10 ? 0x00001000u >> (n - 6)
+                                                                                 : 0x00000010u >> (n - 11);
+        set_vr(m, 3, words(h << 16, h, h, h << 16));
+        exec1(m, 0x10401B4Eu);
+        eqv(m, 2, words(p, 0, 0, p), "vupkhpx", n);
+        exec1(m, 0x10401BCEu);
+        eqv(m, 2, words(0, p, p, 0), "vupklpx", n);
+    }
+    tm_free(m);
+}
+
+/* Results written out: where elements and sums land, the edges of saturation and rounding,
+ * and that a sum may leave the range on the way without saturating. */
+static void test_wide_written_out(bool jit)
+{
+    static const struct { const char *name; uint32_t a[4], b[4], c[4], r[4]; bool sat; } t[] = {
+        /* the PEM's example of vperm (figure 6-85) */
+        { "vperm", { 0x00010203u, 0x04050607u, 0x08090A0Bu, 0x0C0D0E0Fu }, { 0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu },
+          { 0x01141810u, 0x1615191Au, 0x1C1C1C13u, 0x081D1B0Eu }, { 0x01141810u, 0x1615191Au, 0x1C1C1C13u, 0x081D1B0Eu }, false },
+        { "vmrghb", { 0x00010203u, 0x04050607u, 0, 0 }, { 0x10111213u, 0x14151617u, 0, 0 }, { 0 },
+          { 0x00100111u, 0x02120313u, 0x04140515u, 0x06160717u }, false },
+        { "vmrglh", { 0, 0, 0x00010002u, 0x00030004u }, { 0, 0, 0x80018002u, 0x80038004u }, { 0 },
+          { 0x00018001u, 0x00028002u, 0x00038003u, 0x00048004u }, false },
+        { "vmrghw", { 1, 2, 3, 4 }, { 5, 6, 7, 8 }, { 0 }, { 1, 5, 2, 6 }, false },
+        { "vmrglw", { 1, 2, 3, 4 }, { 5, 6, 7, 8 }, { 0 }, { 3, 7, 4, 8 }, false },
+        { "vpkuhum", { 0x01020304u, 0x05060708u, 0x090A0B0Cu, 0x0D0E0F10u }, { 0x11121314u, 0x15161718u, 0x191A1B1Cu, 0x1D1E1F20u },
+          { 0 }, { 0x02040608u, 0x0A0C0E10u, 0x12141618u, 0x1A1C1E20u }, false },
+        { "vpkuwum", { 0x00010002u, 0x00030004u, 0x00050006u, 0x00070008u }, { 0x0009000Au, 0x000B000Cu, 0x000D000Eu, 0x000F0010u },
+          { 0 }, { 0x00020004u, 0x00060008u, 0x000A000Cu, 0x000E0010u }, false },
+        { "vpkuhus", { 0x00FF0000u, 0, 0, 0 }, { 0, 0, 0, 0x000000FFu }, { 0 }, { 0xFF000000u, 0, 0, 0x000000FFu }, false },
+        { "vpkuhus", { 0x0100FFFFu, 0, 0, 0 }, { 0 }, { 0 }, { 0xFFFF0000u, 0, 0, 0 }, true },
+        { "vpkshus", { 0xFFFF00FFu, 0, 0, 0 }, { 0 }, { 0 }, { 0x00FF0000u, 0, 0, 0 }, true },
+        { "vpkshus", { 0x01007FFFu, 0, 0, 0 }, { 0 }, { 0 }, { 0xFFFF0000u, 0, 0, 0 }, true },
+        { "vpkshss", { 0x007FFF80u, 0, 0, 0 }, { 0 }, { 0 }, { 0x7F800000u, 0, 0, 0 }, false },
+        { "vpkshss", { 0x0080FF7Fu, 0, 0, 0 }, { 0 }, { 0 }, { 0x7F800000u, 0, 0, 0 }, true },
+        { "vpkswss", { 0x00007FFFu, 0xFFFF8000u, 0, 0 }, { 0, 0, 0, 0xFFFFFFFFu }, { 0 }, { 0x7FFF8000u, 0, 0, 0x0000FFFFu }, false },
+        { "vpkswss", { 0x00008000u, 0xFFFF7FFFu, 0, 0 }, { 0 }, { 0 }, { 0x7FFF8000u, 0, 0, 0 }, true },
+        { "vpkswus", { 0x0000FFFFu, 0, 0, 0 }, { 0 }, { 0 }, { 0xFFFF0000u, 0, 0, 0 }, false },
+        { "vpkswus", { 0x00010000u, 0x80000000u, 0, 0 }, { 0 }, { 0 }, { 0xFFFF0000u, 0, 0, 0 }, true },
+        { "vpkuwus", { 0x80000000u, 0x0000FFFFu, 0, 0 }, { 0 }, { 0 }, { 0xFFFFFFFFu, 0, 0, 0 }, true },
+        { "vupkhsb", { 0 }, { 0x807F00FFu, 0x01020304u, 0x55555555u, 0x55555555u }, { 0 }, { 0xFF80007Fu, 0x0000FFFFu, 0x00010002u, 0x00030004u }, false },
+        { "vupklsh", { 0 }, { 0x55555555u, 0x55555555u, 0x80007FFFu, 0xFFFF0001u }, { 0 }, { 0xFFFF8000u, 0x00007FFFu, 0xFFFFFFFFu, 1 }, false },
+        { "vmuleub", { 0xFF010203u, 0, 0, 0 }, { 0xFF010203u, 0, 0, 0 }, { 0 }, { 0xFE010004u, 0, 0, 0 }, false },
+        { "vmulosb", { 0x00800080u, 0, 0, 0 }, { 0x0080007Fu, 0, 0, 0 }, { 0 }, { 0x4000C080u, 0, 0, 0 }, false },
+        { "vmulesh", { 0x80000001u, 0, 0, 0 }, { 0x80000001u, 0, 0, 0 }, { 0 }, { 0x40000000u, 0, 0, 0 }, false },
+        { "vmulouh", { 0x0001FFFFu, 0, 0, 0 }, { 0x0001FFFFu, 0, 0, 0 }, { 0 }, { 0xFFFE0001u, 0, 0, 0 }, false },
+        /* -128 * 255 four times: vA's bytes signed, vB's not */
+        { "vmsummbm", { 0x80808080u, 0, 0, 0 }, { 0xFFFFFFFFu, 0, 0, 0 }, { 1, 2, 3, 4 }, { 0xFFFE0201u, 2, 3, 4 }, false },
+        { "vmsumubm", { 0xFFFFFFFFu, 0, 0, 0 }, { 0xFFFFFFFFu, 0, 0, 0 }, { 0xFFFFFFFFu, 0, 0, 0 }, { 0x0003F803u, 0, 0, 0 }, false },
+        { "vmsumuhs", { 0xFFFFFFFFu, 0x00010000u, 0, 0 }, { 0xFFFFFFFFu, 0x00010000u, 0, 0 }, { 0, 0xFFFFFFFEu, 0, 0 }, { 0xFFFFFFFFu, 0xFFFFFFFFu, 0, 0 }, true },
+        { "vmsumshs", { 0x80008000u, 0, 0, 0 }, { 0x80008000u, 0, 0, 0 }, { 0 }, { 0x7FFFFFFFu, 0, 0, 0 }, true },
+        { "vmsumshm", { 0x80008000u, 0, 0, 0 }, { 0x80008000u, 0, 0, 0 }, { 0 }, { 0x80000000u, 0, 0, 0 }, false },
+        /* vC + 1 leaves the range, and the second product, -1, brings it back */
+        { "vmsumshs", { 0x00010001u, 0, 0, 0 }, { 0x0001FFFFu, 0, 0, 0 }, { 0x7FFFFFFFu, 0, 0, 0 }, { 0x7FFFFFFFu, 0, 0, 0 }, false },
+        { "vsumsws", { 0x7FFFFFFFu, 1, 0x80000000u, 5 }, { 9, 9, 9, 0xFFFFFFFFu }, { 0 }, { 0, 0, 0, 4 }, false },
+        { "vsumsws", { 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu }, { 0, 0, 0, 0x7FFFFFFFu }, { 0 }, { 0, 0, 0, 0x7FFFFFFFu }, true },
+        { "vsumsws", { 0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u }, { 0, 0, 0, 0x80000000u }, { 0 }, { 0, 0, 0, 0x80000000u }, true },
+        { "vsum2sws", { 1, 2, 3, 4 }, { 100, 10, 100, 20 }, { 0 }, { 0, 13, 0, 27 }, false },
+        { "vsum2sws", { 0x80000000u, 0xFFFFFFFFu, 0, 0 }, { 0, 1, 0, 0 }, { 0 }, { 0, 0x80000000u, 0, 0 }, false },
+        { "vsum2sws", { 0x80000000u, 0xFFFFFFFFu, 0, 0 }, { 0, 0, 0, 0 }, { 0 }, { 0, 0x80000000u, 0, 0 }, true },
+        { "vsum4ubs", { 0xFFFFFFFFu, 0x01020304u, 0, 0 }, { 0xFFFFFC03u, 5, 6, 7 }, { 0 }, { 0xFFFFFFFFu, 15, 6, 7 }, false },
+        { "vsum4ubs", { 0xFFFFFFFFu, 0, 0, 0 }, { 0xFFFFFC04u, 0, 0, 0 }, { 0 }, { 0xFFFFFFFFu, 0, 0, 0 }, true },
+        { "vsum4sbs", { 0x80808080u, 0x7F7F7F7Fu, 0, 0 }, { 0x80000200u, 0x7FFFFE03u, 0, 0 }, { 0 }, { 0x80000000u, 0x7FFFFFFFu, 0, 0 }, false },
+        { "vsum4shs", { 0x7FFF8000u, 0x80008000u, 0, 0 }, { 1, 0x8000FFFFu, 0, 0 }, { 0 }, { 0, 0x80000000u, 0, 0 }, true },
+        /* -1 * -1: 1.0 does not fit, unless vC takes from it */
+        { "vmhaddshs", { 0x80008000u, 0, 0, 0 }, { 0x80008000u, 0, 0, 0 }, { 0x0000FFFFu, 0, 0, 0 }, { 0x7FFF7FFFu, 0, 0, 0 }, true },
+        { "vmhaddshs", { 0x80000000u, 0, 0, 0 }, { 0x80000000u, 0, 0, 0 }, { 0xFFFF0000u, 0, 0, 0 }, { 0x7FFF0000u, 0, 0, 0 }, false },
+        { "vmhaddshs", { 0x80000001u, 0, 0, 0 }, { 0x7FFFFFFFu, 0, 0, 0 }, { 0xFFFF0000u, 0, 0, 0 }, { 0x8000FFFFu, 0, 0, 0 }, false },
+        { "vmhraddshs", { 0x00010001u, 0x0001FFFFu, 0, 0 }, { 0x3FFF4000u, 0xC0004001u, 0, 0 }, { 0 }, { 0x00000001u, 0x0000FFFFu, 0, 0 }, false },
+        { "vmladduhm", { 0xFFFF0100u, 0, 0, 0 }, { 0xFFFF0100u, 0, 0, 0 }, { 0x00020003u, 0, 0, 0 }, { 0x00030003u, 0, 0, 0 }, false },
+    };
+    uam_machine *m = vec_machine(jit);
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(t); k++) {
+        const struct op *o = ops;
+        while (o < ops + N_OPS && strcmp(o->name, t[k].name))
+            o++;
+        CHECK(o < ops + N_OPS, "%s is in the table", t[k].name);
+        if (o == ops + N_OPS)
+            continue;
+        set_vr(m, 1, words(t[k].a[0], t[k].a[1], t[k].a[2], t[k].a[3]));
+        set_vr(m, 3, words(t[k].b[0], t[k].b[1], t[k].b[2], t[k].b[3]));
+        set_vr(m, 4, words(t[k].c[0], t[k].c[1], t[k].c[2], t[k].c[3]));
+        uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, 0);
+        exec1(m, o->insn);
+        eqv(m, 2, words(t[k].r[0], t[k].r[1], t[k].r[2], t[k].r[3]), t[k].name, k);
+        EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), t[k].sat, t[k].name);
+    }
+    tm_free(m);
+}
+
+/* vD the same register as vA, as vB, as both, as vC, as all. */
 static void test_aliases(bool jit)
 {
     uam_machine *m = vec_machine(jit);
     for (unsigned k = 0; k < N_OPS; k++)
-        for (unsigned c = 0; c < 4; c++) {
-            const unsigned ra = c == 3 ? 2 : 1, rb = c == 1 ? 1 : 2, rd = c == 0 ? ra : rb;
-            const vec v1 = rnd_vec(), v2 = rnd_vec();
+        for (unsigned c = 0; c < 6; c++) {
+            const unsigned ra = c == 3 ? 2 : 1, rb = c == 1 || c == 5 ? 1 : 2, rc = c == 5 ? 1 : 4;
+            const unsigned rd = c == 4 ? rc : c == 0 ? ra : rb;
+            const uint32_t insn = enc(&ops[k], rd, ra, rb, rc);
+            const vec v1 = rnd_vec(), v2 = rnd_vec(), v4 = rnd_vec();
             uint32_t vscr = 0;
             unsigned cr6 = 0;
             set_vr(m, 1, v1);
             set_vr(m, 2, v2);
-            exec1(m, enc(&ops[k], rd, ra, rb));
-            eqv(m, rd, op_model(&ops[k], ra == 1 ? v1 : v2, rb == 1 ? v1 : v2, &vscr, &cr6), ops[k].name, c);
+            set_vr(m, 4, v4);
+            exec1(m, insn);
+            eqv(m, rd, op_model(&ops[k], insn, ra == 1 ? v1 : v2, rb == 1 ? v1 : v2, rc == 1 ? v1 : v4, &vscr, &cr6),
+                ops[k].name, c);
         }
     tm_free(m);
 }
@@ -952,7 +1289,7 @@ static uint32_t step(model *s, const uint32_t *offs)
     static const struct { unsigned ld, st, size; } f[] = {
         { LVEBX, STVEBX, 1 }, { LVEHX, STVEHX, 2 }, { LVEWX, STVEWX, 4 }, { LVX, STVX, 16 },
     };
-    const unsigned what = rnd() % 28;
+    const unsigned what = rnd() % 34;
     if (what < 8) {
         const unsigned size = f[what / 2].size;
         const uint32_t al = o & ~(size - 1);
@@ -995,8 +1332,10 @@ static uint32_t step(model *s, const uint32_t *offs)
     }
     if (what > 14) {
         const struct op *p = &ops[rnd() % N_OPS];
-        s->v[d] = op_model(p, s->v[a], s->v[b], &s->vscr, &s->cr6);
-        return enc(p, d, a, b);
+        /* a splat's element number is where vA is, vsldoi's count where vC is */
+        const uint32_t insn = enc(p, d, p->kind == O_SPLAT ? rnd() % 32 : a, b, p->kind == O_SLDOI ? rnd() % 16 : c);
+        s->v[d] = op_model(p, insn, s->v[a], s->v[b], s->v[c], &s->vscr, &s->cr6);
+        return insn;
     }
     if (what == 14) {
         s->r17 = s->cr6 << 4;   /* the other fields are 0 */
@@ -1013,7 +1352,7 @@ static void test_random(bool jit)
 {
     uam_machine *m = vec_machine(jit);
     rng = 0x123456789ABCDEFull;
-    for (unsigned round = 0; round < 4000; round++) {
+    for (unsigned round = 0; round < 8000; round++) {
         model s;
         uint32_t offs[8], code[24];
         for (unsigned n = 0; n < NR; n++) {
@@ -1182,6 +1521,8 @@ int main(void)
         test_saturation(jit);
         test_compares(jit);
         test_whole_shifts(jit);
+        test_wide(jit);
+        test_wide_written_out(jit);
         test_aliases(jit);
         test_helper_state(jit);
         test_random(jit);
