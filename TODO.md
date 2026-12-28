@@ -1,7 +1,7 @@
 # TODO
 
 What is left after step 10 of the redesign and the clean-up stage that followed it
-(2026-12-27, ABI 94). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
+(2026-12-28, ABI 95). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
 20.13, 21.12, 22.13 and 23.19 for steps 3 and 5 to 10, 12.1 for the clean-up stage;
 measurements in `docs/jit-perf.md`. The design work is in `REDESIGN.md`.
 
@@ -46,9 +46,12 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
   state is right (PCI's BARs, `bus_restore`; x86's APIC page, `x86_restored`). An older ember
   refuses a snapshot that holds a `places` record ("holds state for 'places'"). *(read)*
 - **The flash device writes its host file itself** (`uam_cfi_flash_set_backing_file`,
-  `write_through` in `devices/cfi_flash.c`), outside the backends. Its machine is noted
-  unrestorable by the setter; the recorder still takes such a machine. Scheduled: step 11, S1
-  for the recorder's refusal, S6b for a store in its place. *(read)*
+  `write_through` in `devices/cfi_flash.c`), outside the backends. Its machine is marked as
+  writing through, so fuzzing, `--record` and `--replay` refuse it. Scheduled: step 11, S6b, a
+  store in its place. *(read)*
+- **A replay of a log of format 1 with entries disagrees at its end** (exit 133), its entries
+  all entered: format 2 made the streams' places part of the state, and the log's digests have
+  none. So since 2026-12-22; `docs/record.md` says it. *(seen)*
 - **Which medium is in a floppy drive is in no snapshot and no log:** `uam_fdc_insert`
   (`devices/fdc.c`) works at any time, and only the drive's `changed` flag is saved; a change
   after sealing is warned of, once. Scheduled: step 11, S6b, on the media base. *(read)*
@@ -256,7 +259,8 @@ step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22
 10 in 23.18, with 23.17 for what is deferred and the rule that reopens each.
 
 Next is step 11, specified in `REDESIGN.md` section 25 (2026-12-28, stages S0 to S8;
-S0, defects first, is done, 25.19): slots and hot-plug, safe across snapshots and replays;
+S0, defects first, and S1, the log's format 4 and stores volatile by default, are done,
+25.19): slots and hot-plug, safe across snapshots and replays;
 I2C, SPI and a media base for storage, each with a generic test device; and the recording of
 link ports on a hub outside the process, which `--record` refuses until then.
 

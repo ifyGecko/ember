@@ -1478,8 +1478,9 @@ Two contracts, because a backend is one of two things:
   a store is guest-visible state. A store brick says which it is: *volatile* (writes kept
   in memory, inside snapshots and fuzz restores) or *persistent* (writes reach the host
   file; refused by fuzzing). Both halves hold today for block devices and flash: a
-  volatile overlay is saved with a snapshot, and a board names what a restore cannot undo
-  (`uam_machine_note_unrestorable`), which the fuzz harness refuses.
+  volatile overlay is saved with a snapshot, and what writes through says so to its machine
+  (`uam_machine_note_write_through`), which the fuzz harness, a recorder and a replayer
+  refuse.
 - Input a tool injects (a fuzz input route, a named board input, a frame injected into a
   port) is a stream backend whose source is the tool, so it obeys the same rule.
 - Anything read back from a host GPU depends on the host's driver: a board that feeds
@@ -1664,7 +1665,7 @@ refuses with the two bricks and the reason. The rules known now:
 | cross-machine wire, port, shared region | a latency of at least one tick | |
 | a brick plugged after sealing | a slot of its kind, declared before sealing | being reached by pointer |
 | parked hart | to be placed before sealing | |
-| persistent store | | fuzzing |
+| persistent store | | fuzzing; a recorder, a replayer (25.9) |
 | an altering instrument | to be present when a snapshot made with it is restored | |
 | an instrument that watches pages | | a host-mapped space on those pages |
 
@@ -13294,11 +13295,16 @@ The owner took all five on 2026-12-28, each as recommended: 1(a), 2(b), 3(a), 4(
 
 What the stages find and leave, each entry saying how it is known (seen, read, not re-checked).
 
-- **What S1's refusal of a flash device's file looks at** (S0, item 2): the flash is no
-  backend, so it has no store mode; what the core sees of it is the machine's note
-  (`uam_machine_unrestorable`), whose meaning in `machine.h` is host state written through. No
-  flag of its own was added: a device can reach the core only through the public headers, and
-  S0 changes no ABI. S1 refuses on the note, or adds a call with its ABI version. *(read)*
+- **A replay of a log of format 1 with entries disagrees at its end** (exit 133), all of them
+  entered. Format 2 made the streams' places part of the state (23.19, B2), so a replay's
+  digests hold them and the log's do not; with the places left out they are equal. The same at
+  `bb997e3`: older than S1, found by its kept logs. The document says it; nothing was changed.
+  *(seen)*
+- **`uam_blockdev_create_memory`** is in 25.6's interface and not in S1's row: S6 writes it with
+  the base that uses it. *(read)*
+- **A message's time in a log is its arrival,** and a log's entries of one machine must not go
+  back in time: S7 writes a message handed over at once when it arrives, not when it is handed
+  over, or a console entry between the two makes the log unreadable. *(read)*
 - **A figure for four busy harts** (19.15's note) needs an image with a stack and data per
   hart. *(read)*
 - **`--quantum 3` and `4` can livelock a load-reserved / store-conditional loop too**, where
@@ -13335,3 +13341,42 @@ section's commit).
 6. *The row of 19.15* is measured again and says what it measures; the x86-64 image was not
    affected.
 7. *`--quantum`* and reservations: `docs/architecture.md`.
+
+**S1** (2026-12-28, ABI 95, record log format 4, snapshot format 6; commits `7314f85` the mark, `a5a3687`
+the stores, `7f0dafc` the log, and this section's commit).
+
+1. *The mark.* `uam_machine_note_write_through(m, what, remedy)` notes the machine unrestorable
+   as before and marks the item; `uam_machine_writes_through(m, i)` reads the mark. The flash's
+   backing file and `uam_backend_take` of a persistent store both call it, so the recorder and the
+   replayer look at one list and need to know no device.
+2. *Stores.* As 25.6. `UAM_BLK_READONLY | UAM_BLK_WRITE_THROUGH` and unknown flags are refused; every
+   refusal of `uam_blockdev_open_file` and of `KEY-mode` is logged, none was. A backend tells its
+   image through an optional op, `read_image`; one without it cannot be recorded. A store written
+   through has an identity until it is written to. The digest is of the whole sectors' bytes and
+   their count, not of the sector size, which the log holds beside it. A volatile store reads a
+   run of sectors it has not written with one host read, no longer one a sector: it is the
+   default now.
+3. *The log.* As 25.8, with what it left open settled so: a place's hash takes, for a class
+   above the streams', the entry's bytes after its source index; a change's name is empty exactly
+   when its index is 0; a message is not due before it arrived, its port is one of the node's and
+   its payload within `UAM_LINK_MAX_MSG`; a store's mode is read-only or volatile. Reading a
+   log checks each source's count and hash at the end against its entries, so a log changed
+   anywhere in them is refused, not run. A log with a source of class 16 to 18 is read
+   whole and refused at begin: "the log records the slot slot0, which this ember reads and does
+   not replay yet". The library has no writer for tags 3 to 5: `test_record` puts such a log
+   together byte by byte from `record.h`, and S3, S6 and S7 write the entries they produce.
+4. *Refusals.* The two rows of 25.9 that are S1's, at begin of both. The line for a store names its
+   type and the device that took it too. A replay also refuses a store in another mode, of
+   another size, missing or added.
+5. *Logs of formats 1 to 3* are kept in `tests/unit/record-logs`, each written by the ember of its
+   time (`5dbee45`, `230c8f5`, `bb997e3`). 2 and 3 replay to every pause's digest, interpreter, JIT
+   and threads; 1 enters every entry and disagrees at the end (25.18).
+6. *Found on the way, fixed:* reading a corrupt log whose count of altering instruments was too
+   large freed memory it had not allocated; `test_record`'s sweep of changed bytes found it.
+7. *What relied on the file being written:* nothing in the tree but tests that opened a store
+   with no flags to get a persistent one (`test_world`, `test_fuzz`), which ask for it now.
+8. *Gates.* The full suite 834 and the one expected failure (`store-run` is the new one); the
+   repeat sets, `threads-long` and `test_record 1000` without a failure; the generated code
+   identical to `3cb9d5c`'s, the base set's 28 lines in the 14 files that differed before S1;
+   skills 198. An entry costs a recorder 22.8 and 24.3 ns over a plain one in two runs, 23.5 and
+   23.9 at `bb997e3` on the same loaded host (bar 30); no bar of the world bench missed.
