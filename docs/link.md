@@ -429,7 +429,7 @@ Inherent in keeping exact time:
   emulation in a debugger pauses all of them, and a node blocked that way
   cannot be interrupted from its own debugger.
 
-Not built yet (in `TODO.md`):
+Not built yet:
 
 - fuzzing emulations of several processes together over a hub (the machines of one
   process fuzz together on a board of several machines; between processes, the port as

@@ -38,7 +38,7 @@
  * --ahead is how a fuzz harness restores (into a machine that ran on, its translations and
  * links kept): the cut suite runs every row with it too (the `ahead-` rows). The Book E row
  * ends alike since its interrupt poll no longer moves the time base its timers were last
- * looked at (fit_tb, wdt_tb; REDESIGN 19.22). The x86 row that turned x2APIC mode on in the
+ * looked at (fit_tb, wdt_tb; REDESIGN 12.1). The x86 row that turned x2APIC mode on in the
  * stretch (its APIC's page left off) ends alike since x86_restored.
  */
 #include <inttypes.h>

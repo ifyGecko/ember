@@ -1839,24 +1839,128 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
     due timers before a device access, the sample point, declared stalls and steals, the
     6502's and the Z80's schedules, the stepped interpreter with a bus-cycle table per ISA
     and the differential tests, `docs/clock.md` "Bus timing"; what is open is in 23.18.
-11. **Peripheral buses, storage, device bases** (6.2 to 6.6), as boards ask; **slots and
-    hot-plug** (5.1) with region add and remove, after in-machine ports. This step also
-    designs the log entries for link ports on a hub outside the process (record log format
-    4), which `--record` and `--replay` refuse until then (23.18): a message of a device's
-    own port, which is in no log today, and on a hub that keeps time (exact or loose) the two
-    things a stream's entries do not hold: the idle round each delivery adds while the
-    guest sleeps, and a message under way at a cut, which stands in the link node's queue
-    in the machine's saved state.
+11. **Slots and hot-plug** (5.1) with region add and remove, safe across snapshots and
+    replays; then the **peripheral buses and storage** (6.2 to 6.6): I2C, SPI, a
+    block-storage base, each with a generic test device; other device bases as boards ask.
+    The next step; before it came a clean-up stage (12.1). This step also designs the log
+    entries for link ports on a hub outside the process (record log format 4), which
+    `--record` and `--replay` refuse until then (23.18): a message of a device's own port,
+    which is in no log today, and on a hub that keeps time (exact or loose) the two things
+    a stream's entries do not hold: the idle round each delivery adds while the guest
+    sleeps, and a message under way at a cut, which stands in the link node's queue in the
+    machine's saved state.
 12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
-    (section 9). **Q profile and word-addressed regions** with the first DSP ISA.
-13. **A prototype of the speculative hart runner,** then a decision.
-14. **Region tier** (5.2).
+    (section 9). **Q profile and word-addressed regions** with the first DSP ISA. Deferred
+    until a real need (the owner, 2026-12-26), as are steps 13 and 14.
+13. **A prototype of the speculative hart runner,** then a decision. Deferred.
+14. **Region tier** (5.2). Deferred.
 15. **High-level emulation (HLE)** beside low-level emulation (LLE) (section 24): the
     service brick, the user-mode hart, thread contexts made at run time, and the rules that keep a service
     repeatable. Asked for by the owner on 2026-12-26; a study stage first. Independent of
     steps 12 to 14, though its user-mode hart shares step 12's host-mapped spaces.
 
 New ISAs (3.2) are separate pieces of work that can start now that step 3 is done.
+
+### 12.1 The clean-up stage between steps 10 and 11
+
+Before step 11 the open lists were gone through and what could be settled was, in nine
+stages (2026-12-26 and 2026-12-27, after `6651b80`). ABI 88 to 94; the snapshot format
+(6) and the record log format (3) are unchanged.
+
+| Stage | What it closed | ABI |
+|---|---|---|
+| 1. Host memory | region names are copied, not kept by pointer (`50c691b`); the mutator with an empty parent (`c633f2c`) | 88 |
+| 2. The instruction limit | `-n` holds on several harts (`b68c979`); gdb's detach after a spent budget stops (`43bca5f`) | 88 |
+| 3. Restore, x86 | a restore tells the board IA32_APIC_BASE and the SMM state again (`uam_isa.restored`, `35cb0f5`); an `ahead-` row for every row of the cut suite (`9172216`) | 89 |
+| 4. Restore, the rest | Book E's timer stamps (`b29ba5a`); region places saved, put back first (`981a7dc`) and in the digest (`e08116a`); a world's machines matched by name (`927bc35`), its hub's held messages saved (`91261c9`), changes from outside a run marked (`uam_machine_note_changed`, `daa084c`); remote windows held to RAM and ROM after sealing, a reader's reset in a catch-up refused (`577fe74`) | 91 |
+| 5. What a guest sees | ARM RFE in System mode (`bcd1ae6`) and the inner-shareable TLB operations (`b15e2a1`); RISC-V's unimplemented counters (`96493cb`) and the address of a split access's fault (`7ffbf6e`); x86's STI shadow (`28ebd1d`), FBLD and FBSTP (`deb3275`), LDMXCSR's #GP (`c39a306`), the APIC base at reset (`f2ae8e9`) and the xAPIC window in x2APIC mode (`7709850`); a MIPS DSP wrap (`829fbc3`) | 92 |
+| 6. The model's edges | outside register writes recompute the keys (`uam_isa.regs_written`, `638657b`); devices destroyed while their ends are whole (`a790b51`); a world freed before its host loop (`8ca32c4`); `-d` on a world shows cycles (`2751b79`); `UAM_NEED_ONE_MACHINE` gone (`fd00f58`) | 94 |
+| 7. Builds and tests | release and clang builds clean, sanitizer builds, random draws in a fixed order, new rows named by the identity gate, a skills test run that cannot stop silently (`4d7a2bf` to `65e5092`) | 94 |
+| 8. Repeatability | a threaded run that ended early (`4cf1281`), arrivals at their tick however a run is cut (`26af005`, `59e8027`), traffic within a world left out of a log (`967c3c8`), SYNCI (`6441b70`); tester worlds for steals and bus timing, images for kept harts | 94 |
+| 9. The recorder and the lists | `--record` and `--replay` refuse a link port they cannot replay (`e710765`); stale comments; this section and the open lists | 94 |
+
+**What a restore missed** (stages 3 and 4), found by `test_cut --ahead` (a snapshot
+restored into a machine that has run past it, as a fuzz harness restores):
+
+- **x86's APIC page** (`35cb0f5`, ABI 89). On `x86-selftest` a restore after the run passed the
+  IA32_APIC_BASE write left the local APIC's register page where x2APIC mode had put it
+  (off): the page's place and decode are bus state, in no snapshot, and only a WRMSR told
+  the board (`boards/x86_64_ref.c`, `apic_base_write`). The guest failed (status 62) on
+  both backends, and in a fuzz run every input after the first was a false crash. A new
+  optional ISA op, `restored` (isa.h), runs after every record is read: x86 tells the
+  "msr" space IA32_APIC_BASE and the "smm" port its SMM state again where the restore
+  changed them. Every row of the cut suite now has an `ahead-` row (and `aheadu-` on a
+  unit clock).
+- **Book E's timer stamps** (`b29ba5a`, the owner's decision of 2026-12-26). On
+  `ppc-selftest-booke` with the JIT the restored run ended with another state digest: the
+  time base the Book E timers were last looked at (`bk.fit_tb`, `bk.wdt_tb`, saved) was
+  moved by `timers_sync`, which `ppc_booke_irq_take` and `ppc_booke_irq_wakeup` called at
+  every poll of the run loop, as often as the route came back between blocks; the links
+  made in the stretch run ahead chained the restored run to its end without coming back.
+  Nothing the guest reads differed (TSR, DEC, the console, `-d`). The two polls no longer
+  sync, as the classic model's poll does not: every timer that can interrupt (or reset)
+  has a clock event armed at its rise (`timers_arm`), whose firing syncs, and enabling one
+  (TCR, MSR[EE] or [CE]) syncs; a sync over several rises sets what one per rise would
+  (FIS, the watchdog's ENW, WIS and its reset edge, DEC's reload). Every interrupt and
+  exception is taken at the instruction it was before (`-t exc`, `-d` and the console
+  equal on both backends and clocks; `test_ppc`'s watchdog, FIT and DEC checks). The
+  `ahead-` and `aheadu-` Book E rows run (`test_cut --ahead --seed 0..15` all pass).
+- **The regions' places** (`981a7dc`, ABI 90). The generic hole behind the x86 one: a
+  region's place and enable bit (`uam_space_region_move`, `_enable`) were bus state no
+  snapshot held, so a restore left wherever the later run put them every region whose
+  device does not place it again from its restored registers. Callers in the tree: PCI's
+  BARs (`decode_bar`, placed again by `bus_restore` through `update_all`), x86_64-ref's
+  APIC page (`apic_base_write`, told again by `x86_restored`), and the tests'. Other
+  run-time bus changes were held already: a ROMD region's mode (its region record), an
+  instrument's MMIO region (the brick list's altering instruments); aliases and remote
+  windows change only through the same two calls. Now each bus notes, after sealing, the
+  regions whose place or enable bit changes (`uam_bus_seal_places` at the end of
+  `uam_world_seal`, after the first reset), and a snapshot holds the place of each one
+  away from its sealed place in a record `places`, written last and only then, so a
+  machine whose regions are where sealing left them saves the bytes it saved; format 6
+  kept, as `ae63761` kept it for `backend/NAME`. The record was left out of the state
+  digest at first; the owner put it in on 2026-12-27 (clean-up stage 4b, `e08116a`): two
+  states that differ only in where a region sits or whether it is enabled digest
+  otherwise. The digest holds the record decoded, in its own order (the spaces in the
+  order placed, each one's regions in decode order), not the order the regions were moved
+  in; a machine whose regions are where sealing left them digests as before. Accepted
+  cost: `x86-selftest`'s digest line changed once (its APIC page is off at the end, in
+  x2APIC mode). A restore puts every region back first (the snapshot's place, or the
+  sealed one), before memory and every record: a restore op that places regions again
+  finds them so, one that does not is right. A machine whose regions never changed pays a
+  load and compare per space a restore (each bus's count of changed regions); the regions
+  a snapshot's places name are resolved once per snapshot and kept with the device table.
+  The bookkeeping sits in padding (the bus's count, the region's flags and the index of
+  its sealed base, whose array the machine holds last), so no member of the bus or the
+  machine moves and a region keeps its 152 bytes: a first cut that grew it by 16 bytes
+  cost the rv32 fuzz target 1 % (`fz` median 0.990 against `1a3c6ce`, 0.989 against
+  `9172216`), the padded one reads 0.999. A backed region's base in the region records may
+  be its moved one. `x86_restored` is kept: it is what places the APIC page for a snapshot
+  taken before the record (TODO.md), and SMM's port has no region. Tests: `test_snapshot`
+  `test_places`; rv32-test `-o window=1` with `windowtest.c` (a device that does not place
+  its two windows again): the run, `rv32-window-snapshot`, `cut-`, `ahead-`, `cutu-`,
+  `aheadu-rv32-window`, `restore-repeat-window` (suite `places`).
+
+**The identity gate since.** `tools/identity.sh code 3cb9d5c` is identical (176 files);
+`base 3cb9d5c` differs in 28 "state digest" lines of 14 files and nothing else, the
+interpreter's and the JIT's of seven rows, each accepted once: the five `*-unit` rows of
+several harts since step 10a (the rounds record holds `fire_floor`, `7768a8f`),
+`ppc-selftest-booke` (Book E's stamps, above), and `x86-selftest`, whose APIC page is off at
+the end, in x2APIC mode, and whose place is in the digest now.
+
+**Found by the stage and left** (each read in the code; none was fixed):
+
+- FXSAVE's MXCSR_MASK is 0xFFBF although DAZ is implemented (17.27).
+- The fault address of an access the bus splits names the part that faulted on RISC-V only
+  (`uam_bus_fault_part`); the other ISAs report the access's own address.
+- Xtensa has no `regs_written`: a tool's or a board's raw write of LEND or LCOUNT through
+  the register table leaves the loop end in effect (LENDA) as it was (gdb's view of the
+  same registers recomputes it).
+- x86's debugger view writes RFLAGS.VM through to the privilege key; no test does it.
+- A world restored while a machine rests past its last limit (22.17), and a board's own
+  host code that arms a timer between runs (21.17).
+- PowerPC's `fsel` and `mffs` with an FPSCR written unsummarised from outside, and MXCSR's
+  bit of the code key, which nothing visible depends on (20.17).
 
 ---
 
@@ -3990,6 +4094,10 @@ them. 7 to 9 were made during it.
 
 What the stages recorded as left, and what a later reading found. None of it changes what
 a guest sees today unless it is fixed; each fix is a gated change of its own.
+Gone through again on 2026-12-27, at the end of the clean-up stage (12.1): what it closed is
+taken out, and an entry marked *(not re-checked)* rests on the stage that wrote it (a time
+measured then, a run not repeated, a document not at hand); the others were held to the
+code by reading it.
 
 **The register library**
 
@@ -3999,23 +4107,18 @@ a guest sees today unless it is fixed; each fix is a gated change of its own.
   table without a direct map. Decision 7 left these on the engine; a speed pass is what
   a full table device on a hot path would need first.
 - A generated save or restore lost to hand code on every device measured (17.13); not
-  profiled. The plan moves each field of a run through a byte loop (`put_le`/`get_le`)
-  into or out of one `uam_state_put_raw`/`uam_state_take` block. A group cannot hold
-  fields of two strides in one repeat, so the i8237's and the PIC32 controller's records
-  cannot be written as items.
+  profiled *(not re-checked)*. The plan moves each field of a run through a byte loop
+  (`put_le`/`get_le`) into or out of one `uam_state_put_raw`/`uam_state_take` block. A
+  group cannot hold fields of two strides in one repeat, so the i8237's and the PIC32
+  controller's records cannot be written as items.
 - A save plan is compiled for every table that is not names-only, also when the device's
   brick names its own save and restore: memory and creation time spent for nothing on
   every stock device.
 - The table checks and index cost start-up time (about 1 % of a `-n 1` run of
-  `x86_64-ref` and `rv32-ref`, 30 us of an 8051 run); not profiled.
+  `x86_64-ref` and `rv32-ref`, 30 us of an 8051 run); not profiled *(not re-checked)*.
 
 **Devices**
 
-- Done (`1730001`, ABI 55, 2026-12-13): a PCI function model names its own configuration
-  registers through an optional `const struct uam_reg_table *names;` appended to
-  `uam_pci_func_ops` (`include/uam/dev/pci.h`), names-only, merged by the CAM and ECAM
-  with the function's name winning the bytes it covers, checked by `uam_pci_register`
-  (17.11); `q35_mch` in the skills names its registers. Proposed in R7.
 - acpi_pm: when a board's layout makes blocks overlap, the later block is left out of the
   table (no names, no peek there); a layout with no block at all gets no table (no
   names, no peek, no listing).
@@ -4023,30 +4126,29 @@ a guest sees today unless it is fixed; each fix is a gated change of its own.
   access itself moves (17.16's "not named" column): naming by the written value, or
   before the access, would be a new rule of the `regs` op.
 - The quirks of 17.12 are kept as they were.
-- ahci: `uam_ahci_attach` keeps a hand-written port reset beside the table's reset hook,
-  so a port's reset values are stated twice.
+- ahci: a hand-written port reset (`port_reset`, used by `uam_ahci_attach`) stands beside
+  the table's reset hook, so a port's reset values are stated twice.
 - The device pins hold every device's behaviour as it was before step 4; none was
   checked against its manual in step 4.
 
 **Float, per ISA**
 
 - Xtensa: whether ULT.S and ULE.S are quiet (the code raises V on a NaN operand, as the
-  ordered compares do) is unsettled without the ISA reference manual. No identity row
-  runs the Xtensa FPU: the LX6 and LX7 self-test images need toolchains the build machine
-  lacks, and the big-endian board has no row.
+  ordered compares do) is unsettled without the ISA reference manual *(not re-checked)*. No
+  identity row runs the Xtensa FPU: the LX6 and LX7 self-test images need toolchains the
+  build machine lacks, and the big-endian board has no row (the one Xtensa row is the
+  LX106's).
 - PowerPC: fres and frsqrte keep the module's formulas (a correctly rounded reciprocal;
   the reciprocal of the rounded square root, two roundings), inside the architecture's
   bound but not a processor's estimate tables; the non-IEEE mode (NI) is not modelled.
-  `tests/unit/test_ppc_fpu.c:321` calls `rng()` twice in one expression, whose order is
-  unspecified, so its golden file depends on the compiler's choice.
 - MIPS: FCSR.FS flushes subnormal results only; whether it also flushes subnormal
-  operands is unsettled without the MIPS32 manual.
+  operands is unsettled without the MIPS32 manual *(not re-checked)*.
 - SSE: RCPPS/RCPSS/RSQRTPS/RSQRTSS round their estimates in MXCSR.RC, which the manual
   says does not affect them (the results are inside the error bound); UE for an exact
   tiny result with UM clear follows the masked rule; DAZ is applied to the conversions
-  to integers, not checked against a processor. (LDMXCSR with a reserved bit set raises
-  #GP(0) since clean-up stage 5; FXRSTOR did already.)
-  #XM is not delivered (decision 6).
+  to integers, not checked against a processor. #XM is not delivered (decision 6). FXSAVE
+  writes an MXCSR_MASK of 0xFFBF, which says DAZ is not there, although it is implemented
+  (`isa/x86/x86_helpers.c`, `h_fxsave`; found in the clean-up stage).
 - x87: C1 is left as it was when PE is not raised; `fpu_ip` is never set and `fpu_dp` is
   set by every memory form; a partial FPREM/FPREM1 reduces by
   63 places, not checked against a processor's partial remainders; an unmasked UE is reported
@@ -4056,14 +4158,8 @@ a guest sees today unless it is fixed; each fix is a gated change of its own.
 
 **Tests and tooling**
 
-- `-Dbuildtype=release` fails to build under `-Werror` (format truncation) in
-  `src/machine/seal.c`, `src/machine/snapshot.c:1408` and, since R1,
-  `src/core/regs.c:730`. (Clean-up stage 7: fixed; gcc and clang build both the release
-  and the default build type clean.)
-- `rv32-mips-gdb` failed once during R7 and passed when run again; not investigated.
-- `skills/tests/run-tests.sh` was seen to stop silently after a failure, without its
-  summary line; not investigated. (Clean-up stage 7: fixed; a step that fails outside a
-  check stops the run with a FAIL line and the totals.)
+- `rv32-mips-gdb` failed once during R7 and passed when run again; not investigated *(not
+  re-checked)*.
 - The AVR32 interrupt controller was checked by `test_avr32`, the pins and a peek
   harness only: there is no AVR32 guest image (no toolchain), and no identity row runs
   the AVR32 board.
@@ -5071,25 +5167,29 @@ them. Decisions 6 to 10 were taken while the stages landed (2026-12-14 and 2026-
 
 What the stages recorded as left, and what a later reading found. None of it changes what
 a guest sees on a default board; each fix is a gated change of its own.
+Gone through again on 2026-12-27, at the end of the clean-up stage (12.1): what it closed is
+taken out, and an entry marked *(not re-checked)* rests on the stage that wrote it (a time
+measured then, a run not repeated, a document not at hand); the others were held to the
+code by reading it.
 
 **The data TLB and the keep**
 
-- `dtlb_fill` (`jit.c:81-120`) translates each access a second time: the bridge's access
-  (`jit_br_load`, `jit.c:184-197`, and the store's twin) has just translated it through
+- `dtlb_fill` (`jit.c`) translates each access a second time: the bridge's access
+  (`jit_br_load` and the store's twin) has just translated it through
   `uam_execops_load`, and the fill translates the same address again to learn its page,
   shift and scope. A fill that took them from the access would save a walk-cache lookup
   (or an ISA walk) per fill on every hart.
 - The x86 full changes that do not call `x86_tlb_flush` leave the region table as it was:
   the startup IPI, A20M, the SMM_FEATURE_CONTROL MSR, the SMRR MSRs,
   `uam_x86_set_smm_map`, `uam_x86_preset_amd_smm` and `uam_x86_set_smm_confine`
-  (`x86_system.c:657`, `:716`, `:982`, `:993`, `:1042`; `x86_msr.c:382`, `:391`). Reset and
+  (`x86_system.c`, `x86_msr.c`). Reset and
   INIT empty it with the rest of the state. Harmless: a full change keeps no entry, so no
   answer is wrong, but the stale regions keep their slots and are path-checked at every
   CR3 load until a walk-cache flush.
-- The run loop's full data-TLB flush when a page becomes a code page (`run.c:743-750`)
+- The run loop's full data-TLB flush when a page becomes a code page (`run.c`)
   empties a kept hart's data TLB with the rest: a JIT write entry of that page is all that
   must go.
-- `keeps_scopes` is asked at the fit step of sealing (`seal.c:389-394`), before the seal
+- `keeps_scopes` is asked at the fit step of sealing (`seal.c`), before the seal
   ops run and the model is fixed: an ISA whose answer depends on what a seal op settles
   would answer for the model as it was before it.
 - A scoped change leaves `xlate_tables` set (no entry records where its answer came from),
@@ -5100,35 +5200,28 @@ a guest sees on a default board; each fix is a gated change of its own.
 **What no image tests**
 
 - 32-bit paging on a kept x86 hart is tested at the translate level in `test_keep`, and by
-  no image (`os-x86.S` runs 4-level paging). PAE paging and a multi-hart kept MIPS board
-  have an image each since clean-up stage 8 (suite `kept`: `firmware-x86/pae.asm`,
-  `firmware-mips/tlbsmp.c`), run whole, cut, restored into a machine that ran on, and as
-  fuzz iterations.
+  no image (`os-x86.S` runs 4-level paging, suite `kept`'s `pae.asm` PAE paging).
 - The AArch64 host was checked under user-mode emulation only (18.5): no timing of any
   stage on that host.
 
 **Tools**
 
 - The skills tests need about 2.5 GB in an empty `TMPDIR` (at 2.2 GB four failed); the
-  machine's `/tmp` has no more than that free.
-- `tools/identity.sh` cannot mark a row as new: when a stage adds a row its REF cannot
-  run (a kept row before the brick existed), the gate reports that row's files as
-  different, and the reader must tell them from a real difference. (Clean-up stage 7:
-  fixed; such a row's lines start with `new row:`, after the changed rows.)
+  machine's `/tmp` has no more than that free *(not re-checked)*.
 
 **Left by choice**
 
 - Shared-code h8 is 0.6 to 0.9 % slower since stage 4 (18.6), most likely the bucket walk
-  before a revalidation.
+  before a revalidation *(not re-checked)*.
 - Stage 2's refill rule costs MIPS h4 1.3 % placement-averaged, likely `tlb_match` over
-  the 16 entries for both new pages before every write (18.6).
+  the 16 entries for both new pages before every write (18.6) *(not re-checked)*.
 - A kept PowerPC hart may run old code after a page-table edit that skips `tlbie` and is
   followed by a write of another segment register (stage 9's links, 18.9), as decision 1
   allows for data; an x86 kept hart may likewise after an edit of a global PTE with no
   INVLPG.
-- A kept MIPS hart pays about 2 % where switches are rare (orig 1.020, m4 1.017), so the
-  brick pays only on a busy multi-process guest; a kernel that maps itself non-global on
-  x86 (kpti) keeps nothing.
+- A kept MIPS hart pays about 2 % where switches are rare (orig 1.020, m4 1.017; *not
+  re-checked*), so the brick pays only on a busy multi-process guest; a kernel that maps
+  itself non-global on x86 (kpti) keeps nothing.
 - Tagging, x86 PCID and `INVPCID`, Book E, ARM, AVR32 and Xtensa keeps: not in step 5
   (18.1), each with its condition.
 
@@ -5893,8 +5986,8 @@ nothing; the C5, C6 and C7 rows of 19.17 have their commits):
   0x0040 NOP form cost 1; a skip that writes PCL charges no skip.
 
 Every module's comment that instruction timing is not modelled became "modelled on a
-cycle clock, per the model's column; on the instruction clock, one tick", but for
-`isa/pic8/pic_system.c`'s header comment, which still lists it as not modelled (19.22).
+cycle clock, per the model's column; on the instruction clock, one tick"
+(`isa/pic8/pic_system.c`'s at the end of the clean-up stage, 12.1).
 The 8051's and the CTC's device headers say what a count is on either clock. The 8051
 serial port's baud timing stays unmodelled.
 
@@ -6251,8 +6344,13 @@ and the text builds on them.
 
 What the stages recorded as left, and what a later reading found. None of it changes what
 a guest sees on a default board; each fix is a gated change of its own.
+Gone through again on 2026-12-27, at the end of the clean-up stage (12.1): what it closed is
+taken out, and an entry marked *(not re-checked)* rests on the stage that wrote it (a time
+measured then, a run not repeated, a document not at hand); the others were held to the
+code by reading it.
+The two restore defects `test_cut --ahead` found, and the regions' places, are in 12.1.
 
-**Speed on a cycle clock**
+**Speed on a cycle clock** (every figure *not re-checked*)
 
 - The 6502 fuzz target on `clock=cycle`: i2s at 0.939 of the instruction clock (0.957
   averaged over layouts), and havoc at the bar only within noise (0.945; 0.963 averaged).
@@ -6278,88 +6376,17 @@ a guest sees on a default board; each fix is a gated change of its own.
 
 **Defects found, not fixed**
 
-- Two restore defects, found by `test_cut --ahead` (a snapshot restored into a machine
-  that has run past it, as a fuzz harness restores):
-  - *(Fixed in `35cb0f5`, ABI 89.)* On `x86-selftest` a restore after the run passed the
-    IA32_APIC_BASE write left the local APIC's register page where x2APIC mode had put it
-    (off): the page's place and decode are bus state, in no snapshot, and only a WRMSR told
-    the board (`boards/x86_64_ref.c`, `apic_base_write`). The guest failed (status 62) on
-    both backends, and in a fuzz run every input after the first was a false crash. A new
-    optional ISA op, `restored` (isa.h), runs after every record is read: x86 tells the
-    "msr" space IA32_APIC_BASE and the "smm" port its SMM state again where the restore
-    changed them. Every row of the cut suite now has an `ahead-` row (and `aheadu-` on a
-    unit clock).
-  - *(Fixed in clean-up stage 4a; the owner's decision of 2026-12-26.)* On
-    `ppc-selftest-booke` with the JIT the restored run ended with another state digest: the
-    time base the Book E timers were last looked at (`bk.fit_tb`, `bk.wdt_tb`, saved) was
-    moved by `timers_sync`, which `ppc_booke_irq_take` and `ppc_booke_irq_wakeup` called at
-    every poll of the run loop, as often as the route came back between blocks; the links
-    made in the stretch run ahead chained the restored run to its end without coming back.
-    Nothing the guest reads differed (TSR, DEC, the console, `-d`). The two polls no longer
-    sync, as the classic model's poll does not: every timer that can interrupt (or reset)
-    has a clock event armed at its rise (`timers_arm`), whose firing syncs, and enabling one
-    (TCR, MSR[EE] or [CE]) syncs; a sync over several rises sets what one per rise would
-    (FIS, the watchdog's ENW, WIS and its reset edge, DEC's reload). Every interrupt and
-    exception is taken at the instruction it was before (`-t exc`, `-d` and the console
-    equal on both backends and clocks; `test_ppc`'s watchdog, FIT and DEC checks). The
-    `ahead-` and `aheadu-` Book E rows run (`test_cut --ahead --seed 0..15` all pass). The
-    identity gate against `3cb9d5c`'s base: the state digest line of the five `*-unit` SMP
-    rows and of `ppc-selftest-booke` only (12 files, 24 lines), the latter accepted once;
-    since the places went into the digest (`e08116a`), `x86-selftest`'s too (14 files, 28
-    lines: the interpreter's and the JIT's of each of the seven rows), `code` identical
-    (176 files).
-  - *(Fixed in clean-up stage 4a.)* The generic hole behind the x86 one: a region's place
-    and enable bit (`uam_space_region_move`, `_enable`) were bus state no snapshot held, so
-    a restore left wherever the later run put them every region whose device does not place
-    it again from its restored registers. Callers in the tree: PCI's BARs (`decode_bar`,
-    placed again by `bus_restore` through `update_all`), x86_64-ref's APIC page
-    (`apic_base_write`, told again by `x86_restored`), and the tests'. Other run-time bus
-    changes were held already: a ROMD region's mode (its region record), an instrument's
-    MMIO region (the brick list's altering instruments); aliases and remote windows change
-    only through the same two calls. Now each bus notes, after sealing, the regions whose
-    place or enable bit changes (`uam_bus_seal_places` at the end of `uam_world_seal`, after
-    the first reset), and a snapshot holds the place of each one away from its sealed place
-    in a record `places`, written last and only then, so a machine whose regions are where
-    sealing left them saves the bytes it saved; format 6 kept, as `ae63761` kept it for
-    `backend/NAME`. The record was left out of the state digest at first; the owner put
-    it in on 2026-12-27 (clean-up stage 4b, `e08116a`): two states that differ only in
-    where a region sits or whether it is enabled digest otherwise. The digest holds the
-    record decoded, in its own order (the spaces in the order placed, each one's regions in
-    decode order), not the order the regions were moved in; a machine whose regions are
-    where sealing left them digests as before. Accepted cost: `x86-selftest`'s digest line
-    changed once (its APIC page is off at the end, in x2APIC mode). A restore puts every region back first (the snapshot's place, or the
-    sealed one), before memory and every record: a restore op that places regions again
-    finds them so, one that does not is right. A machine whose regions never changed pays
-    a load and compare per space a restore (each bus's count of changed regions); the
-    regions a snapshot's places name are resolved once per snapshot and kept with the
-    device table. The bookkeeping sits in padding (the bus's count, the region's flags and
-    the index of its sealed base, whose array the machine holds last), so no member of the
-    bus or the machine moves and a region keeps its 152 bytes: a first cut that grew it by
-    16 bytes cost the rv32 fuzz target 1 % (`fz` median 0.990 against `1a3c6ce`, 0.989
-    against `9172216`), the padded one reads 0.999. A backed region's base in the region
-    records may be its moved one. `x86_restored` is kept: it is what places the APIC page
-    for a snapshot taken before the record (TODO.md), and SMM's port has no region. Tests:
-    `test_snapshot` `test_places`; rv32-test `-o window=1` with `windowtest.c` (a device that
-    does not place its two windows again): the run, `rv32-window-snapshot`, `cut-`,
-    `ahead-`, `cutu-`, `aheadu-rv32-window`, `restore-repeat-window` (suite `places`).
 - *(Fixed in step 9's T1, `0128286`, 22.13.)* A stop requested from a timer callback,
   followed by a spin skip in the same pass of the run loop, jumped the hart to the time
   horizon before the stop was seen; the default clock did it too (the pass's spin skip did
   not look at the stop request).
 - A guest spinning on a jump-to-self that cannot be skipped (a Z80 `JR $`) with no timer
   armed runs until an instruction or time limit; there is no stall to detect.
-- `bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` never finish, on the default clock
-  too (secondary harts running the bench image); not looked into.
-- `test_jitdiff`'s `random_start` draws random numbers in argument-evaluation order, so
-  its sequence depends on the compiler. (Clean-up stage 7: fixed, with its block generator
-  and nine other test files; gcc and clang builds print the same counts.)
-- The arena-recycle flaw `7746f74` fixed in `test_jitdiff`'s ring test (blocks compiled
-  before a recycle ran their dropped code) may remain at the test's other sites that
-  compile several blocks. (Clean-up stage 7: it did in `level_links`, fixed; no arena size
-  makes the others fail.)
-- `isa/pic8/pic_system.c`'s header comment still lists instruction timing as not
-  modelled; `include/uam/clock.h`'s and `src/include/uam/sched.h`'s opening comments
-  describe only the instruction clock's `now`.
+- `bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` go wrong, on the default clock too:
+  with the images of the short check MIPS reports an unexpected exception and runs on to
+  the instruction limit, and ARM stops with a wrong total (one hart gives the right one).
+  The runner of `3cb9d5c` does the same on ARM. The bench's start code holds no hart back,
+  so every hart runs the image on one memory; not looked into further.
 
 **Not modelled, by choice in step 6**
 
@@ -6368,7 +6395,8 @@ a guest sees on a default board; each fix is a gated change of its own.
   latency; AVRxt's extra clocks for data in NVM-mapped space; the 8051 serial port's baud
   timing.
 - No reference board changes a clock node at run time; the tree is exercised by tests.
-- The monitor's `hart` command shows no cycles (19.14).
+- The monitor's `hart` command shows no cycles (19.14); its `status` does, for a machine of
+  several harts on clocks of their own.
 - Z80 jump-to-self loops are not spin-skipped (accepted, 19.21).
 
 **Tests and tools**
@@ -7233,8 +7261,12 @@ work, and the text builds on them:
 
 What the stages recorded as left, and what a later reading found. None of it changes what
 a guest sees; each fix is a gated change of its own.
+Gone through again on 2026-12-27, at the end of the clean-up stage (12.1): what it closed is
+taken out, and an entry marked *(not re-checked)* rests on the stage that wrote it (a time
+measured then, a run not repeated, a document not at hand); the others were held to the
+code by reading it.
 
-**Speed**
+**Speed** (every figure *not re-checked*)
 
 - The interpreter's packed SSE float (vflt) at 1.09 of the runner before step 7, against a
   bar of 1.0 (20.11). Ways to close it: an interpreter pass that forwards a `PUT` to the
@@ -7256,25 +7288,14 @@ a guest sees; each fix is a gated change of its own.
   op cold. `test_fprofile`'s second pass and `test_fp_host` cover the kept path.
 - PowerPC: `fsel` on the helper summarises FEX and VX again, which the architecture's "no
   FPSCR change" does not; `mffs` returns the FPSCR as it was before the helper's
-  summarising, which differs only where the summaries were stale (a write from outside).
-  Both are the helper's, from before step 7. (Clean-up stage 5: not guest-visible, every
-  guest write of the FPSCR leaves it summarised; `mffs` around `fsel.` over 400 FPSCR
-  states, interpreter and JIT, showed no difference. Left as is.)
-- The trap bit of the code key is recomputed by the module's own writes and by the gdb
-  register view (and so by register access by name, rules and the monitor); a board that
-  writes FCSR, the FPSCR or MXCSR with `uam_cpu_reg_write` leaves it stale until the next
-  point that recomputes it. (Clean-up stage 6: fixed generically with the CS base, 6502's
-  D and the 8051's bank, which had the same hole: a new optional `uam_isa.regs_written`
-  recomputes `priv` and the code key, called after every outside write route, after the
-  pc hooks of an arrival and requested calls, and by a board's `uam_cpu_regs_written`;
-  `test_reg_key`. A stale MXCSR bit was invisible: the F ops give what the helper gives.)
-- `test_jitdiff`'s block generator draws several random numbers within one call's
-  arguments (`new_value`, the memory, system and trap ops), so its blocks, not only its
-  start states (`random_start`, 19.22), depend on the compiler's order of evaluation: an
-  x86-64 and an AArch64 build draw different blocks (level F 4 336 and 4 234 F ops at the
-  defaults). The comment that said otherwise was corrected at F9. (Clean-up stage 7:
-  fixed, 19.22.)
-- `cycles_pic` takes more than ten minutes under AArch64 user-mode emulation.
+  summarising, which differs only where the summaries were stale. Both are the helper's,
+  from before step 7, and left as they are: every guest write of the FPSCR leaves it
+  summarised (`mffs` around `fsel.` over 400 FPSCR states, interpreter and JIT, showed no
+  difference), so only a board's or a debugger's write of an unsummarised FPSCR shows it.
+- MXCSR's bit of the code key after an outside write (`uam_isa.regs_written` recomputes it,
+  12.1): no test tells a stale one, because the F ops give what the helper gives.
+- `cycles_pic` takes more than ten minutes under AArch64 user-mode emulation *(not
+  re-checked)*.
 
 **Checked, not a defect**
 
@@ -8171,7 +8192,7 @@ could not be made safe, or a contract of 21.2 to 21.4 had to change. None did.
   order; `7f61f9b` made it the first in world time.
 - **A port of latency 0 between machines (W1):** refused at sealing, naming both ports.
 - **What an arbitrated bus holds is not in a snapshot (W1, W4):** a restore with one held
-  loses it.
+  lost it, until clean-up stage 4b (12.1).
 - **21.10, a node's record (W1):** a node connected to a hub of another process no longer
   saves the grant its hub had brought it to, nor its grant timer: the host's timing decided
   both, and `--state-digest` of an exact pair differed from run to run. The record keeps
@@ -8240,8 +8261,9 @@ could not be made safe, or a contract of 21.2 to 21.4 had to change. None did.
   next resume.
 - **21.7, the machines' times, the turn record, the hub, the calls (W4):** as 21.7 now says:
   machines within a lookahead only where they share an edge and both run; the record holds
-  only what the runner cannot make again; matched by name in the order created; the hub
-  detached only when it holds a message; taking enforced between runs; the calls beyond the
+  only what the runner cannot make again; matched by name in the order created and the hub
+  detached only when it holds a message (both until clean-up stage 4b: by name alone, the
+  nodes attached throughout, 21.7); taking enforced between runs; the calls beyond the
   draft's (`_free`, `_forget`, `_nmachines`, `_machine`, `_time`, the one-shot pair).
 - **21.8, the restore (W7):** not the whole world: the machines something reached since the
   snapshot (`uam_world_snapshot_restore_changed`).
@@ -8341,6 +8363,10 @@ do not cover).
 What the stages recorded as left, merged, with what later stages closed taken out, and
 what W8's reading found. Nothing here changes what a guest sees on a board of one machine;
 each fix is a gated change of its own.
+Gone through again on 2026-12-27, at the end of the clean-up stage (12.1): what it closed is
+taken out, and an entry marked *(not re-checked)* rests on the stage that wrote it (a time
+measured then, a run not repeated, a document not at hand); the others were held to the
+code by reading it.
 
 **Defects and quirks**
 
@@ -8358,34 +8384,18 @@ each fix is a gated change of its own.
 
 - One reader per owner (two machines with windows onto one owner are refused); no window
   onto a device, ROMD or MMIO region of the owner; no cycles.
-- *(Fixed in clean-up stage 4b.)* The owner's range was checked at sealing only; a region
-  of the owner enabled, moved or mapped over it later is now refused as the call is made
-  (21.4).
-- *(Fixed in clean-up stage 4b.)* A device of the owner that resets the reader
-  (`uam_machine_reset`) from inside a catch-up is refused, logged, the reader untouched.
 - A window access the owner's run left past its tick (a delay slot, an instruction of
   several cycles) is counted `ahead`, not prevented.
 - Versioned pages and windows answered by a request and a reply message: left to step 9,
   which can measure them on threads (decision 2). *(Step 9, 22.5: measured and not taken;
   a window's reader and owner share a thread group. Request-and-reply windows stay open,
-  22.17.)* Plain shared stores across machines are
-  not built.
+  22.17.)* Plain shared stores across machines are not built.
 
 **Snapshots**
 
-- *(Fixed in clean-up stage 4b, `91261c9`.)* A message held on an arbitrated bus was lost
-  on restore; the world's snapshot holds it now (record `held`, 21.7).
-- *(Fixed in clean-up stage 4b, `927bc35`.)* Machines were matched only in the order
-  created; they are matched by name now, a machine missing on either side refused by name.
-- *(Fixed in clean-up stage 4b, `daa084c`, ABI 91.)* A partial restore did not see a change
-  made to a machine from outside a run of the world; every such call of ember's marks the
-  machine now, and `uam_machine_note_changed` covers a board's own host code (21.7). Left:
-  a board's host code that sets a device's fields, arms a timer or drives a signal itself
-  between runs without that call.
-- *(Clean-up stage 4b, `cc6ad1e`.)* The world counterpart of `test_cut --ahead`: dtester's
-  ahead runs (a world run on past its snapshot for a seeded stretch, restored whole and
-  partly, then to the end, equal to the uncut run) on every world, interpreter and JIT,
-  turn runner and threaded runner (22.10).
+- A partial restore (21.7) does not see a board's own host code that sets a device's fields,
+  arms a timer or drives a signal itself between runs without calling
+  `uam_machine_note_changed`.
 
 **The tools on a world**
 
@@ -8420,13 +8430,11 @@ each fix is a gated change of its own.
   shows more).
 - Restoring the target alone on `pair-test` costs more than on `rv32-test` (its `msg0`,
   bell and window are state); the peer joined as `pair-test` joins it costs 0.84 of the
-  target alone against 0.95 apart (the 1 us wire bounds the target's turns).
+  target alone against 0.95 apart (the 1 us wire bounds the target's turns) *(not
+  re-checked)*.
 
 **The model**
 
-- `UAM_NEED_ONE_MACHINE` stayed in the public enum with no user in the tree but
-  `test_seal`. (Clean-up stage 6: removed, ABI 94; `test_seal` checks that a world of two
-  machines meets every need a tool states.)
 - Typed cross-machine ports, rules whose action reaches another machine, plugging a
   machine in at run time: not in step 8. `uam-link-hub` keeps its O(N^3) settle for nodes
   of other processes, fine for a few and not for many.
@@ -9377,7 +9385,8 @@ the record; 22.15 says where the tree departs from one.
 What the stages recorded as left, merged, with what later stages closed taken out. Nothing
 here changes what a guest sees on a board of one machine or a world on the turn runner
 unless it says so; each fix is a gated change of its own. What the owner has decided since
-is under "Decided after step 9".
+is under "Decided after step 9". The items marked *fixed* are kept as the record the code
+and the tests refer to. Gone through again on 2026-12-27; *(not re-checked)* as in 21.17.
 
 **Defects and contracts**
 
@@ -9485,9 +9494,9 @@ is under "Decided after step 9".
   exactly at that limit as late if it came after the run (a message marked late and handed
   over at once), and on time if it came before. Late is now before the limit the last run
   ended at (`uam_sched_on_time`). `turn-cut-arrivals` cuts a world at every tick: up to 108
-  of 240 cuts differed from (1), up to 16 from (2), none now. The limit is in no snapshot: a
-  world stopped short of a bound by a machine's stop, with a machine resting so, restored,
-  and sent an event due at that very tick would take it as late still.
+  of 240 cuts differed from (1), up to 16 from (2), none now. **Open:** that limit
+  (`uam_sched.ran_to`) is in no snapshot, so a world restored while a machine rests past
+  its last limit takes an event due at exactly that tick as late still. *(read)*
 
 **Decided after step 9**
 
@@ -9583,12 +9592,13 @@ is under "Decided after step 9".
 
 **Speed**
 
-- **The bars depend on a quiet host.** The figures of record (22.11: 2026-12-21, `518f6f4`,
-  12 processors, one-minute load below 1.0, five runs) meet every bar; on the same host under
-  load the rows with crossing events read 30 to 40 % lower (messages 2.7 to 3.2 against the
-  bar 4.0; a crossing event 160 to 176 ns against 150). A process that runs several worlds
-  at once (a campaign of fuzz workers in one process) can oversubscribe the host itself:
-  each world's workers are its own, and no process-wide budget of workers exists.
+- **The bars depend on a quiet host** *(not re-checked)*. The figures of record (22.11:
+  2026-12-21, `518f6f4`, 12 processors, one-minute load below 1.0, five runs) meet every
+  bar; on the same host under load the rows with crossing events read 30 to 40 % lower
+  (messages 2.7 to 3.2 against the bar 4.0; a crossing event 160 to 176 ns against 150). A
+  process that runs several worlds at once (a campaign of fuzz workers in one process) can
+  oversubscribe the host itself: each world's workers are its own, and no process-wide
+  budget of workers exists.
 - **`--stats`' block counts** (blocks translated and executed) follow where turns are cut,
   on either runner, so on threads they differ from run to run; the guest's counts do not.
 - **Lookahead for coupled machines.** Boards whose machines talk every few microseconds
@@ -10338,6 +10348,13 @@ Deferred by the owner's ruling of 2026-12-26, when a board that depends on it is
   state in the `bus/HART` record (a field after a new flag bit; snapshots without the bit
   read as before).
 
+Not taken, or put off, by the owner's rulings of 2026-12-26 on the steps that follow:
+
+- **Steps 12, 13 and 14, and the V profile (20.6):** until a real need.
+- **A seeded interleaving of a machine's harts** (5.8's schedule seed, 22.17) and **float
+  compares as a compare-logging source** (20.17): deferred.
+- **Registers named by the state an access moves** (17.27, 17.16's "not named" column): no.
+
 ### 23.18 Open
 
 Step 10's open list, as T7 left it (2026-12-24): what 10a (B1 to B6, the turn cuts) and
@@ -10517,7 +10534,7 @@ second read of the zero page; the read of the stack in the cycle S moves; which 
   walked; it is not placeable outside tests (stepping by cycle in the monitor and gdb is
   23.17's).
 
-**Not established.**
+**Not established** *(not re-checked: no part and no listing at hand)*.
 
 - The cycles against silicon: both transcriptions of each ISA are of documents.
 - The Z80 table's twelve open points (`tests/unit/bus_table_z80.c`, its head): where a long
@@ -10554,16 +10571,10 @@ second read of the zero page; the read of the stack in the cycle S moves; which 
   hart reads 2, under either. Since the four paths' fix: a reset's accesses at the bare
   allowance, not at the widest access's (the only reset that reads, the 6502's, reads a
   byte, never more than one call).
-- *Closed by clean-up stage 8 (2026-12-27):* the threaded runner's widened hold (T5
-  departure 8: the tester's `steals` and `steals-held`; without it both hang), bus-timed
-  machines on threads (`bus`), and steals on several harts in rounds (`steal-harts`, and
-  `turn-cut-steals`: cut at every tick and by snapshots).
 - **Fuzz throughput with the brick placed**: not measured (T7 ran a `--fuzz-replay` on a
   bus-timed 6502: taken, verdicts ok).
 - From 10a: a host of big-endian byte order (the audio digest, the input encoding); a WAV
-  file past 4 GiB; two-hart cycle-clock machines with the tone device (by hand only);
-  (closed by clean-up stage 8, 2026-12-27: `uam-run --input` with `--threads`,
-  `world-threads`; `--record` with a host network port and with link ports, `record-link`).
+  file past 4 GiB; two-hart cycle-clock machines with the tone device (by hand only).
 
 ### 23.19 As landed
 

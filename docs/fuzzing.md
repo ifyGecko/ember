@@ -860,8 +860,7 @@ A site on an instruction ember runs as part of the one before it (a branch delay
 instruction inside a Thumb IT block) cannot be instrumented. The run stops with an error
 naming the site-list record and module. The generators never place one, so such a site
 usually means a wrong base or a hand-made list. The error comes when that code is first
-translated, which can be well into a run, not when the list is loaded (`TODO.md` has the
-two ways this could change).
+translated, which can be well into a run, not when the list is loaded.
 
 The bucket formula (`fuzz/cov_scheme.c`, [`fuzz-formats.md`](fuzz-formats.md#coverage-buckets))
 uses the coverage state's history for N>=2: depth N-1, with a rotation amount per slot when

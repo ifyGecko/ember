@@ -421,7 +421,7 @@ In a program: `uam_world_snapshot_take(w)` between two calls of `uam_world_run`,
   line driven, a clock node's ratio or gate, a reset domain pulsed, host input into a
   stream one of its devices took, a message sent or injected. A board's host code that
   changes a device itself between runs calls `uam_machine_note_changed(m)` (the monitor's
-  `send` does, before a named input's fn), or its caller restores whole.
+  `input` does, before the named input's fn), or its caller restores whole.
 - **A message held on an arbitrated bus** (sent, not yet settled) is the world's: the
   snapshot holds it (the world state's record `held`, written only when the hub holds
   any, so a world on other buses saves and digests what it did), and a restore, whole or
