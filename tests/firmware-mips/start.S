@@ -181,3 +181,27 @@ g_frame:
     .globl g_refill
 g_refill:
     .space 4
+
+#ifdef PARK_SECONDARIES
+/*
+ * The entry point of the benchmarks' images (tests/bench/meson.build defines the name
+ * and links with -e _park): every processor but 0 waits for good. The code above has
+ * one stack and one .bss, so several running it at once would spoil each other's data.
+ * At the end of the file, so that the line numbers above, which the self-tests' debug
+ * information holds, do not depend on it.
+ */
+    .text
+    .globl _park
+_park:
+    mfc0    $t0, $15, 1         /* EBase.CPUNum */
+    andi    $t0, $t0, 0x3ff
+    beq     $t0, $zero, 2f
+    nop
+    mtc0    $zero, $12          /* interrupts off */
+    ehb
+1:  wait
+    b       1b
+    nop
+2:  j       _start
+    nop
+#endif

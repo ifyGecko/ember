@@ -172,3 +172,21 @@ rvc_workout:
     c.jr    ra
 
     .option norvc
+
+#ifdef PARK_SECONDARIES
+/*
+ * The entry point of the benchmarks' images (tests/bench/meson.build defines the name
+ * and links with -e _park): every hart but 0 waits for good. The code above has one
+ * stack and one .bss, so several running it at once would spoil each other's data. At
+ * the end of the file, so that the line numbers above, which the self-tests' debug
+ * information holds, do not depend on it.
+ */
+    .section .text.init, "ax"
+    .globl _park
+_park:
+    csrr    t0, mhartid
+    beqz    t0, 2f
+1:  wfi                         /* interrupts off */
+    j       1b
+2:  j       _start
+#endif

@@ -148,3 +148,23 @@ g_saved:
     .globl g_guard
 g_guard:
     .space 12               /* sp, lr, active */
+
+#ifdef PARK_SECONDARIES
+/*
+ * The entry point of the benchmarks' images (tests/bench/meson.build defines the name
+ * and links with -e _park): every processor but 0 waits for good. The code above has
+ * one set of stacks and one .bss, so several running it at once would spoil each
+ * other's data. At the end of the file, so that the line numbers above, which the self-
+ * tests' debug information holds, do not depend on it.
+ */
+    .section .text.init, "ax"
+    .globl _park
+    .type _park, %function
+_park:
+    cpsid   aif
+    mrc     p15, 0, r0, c0, c0, 5   /* MPIDR: its number */
+    ands    r0, r0, #0xff
+    beq     _start
+1:  wfi
+    b       1b
+#endif

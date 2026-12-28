@@ -152,3 +152,24 @@ g_saved:
     .globl g_frame
 g_frame:
     .space 176
+
+#ifdef PARK_SECONDARIES
+/*
+ * The entry point of the benchmarks' images (tests/bench/meson.build defines the name
+ * and links with -e _park): every processor but 0 waits for good. The code above has
+ * one stack and one .bss, so several running it at once would spoil each other's data.
+ * At the end of the file, so that the line numbers above, which the self-tests' debug
+ * information holds, do not depend on it.
+ */
+    .text
+    .globl _park
+_park:
+    mfspr   r3, 1023            /* PIR: its number */
+    cmpwi   r3, 0
+    beq     2f
+1:  lis     r3, 0x0004          /* MSR[POW]: sleep, interrupts off */
+    ori     r3, r3, 0x3000
+    mtmsr   r3
+    b       1b
+2:  b       _start
+#endif

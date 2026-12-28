@@ -63,17 +63,21 @@ foreach p : arm_prefixes
   endif
 endforeach
 ppc_gcc = find_program(get_option('ppc_cross') + 'gcc', required: false)
+# Start code of a board that can have several processors: the image is entered at its _park,
+# where all but processor 0 wait (the benchmarks have one stack and one set of data). The
+# self-tests' images, of the same start code, are built without it.
+park = ['-DPARK_SECONDARIES', '-Wl,-e,_park']
 # output: [compiler, flags, start code, link script]
 guests = {
-  'bench-rv32.elf': [rv_gcc, ['-march=rv32imac_zicsr_zifencei', '-mabi=ilp32', '-mcmodel=medany'] + common
+  'bench-rv32.elf': [rv_gcc, ['-march=rv32imac_zicsr_zifencei', '-mabi=ilp32', '-mcmodel=medany'] + park + common
     + ['-static', '-Wl,--build-id=none', '-Wl,--no-warn-rwx-segments'], fw / 'start.S', fw / 'link.ld'],
-  'bench-mips.elf': [mips_gcc, mips_flags + ['-EB'] + common + ldcommon, fw + '-mips/start.S', fw + '-mips/link.ld'],
-  'bench-mipsel.elf': [mipsel_gcc, mips_flags + ['-EL'] + common + ldcommon, fw + '-mips/start.S', fw + '-mips/link.ld'],
-  'bench-arm.elf': [arm_gcc, ['-marm'] + arm_flags + common + ldcommon, fw + '-arm/start.S', fw + '-arm/link.ld'],
-  'bench-thumb.elf': [arm_gcc, ['-mthumb'] + arm_flags + common + ldcommon, fw + '-arm/start.S', fw + '-arm/link.ld'],
-  'bench-thumb-be.elf': [arm_gcc, ['-mthumb', '-mbig-endian', '-Wl,--be8'] + arm_flags + common + ldcommon,
+  'bench-mips.elf': [mips_gcc, mips_flags + ['-EB'] + park + common + ldcommon, fw + '-mips/start.S', fw + '-mips/link.ld'],
+  'bench-mipsel.elf': [mipsel_gcc, mips_flags + ['-EL'] + park + common + ldcommon, fw + '-mips/start.S', fw + '-mips/link.ld'],
+  'bench-arm.elf': [arm_gcc, ['-marm'] + arm_flags + park + common + ldcommon, fw + '-arm/start.S', fw + '-arm/link.ld'],
+  'bench-thumb.elf': [arm_gcc, ['-mthumb'] + arm_flags + park + common + ldcommon, fw + '-arm/start.S', fw + '-arm/link.ld'],
+  'bench-thumb-be.elf': [arm_gcc, ['-mthumb', '-mbig-endian', '-Wl,--be8'] + arm_flags + park + common + ldcommon,
     fw + '-arm/start.S', fw + '-arm/link.ld'],
-  'bench-ppc.elf': [ppc_gcc, ppc_flags + common + ldcommon, fw + '-ppc/start.S', fw + '-ppc/link.ld'],
+  'bench-ppc.elf': [ppc_gcc, ppc_flags + park + common + ldcommon, fw + '-ppc/start.S', fw + '-ppc/link.ld'],
   # PIC32 (pic32-ref, with the PIC32 self-test's start code and this directory's map):
   # microMIPS on mm, MIPS32 with the FPU enabled on mz (MIPS16e on mx: below).
   'bench-pic32mm.elf': [mipsel_gcc, ['-march=m14k', '-mmicromips', '-msoft-float', '-DBENCH_PIC32', '-mabi=32',
@@ -139,7 +143,7 @@ executable('fbench-host', fbench,
     '-ffp-contract=off', '-DBENCH_HOST'] + fdefs)
 fguests = {
   'fbench-ppc.elf': [ppc_gcc, ['-m32', '-mbig-endian', '-mcpu=750', '-mhard-float', '-mno-altivec', '-mno-vsx',
-    '-msdata=none', '-G0', '-Wa,-mregnames'] + fcommon + ldcommon, fw + '-ppc/start.S', fw + '-ppc/link.ld'],
+    '-msdata=none', '-G0', '-Wa,-mregnames'] + park + fcommon + ldcommon, fw + '-ppc/start.S', fw + '-ppc/link.ld'],
   'fbench-pic32mz.elf': [mipsel_gcc, ['-march=mips32r2', '-mhard-float', '-mfp64', '-mdspr2', '-DBENCH_PIC32',
     '-mabi=32', '-mno-abicalls', '-G0', '-EL'] + fcommon + ldcommon + ['-fno-optimize-sibling-calls'],
     fw + '-pic32/start.S', here / 'pic32.ld'],
