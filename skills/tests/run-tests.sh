@@ -3,7 +3,7 @@
 # ember-fuzz checks in steps 3 and 4) against an ember checkout. Re-run it after moving the pin.
 #
 #   1. scaffold a project per ISA (MIPS BE, RV32, ARM LE and BE8, x86-64 PC, PowerPC classic
-#      and Book E, AVR, AVR32A and B, PIC18, PIC32, 8051, 6502, Z80, Xtensa LE and BE); every
+#      and Book E, 64-bit PowerPC, AVR, AVR32A and B, PIC18, PIC32, 8051, 6502, Z80, Xtensa LE and BE); every
 #      template must build warning-free and register its board; every other --model's board
 #      must compile warning-free
 #   2. run ember's own self-tests on the bare boards: each must stall on (or, Z80, write

@@ -835,6 +835,29 @@ a valid one drops everything (`keeps_scopes` is not offered). `tests/firmware-pp
 400 001 exceptions and switches and nothing else, takes 5.67 s interpreted and 1.06 s on
 the JIT, the same as before.
 
+The float kernels (`--float`, the same host):
+
+| kernel | ppc | ppc64 | ppc64v |
+|---|---|---|---|
+| idot | 0.321 s | 0.319 s | 6.098 s |
+| sdot | 0.603 s | 0.605 s | 0.897 s |
+| ddot | 0.286 s | 0.275 s | 0.272 s |
+| imat | 1.319 s | 1.433 s | 25.261 s |
+| smat | 2.178 s | 2.150 s | 1.587 s |
+| dmat | 1.179 s | 1.176 s | 1.175 s |
+| dsqdiv | 0.271 s | 0.267 s | 0.266 s |
+| cvt | 1.169 s | 1.104 s | 1.103 s |
+| vcopy | 0.354 s | 0.178 s | 0.190 s |
+| vint | 0.058 s | 0.048 s | 0.338 s |
+| vflt | 0.625 s | 0.636 s | 0.330 s |
+| dsp | 0.018 s | 0.019 s | 0.020 s |
+
+`ppc64v` is the compiler's own vectorisation. It pays where one call to the float core does
+four elements (`vflt`, `smat`). The integer kernels run a multiple of the scalar time:
+`vperm`, the multiply-sums, the sums across and the element shifts are each a helper call
+(`isa/ppc32/ppc_vec.c`), where a scalar instruction is a host instruction or two. Lifting
+those to IR is open.
+
 ## Not done yet
 
 - **The x86 gap** (x86 at about 1.35-1.65x RV32's kernel time): writes live at block exits.
