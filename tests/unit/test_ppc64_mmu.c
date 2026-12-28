@@ -108,6 +108,7 @@ enum { KS = 0x800, KP = 0x400, N = 0x200, L = 0x100, C = 0x80 };    /* slbmte's 
 
 /* The 80-bit virtual address: VSID, then the address in the segment. */
 static u128 va_of(uint64_t vsid, uint64_t ea) { return (u128)vsid << 28 | (ea & 0xFFFFFFF); }
+#define VA(vsid, ea) (UINT64_C(vsid) << 28 | ((ea) & 0xFFFF000))    /* tlbie's RB */
 
 /* The hash (h = 0) or its complement (1), 39 bits; pages of 2^p bytes. */
 static uint64_t hash_of(uint64_t vsid, uint64_t ea, unsigned p, unsigned h)
@@ -527,7 +528,8 @@ static void test_invalidation(bool jit)
     for (unsigned n = 0; n < 5; n++) {
         const unsigned k = !(n & 1);
         put_pte(m, (pte){ .vsid = 0x100, .ea = DATA, .pa = 0x700000 + 0x1000 * k, .p = 12, .low = 2 });
-        uam_ppc_set_gpr(uam_machine_hart(m, 1), 4, UINT64_C(0x100) << 28);
+        set(m, 10, VA(0x100, DATA));
+        uam_ppc_set_gpr(uam_machine_hart(m, 1), 4, VA(0x100, DATA));
         if (n == 3)
             sysw(C0(m), SDR1, sdr1_now);
         else if (n == 4) {
@@ -536,22 +538,108 @@ static void test_invalidation(bool jit)
             real1(m, 1, TLBIE(4));
             cpu_of(m, 1)->pc = 0x1000;
         } else
-            real1(m, 0, n == 0 ? TLBIE(4) : n == 1 ? TLBIEL(4) : TLBIA);
+            real1(m, 0, n == 0 ? TLBIE(10) : n == 1 ? TLBIEL(4) : TLBIA);
         EQ64(run1(m, ON, LD(3, 4, 0x800)), 0, how[n]); EQ64(gpr(m, 3), 0xD0 + k, how[n]);
         EQ64(call(m, ON, DATA, 0), 0, how[n]); EQ64(gpr(m, 7), 0xC0 + k, how[n]);
     }
     /* the changed bit cleared by software and the page invalidated: the next store sets it */
     const pte e = { .vsid = 0x100, .ea = DATA, .pa = 0x700000, .p = 12, .low = 2 | 0x100 };
     const uint64_t at = put_pte(m, e);
-    real1(m, 0, TLBIE(4));
+    real1(m, 0, TLBIE(10));
     for (unsigned k = 0; k < 2; k++) {
         EQ64(run1(m, ON, STD(3, 4, 0x900)), 0, "a store");
         EQ64(get(m, at + 8) & 0x180, 0x180, "C set");
         put_pte(m, e);
-        real1(m, 0, TLBIE(4));
+        real1(m, 0, TLBIE(10));
         EQ64(run1(m, ON, LD(3, 4, 0x900)), 0, "a load");
         EQ64(get(m, at + 8) & 0x180, 0x100, "C clear");
     }
+    tm_free(m);
+}
+
+/* tlbie's page, in every segment that maps it, and only it. The instructions run translated, so
+ * that nothing but tlbie drops a translation. */
+static void test_page(bool jit)
+{
+    uam_ppc_config cfg = uam_ppc64_ref;
+    cfg.large_pages[0] = 24;
+    uam_machine *m = machine_n(&cfg, jit, 1);
+    /* one page seen in two segments, the next page of theirs, the same page of another
+     * segment, and a 16 MiB page at two places 8 MiB apart */
+    enum { ALIAS = 0x20000000, OTHER = 0x40000000, BIG = 0x60000000 };
+    const struct { uint64_t ea, pa; } at[] = {
+        { DATA, 0x700000 }, { DATA + ALIAS, 0x700000 }, { DATA + 0x1000, 0x702000 },
+        { DATA + OTHER, 0x704000 }, { DATA + BIG, 0x2000000 }, { DATA + BIG + 0x800000, 0x2800000 },
+    };
+    slb(m, 1, DATA, 0x100, 0);
+    slb(m, 2, DATA + ALIAS, 0x100, 0);
+    slb(m, 3, DATA + OTHER, 0x140, 0);
+    slb(m, 4, DATA + BIG, 0x102, L);
+    const pte small[] = { { .vsid = 0x100, .ea = DATA, .pa = 0x700000, .p = 12, .low = 2 },
+                          { .vsid = 0x100, .ea = DATA + 0x1000, .pa = 0x702000, .p = 12, .low = 2 },
+                          { .vsid = 0x140, .ea = DATA, .pa = 0x704000, .p = 12, .low = 2 } };
+    for (unsigned k = 0; k < 3; k++)
+        put_pte(m, small[k]);
+    put_pte(m, (pte){ .vsid = 0x102, .ea = DATA & ~UINT64_C(0xFFFFFF), .pa = 0x2000000, .p = 24, .low = 2 });
+    const uint64_t in_big = DATA & 0xFFFFFF;
+    for (unsigned k = 0; k < 6; k++) {
+        const uint64_t pa = k < 4 ? at[k].pa : at[k].pa + in_big;
+        for (unsigned j = 0; j < 2; j++)            /* and where each is moved to */
+            put(m, pa + (j ? k < 4 ? 0x10000 : 0x1000000 : 0), 8, 0x100 * (j + 1) + (k == 1 ? 0 : k));
+    }
+    /* which pages each tlbie makes seen anew: bits by at[] */
+    static const struct { uint64_t va; unsigned moved; const char *what; } inv[] = {
+        { VA(0x100, DATA + 0x5000), 0, "a page nobody uses" },
+        { VA(0x777, DATA), 0, "a segment nobody has" },
+        { VA(0x100, DATA), 3, "both segments" },
+        { VA(0x100, DATA + 0x1000), 4, "the next page" },
+        { VA(0x140, DATA), 8, "the other segment" },
+        { VA(0x102, DATA + 0x400000), 0x30, "a large page, by an address between" },
+    };
+    for (unsigned k = 0; k < 6; k++) {
+        set(m, 4, at[k].ea);
+        EQ64(run1(m, ON, LD(3, 4, 0)), 0, "a load"); EQ64(gpr(m, 3), 0x100 + (k == 1 ? 0 : k), "its page");
+    }
+    /* everything moves in the table; a load goes on seeing what it saw until its tlbie */
+    for (unsigned k = 0; k < 3; k++) {
+        pte e = small[k];
+        e.pa += 0x10000;
+        put_pte(m, e);
+    }
+    put_pte(m, (pte){ .vsid = 0x102, .ea = DATA & ~UINT64_C(0xFFFFFF), .pa = 0x3000000, .p = 24, .low = 2 });
+    unsigned seen = 0;
+    for (unsigned i = 0; i < UAM_ARRAY_LEN(inv); i++) {
+        set(m, 10, inv[i].va);
+        EQ64(run1(m, ON, TLBIE(10)), 0, "tlbie");
+        seen |= inv[i].moved;
+        for (unsigned k = 0; k < 6; k++) {
+            set(m, 4, at[k].ea);
+            EQ64(run1(m, ON, LD(3, 4, 0)), 0, "a load");
+            EQ64(gpr(m, 3), (seen & 1u << k ? 0x200 : 0x100) + (k == 1 ? 0 : k), inv[i].what);
+        }
+    }
+    /* 32-bit mode: page 0 as the second half of an access across 4 GiB */
+    slb(m, 5, 0xFFFFF000, 0x200, 0);
+    slb(m, 6, 0, 0x201, 0);
+    put_pte(m, (pte){ .vsid = 0x200, .ea = 0xFFFFF000, .pa = 0x710000, .p = 12, .low = 2 });
+    const uint32_t code[] = { LD(3, 4, 0), TLBIE(10), LD(5, 4, 0), SPIN };
+    for (unsigned j = 0; j < 2; j++) {
+        put(m, 0x711000 + 0x1000 * j, 8, 0x3333333333333333 * (j + 1));
+        for (unsigned k = 0; k < 4; k++)
+            put(m, 0x711100 + 0x1000 * j + 4 * k, 4, code[k]);
+    }
+    put(m, 0x710FF8, 8, 0x1111111111111111);
+    put_pte(m, (pte){ .vsid = 0x201, .ea = 0, .pa = 0x711000, .p = 12, .low = 2 });
+    set(m, 4, 0xFFFFFFFC);
+    set(m, 10, VA(0x201, 0));
+    sysw(C0(m), SR_MSR, ON & ~MSR_SF);
+    C0(m)->pc = 0x100;
+    uam_machine_run(m, 1);
+    EQ64(gpr(m, 3), 0x1111111133333333, "across 4 GiB");
+    put_pte(m, (pte){ .vsid = 0x201, .ea = 0, .pa = 0x712000, .p = 12, .low = 2 });
+    uam_machine_run(m, 3);
+    EQ64(C0(m)->pc, 0x10C, "the low code");
+    EQ64(gpr(m, 5), 0x1111111166666666, "page 0 anew");
     tm_free(m);
 }
 
@@ -719,6 +807,7 @@ int main(void)
         test_protection(jit);
         test_large(jit);
         test_invalidation(jit);
+        test_page(jit);
         test_modes(jit);
         test_snapshot(jit);
     }

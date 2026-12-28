@@ -415,6 +415,7 @@ bool        ppc64_config_ok(const uam_ppc_config *c);
 uam_status  ppc64_translate(uam_cpu *cpu, uint64_t ea, bool fetch, bool store, bool debug,
                             uam_xlate *out);
 void        ppc64_tlb_flush(ppc64_mmu *m);
+void        ppc64_tlb_flush_va(uam_cpu *cpu, uint64_t rb);   /* tlbie, on one hart */
 void        ppc64_slb_clear(ppc64_mmu *m);
 void        ppc64_mmu_save(const ppc_state *s, uam_state_writer *w);
 void        ppc64_mmu_restore(ppc_state *s, uam_state_reader *r);

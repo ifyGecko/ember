@@ -238,11 +238,15 @@ static void test_ppc_broadcast(void)
     uam_machine *a = ppc_machine(0);
     uam_machine *b = ppc_machine(0);
     uam_cpu *a1 = uam_machine_cpu(a, 1);
+    if (g_ppc == &uam_isa_ppc64)            /* processor 1 maps the pages named: slbmte r5,r6 */
+        load(a, PPC_CODE + 0x10, (const uint32_t[]){ 0x7CA03324u, 0x48000000u }, 2, true);
+    uam_ppc_set_gpr(uam_machine_hart(a, 1), 5, 0);
+    uam_ppc_set_gpr(uam_machine_hart(a, 1), 6, 1u << 27);
     a1->pc = PPC_CODE + 0x10;
     const uint64_t a1_moves = xlate_moves(a1);
     const uint64_t b0_moves = xlate_moves(uam_machine_cpu(b, 0));
     const uint64_t b1_moves = xlate_moves(uam_machine_cpu(b, 1));
-    uam_machine_run(a, 1000);
+    uam_machine_run(a, 20000);        /* turns of both */
     CHECK(xlate_moves(a1) != a1_moves, "ppc: tlbie on processor 0 reaches processor 1");
     CHECK(xlate_moves(uam_machine_cpu(b, 0)) == b0_moves && xlate_moves(uam_machine_cpu(b, 1)) == b1_moves,
           "ppc: tlbie stays in its machine");

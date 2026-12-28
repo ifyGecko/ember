@@ -834,8 +834,7 @@ static uint64_t helper_mtsrin(void *env, uint64_t rs, uint64_t rb, uint64_t c, u
     return 0;
 }
 
-/* tlbie / tlbia: on every hart of this machine. The 64-bit tlbie names a virtual page, which
- * any segment may map: all of a hart's translations (its tlbia is ppc64_mmu.c's). */
+/* tlbie / tlbia: on every hart of this machine (the 64-bit tlbia is ppc64_mmu.c's). */
 static void tlb_invalidate(uam_cpu *cpu, bool all, uint64_t ea)
 {
     uam_cpu *c = cpu;
@@ -855,7 +854,15 @@ static void tlb_invalidate(uam_cpu *cpu, bool all, uint64_t ea)
 static uint64_t helper_tlbie(void *env, uint64_t rb, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)b; (void)c; (void)st;
-    tlb_invalidate(env, ppc_is64(ppc_st(env)), rb);
+    uam_cpu *cpu = env, *h = cpu;
+    if (!ppc_is64(ppc_st(cpu))) {
+        tlb_invalidate(cpu, false, rb);
+        return 0;
+    }
+    do {
+        ppc64_tlb_flush_va(h, rb);
+        h = ppc_next_hart(h);
+    } while (h != cpu);
     return 0;
 }
 

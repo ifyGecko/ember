@@ -19,9 +19,11 @@
  *
  * Like a hardware TLB, successful translations are kept (the software TLB below) until
  * tlbie, tlbiel, tlbia, a write of SDR1 or the loss of a valid SLB entry. tlbie names a
- * virtual page, which any segment may map, so each of them drops every translation: tlbie
- * those of every hart of the machine, the others this hart's. A valid entry put where none
- * was drops nothing, as there was no translation through it.
+ * virtual page: on every hart of the machine it drops that page's translations in each
+ * segment that maps it. The others drop all of this hart's: tlbiel too, which software also
+ * uses to empty a TLB class by class. A valid entry put where none was drops nothing, as
+ * there was no translation through it; so whatever is kept came through an entry that is
+ * still in the SLB.
  *
  * What the architecture leaves undefined: of two SLB entries for one segment the one with
  * the lower index counts; slbie ignores the class; slbmfev and slbmfee of an invalid entry
@@ -250,6 +252,39 @@ static void changed(uam_cpu *cpu)
 {
     ppc64_tlb_flush(ppc_st(cpu)->m64);
     uam_cpu_xlate_changed(cpu);
+}
+
+/* `t` goes if its page, of the size it was made with, holds the 4 KiB page `vpage`. */
+static void tlb_drop(tlb_entry *t, uint64_t vpage)
+{
+    if (t->vpage != TLB_NONE && (t->vpage ^ vpage) >> (t->shift - 12) == 0)
+        t->vpage = TLB_NONE;
+}
+
+/*
+ * tlbie's page on this hart. RB has the low 64 bits of the virtual address: of the VSID its
+ * low 36, compared alone (another segment they also name loses a translation it had, no
+ * more). A page's low bits may hold its size instead; any address in the page will do. The
+ * instruction's own page size is not trusted: the core drops by the size each translation
+ * was made with.
+ */
+void ppc64_tlb_flush_va(uam_cpu *cpu, uint64_t rb)
+{
+    const ppc_state *s = ppc_st(cpu);
+    ppc64_mmu *m = s->m64;
+    for (unsigned i = 0; i < s->cfg.slb_entries; i++) {
+        const ppc64_slbe *e = &m->slb[i];
+        if (!(e->esid & SLB_V) || ((e->vsid >> 12 ^ rb >> 28) & uam_mask(36)))
+            continue;
+        const uint64_t ea = (e->esid & SLB_ESID) | (rb & uam_mask(28) & ~uam_mask(12));
+        for (unsigned k = 0; k < TLB_SETS; k++) {
+            tlb_drop(&m->itlb[k], ea >> 12);
+            tlb_drop(&m->dtlb[k], ea >> 12);
+        }
+        uam_cpu_xlate_changed_page(cpu, ea);
+        if (!(e->esid & SLB_ESID))      /* in 32-bit mode page 0 is also asked for at 2^32 */
+            uam_cpu_xlate_changed_page(cpu, ea | UINT64_C(1) << 32);
+    }
 }
 
 /* slbmte RS,RB: the entry RB's low twelve bits name (as many of them as the SLB needs). */
