@@ -134,6 +134,7 @@ struct uam_gfx_program {
     uint32_t     nins, nlits;
     uint32_t     ntemps;            /* temporaries it can touch */
     uint32_t     inputs, outputs;   /* registers it can read and write, a bit each */
+    uint32_t     units;             /* texture units it names, a bit each */
     float       *lits;              /* after ins, in the same allocation */
     uam_gfxi_ins ins[];
 };
@@ -261,6 +262,9 @@ typedef struct uam_gfxi_line {
 
 bool uam_gfxi_texture_ok(const uam_gfx_texture *t);     /* none, or a well-formed one */
 void uam_gfxi_tex_begin(uam_gfx *g);                    /* a draw begins: forget the lines */
+/* Call fn for the bytes of a well-formed texture's texels, piece by piece; none: not at all. */
+void uam_gfxi_texture_spans(const uam_gfx_texture *t,
+                            void (*fn)(void *ctx, uint64_t addr, uint64_t n), void *ctx);
 /* What texture operation `in` gives the places `run` at the coordinates a, with TXD's
  * differences (NULL: those of a). Where nothing is written, r stays as it is. Changes a. */
 void uam_gfxi_texture(uam_gfx *g, const uam_gfx_ins *in, float a[4][4], float dx[4][4],
@@ -325,8 +329,21 @@ typedef struct uam_gfxi_corner {
 /* Indices read at once. */
 #define UAM_GFXI_INDICES   64u
 
+/* What a capture (capture.c) hears of the calls: pointers, so that a program without one does not
+ * link it. */
+typedef struct uam_gfxi_tap {
+    /* The draw in progress is about to begin: g's s, d, vp, fp, k and nattr. Of its vertices
+     * `count` belong to whole triangles. */
+    void (*draw)(uam_gfx *g, uint32_t count);
+    void (*clear)(uam_gfx *g, const uam_gfx_state *s, unsigned what, const float *rgba, uint32_t zs);
+    void (*wrote)(uam_gfx *g, uint64_t addr, const void *buf, size_t n, bool ok);
+    void (*end)(uam_gfx *g);            /* end the capture; g->tap is NULL after it */
+} uam_gfxi_tap;
+
 struct uam_gfx {
     uam_gfx_mem    mem;
+    uam_gfxi_tap  *tap;             /* NULL: no capture */
+    bool           only;            /* uam_gfx_set_capture_only */
     uam_gfx_counts counts;          /* of the call in progress */
     /* the draw in progress */
     const uam_gfx_state *s;
@@ -357,6 +374,12 @@ void uam_gfxi_vertex(uam_gfx *g, uint32_t n, uam_gfxi_corner *v);
 /* Whether the draw gives the vertex stage input i. */
 bool uam_gfxi_has_input(const uam_gfx_state *s, const uam_gfx_draw_info *d, unsigned i);
 bool uam_gfxi_stream_ok(const uam_gfx_stream *t);
+size_t uam_gfxi_element_size(const uam_gfx_stream *t);     /* bytes read of a well-formed one */
+
+/* Whether uam_gfx_draw and uam_gfx_clear take the call. */
+bool uam_gfxi_draw_ok(const uam_gfx_state *s, const uam_gfx_program *vp, const uam_gfx_program *fp,
+                      const uam_gfx_draw_info *d);
+bool uam_gfxi_clear_ok(const uam_gfx_state *s, unsigned what, const float *rgba);
 
 /* Draw the batch and empty it. */
 void uam_gfxi_flush(uam_gfx *g);

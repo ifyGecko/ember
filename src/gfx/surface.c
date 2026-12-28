@@ -71,7 +71,10 @@ bool uam_gfxi_read_mem(uam_gfx *g, uint64_t addr, void *buf, size_t n)
 
 bool uam_gfxi_write_mem(uam_gfx *g, uint64_t addr, const void *buf, size_t n)
 {
-    return counted(g, addr, g->mem.write(g->mem.ctx, addr, buf, n));
+    const bool ok = counted(g, addr, g->mem.write(g->mem.ctx, addr, buf, n));
+    if (g->tap)
+        g->tap->wrote(g, addr, buf, n, ok);
+    return ok;
 }
 
 /* n pixels of a row from (x, y) on: read into `in`, or written from `out`. In a swizzled surface
@@ -159,28 +162,38 @@ static void fill(uam_gfx *g, const uam_gfx_surface *s, uam_gfxi_area a, const ui
         }
 }
 
-uam_status uam_gfx_clear(uam_gfx *g, const uam_gfx_state *s, unsigned what,
-                         const float rgba[4], uint32_t zs)
+#define ZS_BITS (UAM_GFX_CLEAR_DEPTH | UAM_GFX_CLEAR_STENCIL)
+
+bool uam_gfxi_clear_ok(const uam_gfx_state *s, unsigned what, const float *rgba)
 {
-    if (!g || !s || s->ncolor > UAM_GFX_MAX_COLOR || s->scissor_on > 1)
-        return UAM_ERR_INVALID;
+    if (s->ncolor > UAM_GFX_MAX_COLOR || s->scissor_on > 1)
+        return false;
     const unsigned colors = (1u << s->ncolor) - 1;
-    const unsigned zs_bits = UAM_GFX_CLEAR_DEPTH | UAM_GFX_CLEAR_STENCIL;
-    if (what & ~(colors | zs_bits))
-        return UAM_ERR_INVALID;
+    if (what & ~(colors | ZS_BITS))
+        return false;
     if ((what & colors) && !rgba)
-        return UAM_ERR_INVALID;
+        return false;
     for (unsigned i = 0; i < s->ncolor; i++)
         if ((what >> i & 1) && (!uam_gfxi_is_color(s->color[i].format) ||
                                 !uam_gfxi_surface_ok(&s->color[i])))
-            return UAM_ERR_INVALID;
+            return false;
     for (unsigned i = 0; i < UAM_GFX_MAX_COLOR; i++)
         if (s->color_keep[i] > 15)
-            return UAM_ERR_INVALID;
-    if ((what & zs_bits) && (!uam_gfxi_is_depth(s->depth.format) || !uam_gfxi_surface_ok(&s->depth)))
+            return false;
+    if ((what & ZS_BITS) && (!uam_gfxi_is_depth(s->depth.format) || !uam_gfxi_surface_ok(&s->depth)))
+        return false;
+    return !(what & UAM_GFX_CLEAR_STENCIL) || s->depth.format == UAM_GFX_D24S8;
+}
+
+uam_status uam_gfx_clear(uam_gfx *g, const uam_gfx_state *s, unsigned what,
+                         const float rgba[4], uint32_t zs)
+{
+    if (!g || !s || !uam_gfxi_clear_ok(s, what, rgba))
         return UAM_ERR_INVALID;
-    if ((what & UAM_GFX_CLEAR_STENCIL) && s->depth.format != UAM_GFX_D24S8)
-        return UAM_ERR_INVALID;
+    if (g->tap)
+        g->tap->clear(g, s, what, rgba, zs);
+    if (g->only)
+        return UAM_OK;
 
     uint8_t px[UAM_GFXI_MAX_PX], keep[UAM_GFXI_MAX_PX];
     memset(&g->counts, 0, sizeof g->counts);
@@ -192,7 +205,7 @@ uam_status uam_gfx_clear(uam_gfx *g, const uam_gfx_state *s, unsigned what,
         uam_gfxi_keep_bytes(c, s->color_keep[i], keep);
         fill(g, c, uam_gfxi_scissored(s, c->w, c->h), px, keep);
     }
-    if (what & zs_bits) {
+    if (what & ZS_BITS) {
         const uam_gfx_surface *d = &s->depth;
         const unsigned bpp = (unsigned)uam_gfx_format_size(d->format);
         uint32_t stay = 0;
@@ -262,5 +275,7 @@ uam_gfx *uam_gfx_create(const uam_gfx_mem *mem)
 
 void uam_gfx_destroy(uam_gfx *g)
 {
+    if (g && g->tap)
+        g->tap->end(g);
     free(g);
 }

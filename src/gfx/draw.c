@@ -199,6 +199,16 @@ static bool state_ok(const uam_gfx_state *s)
            uam_gfxi_output_ok(s) && viewport_ok(&s->viewport);
 }
 
+bool uam_gfxi_draw_ok(const uam_gfx_state *s, const uam_gfx_program *vp, const uam_gfx_program *fp,
+                      const uam_gfx_draw_info *d)
+{
+    return (!vp || vp->stage == UAM_GFX_STAGE_VERTEX) &&
+           (!fp || fp->stage == UAM_GFX_STAGE_FRAGMENT) && state_ok(s) &&
+           d->prim <= UAM_GFX_TRIANGLE_FAN && d->ninputs <= UAM_GFX_MAX_INPUTS &&
+           !(d->count && d->ninputs && !d->inputs) && uam_gfxi_indices_ok(&d->index) &&
+           !(d->index.type && d->ninputs) && (vp || uam_gfxi_has_input(s, d, 0));
+}
+
 /* The attributes the fragment stage reads: 0 up to the last it names. */
 static unsigned attributes(const uam_gfx *g)
 {
@@ -222,12 +232,7 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
 {
     if (out)
         memset(out, 0, sizeof *out);
-    if (!g || !s || !d || (vp && vp->stage != UAM_GFX_STAGE_VERTEX) ||
-        (fp && fp->stage != UAM_GFX_STAGE_FRAGMENT) || !state_ok(s))
-        return UAM_ERR_INVALID;
-    if (d->prim > UAM_GFX_TRIANGLE_FAN || d->ninputs > UAM_GFX_MAX_INPUTS ||
-        (d->count && d->ninputs && !d->inputs) || !uam_gfxi_indices_ok(&d->index) ||
-        (d->index.type && d->ninputs) || (!vp && !uam_gfxi_has_input(s, d, 0)))
+    if (!g || !s || !d || !uam_gfxi_draw_ok(s, vp, fp, d))
         return UAM_ERR_INVALID;
 
     memset(&g->counts, 0, sizeof g->counts);
@@ -253,12 +258,18 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
     g->area = uam_gfxi_scissored(s, w, h);
 
     /* Each corner is taken once, in order; a strip and a fan keep two. */
-    const uint32_t ntri = d->count < 3 ? 0
+    uint32_t ntri = d->count < 3 ? 0
                         : d->prim == UAM_GFX_TRIANGLES ? d->count / 3 : d->count - 2;
     const bool first = s->provoking == UAM_GFX_PROVOKING_FIRST;
     const uint32_t each = d->prim == UAM_GFX_TRIANGLES ? 3 : 1;
     uint32_t left = each == 3 ? 3 * ntri : ntri ? ntri + 2 : 0, v[3] = { 0, 0, 0 };
     g->ntaken = 0;
+    if (g->tap)
+        g->tap->draw(g, left);
+    if (g->only) {
+        g->counts.samples = ntri != 0;
+        ntri = 0;
+    }
     for (unsigned c = 0; ntri && each == 1 && c < 2; c++)
         v[c] = uam_gfxi_next_index(g, left--);
     for (uint32_t i = 0; i < ntri; i++) {

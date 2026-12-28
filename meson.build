@@ -117,7 +117,8 @@ fp_args = cc.get_supported_arguments('-mgeneral-regs-only')
 # are two of the rules, so a compiler without them is refused; they come after a builder's
 # c_args, in this order (clang's -fno-fast-math puts the contraction default back).
 gfx_src = files('src/gfx/codec.c', 'src/gfx/surface.c', 'src/gfx/draw.c', 'src/gfx/vertex.c', 'src/gfx/raster.c',
-  'src/gfx/ir.c', 'src/gfx/exec.c', 'src/gfx/elem.c', 'src/gfx/tex.c', 'src/gfx/output.c')
+  'src/gfx/ir.c', 'src/gfx/exec.c', 'src/gfx/elem.c', 'src/gfx/tex.c', 'src/gfx/output.c',
+  'src/gfx/stream.c', 'src/gfx/capture.c', 'src/gfx/reader.c')
 gfx_args = ['-fno-fast-math', '-ffp-contract=off']
 foreach a : gfx_args
   if not cc.has_argument(a)

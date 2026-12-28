@@ -207,6 +207,11 @@ uam_status uam_gfx_program_check(const uam_gfx_code *code, char *why, size_t n);
 uam_gfx_program *uam_gfx_program_create(const uam_gfx_code *code, char *why, size_t n);
 void             uam_gfx_program_destroy(uam_gfx_program *p);   /* NULL: nothing */
 
+/* What p was made of, for a renderer that translates it: the code but its instructions (ins is
+ * NULL; lits hold as long as p does), and instruction i of code.nins. */
+uam_gfx_code     uam_gfx_program_code(const uam_gfx_program *p);
+uam_gfx_ins      uam_gfx_program_ins(const uam_gfx_program *p, uint32_t i);
+
 /* Run a program once without a draw: for tests, and for a device that needs a value and no
  * picture. `inputs` holds ninputs vectors; the others are 0, 0, 0, 1. outputs[0 ..
  * UAM_GFX_MAX_OUTPUTS - 1] are all written. A fragment program runs on a block of four equal

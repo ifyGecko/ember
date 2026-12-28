@@ -10,7 +10,7 @@
 # A positive control first: a function of a * b + c compiled with CC and contraction asked
 # for must be caught, else the check cannot see a fused operation and fails. nm and objdump:
 # $NM and $OBJDUMP, else the ones for CC's target; neither found: exit 77 (skip).
-allowed="calloc free memcpy memset memmove __stack_chk_fail __stack_chk_guard
+allowed="calloc free memcmp bcmp memcpy memset memmove __stack_chk_fail __stack_chk_guard
 _GLOBAL_OFFSET_TABLE_"
 
 lib=$1

@@ -351,6 +351,8 @@ static void survey(uam_gfx_program *p)
             p->outputs |= UINT32_C(1) << in->dst;
         if (in->op == UAM_GFX_OP_KIL)
             p->kills = true;
+        if (ops[in->op].flags & TEXTURE)
+            p->units |= UINT32_C(1) << in->unit;
         for (unsigned k = 0; k < 3; k++) {
             const uam_gfx_src *s = &in->src[k];
             if (s->file == UAM_GFX_FILE_TEMP && s->index >= p->ntemps)
@@ -405,6 +407,16 @@ fail:
 void uam_gfx_program_destroy(uam_gfx_program *p)
 {
     free(p);
+}
+
+uam_gfx_code uam_gfx_program_code(const uam_gfx_program *p)
+{
+    return (uam_gfx_code){ .stage = p->stage, .nins = p->nins, .nlits = p->nlits, .lits = p->lits };
+}
+
+uam_gfx_ins uam_gfx_program_ins(const uam_gfx_program *p, uint32_t i)
+{
+    return p->ins[i].i;
 }
 
 uam_status uam_gfx_program_check(const uam_gfx_code *code, char *why, size_t n)

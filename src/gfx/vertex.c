@@ -28,6 +28,11 @@ bool uam_gfxi_stream_ok(const uam_gfx_stream *t)
     return t->type == UAM_GFX_V_SNORM_10_11_11 ? t->ncomp == 3 : t->ncomp >= 1 && t->ncomp <= 4;
 }
 
+size_t uam_gfxi_element_size(const uam_gfx_stream *t)
+{
+    return word_size(t->type) * (t->type == UAM_GFX_V_SNORM_10_11_11 ? (size_t)1 : t->ncomp);
+}
+
 /* The low `bits` bits of a word as a signed number. */
 static int32_t signed_of(uint32_t v, unsigned bits)
 {
@@ -61,8 +66,7 @@ static void fetch(uam_gfx *g, const uam_gfx_stream *t, uint32_t n, float in[4])
     const bool packed = t->type == UAM_GFX_V_SNORM_10_11_11;
     const unsigned size = word_size(t->type);
     uint8_t buf[16];
-    uam_gfxi_read_mem(g, t->addr + (uint64_t)element * t->stride, buf,
-                      packed ? size : (size_t)size * t->ncomp);
+    uam_gfxi_read_mem(g, t->addr + (uint64_t)element * t->stride, buf, uam_gfxi_element_size(t));
     if (packed) {
         const uint32_t v = uam_gfxi_get(buf, 4, t->endian);
         in[0] = snorm(v, 11);

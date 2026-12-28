@@ -98,6 +98,26 @@ bool uam_gfxi_texture_ok(const uam_gfx_texture *t)
     return t->addr <= UINT64_MAX - (extent - 1);
 }
 
+void uam_gfxi_texture_spans(const uam_gfx_texture *t,
+                            void (*fn)(void *ctx, uint64_t addr, uint64_t n), void *ctx)
+{
+    if (t->format == UAM_GFX_NONE)
+        return;
+    const uam_gfxi_codec *k = uam_gfxi_codec_of(t->format);
+    const unsigned faces = t->shape == UAM_GFX_TEX_CUBE ? 6 : 1, last = last_level(t);
+    for (unsigned face = 0; face < faces; face++)
+        for (unsigned level = 0; level <= last; level++) {
+            const uint64_t at = t->addr + (uint64_t)face * t->face_pitch + level_offset(t, k, level);
+            const unsigned w = units(k, side(t->w, level)), h = units(k, side(t->h, level));
+            if (t->layout != UAM_GFX_LINEAR) {
+                fn(ctx, at, (uint64_t)w * h * k->size);
+                continue;
+            }
+            for (unsigned y = 0; y < h; y++)
+                fn(ctx, at + (uint64_t)y * t->pitch, (uint64_t)w * k->size);
+        }
+}
+
 void uam_gfxi_tex_begin(uam_gfx *g)
 {
     bool any = false;
