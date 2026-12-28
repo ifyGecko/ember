@@ -1106,7 +1106,7 @@ if have_ppc
      ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
     ['ppc-selftest-booke', uam_run, 'ppc-ref', fw_ppc['selftest-booke'],
      ['1', '8000', '8400', '9500', '11900', '13000', '14850', '--'] + booke],
-    ['ppc-vectest', uam_run, 'ppc-ref', fw_ppc['vectest'], ['900', '60000', '150000', '195000', '--'] + vec],
+    ['ppc-vectest', uam_run, 'ppc-ref', fw_ppc['vectest'], ['900', '60000', '150000', '195000', '500000', '832000', '--'] + vec],
   ]
   # -n N on several harts (runner/insn-limit-check.sh)
   test('insn-limit-ppc', sh,

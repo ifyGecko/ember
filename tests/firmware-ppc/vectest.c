@@ -4,7 +4,8 @@
  * instruction (the handler sets MSR[VEC] and retries, as a system that switches the
  * registers lazily does), vector loads and stores at every offset, element loads and
  * stores, lvsl and lvsr, the logical instructions, vsel, the splats of immediates, the
- * VSCR, VRSAVE and the registers in problem state, the data-stream touches, and all 32
+ * VSCR, the integer arithmetic as the compiler's intrinsics and predicates use it (against
+ * the same sums in scalar C), VRSAVE and the registers in problem state, the data-stream touches, and all 32
  * registers kept across interrupts.
  *
  * start.S has no vector at 0xF20: main copies the one at 0xD00 there.
@@ -239,6 +240,205 @@ static void t_status(void)
     eq_quad((vector unsigned int)vec_mfvscr(), &w, "0");
 }
 
+/* ---- integer arithmetic: the intrinsics against scalar C ---- */
+
+static volatile uint32_t seed = 0x2545F491u;
+static uint32_t rnd(void)
+{
+    uint32_t x = seed;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return seed = x;
+}
+
+/* Operands: random, every other round with elements at the ends of their range. */
+static void operands(quad *a, quad *b, unsigned round)
+{
+    static const uint32_t ends[4] = { 0x7F80FF00u, 0x80007FFFu, 0xFFFFFFFFu, 0x00000001u };
+    for (unsigned i = 0; i < 4; i++) {
+        a->w[i] = round & 1 ? ends[rnd() & 3] : rnd();
+        b->w[i] = round & 2 ? ends[rnd() & 3] : rnd();
+    }
+}
+
+static int32_t clamp(int32_t v, int32_t lo, int32_t hi, uint32_t *sat)
+{
+    if (v < lo || v > hi)
+        *sat = 1;
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static uint32_t take_sat(void)
+{
+    quad q;
+    q.v = (vector unsigned int)vec_mfvscr();
+    vec_mtvscr(vec_splat_u32(0));
+    return q.w[3];
+}
+
+/* One element type: T unsigned, S signed, their vectors, the elements' array in a quad, n of
+ * them of w bits, the range's ends. Words saturate in t_words: their sums need more bits. */
+#define NARROW(name, T, S, VT, VS, f, n, w)                                                      \
+static void name(void)                                                                           \
+{                                                                                                \
+    const int32_t umax = (1 << (w)) - 1, smax = umax >> 1, smin = -smax - 1;                      \
+    vec_mtvscr(vec_splat_u32(0));                                                                \
+    for (unsigned round = 0; round < 24; round++) {                                              \
+        quad a, b, r[10];                                                                        \
+        uint32_t sat[4] = { 0, 0, 0, 0 };                                                        \
+        operands(&a, &b, round);                                                                 \
+        const VT x = (VT)a.v, y = (VT)b.v;                                                       \
+        const VS sx = (VS)a.v, sy = (VS)b.v;                                                     \
+        for (unsigned i = 0; i < (n); i++) {                                                     \
+            const int32_t u = a.f[i], v = b.f[i], p = (S)a.f[i], q = (S)b.f[i];                  \
+            r[0].f[i] = (T)clamp(u + v, 0, umax, &sat[0]);                                       \
+            r[1].f[i] = (T)clamp(u - v, 0, umax, &sat[1]);                                       \
+            r[2].f[i] = (T)clamp(p + q, smin, smax, &sat[2]);                                    \
+            r[3].f[i] = (T)clamp(p - q, smin, smax, &sat[3]);                                    \
+            r[4].f[i] = (T)((u + v + 1) >> 1);                                                   \
+            r[5].f[i] = (T)((p + q + 1) >> 1);                                                   \
+            r[6].f[i] = (T)(u + v);                                                              \
+            r[7].f[i] = (T)(u - v);                                                              \
+            r[8].f[i] = (T)(u << (v & ((w) - 1)) | u >> ((w) - (v & ((w) - 1))));                \
+            r[9].f[i] = (T)(p >> (v & ((w) - 1)));                                               \
+        }                                                                                        \
+        eq_quad((vector unsigned int)vec_adds(x, y), &r[0], "vaddu*s");                          \
+        eq(take_sat(), sat[0], "vaddu*s: SAT");                                                  \
+        eq_quad((vector unsigned int)vec_subs(x, y), &r[1], "vsubu*s");                          \
+        eq(take_sat(), sat[1], "vsubu*s: SAT");                                                  \
+        eq_quad((vector unsigned int)vec_adds(sx, sy), &r[2], "vadds*s");                        \
+        eq(take_sat(), sat[2], "vadds*s: SAT");                                                  \
+        eq_quad((vector unsigned int)vec_subs(sx, sy), &r[3], "vsubs*s");                        \
+        eq(take_sat(), sat[3], "vsubs*s: SAT");                                                  \
+        eq_quad((vector unsigned int)vec_avg(x, y), &r[4], "vavgu*");                            \
+        eq_quad((vector unsigned int)vec_avg(sx, sy), &r[5], "vavgs*");                          \
+        eq_quad((vector unsigned int)vec_add(x, y), &r[6], "vaddu*m");                           \
+        eq_quad((vector unsigned int)vec_sub(x, y), &r[7], "vsubu*m");                           \
+        eq_quad((vector unsigned int)vec_rl(x, y), &r[8], "vrl*");                               \
+        eq_quad((vector unsigned int)vec_sra(sx, y), &r[9], "vsra*");                            \
+        eq(take_sat(), 0, "these leave SAT");                                                    \
+        COMMON(T, S, VT, VS, f, n, w)                                                            \
+    }                                                                                            \
+}
+
+/* What needs no more bits than the element has, words too; and the predicates, which the
+ * compiler makes of the record forms and CR6. */
+#define COMMON(T, S, VT, VS, f, n, w) {                                                          \
+        quad c[9];                                                                               \
+        unsigned n_eq = 0, n_gtu = 0, n_gts = 0;                                                 \
+        for (unsigned i = 0; i < (n); i++) {                                                     \
+            const T u = a.f[i], v = b.f[i];                                                      \
+            const S p = (S)u, q = (S)v;                                                          \
+            c[0].f[i] = u > v ? u : v;                                                           \
+            c[1].f[i] = u < v ? u : v;                                                           \
+            c[2].f[i] = (T)(p > q ? p : q);                                                      \
+            c[3].f[i] = (T)(p < q ? p : q);                                                      \
+            c[4].f[i] = (T)(u << (v & ((w) - 1)));                                               \
+            c[5].f[i] = (T)(u >> (v & ((w) - 1)));                                               \
+            c[6].f[i] = (T)(u == v ? -1 : 0);                                                    \
+            c[7].f[i] = (T)(u > v ? -1 : 0);                                                     \
+            c[8].f[i] = (T)(p > q ? -1 : 0);                                                     \
+            n_eq += u == v;                                                                      \
+            n_gtu += u > v;                                                                      \
+            n_gts += p > q;                                                                      \
+        }                                                                                        \
+        eq_quad((vector unsigned int)vec_max(x, y), &c[0], "vmaxu*");                            \
+        eq_quad((vector unsigned int)vec_min(x, y), &c[1], "vminu*");                            \
+        eq_quad((vector unsigned int)vec_max(sx, sy), &c[2], "vmaxs*");                          \
+        eq_quad((vector unsigned int)vec_min(sx, sy), &c[3], "vmins*");                          \
+        eq_quad((vector unsigned int)vec_sl(x, y), &c[4], "vsl*");                               \
+        eq_quad((vector unsigned int)vec_sr(x, y), &c[5], "vsr*");                               \
+        eq_quad((vector unsigned int)vec_cmpeq(x, y), &c[6], "vcmpequ*");                        \
+        eq_quad((vector unsigned int)vec_cmpgt(x, y), &c[7], "vcmpgtu*");                        \
+        eq_quad((vector unsigned int)vec_cmpgt(sx, sy), &c[8], "vcmpgts*");                      \
+        eq((uint32_t)vec_all_eq(x, y), n_eq == (n), "vec_all_eq");                               \
+        eq((uint32_t)vec_any_eq(x, y), n_eq != 0, "vec_any_eq");                                 \
+        eq((uint32_t)vec_all_eq(x, x), 1, "vec_all_eq of one operand");                          \
+        eq((uint32_t)vec_all_gt(x, y), n_gtu == (n), "vec_all_gt, unsigned");                    \
+        eq((uint32_t)vec_any_gt(x, y), n_gtu != 0, "vec_any_gt, unsigned");                      \
+        eq((uint32_t)vec_all_gt(sx, sy), n_gts == (n), "vec_all_gt, signed");                    \
+        eq((uint32_t)vec_any_gt(sx, sy), n_gts != 0, "vec_any_gt, signed");                      \
+    }
+
+NARROW(t_bytes, uint8_t, int8_t, vector unsigned char, vector signed char, b, 16, 8)
+NARROW(t_halfwords, uint16_t, int16_t, vector unsigned short, vector signed short, h, 8, 16)
+
+static void t_words(void)
+{
+    vec_mtvscr(vec_splat_u32(0));
+    for (unsigned round = 0; round < 24; round++) {
+        quad a, b, r[12];
+        uint32_t sat[4] = { 0, 0, 0, 0 };
+        operands(&a, &b, round);
+        const vector unsigned int x = a.v, y = b.v;
+        const vector signed int sx = (vector signed int)a.v, sy = (vector signed int)b.v;
+        for (unsigned i = 0; i < 4; i++) {
+            const uint32_t u = a.w[i], v = b.w[i], n = v & 31, sum = u + v, dif = u - v;
+            const uint32_t end = 0x7FFFFFFFu + (u >> 31);     /* where a signed result ends */
+            const uint32_t so = (~(u ^ v) & (u ^ sum)) >> 31, sb = ((u ^ v) & (u ^ dif)) >> 31;
+            const int32_t p = (int32_t)u, q = (int32_t)v;
+            r[0].w[i] = sum < u ? ~0u : sum;
+            r[1].w[i] = u < v ? 0 : dif;
+            r[2].w[i] = so ? end : sum;
+            r[3].w[i] = sb ? end : dif;
+            sat[0] |= sum < u;
+            sat[1] |= u < v;
+            sat[2] |= so;
+            sat[3] |= sb;
+            r[4].w[i] = (u >> 1) + (v >> 1) + ((u | v) & 1);
+            r[5].w[i] = (uint32_t)((p >> 1) + (q >> 1) + (int32_t)((u | v) & 1));
+            r[6].w[i] = sum;
+            r[7].w[i] = dif;
+            r[8].w[i] = u << n | (n ? u >> (32 - n) : 0);
+            r[9].w[i] = (uint32_t)(p >> n);
+            r[10].w[i] = sum < u;
+            r[11].w[i] = u >= v;
+        }
+        eq_quad(vec_adds(x, y), &r[0], "vadduws");
+        eq(take_sat(), sat[0], "vadduws: SAT");
+        eq_quad(vec_subs(x, y), &r[1], "vsubuws");
+        eq(take_sat(), sat[1], "vsubuws: SAT");
+        eq_quad((vector unsigned int)vec_adds(sx, sy), &r[2], "vaddsws");
+        eq(take_sat(), sat[2], "vaddsws: SAT");
+        eq_quad((vector unsigned int)vec_subs(sx, sy), &r[3], "vsubsws");
+        eq(take_sat(), sat[3], "vsubsws: SAT");
+        eq_quad(vec_avg(x, y), &r[4], "vavguw");
+        eq_quad((vector unsigned int)vec_avg(sx, sy), &r[5], "vavgsw");
+        eq_quad(vec_add(x, y), &r[6], "vadduwm");
+        eq_quad(vec_sub(x, y), &r[7], "vsubuwm");
+        eq_quad(vec_rl(x, y), &r[8], "vrlw");
+        eq_quad((vector unsigned int)vec_sra(sx, y), &r[9], "vsraw");
+        eq_quad(vec_addc(x, y), &r[10], "vaddcuw");
+        eq_quad(vec_subc(x, y), &r[11], "vsubcuw");
+        eq(take_sat(), 0, "these leave SAT");
+        COMMON(uint32_t, int32_t, vector unsigned int, vector signed int, w, 4, 32)
+    }
+}
+
+/* The whole register by n bits: vslo then vsl, vsro then vsr. */
+static void t_wide_shift(void)
+{
+    quad a, c, l, r;
+    for (unsigned i = 0; i < 4; i++)
+        a.w[i] = rnd();
+    for (unsigned n = 0; n < 128; n++) {
+        for (unsigned i = 0; i < 4; i++) {
+            c.w[i] = n * 0x01010101u;
+            l.w[i] = r.w[i] = 0;
+        }
+        for (unsigned i = 0; i < 128; i++) {
+            if (i + n < 128)
+                l.w[i / 32] |= (a.w[(i + n) / 32] >> (31 - (i + n) % 32) & 1u) << (31 - i % 32);
+            if (i >= n)
+                r.w[i / 32] |= (a.w[(i - n) / 32] >> (31 - (i - n) % 32) & 1u) << (31 - i % 32);
+        }
+        const vector unsigned char by = (vector unsigned char)c.v;
+        eq_quad(vec_sll(vec_slo(a.v, by), by), &l, "vslo, vsl");
+        eq_quad(vec_srl(vec_sro(a.v, by), by), &r, "vsro, vsr");
+    }
+}
+
 static volatile uint32_t user_vrsave;
 static quad user_v __attribute__((aligned(16)));
 
@@ -299,6 +499,10 @@ int main(void)
     run("shift", t_shift);
     run("logic", t_logic);
     run("status", t_status);
+    run("bytes", t_bytes);
+    run("halfwords", t_halfwords);
+    run("words", t_words);
+    run("wide shift", t_wide_shift);
     run("user", t_user);
     run("registers", t_registers);
     eq(n_other, 0, "other interrupts");
