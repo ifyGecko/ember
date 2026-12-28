@@ -1136,7 +1136,14 @@ static void test_cfi_flash(void)
     uam_bus *bus = uam_machine_bus(dm);
     uam_device *f = uam_cfi_flash_create(dm, "flash", uam_machine_space(dm), base, sizeof(image), 0x1000, image, sizeof(image));
     CHECK(f != NULL, "map flash");
+    CHECK(uam_cfi_flash_set_backing_file(f, "/nonexistent/flash") != UAM_OK, "no such file");
+    EQ64(uam_machine_n_unrestorable(dm), 0, "no file, no note");
     CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "backing file");
+    CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "the file given again");
+    EQ64(uam_machine_n_unrestorable(dm), 1, "the flash notes its machine unrestorable, once");
+    const char *what = uam_machine_unrestorable(dm, 0, NULL);
+    CHECK(what && strstr(what, "main/flash") && strstr(what, "writes through to its host file"),
+          "the note names the flash and what it does: %s", what ? what : "(none)");
     /* the gate: a brick of the test's offering it, open until the test closes it */
     gate_open = true;
     uam_cfi_flash_offer_gate(tm_receiver(dm, "chipset", NULL, NULL, 0), "gate", &flash_gate_ops, NULL);

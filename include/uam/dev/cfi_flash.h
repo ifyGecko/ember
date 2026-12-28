@@ -61,7 +61,10 @@ void        uam_cfi_flash_set_protected(uam_device *dev, bool on);
 /*
  * Keep a host file in step with the array: every program and erase is
  * written through to `path` at the same offset, so the contents persist
- * across runs. The file is opened read-write (it must exist).
+ * across runs. The file is opened read-write (it must exist). No snapshot
+ * restore undoes what the file took, so the machine is noted unrestorable
+ * here (uam_machine_note_unrestorable: the flash writes through to its host
+ * file), once; a board adds nothing.
  */
 uam_status  uam_cfi_flash_set_backing_file(uam_device *dev, const char *path);
 /* The manufacturer and device codes the read-identifier command returns

@@ -3,6 +3,7 @@
  * (uam/dev/cfi_flash.h).
  */
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -273,8 +274,20 @@ uam_status uam_cfi_flash_set_backing_file(uam_device *d, const char *path)
         uam_log(UAM_LOG_ERROR, "cfi-flash", "cannot open %s for writing", path);
         return UAM_ERR_INVALID;
     }
-    if (f->fd >= 0)
+    if (f->fd < 0) {   /* the first file: the machine is noted once */
+        uam_machine *m = d->brick.machine;
+        char what[256];
+        snprintf(what, sizeof(what), "the flash %s/%s writes through to its host file",
+                 uam_machine_name(m), uam_brick_name(&d->brick));
+        uam_status st = uam_machine_note_unrestorable(m, what,
+                "drop the option that gives it one (-o persist)");
+        if (st != UAM_OK) {
+            close(fd);
+            return st;
+        }
+    } else {
         close(f->fd);
+    }
     f->fd = fd;
     return UAM_OK;
 }

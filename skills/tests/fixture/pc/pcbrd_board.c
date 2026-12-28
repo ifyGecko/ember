@@ -410,15 +410,9 @@ static uam_status map_flash(uam_machine *m, const uam_board_config *cfg, const c
         if (i == 0)
             *boot = "flash-code";   /* its ROMD region, named as the device */
         const char *persist = uam_board_config_option(cfg, "persist");
-        if (persist && strcmp(persist, "0") != 0) {
-            if ((st = uam_cfi_flash_set_backing_file(f, names[i])) != UAM_OK)
-                return st;
-            char what[512];
-            snprintf(what, sizeof(what), "flash image %s is written back to its file "
-                     "(-o persist)", names[i]);
-            if ((st = uam_machine_note_unrestorable(m, what, "drop -o persist")) != UAM_OK)
-                return st;
-        }
+        if (persist && strcmp(persist, "0") != 0 &&   /* (it notes m unrestorable itself) */
+            (st = uam_cfi_flash_set_backing_file(f, names[i])) != UAM_OK)
+            return st;
     }
     return UAM_OK;
 }
