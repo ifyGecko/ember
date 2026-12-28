@@ -45,6 +45,24 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
   left it, and only a device or ISA that places its regions again from its own restored
   state is right (PCI's BARs, `bus_restore`; x86's APIC page, `x86_restored`). An older ember
   refuses a snapshot that holds a `places` record ("holds state for 'places'"). *(read)*
+- **A link delivery due at the tick of a recorder's or replayer's entry never fires,** nor does
+  the entry: `delivery_fire` (`src/core/link.c`) steps behind any timer of its tick by arming
+  itself there again, and sorts before an INPUT timer each time. Two link nodes of one machine
+  with a delivery each at one tick do the same to each other. Shown with a scratch program on
+  the library, not yet through `uam-run`. Scheduled: step 11, stage S0 (`REDESIGN.md` 25.13).
+  *(seen)*
+- **The flash device writes its host file itself** (`uam_cfi_flash_set_backing_file`,
+  `write_through` in `devices/cfi_flash.c`), outside the backends: the setter does not note the
+  machine unrestorable (the reference board does so beside the call, the skills' board template
+  does not), and the recorder cannot see it. Scheduled: step 11, S0 for the note, S6b for a
+  store in its place. *(read)*
+- **Which medium is in a floppy drive is in no snapshot and no log:** `uam_fdc_insert`
+  (`devices/fdc.c`) works at any time, and only the drive's `changed` flag is saved. Scheduled:
+  step 11, S6b, on the media base (S0 adds a warning). *(read)*
+- **`uam_machine_remove_device` leaves joins carried out that name the freed device, its
+  declared stall and its access bits** (`src/machine/machine.c`; the core's unit tests are its
+  callers): a device allocated at the same address inherits the last two. Scheduled: step 11,
+  S0. *(read)*
 - **Two board registrations at once from two threads race** (`uam_board_register` reads
   the count and stores without a lock); the registry is documented as written before
   any world is sealed. *(read)*
@@ -98,10 +116,12 @@ spin-skipped (every instruction advances R; skipping them needs a wider spin det
   6502's, on the instruction clock alone). *(not re-checked)*
 - **A guest spinning on a jump-to-self that is not skipped, with no timer armed, runs
   until an instruction or time limit.** *(seen)*
-- **`bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` go wrong,** on the default clock
-  too: MIPS reports an unexpected exception and runs on to the instruction limit, ARM
-  stops with a wrong total. The bench's start code holds no hart back, so every hart runs
-  the image on one memory. *(seen)*
+- **The bench images at `-o cpus=4` compute wrong totals or go wrong** (MIPS reports an
+  unexpected exception, ARM stops with a wrong total; rv32, PowerPC, mipsel and Thumb have the
+  same start code). The guest's fault, not the emulator's: every hart takes the same stack,
+  clears the same `.bss` and runs `main` on the same data; an image with a stack and data per
+  hart gives the right total. The "four harts" row of `REDESIGN.md` 19.15 was measured on these
+  images. Scheduled: step 11, S0 parks the other harts and measures the row again. *(seen)*
 - **`uam_sched_next` could be inlined** into the cycle run loop's deadline. *(read)*
 - **The PowerPC and x86 ISA hot functions are not in the `UAM_HOT` group**
   (`src/include/uam/hot.h`); the group needs the default GNU ELF link script, and other
@@ -212,7 +232,7 @@ replayer or media stream.
   or loose), and one no recorded stream takes** (a device's own, `rv32-test`'s `msg0`): what
   comes over it is not, or not whole, in the log (`docs/record.md` "Links and host
   networks"). Recording them needs log entries for a port's messages, for a delivery's idle
-  round and for a message under way at a cut: step 11 (`REDESIGN.md` section 12). *(seen)*
+  round and for a message under way at a cut: step 11, stage S7 (`REDESIGN.md` 25.7). *(seen)*
 - **Not tested:** a big-endian host; a WAV past 4 GiB; the tone device on two-hart cycle
   clocks. *(read)*
 
@@ -252,9 +272,10 @@ profile), and the clean-up stage after them (12.1). What each left open: step 4 
 step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22.17, step
 10 in 23.18, with 23.17 for what is deferred and the rule that reopens each.
 
-Next is step 11: slots and hot-plug, safe across snapshots and replays; then I2C, SPI and a
-block-storage base, each with a generic test device; and the recording of link ports on a
-hub outside the process, which `--record` refuses until then.
+Next is step 11, specified in `REDESIGN.md` section 25 (2026-12-28, stages S0 to S8): slots
+and hot-plug, safe across snapshots and replays; I2C, SPI and a media base for storage, each
+with a generic test device; and the recording of link ports on a hub outside the process,
+which `--record` refuses until then.
 
 Deferred by the owner: steps 12, 13 and 14 and the V profile until a real need; a hold per
 interrupt line and the 6502's and Z80's chip-exact items until a board depends on one; a

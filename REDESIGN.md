@@ -1842,7 +1842,9 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
 11. **Slots and hot-plug** (5.1) with region add and remove, safe across snapshots and
     replays; then the **peripheral buses and storage** (6.2 to 6.6): I2C, SPI, a
     block-storage base, each with a generic test device; other device bases as boards ask.
-    The next step; before it came a clean-up stage (12.1). This step also designs the log
+    The next step, specified in section 25 (2026-12-28: slots, I2C, SPI, a media base,
+    recording at the link node; stages S0 to S8); before it came a clean-up stage (12.1).
+    This step also designs the log
     entries for link ports on a hub outside the process (record log format 4), which
     `--record` and `--replay` refuse until then (23.18): a message of a device's own port,
     which is in no log today, and on a hub that keeps time (exact or loose) the two things
@@ -12562,3 +12564,723 @@ a choice per brick is what makes that acceptable.
 - Whether a service call costs time on a cycle clock, and who says how much.
 - How a service's objects are named in the tools.
 - Where the user-mode hart meets step 12, and which lands first.
+
+---
+
+## 25. Step 11: slots, I2C, SPI, the media base, recording at the link node
+
+Section 5.1 says what hot-plug was meant to be (a slot, a plug between blocks, the topology
+part of the snapshot, a person's plug in the input log); 5.7 left "a bus with children" and
+6.2 the peripheral buses to this step; 6.3 storage media; 23.18 and `docs/record.md` the link
+ports `--record` refuses. This section says what is written for step 11 of section 12, as
+sections 21 to 23 do for steps 8 to 10. It was written on 2026-12-28 from the tree at
+`6a2d6e7` (ABI 94, snapshot format 6, record log format 3) and a design study of it made by
+reading; one probe was run (25.1). It replaces 5.1's paragraphs on hot-plug and 6.2's rows on
+I2C and SPI wherever they differ (25.15). Its decisions (25.16) were taken by the owner on
+2026-12-28. Nothing of it is built yet.
+
+Words used throughout: an **occupant** is a device that may sit in a slot; it is **parked**
+while it does not; a **position** is a bus's named place for one target; a **target** is a
+device a bus's controller talks to; a **medium** is a store a drive may hold; a **change** is
+a plug, an unplug, or a medium put in or taken out; a **source** is anything a log records
+from (a stream, a slot, a drive, a link node); a message's **arrival** is when the node read
+it from its hub, its **delivery** when the port's frontend is offered it.
+
+### 25.1 What step 11 covers, and what the study found
+
+**In the step:** slots and hot-plug; an I2C bus brick; an SPI bus brick; a media base for
+devices that keep sectors; the recording and replay of link ports on a hub outside the
+process; record log format 4, which the first, the fourth and the fifth share. Each bus and
+the base come with a generic test device; ember names no real part.
+
+**Not in the step:**
+
+- a device built, or a type loaded, after sealing (decision 1); a hart or a remote window in
+  a slot; plugging a machine into a world;
+- several controllers on one I2C bus, arbitration, a target stretching the clock, lines a
+  guest drives bit by bit (decision 5; 25.17);
+- hot-plug on PCI: `devices/pci.c` has no notion of a function being present;
+- parts for the buses (a memory, a sensor, a clock), SD, USB, raw NAND (6.2, 6.3): a board's,
+  or a later step's when one is asked for;
+- the AHCI, NVMe and IDE controllers on the media base (decision 4);
+- a machine of a world of several on a hub of another process (21.17), fuzzing over a hub;
+- a fuzz input that plugs: a board publishes an input of its own (`uam_machine_add_input`)
+  that calls the slot.
+
+**What exists that the step stands on** (read in the code; line numbers of `6a2d6e7`):
+
+| Piece | Where | What it gives or lacks |
+|---|---|---|
+| Sealing | `src/machine/seal.c`: `record` 669, `uam_world_seal` 1036, the brick list at 1168 | joins, bricks and stall declarations are refused once the world is closed; the brick list, the wires and the ports never change after it |
+| Regions | `src/core/bus.c`: `uam_bus_region_enable` 1443, `uam_bus_seal_places` 1471 | any region is switched at run time; only MMIO regions can be removed (`uam_bus_unmap_mmio` 1485) |
+| Snapshots | `src/machine/snapshot.c`: `same_list` 626, `compatible` 1567, `save_places` | an equal brick list and equal regions are required; the record `places` holds a region's enable bit where it differs from sealing, and is put back first |
+| Ports | `src/machine/port.c`: `uam_port_carry_out` 187, `uam_machine_ports_drop` 208 | a join fills the needing end's reference; a reference can be cleared; an offering end takes one peer unless its type says `UAM_PORT_MANY` |
+| The recorder | `src/machine/record.c`: `rec_fire` 384, `refused_port` 110, `uam_record_tool_write` 2068 | sources are streams only; an entry enters a tick after its poll in `UAM_TIMER_ORDER_INPUT`; tool writes are refused while recording |
+| Link nodes | `src/core/link.c`: `delivery_fire` 210, `enqueue` 234, `uam_link_node_input` 587, `uam_link_node_save` 797 | messages wait in the node for their tick; the queue is saved whole |
+| Idle rounds | `src/exec/run.c`: `stall_fired` 1040 | a timer that fires while every hart waits is counted, and the count is saved |
+| Stores | `include/uam/blockdev.h`, `src/host/blockdev_file.c` | read-only, volatile (an overlay saved by the controller) or persistent, the last the default; no snapshot or log names the image |
+| Storage devices | `devices/{ahci,nvme,ide,fdc}.c`, `devices/cfi_flash.c` | each writes attach, save and load by hand; every transfer completes inside the access or the DMA that asked for it |
+| I2C, SPI | nothing in `include/`, `src/`, `devices/`, `boards/` | private examples with the target built into the controller, in the skills only |
+
+**What the study found:**
+
+- **A link delivery due at the tick of an input entry never fires.** `delivery_fire` steps
+  behind any other timer due at its tick by arming itself again there; an entry's timer
+  (`UAM_TIMER_ORDER_INPUT`, 3) sorts after a delivery's (`UAM_TIMER_ORDER_DELIVERY`, 2), so the
+  delivery is ahead of it again. Probed on 2026-12-28 with a scratch program against the
+  library: two calls of `uam_sched_run_due` fired 4096 timers each, no message was delivered,
+  the input timer did not fire and the next deadline stayed where it was. Two link nodes of
+  one machine with a delivery each at one tick do the same to each other. An ordinary timer
+  at that tick is right (two fires, the message delivered). By reading, a machine of a world
+  whose console is recorded can reach the first case today; no run of `uam-run` was made.
+  Stage S0.
+- **The flash device writes its host file itself.** `uam_cfi_flash_set_backing_file` opens it
+  and `write_through` calls `pwrite`; it is no backend. The reference board and the skills'
+  fixture note their machine unrestorable beside the call; the setter does not, the skills'
+  board template does not, and nothing tells the recorder. S0 for the interim, S6b for good.
+- **Which medium is in a floppy drive is state nobody saves.** `uam_fdc_insert` works at any
+  time; the `changed` flag is saved, the medium is not, and the change is in no log. S6b.
+- **`uam_machine_remove_device`** (the core's own unit tests' call) leaves joins already
+  carried out that name the freed device, its declared stall and its access bits; a device
+  later allocated at the same address would inherit the last two. S0. Slots do not use it.
+- **Why a hub that keeps time cannot be recorded today:** the recorder sees the stream's bytes
+  and not the message. The replay lacks the delivery timer's firing (one idle round fewer per
+  message while the guest sleeps) and the message under way at a cut.
+
+### 25.2 The model
+
+- **Everything a run may ever hold is placed before sealing.** An occupant and a medium are
+  built, named, joined and checked like any brick, then switched in and out. Nothing is
+  allocated, freed, joined or listed at run time, as a parked hart already is not (5.1). So
+  sealing checks the whole of it, a restore constructs nothing, the brick list a snapshot and
+  a log compare is fixed, and every bound sealing computes (stalls, lookahead) holds.
+- **A change is an event of the machine's virtual time.** It is made by a timer of the
+  machine's root clock, between blocks, never inside a device access.
+- **A change from outside the run is input.** It enters as a console's byte does under a
+  recorder, one tick after the moment it was asked for, and is a log entry.
+- **A bus is a brick with positions, and its transactions are calls.** Time belongs to the
+  controller. A position is a port end, so it can be a slot's.
+- **The media base is a library, not a brick:** a device embeds it, as it does a register
+  table (17).
+- **A link is recorded where messages come in,** at the node, with the tick each is due; the
+  replay hands them to the same queue, so the same timer delivers them.
+- **Formats.** The snapshot format stays 6: every new piece of state is a device's own record
+  or an optional record written only when there is something to say. The record log goes to
+  format 4 once, in S1, with room for everything the later stages write.
+- **What is not placed costs nothing** and leaves every byte as it was (25.11).
+
+### 25.3 Slots
+
+A **slot** is a device brick with no registers. It is declared with its occupants, and owns
+the edge between them and the board: the regions, the lines and the ports.
+
+```c
+/* include/uam/slot.h */
+typedef struct uam_slot uam_slot;
+
+/* Before sealing. A slot of machine m called `name`, empty at power-on unless
+ * uam_slot_initial names an occupant. NULL, logged: as uam_device_new. */
+uam_slot   *uam_slot_add(uam_machine *m, const char *name);
+uam_device *uam_slot_device(uam_slot *s);
+/* dev may sit in s, under its brick name. It is in one slot at most and has a `detach` op. */
+uam_status  uam_slot_occupant(uam_slot *s, uam_device *dev);
+uam_status  uam_slot_initial(uam_slot *s, uam_device *dev);
+
+/* Occupant dev's region, decoding only while dev is in: as uam_space_map_device. A ROM or
+ * RAM of the occupant's is mapped by the board as any other and handed over by name. */
+uam_status  uam_slot_map(uam_slot *s, uam_device *dev, uam_space *sp, uint64_t base,
+                         uint64_t size, const uam_map_attrs *attrs);
+uam_status  uam_slot_region(uam_slot *s, uam_device *dev, uam_space *sp, const char *region);
+
+/* A line end of the slot, joined to the board by its name (wire.h) and, for each occupant
+ * that has one, to the occupant's end `theirs`. An output reads `idle` while nothing is in;
+ * an input of a parked occupant is held at `idle`. */
+uam_status  uam_slot_line_out(uam_slot *s, const char *end, int idle);
+uam_status  uam_slot_line_in(uam_slot *s, const char *end, int idle);
+uam_status  uam_slot_line_to(uam_slot *s, const char *end, uam_device *dev, const char *theirs);
+/* The same for a port of any type, either way round. */
+uam_status  uam_slot_port(uam_slot *s, const char *end, const uam_port_type *type, bool offer);
+uam_status  uam_slot_port_to(uam_slot *s, const char *end, uam_device *dev, const char *theirs);
+
+/* In the run (a device's callback, a rule, a script): put dev in, or NULL: take out what is
+ * in, at root tick `when` (at or before now: the next tick). One request stands at a time; a
+ * later one replaces it. */
+uam_status  uam_slot_request(uam_slot *s, uam_device *dev, uint64_t when);
+/* From outside the run (a person, a tool, the host program), between runs or at a host poll:
+ * at the next tick, as input (25.8). UAM_ERR_ILLEGAL, logged: while a replay follows its log,
+ * or on a world the threaded runner is running. */
+uam_status  uam_slot_change(uam_slot *s, uam_device *dev);
+uam_device *uam_slot_now(const uam_slot *s);        /* NULL: empty */
+```
+
+and one optional op in `uam_brick_type`, after `destroy`:
+
+```c
+    /* Optional: the brick is taken out of its slot (slot.h). It cancels every timer it owns
+     * and drops what it had under way. Its lines and regions are the slot's to switch. What
+     * survives being unplugged (a memory's contents) stays. */
+    void (*detach)(uam_brick *b);
+```
+
+**Taking out**, in this order: the line `present` goes low; the slot's outputs go to their
+idle level and the occupant's inputs to theirs; the ports are let go; the regions are
+disabled; `detach` runs. **Putting in:** the occupant is reset (`UAM_RESET_SYSTEM`), its
+regions enabled, its ports and lines connected (the slot's outputs take its levels, its inputs
+the board's), then `present` goes high. A request that names another occupant while one is in
+takes the one out and puts the other in at the same tick; one that names what is already in
+does nothing.
+
+- **`present`** is an output line every slot has. How a guest learns of a change beyond it (a
+  register, an interrupt, a rescan) is the board's.
+- **An access to an empty slot** decodes as any unmapped address does.
+- **Ports.** The slot's end stands between the board's end and the occupants': sealing carries
+  the board's join to whichever occupant is in, and a change writes the needing end's
+  `uam_port_ref` or clears it. So a brick outside that calls into a slot asks
+  `uam_port_joined` before each call and keeps no copy of the reference; its end is optional.
+  An occupant that needs a service of the board's (a DMA channel) is reached the same way, so
+  several occupants share one offer that takes one peer.
+- **A reset of the machine** skips parked occupants (they would arm timers) and changes no
+  occupancy: a reset does not move a card. `uam_slot_initial` is where sealing leaves it.
+- **A parked occupant** makes no access, arms no timer and drives nothing. A stream it took
+  keeps what arrives, as one whose device has no room does.
+- **What an occupant may be:** any device, one with cross wires included (the edge stays and
+  idles). Not a remote window, a wire, a hart, a slot.
+
+**Save and restore.** The slot's record holds the occupant's index (0: empty), the pending
+request, its timer, and its lines' levels. Every occupant saves its own record, parked or not.
+A region switched away from where sealing left it is in `places`, which a restore puts back
+before memory; the slot's restore then sets its port references and calls no sink. A change
+marks the machine for a partial world restore (`uam_machine_touch_`). The device table a
+fuzz restore keeps stays right, since no brick comes or goes.
+
+**Runners.** A change is a timer of one machine and makes no new edge between machines, so
+both world runners and several harts in rounds need nothing for it.
+
+### 25.4 The I2C bus
+
+Transactions, not lines. The bus is a brick with `n` positions; a **controller** needs its one
+`bus` offer; position `k` is a needing end `t<k>` a target's offer, or a slot's, is joined to.
+
+```c
+/* include/uam/i2c.h */
+extern const uam_port_type uam_port_i2c_bus;       /* one peer: one controller */
+extern const uam_port_type uam_port_i2c_target;
+
+typedef struct uam_port_i2c_ops {                  /* both types: the bus passes them on */
+    /* A start, or a repeated one: the 7-bit address and the direction. True: acknowledged. */
+    bool    (*start)(void *ctx, uint8_t addr, bool read);
+    bool    (*write)(void *ctx, uint8_t byte);     /* true: acknowledged */
+    uint8_t (*read)(void *ctx, bool ack);          /* ack: the controller wants another */
+    void    (*stop)(void *ctx);
+} uam_port_i2c_ops;
+
+typedef struct uam_port_i2c_ref { uam_port_ref ref; } uam_port_i2c_ref;
+void uam_port_offer_i2c_target(uam_brick *b, const char *name, const uam_port_i2c_ops *ops,
+                               void *ctx);
+void uam_port_need_i2c_bus(uam_brick *b, const char *name, uam_port_i2c_ref *r, unsigned flags);
+/* The controller's calls, on a joined reference. */
+bool    uam_i2c_start(const uam_port_i2c_ref *r, uint8_t addr, bool read);
+bool    uam_i2c_write(const uam_port_i2c_ref *r, uint8_t byte);
+uint8_t uam_i2c_read(const uam_port_i2c_ref *r, bool ack);
+void    uam_i2c_stop(const uam_port_i2c_ref *r);
+
+uam_device *uam_i2c_bus_create(uam_machine *m, const char *name, unsigned positions);
+```
+
+- A start is offered to every position with a target. Those that acknowledge are **selected**
+  until the next start or stop, and later calls go to them alone. None: not acknowledged, a
+  write is not acknowledged and a read gives 0xFF, which is what the wire gives.
+- **Two targets at one address** answer as the wire has it: an acknowledge is either's, a read
+  is the AND of both. A bus cannot know a target's address before it is asked, so sealing
+  refuses nothing here; `--trace i2c` shows who answered.
+- A 10-bit address is what it is on the wire: a prefix in the first byte, the rest in the
+  second. It is the target's to decode.
+- **Time is the controller's:** it arms its own timer for what a byte takes, and calls the bus
+  when the byte is done. A target's answer is in the call.
+- **State:** the selected positions and the direction, in the bus's record. A position
+  unplugged in the middle of a transaction is no longer selected.
+- **Test devices** (`tests/boards`): `test,i2c-ctl` (address, data, control and status
+  registers, a byte time in ticks, an interrupt) and `test,i2c-mem` (a memory with an address
+  pointer, its contents kept over `detach`).
+
+### 25.5 The SPI bus
+
+The same shape, and the same positions code inside. The **select** of each position is a line,
+not a call, so that a controller's own output or a general-purpose pin drives it.
+
+```c
+/* include/uam/spi.h */
+extern const uam_port_type uam_port_spi_bus;       /* one peer */
+extern const uam_port_type uam_port_spi_target;
+
+typedef struct uam_port_spi_ops {
+    void     (*select)(void *ctx, bool on);        /* a target's; the bus's own is NULL */
+    /* `bits` (1 to 32) out and in at once, the first bit sent the highest; mode 0 to 3. */
+    uint32_t (*transfer)(void *ctx, uint32_t out, unsigned bits, unsigned mode);
+} uam_port_spi_ops;
+
+typedef struct uam_port_spi_ref { uam_port_ref ref; } uam_port_spi_ref;
+void     uam_port_offer_spi_target(uam_brick *b, const char *name, const uam_port_spi_ops *ops,
+                                   void *ctx);
+void     uam_port_need_spi_bus(uam_brick *b, const char *name, uam_port_spi_ref *r,
+                               unsigned flags);
+uint32_t uam_spi_transfer(const uam_port_spi_ref *r, uint32_t out, unsigned bits, unsigned mode);
+
+/* Input lines "select0".. (1: selected; an active-low pin is the board's to invert). */
+uam_device *uam_spi_bus_create(uam_machine *m, const char *name, unsigned positions);
+```
+
+- With nothing selected a transfer reads all ones; with several, the AND of what they send.
+- A target is told the mode of each transfer and decides what a wrong one reads.
+- A target plugged into a position whose select is up is selected as it comes in.
+- **State:** the select levels, in the bus's record. Time is the controller's, as in 25.4.
+- **Test devices:** `test,spi-ctl` (data, control, select and status registers, a word time,
+  an interrupt) and `test,spi-mem` (a command, an address, then data, in and out).
+
+Data moved by DMA, several data lines and memory-mapped reads are the controller's business:
+it makes the transfers and answers the reads.
+
+### 25.6 Stores and the media base
+
+**Stores.** A store opened with no flags is volatile (decision 2); writing the host file is
+asked for by name.
+
+```c
+/* include/uam/blockdev.h */
+enum {
+    UAM_BLK_READONLY      = 1u << 0,
+    UAM_BLK_WRITE_THROUGH = 1u << 1,   /* writes reach the host file (a persistent store) */
+};                                     /* neither: volatile */
+/* A store of the world's in host memory, zeroed; volatile. */
+uam_blockdev *uam_blockdev_create_memory(uam_world *w, const char *name, uint64_t sectors,
+                                         uint32_t sector_size);
+/* A digest of what the store held when it was opened: the image, without what was written
+ * over it. Reads all of it once; the answer is kept. */
+uam_status    uam_blockdev_identity(uam_blockdev *bd, uint64_t *digest);
+```
+
+`UAM_BLK_VOLATILE` goes. A board's option `KEY-mode` (`uam_board_open_disk`) is `volatile`
+when absent; `rw` writes through as it did. A write-through store still notes its machine
+unrestorable.
+
+**The base.** A device embeds one `uam_media` for each drive it has.
+
+```c
+/* include/uam/media.h */
+typedef struct uam_media uam_media;     /* a member of the device; its fields are not read */
+typedef void (*uam_media_done)(void *ctx, uint32_t tag, uam_status st, const uint8_t *data,
+                               uint32_t len);          /* data: what a read brought */
+typedef void (*uam_media_changed)(void *ctx, uam_blockdev *now);      /* NULL: empty */
+
+/* In the device's create function. `drive` names it among the device's drives. */
+void       uam_media_init(uam_media *d, uam_device *dev, const char *drive, uint32_t sector_size,
+                          uam_media_done done, uam_media_changed changed, void *ctx);
+/* Ticks of the device's clock from a request to its completion; 0 (the default): at once,
+ * inside the request. */
+void       uam_media_set_latency(uam_media *d, uint64_t per_request, uint64_t per_sector);
+/* A medium the drive may hold, before sealing; `initial`: it is in at power-on. */
+uam_status uam_media_declare(uam_media *d, uam_blockdev *bd, bool initial);
+
+uam_blockdev *uam_media_now(const uam_media *d);
+uam_status uam_media_request(uam_media *d, uam_blockdev *bd, uint64_t when);   /* NULL: eject */
+uam_status uam_media_change(uam_media *d, uam_blockdev *bd);         /* from outside (25.8) */
+
+uam_status uam_media_read(uam_media *d, uint32_t tag, uint64_t lba, uint32_t sectors);
+uam_status uam_media_write(uam_media *d, uint32_t tag, uint64_t lba, const void *data,
+                           uint32_t sectors);
+void       uam_media_cancel(uam_media *d);             /* in the device's reset and detach */
+
+/* The last things of the device's own save and restore. */
+void       uam_media_save(uam_media *d, uam_state_writer *w);
+void       uam_media_restore(uam_media *d, uam_state_reader *r);
+```
+
+- **Media are parked** as occupants are: declared before sealing, chosen by index. A change
+  goes the way of a slot's: a root-clock timer, one pending at a time, an INPUT entry when it
+  comes from outside. `changed` is called at its tick; what the guest sees of it (a flag, an
+  interrupt) is the device's.
+- **Requests** complete in the order made, each by a timer of the device's clock. The time
+  is the declared one, never the host's (5.6). A write's data is copied when it is asked for
+  and reaches the store at its completion; a read takes the store's contents at its
+  completion. A medium taken out fails what is still waiting, in order, at the tick of the
+  change.
+- **State:** the medium's index and the requests waiting (a write's data among them), written
+  only when the medium is not the one of sealing or something waits, then the overlay of every
+  declared medium by `uam_blockdev_save`, as today's controllers write theirs. A drive with
+  one medium and nothing waiting saves the bytes a hand-written controller saves.
+- **A restore** with nothing written since the snapshot costs what it does today (the store's
+  snapshot id).
+- **Test device:** `test,disk` (sector, count, data window, status, an interrupt; a drive of
+  two media) over a memory store.
+
+The base has no partitions, no geometry and no erase blocks: those are the device's.
+
+### 25.7 Recording at the link node
+
+What a hub outside the process sends enters the machine at `uam_link_node_input`. There the
+recorder, or the replayer, stands in the node's **gate** (one pointer, NULL without them, tested
+once a message). A message is recorded whole, with its arrival and its delivery tick.
+
+| Case | Recording | Replay |
+|---|---|---|
+| **in time:** the hub keeps time and the message is due at or after now | goes into the node's queue as without a recorder; the recorder writes an entry | the message stands in the node's queue before its tick, so `deliver_t` fires at the same tick, in the same class, in the same order of ties |
+| **at once:** the hub keeps no time, or the message is late on a loose hub | kept, and handed to the port at the poll's tick plus one from an INPUT timer; the late flag kept | the same, from the log |
+| **the hub is lost** | the event is handed to the ports the same way, at the next tick | the same |
+
+- **Why the idle rounds agree:** the round is counted when `deliver_t` fires while the harts
+  wait. In the replay the same timer fires at the same tick. Waiting for a grant counts
+  nothing in either.
+- **Arrived and not arrived.** The replay puts a message into the queue ahead of its
+  arrival; the guest cannot tell, but a snapshot could. Such a message is marked, its timer
+  is a host's (`uam_timer.host`), and a save writes only what had arrived by now. At the log's
+  end the closing record's count decides, so that the message under way at the cut is in
+  both closing digests.
+- **The place** of a node is the count of messages arrived and the hash chained over them, in
+  the record `replay/node:NAME`. It is the only new record, and only a recorded or replayed
+  run writes it.
+- **What the guest sends.** The replay has no hub: a transport of its own (`"replay"`) answers
+  with the recorded mode, unit, tick rate and line state, takes what is sent and drops it, and
+  grants all time. `--link PORT=none` is then the way to name the port for a replay; a hub is
+  not needed any more, nor refused for want of one.
+- **A stream on such a port** (a console, a network port) is fed by the node and not gated
+  as well: its bytes are in the log once, as messages. So a console on a free hub is recorded
+  by its node too.
+- **Not covered, still refused:** nothing by the kind of hub or port. Recording on the threaded
+  runner stays refused (23.16 decision 9).
+- A restore of an earlier snapshot while recording ends the log and begins the next, as now;
+  the hub outside does not go back, which `docs/link.md` says already.
+
+```c
+/* include/uam/record.h */
+/* Record what the hub outside sends node n (bound to a machine of r's world). Before begin.
+ * uam_recorder_watch_all takes every such node beside the streams. */
+uam_status uam_recorder_watch_node(uam_recorder *r, uam_link_node *n);
+```
+
+### 25.8 The record log, format 4
+
+One bump, in S1, for every source of the step. The layout below is written, read back and
+refused by S1's tests with entries of every kind, before the stage that produces them lands.
+Logs of formats 1 to 3 are read as now; a new recording is always format 4.
+
+Changes against format 3 (`uam/record.h`; integers little-endian, `str` as there):
+
+- **The source table** takes the stream table's place: u32 count, per source: u8 class, str
+  name, u32 machine index, u64 entries and u64 hash of its place at the log's start. A
+  class below 16 is a stream's `uam_backend_class`; **16** a slot (its brick's name), **17** a
+  drive (`DEVICE.DRIVE`), **18** a link node (its name), followed by u8 how its hub keeps time,
+  u64 unit rate, u64 tick rate, u8 line up, u32 ports, per port: str name, str bus, u64 latency.
+- **The stores**, after the scripts: u32 count, per store a device took, in the order opened:
+  str name, u8 mode, u32 sector size, u64 sectors, u64 identity.
+- **Entries.** Tag 1 is as it was. **Tag 3, a change:** u64 time, u32 source, u32 index (0: out;
+  k: the k-th declared occupant or medium), str its name. **Tag 4, a message:** u64 arrival, u32
+  source, u8 in time (1) or at once (0), u64 delivery tick, u32 port, u64 time, u64 key, u32
+  flags, u32 kind, u32 sender, u32 sequence, u32 length, the payload. **Tag 5, a line event:**
+  u64 time, u32 source, u8 event.
+- **The closing record** gains, after the digest sinks, per source its u64 entries and u64 hash
+  at the end.
+
+Rules:
+
+- **A change made in the run** (a request by a device, a rule, a script) is not in the log: the
+  replay makes it again.
+- **A change from outside** is an entry under a recorder, and `uam_record_tool_write` does not
+  refuse it. Under a replayer the call is refused while the replay follows its log; the
+  monitor's command goes the way of its writes: the replay ends as diverged, then the change
+  is made.
+- **One asked for and not yet entered** is in no snapshot, as input a recorder keeps is not;
+  the closing record holds its time among the pending ones.
+- **Without a recorder** an outside change enters at the next tick in the same class, so a
+  run is the same with a recorder as without.
+- **The places** are `replay/slot:NAME`, `replay/media:DEVICE.DRIVE`, `replay/node:NAME`, written
+  as the streams' are, once the source has entered something. (`:` is in no brick's name.)
+- **A replay refuses** a world whose sources, stores, occupants or media differ, naming the
+  first.
+- **A log of format 3 or less** names no store: the replay says so in one line at `info` and
+  compares nothing, as before.
+
+### 25.9 Refusals
+
+Each names what it refuses; the text in quotes is what S8's documents show.
+
+| What | When | Line (abridged) |
+|---|---|---|
+| an occupant without `detach` | sealing | `fit: main/slot0 (slot) and main/card (my-card): it cannot be taken out: its type has no detach op` |
+| a device in two slots; a remote window, a slot or a hart in one | the call | `slot0: card is an occupant of slot1 already` |
+| a required end joined into a slot | sealing | `fit: main/ctl:bus and main/slot0:bus: a required end cannot run into a slot, which may be empty` |
+| an occupant, line, port or medium declared after sealing | the call | `slot0: declaring card: the world is sealed` |
+| a change to a device that is not an occupant, a store not declared | the call | `slot0: uart0 is not one of its occupants (card, card2)` |
+| an outside change on a running threaded world | the call | `slot0: a change from outside on threads is refused, as live input is` |
+| a second I2C or SPI controller | sealing | the existing one: an offering end joined twice |
+| `--record` or `--replay` with a write-through store (decision 3) | before the run (exit 2) | `the store /disk writes through to its host file: a replay would start from what the recording left there; open it volatile (the default)` |
+| a replay on another image | before the run (exit 2) | `the store /disk's image differs from the log's (digest 0x..., the log's 0x...)` |
+| a replay on another node | before the run (exit 2) | `the link node n0's port net0 has latency 50 us in the log, 20 us in the world` |
+
+### 25.10 What is ember's and what is the board's
+
+Ember's: the slot, the two buses, the base, the memory store, the test devices, the log. The
+board's: which devices are occupants, where they decode, how the guest learns of a change
+beyond `present`, the controllers and the targets of a bus, byte times and latencies, what a
+drive does when its medium changes. The tools gain:
+
+- `uam-run --plug SLOT=OCCUPANT@TICK` and `--plug SLOT=@TICK`, `--medium DEVICE.DRIVE=STORE@TICK`
+  (`MACHINE/` first on a world): a request in the run, so in no log, given again for a replay;
+- the monitor's `slot [NAME [OCCUPANT|-]]` and `medium [DRIVE [STORE|-]]`: the list, or a change
+  from outside;
+- `--trace slot`, `--trace i2c`, `--trace spi`: opt-in, nothing printed or paid without them.
+
+### 25.11 What must not move, and the bars
+
+**The standing gates,** at every stage, against the commit it started from unless said:
+
+1. `meson test -C build` whole (832 and one expected failure at `6a2d6e7`, plus the stage's
+   own tests).
+2. The repeat sets: the threaded set and the record, snapshot, turn-cut, remote and
+   world-snapshot set, each at `--repeat 20` in rounds, and `test_record 1000`, no failure; a
+   one-off is written down with its test's name.
+3. `--suite cut --repeat 3`, `--suite world --repeat 10`, `--suite places --repeat 10`,
+   `--suite threads-long`, `--suite fuzz`.
+4. `tools/identity.sh code 3cb9d5c`: identical. `tools/identity.sh base 3cb9d5c`: the 28 state
+   digest lines in 14 files that 12.1 accounts for (4 of the files outside the `*-unit` rows)
+   and nothing else. New rows are marked new. A stage that would change either states and
+   justifies it here first; none is expected to.
+5. `skills/tests/run-tests.sh`: 198, plus what the stage adds.
+6. Speed: the fuzz throughput A/B and `tools/xbench.sh --os` within the noise of the same
+   binary against itself, measured the same day; `tools/xbench.sh --world` with 0 misses.
+7. The build free of warnings with gcc and clang; the stage's own tests clean under the address
+   and undefined-behaviour sanitizers, those with threads under the thread sanitizer.
+
+**What a run that uses none of it pays:** nothing on any path a block, an access or a restore
+takes. One NULL op in the brick type; one bit tested per brick in a machine's reset; one NULL
+test per message a node receives from a hub.
+
+**The step's own bars:**
+
+- *Slots:* a fuzz restore with the occupancy unchanged within 1 % of the same board without
+  the slot; a change's own cost (links dropped, the TLB flushed) reported, no bar.
+- *Buses:* a transaction's byte on `test,i2c-ctl` and a word on `test,spi-ctl` within 20 ns of
+  the same device with its target built in (`regbench`).
+- *Base:* a request at latency 0 within 5 % of the hand-written path of the device S6b
+  converts; a restore with nothing written as today's.
+- *Node recording:* within 30 ns a message over the unrecorded node plus the payload's copy
+  (`recbench`, 23.11's bar); a replay equal in every one of 100 rounds.
+
+### 25.12 Tests
+
+- **`test_slot`** (unit): plug, unplug and exchange; every order of the taking-out steps seen
+  by a probe device; the refusals of 25.9; a request replaced; a machine reset with a parked
+  occupant (no timer armed, occupancy kept); ports let go and joined again; a snapshot with a
+  request pending; a restore across a change both ways; a partial world restore after one. A
+  parked occupant's own record does not change over a run (the check that `detach` kept its
+  promise, 25.14).
+- **`rv32-test -o slot=1`** with a firmware of its own (`slottest.c`): two `test,card`s (an id,
+  a counter, a timer, an interrupt, a small RAM) for one slot, changed by `--plug` and by the
+  guest itself; its rows in the `cut-`, `ahead-`, `cutu-` and `aheadu-` table, in the identity
+  table (new rows), split by a snapshot, and `restore-repeat-slot` in the fuzz suite.
+- **dtester world `slots`:** two machines, each changing its slot on its own schedule while they
+  exchange messages; every route, both runners.
+- **`test_i2c`, `test_spi`** (unit): every call against a scripted target; no answer; two
+  targets at one address or select; a repeated start; an unplug inside a transaction; a
+  snapshot inside one. `rv32-test -o i2c=1` and `-o spi=1` with firmware, and their cut rows.
+- **`test_media`** (unit): order of completions, latency 0 and not, a change with requests
+  waiting, saves and restores with either, identity, volatile by default and written through
+  when asked (the file compared after). `rv32-test -o disk=1` with firmware, cut rows,
+  `restore-repeat-disk`.
+- **`test_record`:** a log of format 4 with every source and entry kind; logs of formats 1 to 3
+  kept in the tree as files, replayed; changes from outside at random polls, recorded and
+  replayed on one hart, on several in rounds, on a world, replayed on threads; from a snapshot
+  in the middle.
+- **`record-link.sh`:** its refusals turned into round trips: a console, a network port and
+  `msg0`, on a free, a loose and an exact hub, a guest that sleeps and one that polls, the
+  recording stopped with a message under way and with none, the hub killed in the middle;
+  replayed with no hub, interpreter and JIT.
+- **`test_link`:** a delivery sharing its tick with an INPUT timer, with another node's
+  delivery, with both and an ordinary timer; the order the same whichever was armed first.
+- The skills tests gain a slot and a bus target in the fixture board (S8).
+
+### 25.13 Stages
+
+Each is sized for one agent, lands on main and is pushed before the next (the owner's rule),
+passes 25.11's standing gates, and takes one ABI version or none. The ABI numbers are those of
+the order written; a stage landed in another order takes the next free one. The snapshot
+format stays 6 throughout.
+
+| Stage | What it changes | Own gate | Needs | ABI, format |
+|---|---|---|---|---|
+| **S0** Defects first | below | below | | none expected |
+| **S1** The log and the stores | log format 4 whole (25.8), its source classes and entry kinds, streams the only ones producing; `UAM_BLK_WRITE_THROUGH`, volatile by default, `KEY-mode`; `uam_blockdev_identity`; `--record` and `--replay` refuse a write-through store | `test_record`; the kept logs of formats 1 to 3 replay; recbench's bar; a default disk's file unchanged after a run that wrote | S0 | 95; log 4 |
+| **S2** Slots | `uam/slot.h`, `detach`, the reset's skip, the port and line switching, requests in the run, `--plug`, `--trace slot`, `test,card`, `rv32-test -o slot=1` | `test_slot`; the slot rows; dtester `slots`; the slot bar | S0 | 96 |
+| **S3** Changes from outside | `uam_slot_change` as an INPUT entry, the monitor's `slot`, the places, the replay | the changes of `test_record`; `record-tools.py`; a replay on threads and from a snapshot | S1, S2 | 97 |
+| **S4** I2C | the positions code, `uam/i2c.h`, the bus, its two test devices, `--trace i2c`; a slot at a position | `test_i2c`; the I2C rows; the bus bar | S0 (the slot case: S2) | 98 |
+| **S5** SPI | `uam/spi.h`, the bus, its two test devices, `--trace spi` | `test_spi`; the SPI rows; the bus bar | S4 | 99 |
+| **S6** The media base | `uam/media.h`, the memory store, `test,disk`, `--medium`, the monitor's `medium`; a drive's outside change recorded | `test_media`; the disk rows; `restore-repeat-disk` | S1; the shared request code: S2; the outside change: S3 | 100 |
+| **S6b** The floppy controller and the flash file | below | below | S6 | 101 |
+| **S7** Link nodes | the node's gate, the replay transport, the node's place, `uam_recorder_watch_node`; `refused_port` goes | `record-link.sh`; `test_record 1000`; the message bar | S0, S1 | 102; no new format |
+| **S8** Documents and skills | `docs/record.md`, `link.md`, `architecture.md`, `monitor.md`, a guide to slots, buses and media; the skills' examples on the buses and the base; 23.18, 6.2 and this section made true | review; the skills tests | all | none |
+
+**Independent of each other** once S0 is in: S1, S2, S4 (without its slot case); then S7 beside
+S2 to S6. S7 closes a refusal users meet today and may go straight after S1. S3 needs both
+halves; S5 follows S4 for the positions code.
+
+**S0, defects first.** Failing test first, for each:
+
+1. *The delivery and the entry at one tick* (25.1). `delivery_fire` (`src/core/link.c`) steps
+   behind timers of a class before its own only: what sorts after it is no reason to wait. Two
+   nodes at one tick deliver in a fixed order, that in which they were bound to the machine,
+   whichever message was read first. Tests: `test_link`'s cases of 25.12; and through
+   `uam-run`, a `pair-test` recording whose log the test rewrites so that a console entry falls
+   on the tick of a message's delivery, replayed on both backends: it must reach its end with
+   the message and the byte both taken. (Its digests differ from the log's, which was of another
+   run: the test asks for progress and content, not agreement.) Should no such run reach the
+   state, the agent says so and keeps the unit test.
+2. *The flash file, for the interim.* `uam_cfi_flash_set_backing_file` itself notes the machine
+   unrestorable and marks it as writing through, for S1's refusal to see; the boards' own notes
+   beside the call go. No conversion here: S6b's.
+3. *`uam_machine_remove_device`:* **fixed now.** It drops every join that names the device,
+   carried out or not, its declared stall and its access bits. Small, in the core alone, and
+   the allowance for stalls is a sum a stale entry inflates.
+4. *The medium of a floppy drive:* **left to S6b.** A fix here would design the record, the
+   request and the entry the base gives it, and then be thrown away. Until then
+   `uam_fdc_insert` called after sealing logs a warning once: the change is in no snapshot and no
+   log.
+5. *The benches' start code.* Secondary harts are parked under `PARK_SECONDARIES`, defined by
+   `tests/bench/meson.build` alone, in the start code of the rv32, mips and mipsel, arm and
+   thumb, and ppc benches (`tests/firmware/start.S`, `-mips`, `-arm`, `-ppc`): the hart reads
+   its number first and waits if it is not 0. Diagnosed on 2026-12-28: every hart took the same
+   stack, cleared the same `.bss` and ran `main` on the same data; a guest with a stack and
+   data per hart gives the right total on every round length, interpreter and JIT, so the fault
+   is the guest's and not the emulator's. The firmware tests' images stay byte for byte. Gate:
+   `bench-*.elf -o cpus=4` prints the host's checksums on every one of those boards.
+6. *The row "four harts" of 19.15's table* was measured on such images, rv32's and PowerPC's
+   among them, computing wrong totals: a note there says so, and S0 measures it again on the
+   parked images. What it then measures is one busy hart and three waiting, and the row says
+   that; a figure for four busy harts needs an image with a stack and data per hart, taken if
+   the agent keeps one in the tree. S0 checks whether the x86-64 image was affected (its
+   other processors wait to be started) before it repeats that figure.
+7. *One sentence in the documents* (`docs/architecture.md`, where `--quantum` is described): a
+   reservation ends with its hart's slice, so with `--quantum 1` or `2` a load-reserved /
+   store-conditional loop never succeeds and the guest livelocks.
+
+**S6b, the conversions** (decision 4). *The floppy controller* embeds two drives of the base;
+`uam_fdc_insert` becomes a declaration before sealing (`uam_fdc_declare`) and a request or a
+change after it; the drive's `changed` flag follows the base's callback; a drive with one medium
+saves the bytes it saved. *The flash device's file* becomes a store the board opens and hands
+over (`uam_cfi_flash_set_store`): its contents are read from it, a program or an erase writes the
+sectors it touched, at once, and only when the store writes through; the array itself stays
+the region's memory, saved by the bus, so a volatile flash store keeps no second copy. An
+image that is no whole number of sectors is refused for writing through (a store rounds its
+size down). `-o persist` opens the store with `UAM_BLK_WRITE_THROUGH`. Its gate: the floppy boot
+check (`bios-check.py`), `test_core`'s flash and floppy cases, a change of medium saved, restored,
+recorded and replayed; no direct file access left in `devices/`; the request bar of 25.11. AHCI,
+NVMe and IDE stay as they are.
+
+### 25.14 Risks
+
+- **What is under way on an exact hub at an arbitrary cut may depend on the host.** A message
+  joins the queue when the host reads it, and the queue is saved. `docs/link.md` says the state
+  digest on an exact hub is the same in every run; that is argued for `--link-stop-at`, where
+  everything sent has been handed over, and by reading not for a run ended by `-n` or
+  `--max-time`. S7 measures it first, and corrects the document or the save. 25.7 does not
+  rest on it: the log holds the count.
+- **A message that arrives in the very tick of a pause.** The replay counts as arrived what the
+  log has at or before now. A snapshot taken by the recording in that tick, before the message
+  was read, and one taken by the replay there may differ in the queue though the runs do not.
+  Only the log's end is exact, by the closing record's count. S7 says it in `docs/record.md`.
+- **Several harts in rounds on a hub that keeps time** were not studied for recording. S7 tests
+  them; if a case fails and has no small fix, it is refused by name rather than run inexactly.
+- **Two frames in one poll on a free hub.** A suspicion from the clean-up stage, not confirmed:
+  the port's retry timer, which is saved, may be armed in the recording and not in the replay.
+  Recording at the node should remove it; S7 has a test for it.
+- **`detach` is a promise.** A timer has no owner the core could ask. The test of 25.12 (a parked
+  occupant's record stands still) catches a forgotten timer in ember's devices; a board's own
+  device has the same check to call, `uam_slot_check` in a debug build, if S2 finds it cheap.
+- **A device that keeps a copy of a port's reference** would call into an occupant that is out.
+  The devices in the tree were not gone through for it; S2 does so before it lands.
+- **A change drops translated links and flushes the TLB.** A guest that toggles a slot in a loop
+  is slow. Accepted.
+- **Volatile by default** (decision 2): a user who expected the file to change finds it as it was.
+  `--help`, `uam/boards.h` and the skills say so where they name `KEY-mode`; a run prints
+  nothing about it (new diagnostics are opt-in). A long run that writes much holds it in host
+  memory.
+- **The digest of an image reads all of it** at the start of a recording: seconds for a large
+  one. Paid only when recording or replaying.
+
+### 25.15 Departures from the older sections
+
+- 5.1's "its regions are removed" and "the address space must learn one thing: removing a
+  region": regions are switched, not removed; no such call is added. Its "a device's timers are
+  cancelled (its `destroy` op)": the new `detach` op does, since the device is not destroyed.
+- 5.1's "the topology becomes part of the snapshot": the brick list does not change; the
+  occupancy is the slot's state.
+- 4.3's row "any time, through hot-plug ... regions added and removed": as above.
+- 5.7's "a bus with children" as one shared port type: each bus has its own type pair, and the
+  children stand at named positions. PCI's functions and a storage controller's drives keep
+  the structures they have.
+- 5.5's open-drain wire stays unbuilt: the I2C bus resolves its answers itself.
+- 6.2's parts for I2C and SPI are not in the step; the generic test devices are.
+- Section 12's item 11 names "the idle round each delivery adds" and "a message under way" as
+  entries to design: neither is an entry. The message is, and both follow from it.
+
+### 25.16 Decisions, as taken
+
+The owner took all five on 2026-12-28, each as recommended: 1(a), 2(b), 3(a), 4(b), 5(a).
+
+1. **What may be plugged.** (a) Only devices declared before sealing, parked until then. (b)
+   Devices of types declared before sealing, built when plugged. (c) Anything. *Taken: (a).*
+   Repeatability: a restore constructs nothing and the brick list of a snapshot and a log is
+   fixed. Cost: the board lists its candidates and pays their memory; two alike are two
+   occupants. (b) needs construction inside a restore, a region list that changes and a new
+   snapshot format; it can be added over (a).
+2. **The default of a store.** (a) Written through to the file, as today. (b) Volatile; written
+   through only when asked. *Taken: (b).* Every default run is repeatable, can be restored and
+   fuzzed. Cost: a board or a command line that relied on the file changing must say so.
+3. **Recording with a write-through store.** (a) Refused. (b) Recorded on an overlay written back
+   at a clean end. (c) Allowed, the image's digest refusing the replay. *Taken: (a).* (b) is
+   25.17's.
+4. **Existing storage devices on the base.** (a) None. (b) The floppy controller and the flash
+   device's file, in a stage of their own after S6. (c) All five. *Taken: (b):* it closes the two
+   defects; (c) moves tested code on hot paths for nothing a guest sees.
+5. **What the buses model.** (a) One controller, whole transactions. (b) That, and several
+   controllers with arbitration and clock stretching. (c) Lines, bit by bit. *Taken: (a).* A
+   guest that drives the two I2C lines from general-purpose pins is not served; it waits for
+   the open-drain wire.
+
+**Settled without a ruling,** by the priorities (repeatability first, nothing paid when unused):
+
+- The snapshot format stays 6; the log takes one bump, whole, in S1.
+- `--replay` refuses a write-through store too: a replay that wrote the file would spoil the
+  next one.
+- Decisions 2 and 3 and the image's digest land with the log (S1), not with the base (S6): the
+  log's header needs them, and a user with a disk image gains by them at once.
+- A machine reset changes no occupancy and skips parked occupants.
+- The SPI select is a line and not a call.
+- Two targets at one I2C address are no refusal: the bus answers as the wire would.
+- An outside change without a recorder enters by the same path as with one.
+
+### 25.17 Deferred, with the rule that reopens each
+
+- **Types built when plugged** (decision 1(b)): when a board's candidates cannot be listed, or
+  their memory is too much.
+- **Several I2C controllers and arbitration; a target that stretches the clock:** when a board's
+  software depends on losing the bus or on being held.
+- **Lines driven bit by bit, and the open-drain wire (5.5):** when a board's software drives a
+  bus from general-purpose pins.
+- **Recording over an overlay written back at the end** (decision 3(b)): when a session must both
+  be recorded and keep its writes.
+- **AHCI, NVMe and IDE on the base:** when one of them needs a change of medium or a latency.
+- **PCI hot-plug:** when a board has a slot its guest expects to change; it needs presence in
+  `devices/pci.c`.
+- **A plug as a fuzz input of ember's own:** when a campaign needs one that a board's own input
+  does not serve.
+- **Parts for the buses; SD, USB, raw NAND:** as boards ask.
+- **The image's digest in a snapshot,** so that a restore over another image is refused: when a
+  snapshot is found restored so by mistake (a new optional record; format 6 takes it).
+
+### 25.18 Open
+
+Nothing yet: what the stages find and leave goes here, each entry saying how it is known (seen,
+read, not re-checked).
+
+### 25.19 As landed
+
+Nothing yet: a part per stage, as 23.19 has them.
