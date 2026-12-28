@@ -1422,6 +1422,19 @@ are to the SPU ISA document, Version 1.2.
 - **One `HELPER` with the decoded instruction** (`spu_ops.c`, plain integer C) for the rest:
   `shufb`, `absdb`, and the halfword shifts and rotates by a register (`shlh`, `roth`, `rothm`,
   `rotmah`), whose eight counts would each need their own ops.
+- **Single precision is another helper** (`spu_fp.c`), not F ops: it is no IEEE arithmetic
+  (exponent 255 is an ordinary one, denormal operands and results are 0, results are cut), and
+  its flags are kept per element in the FPSCR, which one accumulator could not tell apart. The
+  helper computes the four elements on `uam_fpxr_*` (`src/fp/fp_xr.c`, integers only) and ORs
+  their flags into the FPSCR itself; `fscrrd` and `fscrwr` are IR, with a mask for the bits that
+  exist. The compares and conversions, though they raise nothing, are the helper's too.
+- **The estimates are ember's own definition** where the document leaves them open. It fixes
+  the form of the result of `frest` and `frsqest` (a base of 13 bits, a step of 10), what `fi`
+  computes from it, and the accuracy after one step of Newton-Raphson; it prints no table.
+  Each of the 32 (for the root 64) entries is the line with the least largest error over its
+  part of the range, but one that the document's text for zeros pins down. An estimate of a
+  zero is 0x7FFFFFFF (`frest`, for either sign) or the table's entry with exponent 255
+  (`frsqest`); a reciprocal below the format is 0.
 - **Addresses and the pc are taken modulo the local store** by `AND` with a constant, so no
   access faults or crosses a page.
 - **Stopping is waiting.** `stop` is a `SYSWR` and a `WAIT`; `irq_wakeup` says no until the hart

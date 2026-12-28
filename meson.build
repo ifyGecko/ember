@@ -24,7 +24,8 @@
 #   libuam-z80.a      Z80 ISA module
 #   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module (its FPU
 #                     computes on libuam-fp.a)
-#   libuam-spu.a      SPU (Synergistic Processor Unit) ISA module
+#   libuam-spu.a      SPU (Synergistic Processor Unit) ISA module (its floating point computes
+#                     on libuam-fp.a)
 #   libuam-fp.a       the software float core (uam/fp.h; integer arithmetic only)
 #   libuam-devices.a  stock device models        libuam-boards.a stock boards (rv32-ref, mips-ref, ...)
 #   libuam-fuzz.a     the fuzz harness and its frontends (fuzz/)
@@ -107,7 +108,7 @@ machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine
 # format in integer arithmetic; it needs nothing of the rest of ember. fp_call.c is its
 # entry points for the F profile's ops (src/include/uam/fp_call.h), which the executor calls.
 fp_src = files('src/fp/fp_core.c', 'src/fp/fp_conv.c', 'src/fp/fp_arch.c', 'src/fp/fp_elem.c',
-  'src/fp/fp_call.c')
+  'src/fp/fp_xr.c', 'src/fp/fp_call.c')
 # The core is integer arithmetic: where the compiler can, it is told so, and a
 # floating-point type in it then does not compile (tests/fp/no-host-float.sh checks the
 # objects as well, for a compiler that accepts the flag and calls a library instead).
@@ -138,7 +139,7 @@ modules = {
   'xtensa': files('isa/xtensa/xtensa_decode.c', 'isa/xtensa/xtensa_lift.c',
     'isa/xtensa/xtensa_system.c', 'isa/xtensa/xtensa_fpu.c'),
   'spu': files('isa/spu/spu_decode.c', 'isa/spu/spu_lift.c', 'isa/spu/spu_ops.c',
-    'isa/spu/spu_system.c'),
+    'isa/spu/spu_fp.c', 'isa/spu/spu_system.c'),
   'fp': fp_src,
   'devices': files('devices/clint.c', 'devices/plic.c', 'devices/uart16550.c',
     'devices/test_finisher.c', 'devices/unknown_mmio.c', 'devices/unimp.c', 'devices/virtio_net.c',

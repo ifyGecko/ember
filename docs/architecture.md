@@ -152,7 +152,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `common.h` | Types every module shares: status codes, the bit-vector helpers that implement the IR's width rules, logging (a threshold and a stamp switch, atomic, `uam_log_get_threshold`/`_set_threshold`, `uam_log_get_stamp`/`_set_stamp`; each line written with one call), the origin of the current access (`uam_origin_get`, a provider per host thread), subscriber lists, the ABI version (`UAM_ABI_VERSION`) | the core |
 | `access.h` | Memory access attributes (byte order, alignment, physical, unprivileged, ...): the vocabulary the IR's memory ops and the bus share, so that neither header includes the other; and the record of an access (`uam_access`: the master, a hart or a DMA device or NULL for a tool, and the flags with the master's state bits, `UAM_ACC_USER`, `UAM_ACC_SECURE` and the board's four `UAM_ACC_BOARD`) | data only |
 | `cmp.h` | The compare pass (`UAM_OP_CMPLOG` in front of each compare it recognises in the IR, flags ISAs' compares and constant offsets included) and the state it reports to: the log of a run's distinct (site, a, b), for a fuzzer's input-to-state stage; on a machine, the observing instrument `uam_cmp_create` (type `cmp`, on a hart or every hart; `uam_cmp_attach` detaches and attaches its state) | `analysis/cmp.c` (the pass), `src/exec/cmp.c` (the state, `uam_exec_set_cmp`), `src/machine/hart_tools.c` (the instrument) |
-| `fp.h` | The software floating-point core: binary32, binary64 and the x87's 80-bit format as raw bits (`uam_fpv`), an architecture's parameter set (`uam_fp_arch`: the NaN rule and default NaN, the signalling-NaN convention, tininess before or after rounding, the invalid result of infinity times zero plus a quiet NaN, when a denormal operand is reported: always, or only where nothing of higher precedence is there as SSE's MXCSR.DE) and the five sets ember defines (`uam_fp_mips`, `_ppc`, `_xtensa`, `_sse`, `_x87`), the context of a call (`uam_fp_ctx`: the set, the rounding mode, flush-to-zero and denormals-are-zero, the exponent-wrapped results, the x87 precision) and the flag word it accumulates (the IEEE exceptions, the invalid operation's causes, `TINY`, `ROUNDED_UP`, `DENORMAL`); the operations: add, subtract, multiply, divide, square root, fused multiply-add (with the negations and NaN orders of the architectures), conversions between formats and with integers, make-integral, scale, exponent, significand, the partial and full remainders, compare, min/max, class, quiet; and the 80-bit format's elementary functions for the x87 transcendentals (2^x - 1, y log2 x, y log2(x + 1), atan2, tan, sin and cos: below one unit in the last place, not correctly rounded, the argument of tan, sin and cos reduced with the mathematical pi). Integer arithmetic only, no floating point of the host: the same bits on every host; linked by every program that runs a hart, through the F profile's entry points | `src/fp/` (`fp_call.c`: the entry points of the F ops, one signature for every op, with the private header `src/include/uam/fp_call.h`; `fp_core.c`: reading a value, the NaN rules, the one rounder, the arithmetic; `fp_conv.c`: the conversions and the rest; `fp_arch.c`: the five sets; `fp_elem.c`: the elementary functions, with their tables in `fp_elem_tab.h`; `fp_int.h`: the 128-bit integer helpers, with the compiler's wide integers or without) |
+| `fp.h` | The software floating-point core: binary32, binary64 and the x87's 80-bit format as raw bits (`uam_fpv`), an architecture's parameter set (`uam_fp_arch`: the NaN rule and default NaN, the signalling-NaN convention, tininess before or after rounding, the invalid result of infinity times zero plus a quiet NaN, when a denormal operand is reported: always, or only where nothing of higher precedence is there as SSE's MXCSR.DE) and the five sets ember defines (`uam_fp_mips`, `_ppc`, `_xtensa`, `_sse`, `_x87`), the context of a call (`uam_fp_ctx`: the set, the rounding mode, flush-to-zero and denormals-are-zero, the exponent-wrapped results, the x87 precision) and the flag word it accumulates (the IEEE exceptions, the invalid operation's causes, `TINY`, `ROUNDED_UP`, `DENORMAL`); the operations: add, subtract, multiply, divide, square root, fused multiply-add (with the negations and NaN orders of the architectures), conversions between formats and with integers, make-integral, scale, exponent, significand, the partial and full remainders, compare, min/max, class, quiet; and the 80-bit format's elementary functions for the x87 transcendentals (2^x - 1, y log2 x, y log2(x + 1), atan2, tan, sin and cos: below one unit in the last place, not correctly rounded, the argument of tan, sin and cos reduced with the mathematical pi). and, apart from these, binary32 with the SPU's extended range (`uam_fpxr_*`: exponent 255 an ordinary exponent, truncation, no subnormal, infinity or NaN). Integer arithmetic only, no floating point of the host: the same bits on every host; linked by every program that runs a hart, through the F profile's entry points | `src/fp/` (`fp_call.c`: the entry points of the F ops, one signature for every op, with the private header `src/include/uam/fp_call.h`; `fp_core.c`: reading a value, the NaN rules, the one rounder, the arithmetic; `fp_conv.c`: the conversions and the rest; `fp_arch.c`: the five sets; `fp_elem.c`: the elementary functions, with their tables in `fp_elem_tab.h`; `fp_xr.c`: the extended range; `fp_int.h`: the 128-bit integer helpers, with the compiler's wide integers or without) |
 
 ## 3. Dependency rules
 
@@ -264,7 +264,8 @@ src/fp/           fp_core.c (reading a value, the NaN rules, the one rounder, th
                   fp_conv.c (conversions, make-integral, scale, remainders, compare, min/max,
                   class) fp_arch.c (the five architecture sets) fp_elem.c fp_elem_tab.h
                   (the x80 elementary functions and their tables) fp_int.h (128-bit integer
-                  helpers, the unpacked form) fp_call.c (the F ops' entry points: one
+                  helpers, the unpacked form) fp_xr.c (the SPU's binary32 with an
+                  extended range) fp_call.c (the F ops' entry points: one
                   signature, the hart's flags and reports; libuam-fp.a)
 src/core/         bus.c sched.c common.c chardev.c netdev.c input.c (an input stream's
                   queue, the events' encoding, key names) state.c link.c (ports, nodes, timed
@@ -331,7 +332,7 @@ isa/z80/          z80_lift.c z80_system.c z80.h (private)
 isa/xtensa/       xtensa_decode.c xtensa_opc.h (generated) xtensa_lift.c xtensa_system.c
                   xtensa_fpu.c xtensa.h (private)
 isa/spu/          spu_opc.h (the instruction table) spu_decode.c spu_lift.c spu_ops.c
-                  spu_system.c spu.h (private)
+                  spu_fp.c spu_system.c spu.h (private)
 isa/x86/          x86_decode.c x86_decode.h x86_lift*.[ch] x86_string.c x86_sse*.c x86_x87.c
                   x86_helpers.c
                   x86_mmu.c x86_seg.c x86_task.c x86_msr.c x86_smm.c x86_gdb.c x86_system.c
@@ -434,7 +435,8 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   test_mips.c test_arm.c test_x86.c test_ppc.c test_ppc_vec.c test_ppc64.c
                   test_ppc64_mmu.c test_avr.c test_avr32.c
                   test_pic.c test_mcs51.c test_m6502.c test_z80.c test_xtensa.c
-                  test_spu_decode.c test_spu.c (with spu_asm.h, their assembler)
+                  test_spu_decode.c test_spu.c test_spu_fp.c (with spu_asm.h, their
+                  assembler, and spu_fp_model.h, exact arithmetic for the last two)
 tests/cov/        cov-check.sh  (block-coverage maps across backends)
 tests/fuzz/       fuzz-check.sh fuzztarget.h  (the harness on planted-bug firmware, all ISAs)
                   formats-check.sh mk_lists.py cov_region_check.py  (site lists, boundary files
@@ -1675,12 +1677,14 @@ Implemented (`meson test -C build`):
   the unaligned loads and stores, random programs against a model that works on bytes and
   numbers, snapshots, the debugger view and what `uam_ppc_configure` refuses; the firmware
   `vectest` does the same with a compiler's code on `ppc-ref` and `ppc64-ref`, `-o altivec=1`.
-- SPU (`test_spu_decode`, `test_spu`, on the interpreter and the JIT): the instruction table
+- SPU (`test_spu_decode`, `test_spu`, `test_spu_fp`, on the interpreter and the JIT): the instruction table
   against a second transcription of the document's; every instruction on written-out values
   and against a model that works on bytes, elements and single bits, with every shift count,
   shuffle control byte, pair of bytes and mask; addresses and the pc over both ends of the
   local store, stops and run control, random programs that store into their own code,
-  snapshots, the debugger view.
+  snapshots, the debugger view; single precision against exact arithmetic on wide integers,
+  with the flags of every slice, and the estimates through the document's own sequences
+  against the bounds and values it states (`test_spu_fp --all`: for every operand).
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC (32- and 64-bit)
   under every backend: each verdict and its detail, identical maps and results across
   backends and across restores, paired and begin-only modes, the exception-class policy,

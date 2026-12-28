@@ -10,8 +10,9 @@
  * another representation of a register's value replaces those functions alone.
  *
  * What some tens of 64-bit operations do is IR. The few that would take more (a shuffle, an
- * absolute difference of bytes, halfwords each shifted by a count of its own) are a call of
- * one helper, which reads and writes the registers itself (spu_ops.c).
+ * absolute difference of bytes, halfwords each shifted by a count of its own) and the
+ * floating-point ones are calls of helpers, which read and write the registers themselves
+ * (spu_ops.c, spu_fp.c).
  *
  * Every register access is of a doubleword (the preferred slot is taken out of one), so that
  * the optimiser, which knows a register by offset and width, sees what an earlier
@@ -743,6 +744,19 @@ static lift_result lift_insn(sl *L, uint32_t word)
     case SPU_OP_clgthi: RT(sv_greater_u(L, 16, RA, sv_splat(L, 16, uimm)));
     case SPU_OP_clgt:   RT(sv_greater_u(L, 32, RA, RB));
     case SPU_OP_clgti:  RT(sv_greater_u(L, 32, RA, sv_splat(L, 32, uimm)));
+
+    /* floating point (9): single precision, and the FPSCR, whose write has a false target */
+    case SPU_OP_fa: case SPU_OP_fs: case SPU_OP_fm: case SPU_OP_fma: case SPU_OP_fnms: case SPU_OP_fms:
+    case SPU_OP_frest: case SPU_OP_frsqest: case SPU_OP_fi:
+    case SPU_OP_csflt: case SPU_OP_cflts: case SPU_OP_cuflt: case SPU_OP_cfltu:
+    case SPU_OP_fceq: case SPU_OP_fcmeq: case SPU_OP_fcgt: case SPU_OP_fcmgt:
+        return helper(L, SPU_HELPER_FP, i);
+    case SPU_OP_fscrrd: case SPU_OP_fscrwr: {
+        const bool read = i.op == SPU_OP_fscrrd;
+        const sv bits = { imm(L, SPU_FPSCR_HI_BITS), imm(L, SPU_FPSCR_LO_BITS) };
+        sv_put(L, read ? i.rt : SPU_FPSCR, sv_bitop(L, UAM_OP_AND, sv_get(L, read ? SPU_FPSCR : i.ra), bits));
+        return LIFT_SEQ;
+    }
 
     /* halts (7): RT is a false target, never written */
     case SPU_OP_heq:   return halt_if(L, op32(L, UAM_OP_EQ, preferred(L, i.ra), preferred(L, i.rb)));

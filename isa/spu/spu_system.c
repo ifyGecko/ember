@@ -345,6 +345,8 @@ static void spu_restore(uam_cpu *cpu, uam_state_reader *r)
 static const uam_helper_desc helper_descs[SPU_HELPER__COUNT] = {
     [SPU_HELPER_DATA] = { .name = "spu.data", .n_args = 1, .arg_width = { 64 },
                           .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_data },
+    [SPU_HELPER_FP]   = { .name = "spu.fp", .n_args = 1, .arg_width = { 64 },
+                          .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_fp },
 };
 const uam_helper_table spu_helpers = { helper_descs, SPU_HELPER__COUNT };
 

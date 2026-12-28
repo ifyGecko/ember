@@ -25,10 +25,18 @@
  * nothing else to do ends its run as a deadlock (UAM_STOP_DEADLOCK).
  *
  * Implemented so far: every load and store, constant formation, integer, logical, shift,
- * rotate and compare instruction (ISA 3 to 7), the branches but bisled (with their D and E
- * bits) and hints, the halts, stop, nop, sync and dsync, iret, and the moves to and from
- * special-purpose registers, of which there are none. Any other instruction stops the hart as
- * an invalid one does: floating point, channels and bisled.
+ * rotate and compare instruction (ISA 3 to 7), single-precision floating point (ISA 9.1) and
+ * the moves to and from the FPSCR, the branches but bisled (with their D and E bits) and
+ * hints, the halts, stop, nop, sync and dsync, iret, and the moves to and from special-purpose
+ * registers, of which there are none. Any other instruction stops the hart as an invalid one
+ * does: double-precision floating point, its conversions from and to single precision,
+ * channels and bisled.
+ *
+ * Floating point is computed in integers: the same bits on every host. The ISA defines the
+ * single-precision results exactly but for the estimates frest and frsqest, of which it gives
+ * the format and the accuracy that a sequence of instructions reaches with them. Their values
+ * here are ember's own, within all that the ISA says of them, and not those of any processor
+ * (spu_fp.c has the rule): a guest that depends on an estimate's exact bits gets others.
  *
  * Time. Every instruction is one tick of the instruction clock, or one cycle of a cycle
  * clock: the documents give no timing.

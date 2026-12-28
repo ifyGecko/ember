@@ -25,6 +25,13 @@
 #define SPU_FPSCR        SPU_NREGS                   /* as a register number of the above */
 #define SPU_REGFILE_SIZE (16u * (SPU_NREGS + 1u))
 
+/* The FPSCR's bits (ISA 9.3), its two doublewords; the others read as 0. Of double precision
+ * the rounding modes, bits 20 to 23, and the flags in bits 50 to 55 and 82 to 87; of single
+ * precision the flags in the last three bits of each word and, in 116 to 119, those of a
+ * division by zero. */
+#define SPU_FPSCR_HI_BITS UINT64_C(0x00000F0700003F07)
+#define SPU_FPSCR_LO_BITS UINT64_C(0x00003F0700000F07)
+
 /* System register ids (SYSRD/SYSWR). */
 enum {
     SPU_SYS_STOP = 1,   /* write a stop and signal type: the hart is stopped (WAIT follows) */
@@ -54,7 +61,7 @@ uam_status spu_lift(uam_lift_ctx *lc);
 
 /* ---- helpers ---- */
 
-enum { SPU_HELPER_DATA, SPU_HELPER__COUNT };
+enum { SPU_HELPER_DATA, SPU_HELPER_FP, SPU_HELPER__COUNT };
 extern const uam_helper_table spu_helpers;   /* spu_system.c */
 
 /* A helper's argument: the instruction, decoded. */
@@ -84,5 +91,7 @@ static inline void spu_quad_put(uam_cpu *cpu, unsigned n, spu_quad v)
 
 /* spu_ops.c: the integer instructions the lifter has no IR for */
 uint64_t spu_helper_data(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
+/* spu_fp.c: the single-precision instructions, with their flags in the FPSCR */
+uint64_t spu_helper_fp(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
 
 #endif /* UAM_SPU_INTERNAL_H */
