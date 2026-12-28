@@ -1178,6 +1178,19 @@ if have_ppc64
     ['ppc64-mmutest', 'ppc64-ref', fw_ppc64['mmutest'], []],
     ['ppc64-vectest', 'ppc64-ref', fw_ppc64['vectest'], ['--'] + vec],
   ]
+  # The fuzz target below 4 GiB and above, where pcs need more than 32 bits.
+  fuzzes += [
+    ['ppc64', 'ppc64-ref', [fw_ppc64['fuzztarget'], fw_ppc64['fuzztarget.bin']], {}, []],
+    ['ppc64-high', 'ppc64-ref', [fw_ppc64['fuzztarget-high']], {}, []],
+  ]
+  test('uninit-ppc64', sh, args: [uninit_check, uam_run, 'ppc64-ref', fw_ppc64['fuzztarget-high'], '0x800000'],
+    suite: 'fuzz', kwargs: std)
+  foreach k : ['formats', 'brain', 'fuzz-net', 'llm']
+    lists += {k: lists[k] + [['ppc64', 'ppc64-ref', fw_ppc64['fuzztarget-high']]]}
+  endforeach
+  # rizin's lists only: Ghidra ends _start's flow at its rfid, where rizin reads on.
+  test('gen-ppc64', sh, args: [files('fuzz/gen-check.sh'), uam_run, 'ppc64-ref', fw_ppc64['fuzztarget-high']],
+    env: {'GHIDRA_HEADLESS': ''}, suite: 'fuzz-lists', kwargs: std)
 endif
 
 # PIC32: the self-test as MIPS32 on the mz model (TLB, shadow sets, the external interrupt
@@ -1831,7 +1844,8 @@ if have_rv and have_mips and have_arm and have_ppc
   test('cov-blocks', python,
     args: [files('fuzz/cov_blocks_check.py'), uam_run, build_root],
     depends: [fw_rv['fuzztarget'], fw_rv['irqtarget'], fw_mips['fuzztarget-be'], fw_arm['fuzztarget'],
-              fw_arm['fuzztarget.bin'], fw_ppc['fuzztarget']],
+              fw_arm['fuzztarget.bin'], fw_ppc['fuzztarget']]
+             + (have_ppc64 ? [fw_ppc64['fuzztarget-high']] : []),
     suite: 'fuzz', kwargs: std)
 endif
 

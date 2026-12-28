@@ -3,7 +3,7 @@
 
 Writes OUTDIR/sites.uams (a site list: a site at every function symbol, in the alternate
 state with 2 bytes checked in an ARM Thumb function (bit 0 of the symbol) and 4 bytes
-otherwise, orig[] taken from the image, module 0 named after the file, with the module base
+otherwise, at a 64-bit PowerPC function's local entry point, orig[] taken from the image, module 0 named after the file, with the module base
 table unless --no-bases), OUTDIR/begin.uamb (one BEGIN marker at fuzz_iteration) and
 OUTDIR/paired.uamb (BEGIN at fuzz_iteration, END markers at fuzz_panic and trap_handler, any
 depth). --bad-orig corrupts the first site's orig[] (for --cov-strict).
@@ -15,30 +15,41 @@ import struct
 import sys
 
 
-def elf32(data):
-    if data[:4] != b"\x7fELF" or data[4] != 1:
-        sys.exit("mk_lists.py: not a 32-bit ELF")
+def read_elf(data):
+    """([(vaddr, file offset, size)], {function: the pc every call of it reaches})"""
+    if data[:4] != b"\x7fELF" or data[4] not in (1, 2):
+        sys.exit("mk_lists.py: not an ELF")
     e = "<" if data[5] == 1 else ">"
-    shoff, = struct.unpack_from(e + "I", data, 32)
-    phoff, = struct.unpack_from(e + "I", data, 28)
-    phentsize, phnum, shentsize, shnum = struct.unpack_from(e + "HHHH", data, 42)
+    wide = data[4] == 2
+    phoff, shoff, flags = struct.unpack_from(e + ("QQI" if wide else "III"), data, 32 if wide else 28)
+    phentsize, phnum, shentsize, shnum = struct.unpack_from(e + "HHHH", data, 54 if wide else 42)
+    machine, = struct.unpack_from(e + "H", data, 18)
     segs = []
     for i in range(phnum):
-        p_type, p_off, p_vaddr, _p, p_filesz, _m, _f, _a = struct.unpack_from(
-            e + "8I", data, phoff + i * phentsize)
+        at = phoff + i * phentsize
+        if wide:
+            p_type, _f, p_off, p_vaddr, _p, p_filesz, _m, _a = struct.unpack_from(e + "2I6Q", data, at)
+        else:
+            p_type, p_off, p_vaddr, _p, p_filesz, _m, _f, _a = struct.unpack_from(e + "8I", data, at)
         if p_type == 1:
             segs.append((p_vaddr, p_off, p_filesz))
-    secs = [struct.unpack_from(e + "10I", data, shoff + i * shentsize) for i in range(shnum)]
+    secs = [struct.unpack_from(e + ("2I4Q2I2Q" if wide else "10I"), data, shoff + i * shentsize)
+            for i in range(shnum)]
     syms = {}
     for s in secs:
         if s[1] != 2:   # SHT_SYMTAB
             continue
         strtab = secs[s[6]]
-        for k in range(s[5] // 16):
-            name_off, value, _size, info, _o, _ndx = struct.unpack_from(e + "IIIBBH", data, s[4] + 16 * k)
+        for at in range(s[4], s[4] + s[5], 24 if wide else 16):
+            if wide:
+                name_off, info, other, _ndx, value, _size = struct.unpack_from(e + "IBBHQQ", data, at)
+            else:
+                name_off, value, _size, info, other, _ndx = struct.unpack_from(e + "IIIBBH", data, at)
             if info & 0xF == 2:   # STT_FUNC
                 start = strtab[4] + name_off
                 name = data[start:data.index(b"\0", start)].decode()
+                if machine == 21 and flags & 3 == 2 and other >> 5 >= 2:
+                    value += 1 << (other >> 5)   # PowerPC ELFv2: the local entry point
                 syms[name] = value
     return segs, syms
 
@@ -55,7 +66,7 @@ def main():
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
     elf, out = args
     data = open(elf, "rb").read()
-    segs, syms = elf32(data)
+    segs, syms = read_elf(data)
     base = min(v for v, _o, _s in segs)
     # An ARM Thumb function (bit 0 of its symbol) gets an alternate-state site at its even
     # address, checking 2 bytes; everything else 4.

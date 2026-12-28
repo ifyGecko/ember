@@ -1,6 +1,7 @@
 # The bare-metal 64-bit PowerPC self-test, translation's (mmutest; switch is its two
-# processes alone, for timing), the multiprocessor one (smptest-mmu: with translation on) and
-# the vector facility's (../firmware-ppc/vectest.c as 64-bit code): big-endian code for the ELFv2 ABI (which has no
+# processes alone, for timing), the multiprocessor one (smptest-mmu: with translation on),
+# the vector facility's (../firmware-ppc/vectest.c as 64-bit code) and the fuzz target, below
+# 4 GiB and, but for its vectors, above (fuzztarget-high): big-endian code for the ELFv2 ABI (which has no
 # function descriptors, so that a function's address is its code's), from any 64-bit GCC for
 # PowerPC of either byte order: the one of -Dppc_cross where it makes 64-bit code (the
 # default does), and none otherwise.
@@ -16,7 +17,7 @@ if have_ppc64
     '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
     '-nostdlib', '-nostartfiles', '-Wa,-mregnames',
     '-static', '-no-pie', '-Wl,--build-id=none', '-Wl,--no-warn-rwx-segments']
-  # image: [source, start code, extra flags]
+  # image: [source, start code, extra flags, link script (link.ld)]
   foreach name, v : {
     'selftest': ['selftest.c', 'start.S', []],
     'mmutest': ['mmutest.c', 'start.S', []],
@@ -25,13 +26,19 @@ if have_ppc64
     'smptest-mmu': ['smptest.c', 'smpstart.S', ['-DSMP_TRANSLATED']],
     'vectest': ['../firmware-ppc/vectest.c', 'start.S',
       ['-maltivec', '-mabi=altivec', '-fno-tree-vectorize', '-I' + ppc64_dir]],
+    'fuzztarget': ['../firmware-ppc/fuzztarget.c', 'start.S', []],
+    'fuzztarget-high': ['../firmware-ppc/fuzztarget.c', 'start.S', ['-DHIGH_IMAGE'], 'link-high.ld'],
   }
     fw_ppc64 += {name: custom_target('ppc64-' + name,
       output: name + '.elf',
       input: files(v[1], v[0]),
-      depend_files: files('link.ld', 'mmu.h', '../smp/smp_test.h'),
-      command: [ppc_gcc, ppc64_flags, v[2], '-Wl,-T,' + ppc64_dir / 'link.ld', '@INPUT@', '-o', '@OUTPUT@'])}
+      depend_files: files('link.ld', 'link-high.ld', 'mmu.h', '../smp/smp_test.h', '../fuzz/fuzztarget.h'),
+      command: [ppc_gcc, ppc64_flags, v[2], '-Wl,-T,' + ppc64_dir / v.get(3, 'link.ld'), '@INPUT@', '-o', '@OUTPUT@'])}
   endforeach
+  # The fuzz target without its ELF wrapper, for the raw-image path (--raw-base, --entry).
+  fw_ppc64 += {'fuzztarget.bin': custom_target('ppc64-fuzztarget-bin',
+    output: 'fuzztarget.bin', input: fw_ppc64['fuzztarget'],
+    command: [find_program(get_option('ppc_cross') + 'objcopy'), '-O', 'binary', '@INPUT@', '@OUTPUT@'])}
   foreach name, t : fw_ppc64
     firmware_all += t
   endforeach

@@ -25,7 +25,7 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail=0
-panic=$(printf '0x%x' "0x$("${READELF:-readelf}" -sW "$fw" | awk '$8 == "fuzz_panic" { print $2; exit }')")   # unpadded, as the runner prints pcs
+panic=$(sh "$(dirname "$0")/elf-sym.sh" "$fw" fuzz_panic)
 find_headless() {
     if [ -n "${GHIDRA_HEADLESS+set}" ]; then
         echo "$GHIDRA_HEADLESS"

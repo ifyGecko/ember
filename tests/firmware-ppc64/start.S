@@ -4,7 +4,33 @@
  * which saves every GPR and CR, LR, CTR, XER, SRR0, SRR1, DAR and DSISR to g_frame, calls
  * trap_handler(frame, vector) on its own stack and returns with rfid to the address it
  * gives, under the frame's SRR1.
+ *
+ * With HIGH_IMAGE (link-high.ld) the vectors and _start stay below 4 GiB and everything else is
+ * above: addresses take all 64 bits, and a call from here goes through CTR.
  */
+    .macro ADDR r, sym
+#ifdef HIGH_IMAGE
+    lis     \r, \sym@highest
+    ori     \r, \r, \sym@higher
+    sldi    \r, \r, 32
+    oris    \r, \r, \sym@high
+    ori     \r, \r, \sym@l
+#else
+    lis     \r, \sym@ha
+    addi    \r, \r, \sym@l
+#endif
+    .endm
+
+    .macro CALL fn
+#ifdef HIGH_IMAGE
+    ADDR    r12, \fn
+    mtctr   r12
+    bctrl
+#else
+    bl      \fn
+#endif
+    .endm
+
     .section .text.init, "ax"
 
     .macro VEC off
@@ -31,8 +57,7 @@
     .org 0x1000
 exc_common:
     mtsprg1 r1
-    lis     r1, g_frame@ha
-    addi    r1, r1, g_frame@l
+    ADDR    r1, g_frame
     std     r0, 0(r1)
     mfsprg1 r0
     std     r0, 8(r1)
@@ -61,16 +86,13 @@ exc_common:
 
     mr      r4, r3              /* vector */
     mr      r3, r1              /* frame */
-    lis     r1, __exc_stack_top@ha
-    addi    r1, r1, __exc_stack_top@l
-    lis     r2, .TOC.@ha
-    addi    r2, r2, .TOC.@l
+    ADDR    r1, __exc_stack_top
+    ADDR    r2, .TOC.
     li      r0, 0
     stdu    r0, -32(r1)
-    bl      trap_handler
+    CALL    trap_handler
 
-    lis     r1, g_frame@ha
-    addi    r1, r1, g_frame@l
+    ADDR    r1, g_frame
     mtsrr0  r3
     ld      r0, 296(r1)
     mtsrr1  r0
@@ -100,29 +122,24 @@ _start:
     mfmsr   r3                  /* and ME, which only rfid sets */
     ori     r3, r3, 0x1000
     mtsrr1  r3
-    lis     r3, 1f@ha
-    addi    r3, r3, 1f@l
+    ADDR    r3, 1f
     mtsrr0  r3
     rfid
 1:
-    lis     r1, __stack_top@ha
-    addi    r1, r1, __stack_top@l
-    lis     r2, .TOC.@ha
-    addi    r2, r2, .TOC.@l
+    ADDR    r1, __stack_top
+    ADDR    r2, .TOC.
     li      r0, 0
     stdu    r0, -32(r1)
 
-    lis     r3, __bss_start@ha  /* zero .bss */
-    addi    r3, r3, __bss_start@l
-    lis     r4, __bss_end@ha
-    addi    r4, r4, __bss_end@l
+    ADDR    r3, __bss_start     /* zero .bss */
+    ADDR    r4, __bss_end
 1:  cmpld   r3, r4
     bge     2f
     std     r0, 0(r3)
     addi    r3, r3, 8
     b       1b
 2:
-    bl      main
+    CALL    main
     nop
     /* main returns the finisher word; write it to the test device, then spin */
     lis     r4, 0x7800          /* 0xf0000100: lis would sign-extend 0xf000 */
@@ -139,8 +156,7 @@ _start:
     .text
     .globl enter_user
 enter_user:
-    lis     r5, g_saved@ha
-    addi    r5, r5, g_saved@l
+    ADDR    r5, g_saved
     std     r1, 0(r5)
     mflr    r0
     std     r0, 8(r5)
@@ -160,8 +176,7 @@ enter_user:
 
     .globl user_resume
 user_resume:
-    lis     r5, g_saved@ha
-    addi    r5, r5, g_saved@l
+    ADDR    r5, g_saved
     ld      r0, 24(r5)
     mtmsrd  r0
     isync

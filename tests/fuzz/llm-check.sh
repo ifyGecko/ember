@@ -44,7 +44,7 @@ trap '[ -z "$ember_pid" ] || kill "$ember_pid" 2> /dev/null || true
       rm -rf "$tmp"' EXIT
 fail() { echo "llm-check: $board: FAIL: $*" >&2; exit 1; }
 
-sym() { printf '0x%x' "0x$("${READELF:-readelf}" -sW "$fw" | awk -v n="$1" '$NF == n { print $2; exit }')"; }
+sym() { sh "$here/elf-sym.sh" "$fw" "$1"; }
 begin=$(sym fuzz_iteration)
 panic=$(sym fuzz_panic)
 mkdir -p "$tmp/sync/llm/queue" "$tmp/seeds"
