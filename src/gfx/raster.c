@@ -1,6 +1,7 @@
 /*
  * raster.c - The rasteriser of the 3D library (uam/gfx.h): facing and culling, coverage,
- * depth, interpolation and the colour of each pixel. Arithmetic: gfx_int.h's rules.
+ * interpolation and the colour of each pixel; output.c tests and writes it. Arithmetic:
+ * gfx_int.h's rules.
  *
  * Coverage. A pixel is covered when its centre is inside, and a centre on an edge is inside
  * for a top or a left edge only: as if every centre lay a hair to the right and, less still,
@@ -40,6 +41,26 @@ static void set_piece(uam_gfxi_piece *p, const uam_gfxi_vert *verts, uint32_t v0
 
 static int32_t max32(int32_t a, int32_t b) { return a > b ? a : b; }
 static int32_t min32(int32_t a, int32_t b) { return a < b ? a : b; }
+
+static float size(float v) { return v < 0.0f ? -v : v; }
+
+/* What the state adds to the polygon's depth. Its slope is that of its largest piece: the
+ * triangle's own where nothing was clipped. Never a NaN: the slope is finite, and at most one of
+ * the products can overflow. */
+static float depth_offset(const uam_gfx *g, const uam_gfxi_poly *p)
+{
+    const uam_gfx_offset *o = &g->s->depth_offset;
+    const uam_gfxi_piece *q = &g->pieces[p->piece];
+    for (uint32_t i = 1; i < p->npieces; i++)
+        if (g->pieces[p->piece + i].area > q->area)
+            q = &g->pieces[p->piece + i];
+    const float z0 = g->verts[q->v[0]].z, z1 = g->verts[q->v[1]].z - z0, z2 = g->verts[q->v[2]].z - z0;
+    const float to_px = (float)UAM_GFXI_SUB / (float)q->area;
+    const float dx = size(((float)q->e[1].a * z1 + (float)q->e[2].a * z2) * to_px);
+    const float dy = size(((float)q->e[1].b * z1 + (float)q->e[2].b * z2) * to_px);
+    const float step = 1.0f / (g->s->depth.format == UAM_GFX_D16 ? 65535.0f : 16777215.0f);
+    return (dx > dy ? dx : dy) * o->slope + o->steps * step;
+}
 
 void uam_gfxi_add_poly(uam_gfx *g, uint32_t first, unsigned n)
 {
@@ -81,6 +102,8 @@ void uam_gfxi_add_poly(uam_gfx *g, uint32_t first, unsigned n)
             set_piece(q, g->verts, first, first + i + 1, first + i, -area, sign);
         p.npieces++;
     }
+    if (s->depth_offset.slope != 0.0f || s->depth_offset.steps != 0.0f)
+        p.offset = depth_offset(g, &p);
     g->polys[g->npolys++] = p;
 }
 
@@ -123,41 +146,6 @@ static const uam_gfxi_piece *cover(const uam_gfx *g, const uam_gfxi_poly *p, int
     return winds > 0 ? hit : NULL;
 }
 
-static bool passes(unsigned func, uint32_t z, uint32_t stored)
-{
-    switch (func) {
-    case UAM_GFX_NEVER:    return false;
-    case UAM_GFX_LESS:     return z < stored;
-    case UAM_GFX_EQUAL:    return z == stored;
-    case UAM_GFX_LEQUAL:   return z <= stored;
-    case UAM_GFX_GREATER:  return z > stored;
-    case UAM_GFX_NOTEQUAL: return z != stored;
-    case UAM_GFX_GEQUAL:   return z >= stored;
-    default:               return true;
-    }
-}
-
-/* The depth test at the tile's pixel; stores the depth where it passes and is to be. */
-static bool depth_test(uam_gfx *g, float z, unsigned tx, unsigned ty)
-{
-    const uam_gfx_depth *t = &g->s->depth_test;
-    const uam_gfx_surface *s = g->depth.s;
-    if (!t->test || !s)
-        return true;
-    uint8_t *px = uam_gfxi_tile_px(g, &g->depth, tx, ty);
-    const uint32_t value = uam_gfxi_depth_from(z, s->format);
-    const uint32_t word = uam_gfxi_get(px, g->depth.bpp, s->endian);
-    const unsigned shift = s->format == UAM_GFX_D24S8 ? 8 : 0;
-    if (!passes(t->func, value, word >> shift))
-        return false;
-    if (t->write) {
-        uam_gfxi_put(px, g->depth.bpp, s->endian,
-                     value << shift | (word & ((UINT32_C(1) << shift) - 1)));
-        uam_gfxi_tile_dirty(&g->depth, tx, ty);
-    }
-    return true;
-}
-
 /* A pixel's place in its piece: the depth, 1 / w, and the weights of corners 1 and 2. */
 typedef struct place {
     const uam_gfxi_vert *v0, *v1, *v2;
@@ -165,7 +153,8 @@ typedef struct place {
     float z, iw, p1, p2;    /* iw, p1 and p2: after perspective() */
 } place;
 
-static place locate(const uam_gfx *g, const uam_gfxi_piece *q, const int64_t e[3])
+static place locate(const uam_gfx *g, const uam_gfxi_poly *p, const uam_gfxi_piece *q,
+                    const int64_t e[3])
 {
     place a = { .v0 = &g->verts[q->v[0]], .v1 = &g->verts[q->v[1]], .v2 = &g->verts[q->v[2]] };
     /* The pixel's weights on the surface. Differences from corner 0 keep a value that is
@@ -175,6 +164,10 @@ static place locate(const uam_gfx *g, const uam_gfxi_piece *q, const int64_t e[3
     a.l1 = (float)e[1] / area;
     a.l2 = (float)e[2] / area;
     a.z = a.v0->z + a.l1 * (a.v1->z - a.v0->z) + a.l2 * (a.v2->z - a.v0->z);
+    if (p->offset != 0.0f) {
+        const float z = a.z + p->offset;
+        a.z = z > 0.0f ? z < 1.0f ? z : 1.0f : 0.0f;
+    }
     return a;
 }
 
@@ -197,22 +190,23 @@ static void attribute(const uam_gfx *g, const place *a, unsigned k, float out[4]
 }
 
 /* A covered pixel with the fixed fragment stage. */
-static void shade(uam_gfx *g, const uam_gfxi_piece *q, const int64_t e[3], unsigned tx,
-                  unsigned ty)
+static void shade(uam_gfx *g, const uam_gfxi_poly *p, const uam_gfxi_piece *q, const int64_t e[3],
+                  unsigned tx, unsigned ty)
 {
-    place a = locate(g, q, e);
-    if (!depth_test(g, a.z, tx, ty))
+    place a = locate(g, p, q, e);
+    const bool late = g->s->alpha_test.test;    /* the colour first */
+    if (!late && !uam_gfxi_tests(g, p->front, a.z, tx, ty))
         return;
-    g->counts.samples++;
-    if (!g->color.s)
-        return;
-    float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float color[UAM_GFX_MAX_COLOR][4] = { { 1.0f, 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, 0.0f, 1.0f },
+                                          { 0.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 0.0f, 1.0f } };
     if (g->nattr) {
         perspective(&a);
-        attribute(g, &a, 0, color);
+        attribute(g, &a, 0, color[0]);
     }
-    uam_gfxi_encode(g->color.s, color, uam_gfxi_tile_px(g, &g->color, tx, ty));
-    uam_gfxi_tile_dirty(&g->color, tx, ty);
+    if (late && (!uam_gfxi_alpha(g->s, color[0][3]) || !uam_gfxi_tests(g, p->front, a.z, tx, ty)))
+        return;
+    g->counts.samples++;
+    uam_gfxi_output(g, (const float (*)[4])color, tx, ty);
 }
 
 /* The 2 x 2 block of pixels from (x, y), both even, with the fragment program. Those outside
@@ -241,18 +235,20 @@ static void shade_block(uam_gfx *g, const uam_gfxi_poly *p, const uam_gfxi_area 
     for (unsigned i = 0; i < 4; i++) {
         if (!q[i])
             edges(any, x + (int32_t)(i & 1), y + (int32_t)(i >> 1), e[i]);
-        a[i] = locate(g, q[i] ? q[i] : any, e[i]);
+        a[i] = locate(g, p, q[i] ? q[i] : any, e[i]);
     }
-    /* a program that takes no pixel and gives no depth is run only for pixels that are seen */
-    const bool late = fp->kills || (fp->outputs >> UAM_GFX_OUT_DEPTH & 1);
+    /* a program that takes no pixel, by its alpha neither, and gives no depth is run only for
+     * pixels that are seen */
+    const bool late = fp->kills || (fp->outputs >> UAM_GFX_OUT_DEPTH & 1) || g->s->alpha_test.test;
     if (!late) {
         for (unsigned i = 0; i < 4; i++)
-            if ((in >> i & 1) && !depth_test(g, a[i].z, tx + (i & 1), ty + (i >> 1)))
+            if ((in >> i & 1) &&
+                !uam_gfxi_tests(g, p->front, a[i].z, tx + (i & 1), ty + (i >> 1)))
                 in &= ~(1u << i);
         if (!in)
             return;
     }
-    if (late || g->color.s) {
+    if (late || g->s->ncolor) {
         uam_gfxi_vm *vm = &g->vm;
         for (unsigned i = 0; i < 4; i++) {
             perspective(&a[i]);
@@ -278,15 +274,17 @@ static void shade_block(uam_gfx *g, const uam_gfxi_poly *p, const uam_gfxi_area 
     }
     for (unsigned i = 0; i < 4; i++) {
         const unsigned px = tx + (i & 1), py = ty + (i >> 1);
-        if (!(in >> i & 1) || (late && !depth_test(g, g->vm.out[UAM_GFX_OUT_DEPTH][0][i], px, py)))
+        const float (*o)[4][4] = (const float (*)[4][4])&g->vm.out[UAM_GFX_OUT_COLOR(0)];
+        if (!(in >> i & 1) ||
+            (late && (!uam_gfxi_alpha(g->s, o[0][3][i]) ||
+                      !uam_gfxi_tests(g, p->front, g->vm.out[UAM_GFX_OUT_DEPTH][0][i], px, py))))
             continue;
         g->counts.samples++;
-        if (!g->color.s)
-            continue;
-        const float (*o)[4] = (const float (*)[4])g->vm.out[UAM_GFX_OUT_COLOR(0)];
-        const float color[4] = { o[0][i], o[1][i], o[2][i], o[3][i] };
-        uam_gfxi_encode(g->color.s, color, uam_gfxi_tile_px(g, &g->color, px, py));
-        uam_gfxi_tile_dirty(&g->color, px, py);
+        float color[UAM_GFX_MAX_COLOR][4];
+        for (unsigned n = 0; n < g->s->ncolor; n++)
+            for (unsigned c = 0; c < 4; c++)
+                memcpy(&color[n][c], &o[n][c][i], sizeof(float));
+        uam_gfxi_output(g, (const float (*)[4])color, px, py);
     }
 }
 
@@ -310,8 +308,8 @@ void uam_gfxi_flush(uam_gfx *g)
     }
     for (int32_t ty = all.y0; ty < all.y1; ty += side)
         for (int32_t tx = all.x0; tx < all.x1; tx += side) {
-            uam_gfxi_tile_begin(&g->color, s->ncolor ? &s->color[0] : NULL, (unsigned)tx,
-                                (unsigned)ty);
+            for (unsigned i = 0; i < s->ncolor; i++)
+                uam_gfxi_tile_begin(&g->color[i], &s->color[i], (unsigned)tx, (unsigned)ty);
             uam_gfxi_tile_begin(&g->depth, s->depth.format ? &s->depth : NULL, (unsigned)tx,
                                 (unsigned)ty);
             for (uint32_t i = 0; i < g->npolys; i++) {
@@ -330,10 +328,11 @@ void uam_gfxi_flush(uam_gfx *g)
                         int64_t e[3];
                         const uam_gfxi_piece *q = cover(g, p, x, y, e);
                         if (q)
-                            shade(g, q, e, (unsigned)(x - tx), (unsigned)(y - ty));
+                            shade(g, p, q, e, (unsigned)(x - tx), (unsigned)(y - ty));
                     }
             }
-            uam_gfxi_tile_end(g, &g->color);
+            for (unsigned i = 0; i < s->ncolor; i++)
+                uam_gfxi_tile_end(g, &g->color[i]);
             uam_gfxi_tile_end(g, &g->depth);
         }
     g->npolys = g->nverts = g->npieces = 0;

@@ -1,7 +1,7 @@
 /*
  * uam/gfx.h - 3D drawing for device models: surfaces in the memory a device reaches, clears,
- * and textured triangles rasterised by a deterministic software rasteriser, the reference
- * (docs/gfx.md).
+ * and textured, blended triangles rasterised by a deterministic software rasteriser, the
+ * reference (docs/gfx.md).
  *
  * A device model of a 3D accelerator decodes its guest's commands and calls this library to
  * draw. The library knows no device, no machine and no host graphics interface: it reads and
@@ -45,7 +45,7 @@ typedef struct uam_gfx uam_gfx;
 /* ---- limits ------------------------------------------------------------------------- */
 
 #define UAM_GFX_MAX_DIM     16384u   /* a surface's largest width and height */
-#define UAM_GFX_MAX_COLOR   4u       /* colour targets in the state (one can be used yet) */
+#define UAM_GFX_MAX_COLOR   4u       /* colour targets */
 #define UAM_GFX_MAX_INPUTS  16u      /* four-component inputs of a vertex */
 #define UAM_GFX_MAX_ATTRS   16u      /* four-component attributes of a triangle */
 #define UAM_GFX_MAX_UNITS   16u      /* texture units */
@@ -67,7 +67,7 @@ typedef enum uam_gfx_format {
     UAM_GFX_A8R8G8B8,       /* colour: a 32-bit word, each component 0..255 for 0..1 */
     UAM_GFX_RGBA32F,        /* colour: four binary32 words, R at the lowest address */
     UAM_GFX_D16,            /* depth: a 16-bit word, 0..65535 for 0..1 */
-    UAM_GFX_D24S8,          /* depth in bits 31:8 of a 32-bit word; 7:0 are the stencil's */
+    UAM_GFX_D24S8,          /* depth in bits 31:8 of a 32-bit word, the stencil value in 7:0 */
     /* textures only. An integer of n bits is 0 .. 2^n - 1 for 0..1; L is R, G and B at once; a
      * component that is not there is 0, and A is 1 */
     UAM_GFX_A8B8G8R8,       /* 32-bit words */
@@ -141,6 +141,77 @@ typedef struct uam_gfx_depth {
     uint8_t write;          /* 1: a pixel that passes stores its depth */
     uint8_t func;           /* enum uam_gfx_func */
 } uam_gfx_depth;
+
+/* Added to a triangle's depth before anything looks at it: slope * m + steps * r, where m is how
+ * much the depth changes from a pixel to the next along x or along y, the larger of the two, and
+ * r one step of the depth surface's integers. The sum is held within 0..1. Both finite. */
+typedef struct uam_gfx_offset { float slope, steps; } uam_gfx_offset;
+
+/* The alpha test: colour 0's alpha OP ref, as the fragment stage gives it, not clamped or rounded.
+ * A pixel that fails is not drawn and changes nothing. */
+typedef struct uam_gfx_alpha {
+    uint8_t test;           /* 1: on */
+    uint8_t func;           /* enum uam_gfx_func */
+    float   ref;
+} uam_gfx_alpha;
+
+/* What becomes of a stored stencil value v. */
+enum uam_gfx_stencil_op {
+    UAM_GFX_STENCIL_KEEP = 0, UAM_GFX_STENCIL_ZERO,
+    UAM_GFX_STENCIL_REPLACE,                                /* ref */
+    UAM_GFX_STENCIL_INCR, UAM_GFX_STENCIL_DECR,             /* v + 1, v - 1; 255 and 0 stay */
+    UAM_GFX_STENCIL_INVERT,                                 /* every bit turned */
+    UAM_GFX_STENCIL_INCR_WRAP, UAM_GFX_STENCIL_DECR_WRAP,   /* 255 becomes 0, 0 becomes 255 */
+};
+
+/* The stencil test for one facing: (ref & mask) OP (stored & mask). */
+typedef struct uam_gfx_stencil {
+    uint8_t func;           /* enum uam_gfx_func */
+    uint8_t ref;
+    uint8_t mask;           /* bits compared: 255 for all */
+    uint8_t keep;           /* bits of the stored value that nothing changes, a clear neither: the
+                             * complement of a write mask, 0 for all written */
+    uint8_t fail;           /* enum uam_gfx_stencil_op, for a pixel that fails this test, */
+    uint8_t zfail;          /* that passes it and fails the depth test, */
+    uint8_t zpass;          /* and that passes both (a depth test that is off is passed) */
+} uam_gfx_stencil;
+
+/* Off, or with a depth surface that has no stencil: every pixel passes, none is changed. */
+enum uam_gfx_stencil_test {
+    UAM_GFX_STENCIL_OFF = 0,
+    UAM_GFX_STENCIL_ON,         /* stencil[0] for every triangle */
+    UAM_GFX_STENCIL_TWO_SIDED,  /* stencil[0] for those that face front, [1] for the others */
+};
+
+/* A factor of a blend equation. S is the drawn colour, D the stored one, C the constant; a COLOR
+ * factor is another one for each component, and for alpha the alpha one. */
+enum uam_gfx_blend_factor {
+    UAM_GFX_BLEND_ZERO = 0,         UAM_GFX_BLEND_ONE,
+    UAM_GFX_BLEND_SRC_COLOR,        UAM_GFX_BLEND_ONE_MINUS_SRC_COLOR,
+    UAM_GFX_BLEND_SRC_ALPHA,        UAM_GFX_BLEND_ONE_MINUS_SRC_ALPHA,
+    UAM_GFX_BLEND_DST_COLOR,        UAM_GFX_BLEND_ONE_MINUS_DST_COLOR,
+    UAM_GFX_BLEND_DST_ALPHA,        UAM_GFX_BLEND_ONE_MINUS_DST_ALPHA,
+    UAM_GFX_BLEND_CONST_COLOR,      UAM_GFX_BLEND_ONE_MINUS_CONST_COLOR,
+    UAM_GFX_BLEND_CONST_ALPHA,      UAM_GFX_BLEND_ONE_MINUS_CONST_ALPHA,
+    UAM_GFX_BLEND_SRC_ALPHA_SAT,    /* the smaller of S.a and 1 - D.a; for alpha 1 */
+};
+
+enum uam_gfx_blend_op {
+    UAM_GFX_BLEND_ADD = 0,          /* S * src + D * dst */
+    UAM_GFX_BLEND_SUB,              /* S * src - D * dst */
+    UAM_GFX_BLEND_RSUB,             /* D * dst - S * src */
+    UAM_GFX_BLEND_MIN,              /* the smaller of S and D: no factors */
+    UAM_GFX_BLEND_MAX,
+};
+
+/* Blending: what is written is made of the drawn colour and the stored one (docs/gfx.md, to the
+ * bit). One equation for the colour and one for alpha, the same for every target. */
+typedef struct uam_gfx_blend {
+    uint8_t on;             /* bit i: colour target i is blended; else the drawn colour is written */
+    uint8_t op_rgb, op_a;   /* enum uam_gfx_blend_op */
+    uint8_t src_rgb, dst_rgb, src_a, dst_a;     /* enum uam_gfx_blend_factor */
+    float   constant[4];    /* R G B A */
+} uam_gfx_blend;
 
 /* What one element of a vertex stream is: words of one size, a word a component. */
 enum uam_gfx_vtype {
@@ -223,7 +294,8 @@ typedef struct uam_gfx_texture {
 typedef struct uam_gfx_state {
     uam_gfx_surface  color[UAM_GFX_MAX_COLOR];
     uam_gfx_surface  depth;         /* format UAM_GFX_NONE: no depth surface */
-    uint8_t          ncolor;        /* colour targets used: 0 or 1 */
+    uint8_t          ncolor;        /* colour targets used, from color[0] on: 0 to all; no
+                                     * gaps */
     uint8_t          scissor_on;    /* 1: only pixels inside `scissor` are touched */
     uint8_t          cull;          /* enum uam_gfx_cull, a set */
     uint8_t          front;         /* enum uam_gfx_front */
@@ -235,13 +307,22 @@ typedef struct uam_gfx_state {
     uam_gfx_depth    depth_test;
     uam_gfx_stream   stream[UAM_GFX_MAX_INPUTS];    /* vertex input i from memory */
     uam_gfx_texture  tex[UAM_GFX_MAX_UNITS];        /* what fragment programs sample */
+    uam_gfx_offset   depth_offset;
+    uam_gfx_alpha    alpha_test;
+    uint8_t          stencil_test;  /* enum uam_gfx_stencil_test */
+    uam_gfx_stencil  stencil[2];    /* front, back */
+    uam_gfx_blend    blend;
+    uint8_t          color_keep[UAM_GFX_MAX_COLOR];     /* components of target i that nothing
+                                     * changes, a clear neither: bit 0 for R .. bit 3 for A */
 } uam_gfx_state;
 
 /* ---- drawing ----------------------------------------------------------------------------- */
 
 /* Shader programs and their constants: uam/gfx_ir.h. A NULL program is a fixed stage:
  *   vertex    input 0 is the position in clip space, input i + 1 is attribute i
- *   fragment  colour 0 is attribute 0, or 1, 1, 1, 1 where the vertex stage gives none */
+ *   fragment  colour 0 is attribute 0, or 1, 1, 1, 1 where the vertex stage gives none; the
+ *             other colours are 0, 0, 0, 1, as those a program does not write
+ * Colour i goes to colour target i. */
 typedef struct uam_gfx_program uam_gfx_program;
 typedef struct uam_gfx_consts  uam_gfx_consts;
 
@@ -272,7 +353,7 @@ typedef struct uam_gfx_draw_info {
 
 /* What a call did. */
 typedef struct uam_gfx_counts {
-    uint64_t samples;           /* pixels drawn: they passed the depth test, none was killed */
+    uint64_t samples;           /* pixels drawn: they passed every test, none was killed */
     uint64_t faults;            /* memory accesses that failed */
     uint64_t fault_addr;        /* the first one's address */
     uint64_t stopped;           /* runs of a program ended by UAM_GFX_MAX_STEPS (gfx_ir.h) */
@@ -285,11 +366,14 @@ void       uam_gfx_destroy(uam_gfx *g);     /* NULL: nothing */
 /* What uam_gfx_clear clears: a set. */
 #define UAM_GFX_CLEAR_COLOR(i)  (1u << (i))     /* colour target i */
 #define UAM_GFX_CLEAR_DEPTH     (1u << 8)
+#define UAM_GFX_CLEAR_STENCIL   (1u << 9)
 
 /* Fill the named surfaces of `s`, inside its scissor. Colour targets take rgba (converted as
  * a drawn colour is); a depth surface takes the depth bits of zs, a word of its format (the
- * low 16 bits for D16, bits 31:8 for D24S8), and its other bits stay. Of the state only the
- * surfaces and the scissor are read. `rgba` may be NULL when no colour is named. */
+ * low 16 bits for D16, bits 31:8 for D24S8), and the stencil, which D24S8 alone has, bits 7:0;
+ * bits that are not named stay. Of the state only the surfaces, the scissor, color_keep and
+ * stencil[0].keep are read: what these two keep stays as well. `rgba` may be NULL when no
+ * colour is named. */
 uam_status uam_gfx_clear(uam_gfx *g, const uam_gfx_state *s, unsigned what,
                          const float rgba[4], uint32_t zs);
 

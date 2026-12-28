@@ -230,6 +230,18 @@ void uam_gfxi_tex_begin(uam_gfx *g);                    /* a draw begins: forget
 void uam_gfxi_texture(uam_gfx *g, const uam_gfx_ins *in, float a[4][4], float dx[4][4],
                       float dy[4][4], unsigned run, float r[4][4]);
 
+/* ---- the way out (output.c) ------------------------------------------------------------------- */
+
+bool uam_gfxi_output_ok(const uam_gfx_state *s);        /* the state these read is well-formed */
+/* The alpha test, for colour 0's alpha. */
+bool uam_gfxi_alpha(const uam_gfx_state *s, float a);
+/* The stencil and depth tests at the tile's pixel, with what they store. */
+bool uam_gfxi_tests(uam_gfx *g, bool front, float z, unsigned tx, unsigned ty);
+/* Write a pixel that passed: colour i to target i, blended and masked. */
+void uam_gfxi_output(uam_gfx *g, const float rgba[UAM_GFX_MAX_COLOR][4], unsigned tx, unsigned ty);
+/* The components `keep` of a colour surface's pixel as the bits they are in its bytes. */
+void uam_gfxi_keep_bytes(const uam_gfx_surface *s, unsigned keep, uint8_t *px);
+
 /* ---- a draw (draw.c, vertex.c, raster.c) ----------------------------------------------------- */
 
 #define UAM_GFXI_MAX_ATTR  UAM_GFX_MAX_ATTRS
@@ -258,6 +270,7 @@ typedef struct uam_gfxi_poly {
     uint32_t      piece;    /* the first, in the batch's pieces */
     uint32_t      npieces;
     bool          front;    /* it faces front */
+    float         offset;   /* added to its depth */
     uam_gfxi_area box;      /* pixels it may cover, inside the draw's area */
 } uam_gfxi_poly;
 
@@ -292,7 +305,7 @@ struct uam_gfx {
     uam_gfxi_poly  polys[UAM_GFXI_POLYS];
     uam_gfxi_piece pieces[UAM_GFXI_PIECES];
     uam_gfxi_vert  verts[UAM_GFXI_VERTS];
-    uam_gfxi_tile  color, depth;
+    uam_gfxi_tile  color[UAM_GFX_MAX_COLOR], depth;
     uam_gfxi_line  lines[UAM_GFXI_LINES];
 };
 

@@ -179,10 +179,11 @@ static bool viewport_ok(const uam_gfx_viewport *v)
 
 static bool state_ok(const uam_gfx_state *s)
 {
-    if (s->ncolor > 1 || (!s->ncolor && !s->depth.format))
+    if (s->ncolor > UAM_GFX_MAX_COLOR || (!s->ncolor && !s->depth.format))
         return false;
-    if (s->ncolor && (!uam_gfxi_is_color(s->color[0].format) || !uam_gfxi_surface_ok(&s->color[0])))
-        return false;
+    for (unsigned i = 0; i < s->ncolor; i++)
+        if (!uam_gfxi_is_color(s->color[i].format) || !uam_gfxi_surface_ok(&s->color[i]))
+            return false;
     if (s->depth.format && (!uam_gfxi_is_depth(s->depth.format) || !uam_gfxi_surface_ok(&s->depth)))
         return false;
     for (unsigned i = 0; i < UAM_GFX_MAX_INPUTS; i++)
@@ -195,7 +196,7 @@ static bool state_ok(const uam_gfx_state *s)
            s->front <= UAM_GFX_FRONT_CW && s->clip_z <= UAM_GFX_CLIP_Z_ZERO &&
            s->provoking <= UAM_GFX_PROVOKING_FIRST && s->depth_test.test <= 1 &&
            s->depth_test.write <= 1 && s->depth_test.func <= UAM_GFX_ALWAYS &&
-           viewport_ok(&s->viewport);
+           uam_gfxi_output_ok(s) && viewport_ok(&s->viewport);
 }
 
 /* The attributes the fragment stage reads: 0 up to the last it names. */
@@ -207,9 +208,10 @@ static unsigned attributes(const uam_gfx *g)
             n--;
         return n;
     }
-    /* the fixed stage: attribute 0, where the vertex stage gives one */
-    return g->s->ncolor && (g->vp ? g->vp->outputs >> UAM_GFX_OUT_ATTR(0) & 1
-                                  : uam_gfxi_has_input(g->s, g->d, 1)) ? 1 : 0;
+    /* the fixed stage: attribute 0, where the vertex stage gives one and something looks at it */
+    return (g->s->ncolor || g->s->alpha_test.test) &&
+           (g->vp ? g->vp->outputs >> UAM_GFX_OUT_ATTR(0) & 1
+                  : uam_gfxi_has_input(g->s, g->d, 1)) ? 1 : 0;
 }
 
 /* ---- the draw ------------------------------------------------------------------------------------- */
@@ -239,9 +241,9 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
     g->npolys = g->nverts = g->npieces = 0;
     g->nattr = attributes(g);
     unsigned w = UAM_GFX_MAX_DIM, h = UAM_GFX_MAX_DIM;
-    if (s->ncolor) {
-        w = s->color[0].w;
-        h = s->color[0].h;
+    for (unsigned i = 0; i < s->ncolor; i++) {
+        w = s->color[i].w < w ? s->color[i].w : w;
+        h = s->color[i].h < h ? s->color[i].h : h;
     }
     if (s->depth.format) {
         w = s->depth.w < w ? s->depth.w : w;

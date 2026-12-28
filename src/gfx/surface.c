@@ -144,26 +144,31 @@ void uam_gfxi_tile_end(uam_gfx *g, uam_gfxi_tile *t)
 
 /* ---- clears --------------------------------------------------------------------------------------- */
 
-/* Fill the area with one pixel. keep: bits of a depth word that stay as they are. */
+/* Fill the area with one pixel. keep: the bits of its bytes that stay as they are. */
 static void fill(uam_gfx *g, const uam_gfx_surface *s, uam_gfxi_area a, const uint8_t *px,
-                 uint32_t keep)
+                 const uint8_t *keep)
 {
     uint8_t buf[UAM_GFXI_TILE * UAM_GFXI_MAX_PX];
     const unsigned bpp = (unsigned)uam_gfx_format_size(s->format);
     for (unsigned i = 0; i < UAM_GFXI_TILE; i++)
         memcpy(buf + i * bpp, px, bpp);
-    const uint32_t word = keep ? uam_gfxi_get(px, bpp, s->endian) & ~keep : 0;
+    unsigned some = 0, all = 255;
+    for (unsigned i = 0; i < bpp; i++) {
+        some |= keep[i];
+        all &= keep[i];
+    }
+    if (all == 255)
+        return;
     for (int32_t y = a.y0; y < a.y1; y++)
         for (int32_t x = a.x0; x < a.x1; x += (int32_t)UAM_GFXI_TILE) {
             const uint64_t addr = px_addr(s, bpp, (unsigned)x, (unsigned)y);
             const unsigned n = a.x1 - x < (int32_t)UAM_GFXI_TILE ? (unsigned)(a.x1 - x)
                                                                  : UAM_GFXI_TILE;
-            if (keep) {
+            if (some) {
                 if (!uam_gfxi_read_mem(g, addr, buf, (size_t)n * bpp))
                     continue;
-                for (unsigned i = 0; i < n; i++)
-                    uam_gfxi_put(buf + i * bpp, bpp, s->endian,
-                                 (uam_gfxi_get(buf + i * bpp, bpp, s->endian) & keep) | word);
+                for (unsigned i = 0; i < n * bpp; i++)
+                    buf[i] = (uint8_t)((buf[i] & keep[i % bpp]) | (px[i % bpp] & ~keep[i % bpp]));
             }
             uam_gfxi_write_mem(g, addr, buf, (size_t)n * bpp);
         }
@@ -172,29 +177,46 @@ static void fill(uam_gfx *g, const uam_gfx_surface *s, uam_gfxi_area a, const ui
 uam_status uam_gfx_clear(uam_gfx *g, const uam_gfx_state *s, unsigned what,
                          const float rgba[4], uint32_t zs)
 {
-    if (!g || !s || s->ncolor > 1 || s->scissor_on > 1)
+    if (!g || !s || s->ncolor > UAM_GFX_MAX_COLOR || s->scissor_on > 1)
         return UAM_ERR_INVALID;
     const unsigned colors = (1u << s->ncolor) - 1;
-    if (what & ~(colors | UAM_GFX_CLEAR_DEPTH))
+    const unsigned zs_bits = UAM_GFX_CLEAR_DEPTH | UAM_GFX_CLEAR_STENCIL;
+    if (what & ~(colors | zs_bits))
         return UAM_ERR_INVALID;
-    if ((what & colors) && (!rgba || !uam_gfxi_is_color(s->color[0].format) ||
-                            !uam_gfxi_surface_ok(&s->color[0])))
+    if ((what & colors) && !rgba)
         return UAM_ERR_INVALID;
-    if ((what & UAM_GFX_CLEAR_DEPTH) && (!uam_gfxi_is_depth(s->depth.format) ||
-                                         !uam_gfxi_surface_ok(&s->depth)))
+    for (unsigned i = 0; i < s->ncolor; i++)
+        if ((what >> i & 1) && (!uam_gfxi_is_color(s->color[i].format) ||
+                                !uam_gfxi_surface_ok(&s->color[i])))
+            return UAM_ERR_INVALID;
+    for (unsigned i = 0; i < UAM_GFX_MAX_COLOR; i++)
+        if (s->color_keep[i] > 15)
+            return UAM_ERR_INVALID;
+    if ((what & zs_bits) && (!uam_gfxi_is_depth(s->depth.format) || !uam_gfxi_surface_ok(&s->depth)))
+        return UAM_ERR_INVALID;
+    if ((what & UAM_GFX_CLEAR_STENCIL) && s->depth.format != UAM_GFX_D24S8)
         return UAM_ERR_INVALID;
 
-    uint8_t px[UAM_GFXI_MAX_PX];
+    uint8_t px[UAM_GFXI_MAX_PX], keep[UAM_GFXI_MAX_PX];
     memset(&g->counts, 0, sizeof g->counts);
-    if (what & colors) {
-        uam_gfxi_encode(&s->color[0], rgba, px);
-        fill(g, &s->color[0], uam_gfxi_scissored(s, s->color[0].w, s->color[0].h), px, 0);
+    for (unsigned i = 0; i < s->ncolor; i++) {
+        const uam_gfx_surface *c = &s->color[i];
+        if (!(what >> i & 1))
+            continue;
+        uam_gfxi_encode(c, rgba, px);
+        uam_gfxi_keep_bytes(c, s->color_keep[i], keep);
+        fill(g, c, uam_gfxi_scissored(s, c->w, c->h), px, keep);
     }
-    if (what & UAM_GFX_CLEAR_DEPTH) {
+    if (what & zs_bits) {
         const uam_gfx_surface *d = &s->depth;
-        uam_gfxi_put(px, (unsigned)uam_gfx_format_size(d->format), d->endian, zs);
-        fill(g, d, uam_gfxi_scissored(s, d->w, d->h), px,
-             d->format == UAM_GFX_D24S8 ? 0xFFu : 0);
+        const unsigned bpp = (unsigned)uam_gfx_format_size(d->format);
+        uint32_t stay = 0;
+        if (d->format == UAM_GFX_D24S8)
+            stay = (what & UAM_GFX_CLEAR_DEPTH ? 0 : ~UINT32_C(0xFF)) |
+                   (what & UAM_GFX_CLEAR_STENCIL ? s->stencil[0].keep : 0xFFu);
+        uam_gfxi_put(px, bpp, d->endian, zs);
+        uam_gfxi_put(keep, bpp, d->endian, stay);
+        fill(g, d, uam_gfxi_scissored(s, d->w, d->h), px, keep);
     }
     return g->counts.faults ? UAM_ERR_FAULT : UAM_OK;
 }

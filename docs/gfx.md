@@ -1,9 +1,9 @@
 # 3D drawing: surfaces, triangles and a repeatable rasteriser
 
 `uam/gfx.h` is a library for the author of a **3D accelerator's device model**. The device
-decodes its guest's commands; the library draws. It clears surfaces, reads vertices, runs
-shader programs, clips and rasterises triangles, tests depth and writes pixels into the memory the device reaches, in software,
-and gives **the same bytes on every host**.
+decodes its guest's commands; the library draws. It clears surfaces, reads vertices, runs shader
+programs, clips and rasterises triangles, tests and blends pixels and writes them into
+the memory the device reaches, in software, and gives **the same bytes on every host**.
 
 It is not a device and not a kind of brick: it is called, as `uam/fp.h` is. It knows no
 machine, no real part and no host graphics interface. A program that does not call it links
@@ -13,6 +13,7 @@ Contents: [status](#status) · [quick start](#quick-start) · [memory](#memory-a
 [a draw](#what-a-draw-does) · [vertices](#vertices) ·
 [shader programs](#shader-programs) · [operations](#operations) · [functions](#functions) ·
 [textures](#textures) · [coverage](#coverage) · [values](#interpolation-and-depth) ·
+[tests and blending](#the-pixels-way-to-memory) ·
 [clears and reading back](#clears-and-reading-back) · [errors](#errors) ·
 [determinism](#determinism) · [snapshots](#snapshots-and-replay) · [limits](#limits) ·
 [later stages](#later-stages) · [tests](#tests)
@@ -21,10 +22,10 @@ Contents: [status](#status) · [quick start](#quick-start) · [memory](#memory-a
 
 There now: linear colour and depth surfaces, clears, triangle lists, strips and fans, vertex
 streams in memory, vertex and fragment programs in a neutral instruction set, clipping,
-viewport, scissor, culling, flat and perspective-correct attributes, the depth test, one
-colour target, textures for fragment programs (1D, 2D and cubes, with mip levels), reading a
-surface back. No stencil or blending yet, no 3D textures and no index buffers: see
-[later stages](#later-stages).
+viewport, scissor, culling, flat and perspective-correct attributes, a depth offset, the alpha,
+stencil and depth tests, blending, up to four colour targets with masks, textures for fragment
+programs (1D, 2D and cubes, with mip levels), reading a surface back. No 3D textures and no
+index buffers yet: see [later stages](#later-stages).
 
 ## Quick start
 
@@ -67,7 +68,7 @@ its words:
 | `UAM_GFX_A8R8G8B8` | one 32-bit word, A in the top byte | 0 to 255 for 0 to 1 |
 | `UAM_GFX_RGBA32F` | four 32-bit words, R first | binary32, not clamped |
 | `UAM_GFX_D16` | one 16-bit word | 0 to 65535 for 0 to 1 |
-| `UAM_GFX_D24S8` | one 32-bit word, depth in bits 31:8 | 0 to 2^24 - 1 for 0 to 1; bits 7:0 are kept |
+| `UAM_GFX_D24S8` | one 32-bit word, depth in bits 31:8 | 0 to 2^24 - 1 for 0 to 1; the stencil value, 0 to 255, in bits 7:0 |
 
 The other formats of `uam_gfx_format` are for [textures](#textures) only.
 
@@ -98,15 +99,18 @@ All state comes with the call. In order:
 5. **Facing and culling**, from the area on the surface: `front` says how a front face runs
    as seen with row 0 at the top (so a turned viewport turns the faces). No area: nothing is
    drawn.
-6. **Coverage** inside the scissor and the surfaces' common part.
-7. **Depth test.** The pixel's depth becomes an integer of the surface's format, and the
-   integers are compared: value `func` stored. `write` stores a depth that passes.
-8. **Colour.** The fragment program's colour. With none, attribute 0; white where the vertex
-   stage gives none. A program with a `KIL`, or that writes a depth, runs before step 7:
-   a killed pixel changes nothing, and the program's depth is the one tested. Any other
-   program runs only for blocks of which a pixel passed.
+6. **Coverage** inside the scissor and the part common to the depth surface and every colour
+   target in use.
+7. **Colours.** Those of the fragment program, one for each target; one it does not write is
+   `0, 0, 0, 1`. With no program, colour 0 is attribute 0, or white where the vertex stage gives
+   none, and the others are `0, 0, 0, 1`. A pixel that `KIL` takes changes nothing.
+8. **Tests, blending, masks:** [the pixel's way to memory](#the-pixels-way-to-memory).
 
-`uam_gfx_counts.samples` counts the pixels drawn: they passed step 7 and were not killed.
+A program runs after the stencil and depth tests, and only for blocks of which a pixel passed,
+where that makes no difference: it has no `KIL`, writes no depth, and the alpha test is off.
+
+`uam_gfx_counts.samples` counts the pixels drawn: they were not killed and passed every test. One
+whose colours are all masked counts.
 
 ## Vertices
 
@@ -397,10 +401,95 @@ and those pixels are drawn more than once; there is still no gap.
 These are ember's own rules. They are not the rounding of any real part, none of which is
 public to the last bit.
 
+### The depth offset
+
+`depth_offset` moves a triangle's depth before anything looks at it, a fragment program's window
+input too. A depth that a program writes is taken as it is. The offset is
+
+```
+max(|dz/dx|, |dz/dy|) * slope + steps * r        r = 1 / (2^n - 1), one step of the depth surface
+```
+
+in binary32, with dz the change of the depth from a pixel to the next and n 16 for D16, else 24. The
+sum with the depth is held within 0 to 1. The slope is the triangle's own; of a clipped one that of
+the largest piece it was cut into. With slope and steps 0 nothing is computed. From 0.5 on a
+binary32 is no finer than a 24-bit depth, so there an offset of n steps can come out as n - 1.
+
+## The pixel's way to memory
+
+A pixel that is covered and not killed goes through these steps, always in this order. The first
+that fails ends its way.
+
+1. **Alpha test** (`alpha_test`): colour 0's alpha `func` `ref`, two binary32 values, neither
+   clamped nor rounded first. A NaN passes `NOTEQUAL` and `ALWAYS` only. It works without
+   a colour target too. A pixel that fails changes nothing, the stencil neither.
+2. **Stencil test** (`stencil_test`), with a D24S8 surface only: `(ref & mask) func (stored & mask)`,
+   integers of 8 bits. `stencil[0]` is for every triangle, or with `TWO_SIDED` for those that face
+   front and `stencil[1]` for the others. A pixel that fails stores what `fail` makes of the value.
+3. **Depth test** (`depth_test`): the pixel's depth becomes an integer of the surface's format, and
+   the integers are compared: value `func` stored. A pixel that fails stores the stencil
+   value `zfail` makes. One that passes stores that of `zpass`, and with `write` its depth. A test
+   that is off is passed and stores no depth.
+4. **Blending**, for each target whose bit is in `blend.on`.
+5. **Masks** and the write: the components in `color_keep[i]` stay as they are in target i.
+
+Depth and stencil are in one word, which is read once and written once. Pixels of one draw
+take their turn in the order of the triangles, so each sees what the one before it stored.
+
+**Stencil operations** work on the whole stored value v, whatever `mask` is: `KEEP` v, `ZERO` 0,
+`REPLACE` `ref`, `INCR` and `DECR` v + 1 and v - 1, where 255 and 0 stay, `INCR_WRAP` and `DECR_WRAP`
+the same modulo 256, `INVERT` 255 - v. Then the bits in `keep` are put back as they were.
+
+**Masks are kept as what stays**, so that zero is "all written": `stencil[i].keep` and `color_keep`
+are the complements of a part's write masks. `stencil[i].mask` is no such mask: it says
+which bits are compared, and is 255 for all.
+
+### Blending
+
+S is the drawn colour, D the stored one, C `blend.constant`. The colour (`op_rgb`, `src_rgb`,
+`dst_rgb`) and alpha (`op_a`, `src_a`, `dst_a`) have an equation each, the same for all targets:
+
+| Equation | Result |
+|---|---|
+| `ADD` | `S * src + D * dst` |
+| `SUB`, `RSUB` | `S * src - D * dst`, `D * dst - S * src` |
+| `MIN`, `MAX` | the smaller, the larger of S and D; the factors are not looked at |
+
+| Factor | Value for a component | and 1 minus it |
+|---|---|---|
+| `ZERO` | 0 | `ONE` |
+| `SRC_COLOR`, `DST_COLOR`, `CONST_COLOR` | the same component of S, D, C | `ONE_MINUS_...` |
+| `SRC_ALPHA`, `DST_ALPHA`, `CONST_ALPHA` | alpha of S, D, C | `ONE_MINUS_...` |
+| `SRC_ALPHA_SAT` | the smaller of S's alpha and 1 - D's alpha; for alpha 1 | |
+
+The arithmetic is that of the target's format. This is ember's own rule; how parts round is not
+public.
+
+- **`A8R8G8B8`: exact integers, rounded once.** S and C become integers of 0 to 255 first, as a
+  drawn colour does; D is one. "1" is 255. With f and g the factors,
+
+  ```
+  n = S * f + D * g        (SUB: S * f - D * g; RSUB: D * g - S * f)
+  result = 0 if n <= 0, 255 if n >= 255 * 255, else (n + 127) / 255 rounded down
+  ```
+
+  which is n / 255 to the nearest integer; 255 is odd, so there is no tie. So factors of 1
+  and 0 write what would be written without blending, and a colour blended over its equal with
+  `SRC_ALPHA` and `ONE_MINUS_SRC_ALPHA` is that colour.
+- **`RGBA32F`: binary32, each step rounded**, nothing clamped, the constant neither: `1 - x` first, then
+  the two products, then the sum or difference. `MIN` and `MAX` are the [operations](#operations) of
+  that name with S as a and D as b; so is the smaller one in `SRC_ALPHA_SAT`. A term whose factor
+  is `ZERO` is 0 and D or S is not looked at, so an infinity or a NaN that was there is gone. A factor
+  that merely comes to 0 makes a NaN of an infinity. A NaN is stored as everywhere here.
+
 ## Clears and reading back
 
-`uam_gfx_clear` fills the named surfaces inside the scissor. Depth is given as a word of the
-surface's format; the bits of a D24S8 word that are not depth stay.
+`uam_gfx_clear` fills the named surfaces inside the scissor, each colour target in its own size.
+Depth and stencil are given as a word of the surface's format, and each has its own flag: what is
+not named stays. `UAM_GFX_CLEAR_STENCIL` is refused for a surface that has none. The masks hold
+here too: `color_keep[i]`, and `stencil[0].keep` whether the test is on or not. A device whose
+clears take no notice of its masks sets them to 0 in the state it passes. The tests and
+blending have no part in it.
 
 `uam_gfx_read` gives a rectangle as 32-bit words: a colour surface as `0xAARRGGBB`, which
 is a frame for `uam_video_frame`, a depth surface as its words. It is for tests, dumps and
@@ -431,7 +520,8 @@ code added to `src/gfx` keeps to them):
 - no excess precision: a build with `FLT_EVAL_METHOD` other than 0 is refused;
 - a NaN is stored as `0x7FC00000`, and becomes 0 as an integer; one that a shader program
   computes is that at once;
-- coverage and depth comparisons are integer; conversions to integers are exact;
+- coverage, depth and stencil comparisons are integer, and so is the blending of integer targets;
+  conversions to integers are exact;
 - triangles are drawn in order; how the work is cut into tiles and batches changes nothing.
 
 **The caller's part:** the thread that calls has the default floating-point environment
@@ -453,7 +543,7 @@ restored or replayed run draws the same pixels.
 | | |
 |---|---|
 | Surface side | 16384 pixels |
-| Colour targets in use | 1 (the state has room for 4) |
+| Colour targets | 4, each of its own format, size and byte order; one set of blend equations |
 | Texture side, units | 16384 texels; 16 units, of the fragment stage |
 | Inputs a vertex, attributes a triangle | 16 and 16, of four components |
 | A program | 4096 instructions, 4096 literals, 64 temporaries, 1024 constants, blocks 16 deep, calls 8 deep, 65536 instructions a run |
@@ -470,7 +560,7 @@ stage raises `UAM_ABI_VERSION`.
 
 | Stage | Adds | Where it goes |
 |---|---|---|
-| Output | stencil, blending, colour masks, several targets, polygon offset | the state; `ncolor` up to 4; more bits for `uam_gfx_clear`. A mask is stored so that zero means "written" |
+| More targets | more colour formats to draw to, logic operations, equations for each target | `uam_gfxi_is_color`, `uam_gfxi_encode`, `src/gfx/output.c`; the state. A mask is stored so that zero means "written" |
 | Layouts | swizzled surfaces, compressed formats | `uam_gfx_layout`, `uam_gfx_format`; `address()` and `load()` in `src/gfx/tex.c` for textures |
 | Index buffers | vertices named by numbers in memory | `uam_gfx_draw_info` |
 | More textures | 3D, the vertex stage's own units, depth textures with a comparison, anisotropy | `uam_gfx_texture`, the state; `src/gfx/tex.c` |
@@ -492,8 +582,12 @@ stage raises `UAM_ABI_VERSION`.
   values worked out by hand, the level of detail read off a texture whose level n is n, a second
   sampler written another way, texels that cannot be read, hostile descriptions, and golden
   hashes (`tests/unit/gfx_tex_golden.txt`).
+- `gfx-out` (`tests/unit/test_gfx_out.c`): every stencil function and operation, every blend factor
+  and equation against tables worked out by hand for both kinds of target, the order of the steps,
+  masks, clears, several targets, the depth offset, 20,000 random states against a second model
+  of the pixel's way, and golden hashes (`tests/unit/gfx_out_golden.txt`).
 - `gfx-arith` (`tests/gfx/arith-check.sh`): the library needs no libm name and has no fused
   instruction.
 
-`build/tests/test_gfx --ppm DIR` writes the frames as pictures, and `test_gfx_ir --ppm DIR` and
-`test_gfx_tex --ppm DIR` their own.
+`build/tests/test_gfx --ppm DIR` writes the frames as pictures, and `test_gfx_ir`, `test_gfx_tex`
+and `test_gfx_out` with `--ppm DIR` their own.
