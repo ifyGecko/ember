@@ -17,6 +17,7 @@
 #include "uam/dev/fdc.h"
 #include "uam/dev/i8237.h"
 #include "uam/regs.h"
+#include "uam/world.h"
 
 #define MSR_RQM 0x80
 #define MSR_DIO 0x40
@@ -53,6 +54,7 @@ typedef struct fdc {
     unsigned    bpos;
     uint8_t     x_c, x_h, x_r, x_n, x_eot, x_drive;
     bool        x_mt, x_write;
+    bool        change_told;     /* uam_fdc_insert has warned (not state) */
 } fdc;
 
 static fdc *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, fdc, dev); }
@@ -650,6 +652,12 @@ uam_status uam_fdc_insert(uam_device *dv, unsigned drive, uam_blockdev *bd, bool
     fdc *f = from_dev(dv);
     if (drive > 1 || (bd && bd->sector_size != 512))
         return UAM_ERR_INVALID;
+    if (uam_world_sealed(uam_machine_world(dv->brick.machine)) && !f->change_told) {
+        f->change_told = true;
+        uam_log(UAM_LOG_WARN, "fdc", "%s/%s: the medium of drive %u changed after sealing: the "
+                "change is in no snapshot and no log", uam_machine_name(dv->brick.machine),
+                uam_brick_name(&dv->brick), drive);
+    }
     fdrive *d = &f->d[drive];
     if (d->bd && d->bd != bd)
         uam_backend_take(&d->bd->backend, NULL);   /* ejected */

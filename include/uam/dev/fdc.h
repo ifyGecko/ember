@@ -35,7 +35,8 @@ uam_device *uam_fdc_create(uam_machine *m, const char *name);
 uam_device *uam_fdc_regs(uam_device *fdc);   /* the device itself */
 uam_device *uam_fdc_dir(uam_device *fdc);
 /* Insert a disk image (512-byte sectors) in drive 0 or 1; NULL ejects it.
- * Not owned. A size no standard format has is refused. */
+ * Not owned. A size no standard format has is refused. Before sealing: a change made after
+ * it is in no snapshot and no record log, which a controller warns of the first time. */
 uam_status  uam_fdc_insert(uam_device *fdc, unsigned drive, uam_blockdev *bd, bool read_only);
 
 #endif /* UAM_DEV_FDC_H */
