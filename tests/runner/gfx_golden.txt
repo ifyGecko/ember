@@ -1,5 +1,6 @@
 gfx: frame 0: 5271 samples, hash ca3d647f
 gfx: frame 1: 4510 samples, hash da658609
 gfx: frame 2: 3277 samples, hash a2fbdcc4
+gfx: indexed: 8434 samples, hash 4e57618c
 gfx: done
 picture 3103677468 36878

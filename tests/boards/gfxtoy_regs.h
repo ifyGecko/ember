@@ -33,7 +33,7 @@
 /* The vertex stream: INPUT[i] says where in an element vertex input i is. */
 #define GFXTOY_VERTEX_ADDR   0x060u
 #define GFXTOY_VERTEX_STRIDE 0x064u
-#define GFXTOY_VERTEX_COUNT  0x068u /* up to GFXTOY_MAX_VERTICES */
+#define GFXTOY_VERTEX_COUNT  0x068u /* vertices, or indices: up to GFXTOY_MAX_VERTICES */
 #define GFXTOY_PRIMITIVE     0x06Cu /* enum uam_gfx_prim */
 /* The texture: unit 0, 2D. TEXTURE_FORMAT 0: there is none. */
 #define GFXTOY_TEXTURE_ADDR    0x070u
@@ -45,6 +45,10 @@
 /* A program in memory, for LOAD_VERTEX and LOAD_FRAGMENT. */
 #define GFXTOY_CODE_ADDR    0x090u
 #define GFXTOY_CODE_SIZE    0x094u  /* bits 15:0 instructions, 31:16 literals */
+/* The index buffer: the numbers of the vertices to draw. INDEX_FORMAT 0: they are 0, 1, 2, ... */
+#define GFXTOY_INDEX_ADDR   0x0C0u
+#define GFXTOY_INDEX_FORMAT 0x0C4u  /* GFXTOY_FMT(enum uam_gfx_index_type, 0, be) */
+#define GFXTOY_VERTEX_FIRST 0x0C8u  /* added to every number */
 #define GFXTOY_INPUT(i)     (0x0A0u + 4u * (i))     /* GFXTOY_INPUTS of them, GFXTOY_IN */
 /* GFXTOY_CONSTS vectors of binary32, for both stages */
 #define GFXTOY_CONST(i)     (0x100u + 4u * (i))

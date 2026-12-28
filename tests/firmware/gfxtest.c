@@ -7,7 +7,9 @@
  * a fragment program, then for each frame clears, draws twice and presents, and waits for the
  * end of each command: by polling in the first frame, asleep until the interrupt in the others.
  * After each frame it reads the pixels back and prints "gfx: frame N: S samples, hash H" (FNV-1a
- * of the buffer's 16-bit words), and at the end checks that a command the device refuses says so.
+ * of the buffer's 16-bit words). Then it draws a cube of eight vertices by 36 indices into the
+ * buffer that is not shown, prints "gfx: indexed: ..." the same way, and at the end checks that a
+ * command the device refuses says so.
  * Status 0; else 1 for a wrong ID, 2 for an error of the device, 3 for a missing refusal.
  *
  * No floating point here: positions, colours and constants are the compiler's.
@@ -234,6 +236,44 @@ void work(unsigned n)
     puts_("\r\n");
 }
 
+/* A cube, turned a little: each of its corners is in three faces of two triangles. The first vertex
+ * is not of it: VERTEX_FIRST skips it. */
+static const vertex cube[9] = {
+    { { 9, 9, 9 }, { 0, 0 }, { 0, 0, 0, 0 } },
+    { { -0.6f, -0.6f, -0.6f }, { 0, 0 }, { 32, 32, 32, 255 } },
+    { { 0.6f, -0.6f, -0.6f }, { 1, 0 }, { 255, 32, 32, 255 } },
+    { { -0.6f, 0.6f, -0.6f }, { 0, 1 }, { 32, 255, 32, 255 } },
+    { { 0.6f, 0.6f, -0.6f }, { 1, 1 }, { 255, 255, 32, 255 } },
+    { { -0.6f, -0.6f, 0.6f }, { 1, 1 }, { 32, 32, 255, 255 } },
+    { { 0.6f, -0.6f, 0.6f }, { 0, 1 }, { 255, 32, 255, 255 } },
+    { { -0.6f, 0.6f, 0.6f }, { 1, 0 }, { 32, 255, 255, 255 } },
+    { { 0.6f, 0.6f, 0.6f }, { 0, 0 }, { 255, 255, 255, 255 } },
+};
+#define FACE(a, b, c, d) (a), (b), (c), (c), (b), (d)
+static const uint16_t faces[36] = {
+    FACE(0, 1, 2, 3), FACE(5, 4, 7, 6), FACE(4, 0, 6, 2),
+    FACE(1, 5, 3, 7), FACE(2, 3, 6, 7), FACE(4, 5, 0, 1),
+};
+
+static void indexed(void)
+{
+    const uint16_t *to = &frame[1][0][0];
+    GFX(GFXTOY_COLOR_ADDR) = (uint32_t)(uintptr_t)to;
+    run(GFXTOY_CLEAR, 1);
+    GFX(GFXTOY_VERTEX_ADDR) = (uint32_t)(uintptr_t)cube;
+    GFX(GFXTOY_VERTEX_FIRST) = 1;
+    GFX(GFXTOY_VERTEX_COUNT) = 36;
+    GFX(GFXTOY_INDEX_ADDR) = (uint32_t)(uintptr_t)faces;
+    GFX(GFXTOY_INDEX_FORMAT) = GFXTOY_FMT(UAM_GFX_INDEX_U16, 0, 0);
+    constants(turned[1]);
+    run(GFXTOY_DRAW, 1);
+    puts_("gfx: indexed: ");
+    putdec(GFX(GFXTOY_SAMPLES));
+    puts_(" samples, hash ");
+    puthex(hash_frame(to));
+    puts_("\r\n");
+}
+
 int main(void);
 int main(void)
 {
@@ -271,6 +311,7 @@ int main(void)
 
     for (unsigned n = 0; n < 3; n++)
         work(n);
+    indexed();
 
     /* a program that writes a register there is not */
     GFX(GFXTOY_ENABLE) = 0;

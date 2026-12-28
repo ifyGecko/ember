@@ -219,6 +219,7 @@ static uint32_t clear(gfxtoy *t, const uam_gfx_state *s)
 static uint32_t draw(gfxtoy *t, const uam_gfx_state *s)
 {
     float consts[GFXTOY_CONSTS * 4];
+    const uint32_t x = REG(t, GFXTOY_INDEX_FORMAT);
     uam_gfx_counts n;
     memcpy(consts, &REG(t, GFXTOY_CONST(0)), sizeof consts);
     for (unsigned i = 0; i < 2; i++)
@@ -229,7 +230,10 @@ static uint32_t draw(gfxtoy *t, const uam_gfx_state *s)
         &(uam_gfx_consts){ .vertex = consts, .fragment = consts, .nvertex = GFXTOY_CONSTS,
                            .nfragment = GFXTOY_CONSTS },
         &(uam_gfx_draw_info){ .prim = (uint8_t)(REG(t, GFXTOY_PRIMITIVE) & 3),
-                              .count = REG(t, GFXTOY_VERTEX_COUNT) }, &n);
+                              .count = REG(t, GFXTOY_VERTEX_COUNT),
+                              .first = REG(t, GFXTOY_VERTEX_FIRST),
+                              .index = { .addr = REG(t, GFXTOY_INDEX_ADDR), .type = (uint8_t)x,
+                                         .endian = x >> 16 & 1 ? UAM_ACC_BE : UAM_ACC_LE } }, &n);
     REG(t, GFXTOY_SAMPLES) = (uint32_t)n.samples;
     return error_of(t, st, n.fault_addr);
 }
@@ -351,6 +355,8 @@ static const uam_reg gfxtoy_regs[] = {
     RW("TEXTURE_SIZE", GFXTOY_TEXTURE_SIZE), RW("TEXTURE_FORMAT", GFXTOY_TEXTURE_FORMAT),
     RW("TEXTURE_SAMPLER", GFXTOY_TEXTURE_SAMPLER),
     RW("CODE_ADDR", GFXTOY_CODE_ADDR), RW("CODE_SIZE", GFXTOY_CODE_SIZE),
+    RW("INDEX_ADDR", GFXTOY_INDEX_ADDR), RW("INDEX_FORMAT", GFXTOY_INDEX_FORMAT),
+    RW("VERTEX_FIRST", GFXTOY_VERTEX_FIRST),
     { AT("INPUT", GFXTOY_INPUT(0)), .count = GFXTOY_INPUTS, .stride = 4, .wmask = 0xFFFFFFFFu },
     { AT("CONST", GFXTOY_CONST(0)), .count = GFXTOY_CONSTS * 4, .stride = 4, .wmask = 0xFFFFFFFFu },
 };
