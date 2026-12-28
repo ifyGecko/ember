@@ -240,6 +240,9 @@ uam_gfx_replay = executable('uam-gfx-replay', 'tools/uam-gfx-replay.c',
   dependencies: uam_dep,
   install: true)
 
+# The same stream drawn with the host's GPU, where its libraries are (-Dgfx_view).
+subdir('tools/gfx-view')
+
 # The monitor's client (uam-run --monitor SPEC); it needs nothing of libuam.
 uam_mon = executable('uam-mon', 'tools/uam-mon.c',
   install: true)
