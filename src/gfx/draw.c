@@ -15,10 +15,7 @@
 /* A position with a coordinate this large, an infinity or a NaN drops its triangle. */
 #define POS_MAX 0x1p100f
 
-typedef struct corner {
-    float p[4];
-    float a[UAM_GFXI_MAX_ATTR][4];
-} corner;
+typedef uam_gfxi_corner corner;
 
 /* How far inside the plane the position is; its sign is exact. */
 static float distance(const float *p, unsigned plane, unsigned clip_z)
@@ -126,21 +123,31 @@ static void to_window(const uam_gfx_state *s, const corner *c, unsigned nattr,
     memcpy(v->attr, c->a, nattr * sizeof c->a[0]);
 }
 
-/* A triangle of the draw: its corners in order, and the one that gives the flat attributes. */
-static void triangle(uam_gfx *g, const uam_gfx_draw_info *d, const uint32_t idx[3],
-                     uint32_t provoking)
+/* Vertex n after the vertex stage. */
+static const corner *vertex(uam_gfx *g, uint32_t n)
+{
+    const unsigned i = n % UAM_GFXI_CACHE;
+    if (!g->cache[i].valid || g->cache[i].n != n) {
+        g->cache[i].valid = true;
+        g->cache[i].n = n;
+        uam_gfxi_vertex(g, n, &g->cache[i].v);
+    }
+    return &g->cache[i].v;
+}
+
+/* A triangle of the draw: its corners in order, and which gives the flat attributes. */
+static void triangle(uam_gfx *g, const uint32_t idx[3], unsigned provoking)
 {
     const uam_gfx_state *s = g->s;
-    const size_t vec = (size_t)d->ninputs * 4;
-    corner v[UAM_GFXI_MAX_POLY];
+    const size_t size = offsetof(corner, a) + g->nattr * sizeof(float[4]);
+    corner v[UAM_GFXI_MAX_POLY], flat;
     for (unsigned i = 0; i < 3; i++) {
-        const float *in = d->inputs + idx[i] * vec;
+        memcpy(&v[i], vertex(g, idx[i]), size);
         for (unsigned k = 0; k < 4; k++)
-            if (!(in[k] > -POS_MAX && in[k] < POS_MAX))
+            if (!(v[i].p[k] > -POS_MAX && v[i].p[k] < POS_MAX))
                 return;
-        memcpy(v[i].p, in, sizeof v[i].p);
-        memcpy(v[i].a, in + 4, g->nattr * sizeof v[i].a[0]);
     }
+    memcpy(&flat, &v[provoking], size);
     const unsigned n = clip(v, 3, s->clip_z, g->nattr);
     if (!n)
         return;
@@ -148,13 +155,12 @@ static void triangle(uam_gfx *g, const uam_gfx_draw_info *d, const uint32_t idx[
         g->npieces + n > UAM_GFXI_PIECES)
         uam_gfxi_flush(g);
     const uint32_t first = g->nverts;
-    const float *flat = d->inputs + provoking * vec + 4;
     for (unsigned i = 0; i < n; i++) {
         uam_gfxi_vert *o = &g->verts[g->nverts++];
         to_window(s, &v[i], g->nattr, o);
         for (unsigned k = 0; k < g->nattr; k++)
             if (s->flat >> k & 1)
-                memcpy(o->attr[k], flat + 4 * k, sizeof o->attr[k]);
+                memcpy(o->attr[k], flat.a[k], sizeof o->attr[k]);
     }
     uam_gfxi_add_poly(g, first, n);
 }
@@ -179,11 +185,28 @@ static bool state_ok(const uam_gfx_state *s)
         return false;
     if (s->depth.format && (!uam_gfxi_is_depth(s->depth.format) || !uam_gfxi_surface_ok(&s->depth)))
         return false;
+    for (unsigned i = 0; i < UAM_GFX_MAX_INPUTS; i++)
+        if (!uam_gfxi_stream_ok(&s->stream[i]))
+            return false;
     return s->scissor_on <= 1 && s->cull <= (UAM_GFX_CULL_FRONT | UAM_GFX_CULL_BACK) &&
            s->front <= UAM_GFX_FRONT_CW && s->clip_z <= UAM_GFX_CLIP_Z_ZERO &&
            s->provoking <= UAM_GFX_PROVOKING_FIRST && s->depth_test.test <= 1 &&
            s->depth_test.write <= 1 && s->depth_test.func <= UAM_GFX_ALWAYS &&
            viewport_ok(&s->viewport);
+}
+
+/* The attributes the fragment stage reads: 0 up to the last it names. */
+static unsigned attributes(const uam_gfx *g)
+{
+    if (g->fp) {
+        unsigned n = UAM_GFX_MAX_ATTRS;
+        while (n && !(g->fp->inputs >> (n - 1) & 1))
+            n--;
+        return n;
+    }
+    /* the fixed stage: attribute 0, where the vertex stage gives one */
+    return g->s->ncolor && (g->vp ? g->vp->outputs >> UAM_GFX_OUT_ATTR(0) & 1
+                                  : uam_gfxi_has_input(g->s, g->d, 1)) ? 1 : 0;
 }
 
 /* ---- the draw ------------------------------------------------------------------------------------- */
@@ -194,17 +217,23 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
 {
     if (out)
         memset(out, 0, sizeof *out);
-    if (!g || !s || !d || vp || fp || k || !state_ok(s))
+    if (!g || !s || !d || (vp && vp->stage != UAM_GFX_STAGE_VERTEX) ||
+        (fp && fp->stage != UAM_GFX_STAGE_FRAGMENT) || !state_ok(s))
         return UAM_ERR_INVALID;
-    if (d->prim > UAM_GFX_TRIANGLE_FAN || !d->ninputs || d->ninputs > UAM_GFX_MAX_INPUTS ||
-        (d->count && !d->inputs))
+    if (d->prim > UAM_GFX_TRIANGLE_FAN || d->ninputs > UAM_GFX_MAX_INPUTS ||
+        (d->count && d->ninputs && !d->inputs) || (!vp && !uam_gfxi_has_input(s, d, 0)))
         return UAM_ERR_INVALID;
 
     memset(&g->counts, 0, sizeof g->counts);
     g->s = s;
+    g->d = d;
+    g->vp = vp;
+    g->fp = fp;
+    g->k = k;
+    for (unsigned i = 0; i < UAM_GFXI_CACHE; i++)
+        g->cache[i].valid = false;
     g->npolys = g->nverts = g->npieces = 0;
-    /* the fixed fragment stage reads attribute 0 */
-    g->nattr = s->ncolor && d->ninputs > 1 ? 1 : 0;
+    g->nattr = attributes(g);
     unsigned w = UAM_GFX_MAX_DIM, h = UAM_GFX_MAX_DIM;
     if (s->ncolor) {
         w = s->color[0].w;
@@ -222,20 +251,24 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
     for (uint32_t i = 0; i < ntri; i++) {
         switch (d->prim) {
         case UAM_GFX_TRIANGLES:
-            triangle(g, d, (const uint32_t[]){ 3 * i, 3 * i + 1, 3 * i + 2 },
-                     first ? 3 * i : 3 * i + 2);
+            triangle(g, (const uint32_t[]){ 3 * i, 3 * i + 1, 3 * i + 2 }, first ? 0 : 2);
             break;
         case UAM_GFX_TRIANGLE_STRIP:
-            triangle(g, d, i & 1 ? (const uint32_t[]){ i + 1, i, i + 2 }
-                                 : (const uint32_t[]){ i, i + 1, i + 2 }, first ? i : i + 2);
+            if (i & 1)
+                triangle(g, (const uint32_t[]){ i + 1, i, i + 2 }, first ? 1 : 2);
+            else
+                triangle(g, (const uint32_t[]){ i, i + 1, i + 2 }, first ? 0 : 2);
             break;
         default:
-            triangle(g, d, (const uint32_t[]){ 0, i + 1, i + 2 }, first ? i + 1 : i + 2);
+            triangle(g, (const uint32_t[]){ 0, i + 1, i + 2 }, first ? 1 : 2);
             break;
         }
     }
     uam_gfxi_flush(g);
     g->s = NULL;
+    g->d = NULL;
+    g->vp = g->fp = NULL;
+    g->k = NULL;
     if (out)
         *out = g->counts;
     return g->counts.faults ? UAM_ERR_FAULT : UAM_OK;

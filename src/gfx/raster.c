@@ -50,7 +50,7 @@ void uam_gfxi_add_poly(uam_gfx *g, uint32_t first, unsigned n)
         total += area_of(&v[0], &v[i], &v[i + 1]);
     /* rows count downwards: a positive area runs clockwise as the surface is seen */
     const bool front = s->front == UAM_GFX_FRONT_CW ? total > 0 : total < 0;
-    uam_gfxi_poly p = { .piece = g->npieces };
+    uam_gfxi_poly p = { .piece = g->npieces, .front = front };
     int32_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
     for (unsigned i = 0; i < n; i++) {
         x0 = min32(x0, v[i].x);
@@ -85,6 +85,15 @@ void uam_gfxi_add_poly(uam_gfx *g, uint32_t first, unsigned n)
 }
 
 /* ---- pixels -------------------------------------------------------------------------------- */
+
+/* The three edge functions of a piece at the centre of pixel (x, y). */
+static void edges(const uam_gfxi_piece *q, int32_t x, int32_t y, int64_t e[3])
+{
+    const int64_t px = (int64_t)x * UAM_GFXI_SUB + UAM_GFXI_SUB / 2;
+    const int64_t py = (int64_t)y * UAM_GFXI_SUB + UAM_GFXI_SUB / 2;
+    for (unsigned i = 0; i < 3; i++)
+        e[i] = q->e[i].a * px + q->e[i].b * py + q->e[i].c;
+}
 
 /* The piece of the polygon that pixel (x, y) is drawn from, with e its three edge functions
  * there; NULL: not covered. */
@@ -149,39 +158,136 @@ static bool depth_test(uam_gfx *g, float z, unsigned tx, unsigned ty)
     return true;
 }
 
-static void shade(uam_gfx *g, const uam_gfxi_piece *q, const int64_t e[3], unsigned tx,
-                  unsigned ty)
+/* A pixel's place in its piece: the depth, 1 / w, and the weights of corners 1 and 2. */
+typedef struct place {
+    const uam_gfxi_vert *v0, *v1, *v2;
+    float l0, l1, l2;       /* on the surface */
+    float z, iw, p1, p2;    /* iw, p1 and p2: after perspective() */
+} place;
+
+static place locate(const uam_gfx *g, const uam_gfxi_piece *q, const int64_t e[3])
 {
-    const uam_gfxi_vert *v0 = &g->verts[q->v[0]], *v1 = &g->verts[q->v[1]],
-                        *v2 = &g->verts[q->v[2]];
+    place a = { .v0 = &g->verts[q->v[0]], .v1 = &g->verts[q->v[1]], .v2 = &g->verts[q->v[2]] };
     /* The pixel's weights on the surface. Differences from corner 0 keep a value that is
      * equal at the three corners as it is. */
     const float area = (float)q->area;
-    const float l0 = (float)e[0] / area, l1 = (float)e[1] / area, l2 = (float)e[2] / area;
-    const float z = v0->z + l1 * (v1->z - v0->z) + l2 * (v2->z - v0->z);
-    if (!depth_test(g, z, tx, ty))
+    a.l0 = (float)e[0] / area;
+    a.l1 = (float)e[1] / area;
+    a.l2 = (float)e[2] / area;
+    a.z = a.v0->z + a.l1 * (a.v1->z - a.v0->z) + a.l2 * (a.v2->z - a.v0->z);
+    return a;
+}
+
+static void perspective(place *a)
+{
+    /* 1 / w is linear on the surface; the weights before the division by w follow */
+    a->iw = a->l0 * a->v0->iw + a->l1 * a->v1->iw + a->l2 * a->v2->iw;
+    a->p1 = a->l1 * a->v1->iw / a->iw;
+    a->p2 = a->l2 * a->v2->iw / a->iw;
+}
+
+static void attribute(const uam_gfx *g, const place *a, unsigned k, float out[4])
+{
+    const float *a0 = a->v0->attr[k], *a1 = a->v1->attr[k], *a2 = a->v2->attr[k];
+    if (g->s->flat >> k & 1)
+        memcpy(out, a0, 4 * sizeof out[0]);
+    else
+        for (unsigned i = 0; i < 4; i++)
+            out[i] = uam_gfxi_canon(a0[i] + a->p1 * (a1[i] - a0[i]) + a->p2 * (a2[i] - a0[i]));
+}
+
+/* A covered pixel with the fixed fragment stage. */
+static void shade(uam_gfx *g, const uam_gfxi_piece *q, const int64_t e[3], unsigned tx,
+                  unsigned ty)
+{
+    place a = locate(g, q, e);
+    if (!depth_test(g, a.z, tx, ty))
         return;
     g->counts.samples++;
     if (!g->color.s)
         return;
-
-    /* 1 / w is linear on the surface; the weights before the division by w follow */
-    const float iw = l0 * v0->iw + l1 * v1->iw + l2 * v2->iw;
-    const float p1 = l1 * v1->iw / iw, p2 = l2 * v2->iw / iw;
-    float attr[UAM_GFXI_MAX_ATTR][4];
-    for (unsigned k = 0; k < g->nattr; k++) {
-        const float *a0 = v0->attr[k], *a1 = v1->attr[k], *a2 = v2->attr[k];
-        if (g->s->flat >> k & 1)
-            memcpy(attr[k], a0, sizeof attr[k]);
-        else
-            for (unsigned i = 0; i < 4; i++)
-                attr[k][i] = a0[i] + p1 * (a1[i] - a0[i]) + p2 * (a2[i] - a0[i]);
+    float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    if (g->nattr) {
+        perspective(&a);
+        attribute(g, &a, 0, color);
     }
-    /* the fixed fragment stage */
-    static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-    uam_gfxi_encode(g->color.s, g->nattr ? attr[0] : white,
-                    uam_gfxi_tile_px(g, &g->color, tx, ty));
+    uam_gfxi_encode(g->color.s, color, uam_gfxi_tile_px(g, &g->color, tx, ty));
     uam_gfxi_tile_dirty(&g->color, tx, ty);
+}
+
+/* The 2 x 2 block of pixels from (x, y), both even, with the fragment program. Those outside
+ * `box` or not covered help only: they give the program its differences, with the values the
+ * triangle's plane has there, and are not drawn. (tx, ty): the block's place in the tile. */
+static void shade_block(uam_gfx *g, const uam_gfxi_poly *p, const uam_gfxi_area *box, int32_t x,
+                        int32_t y, unsigned tx, unsigned ty)
+{
+    const uam_gfx_program *fp = g->fp;
+    const uam_gfxi_piece *q[4] = { NULL }, *any = NULL;
+    int64_t e[4][3];
+    unsigned in = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        const int32_t px = x + (int32_t)(i & 1), py = y + (int32_t)(i >> 1);
+        if (px < box->x0 || px >= box->x1 || py < box->y0 || py >= box->y1)
+            continue;
+        q[i] = cover(g, p, px, py, e[i]);
+        if (q[i]) {
+            in |= 1u << i;
+            any = any ? any : q[i];
+        }
+    }
+    if (!in)
+        return;
+    place a[4];
+    for (unsigned i = 0; i < 4; i++) {
+        if (!q[i])
+            edges(any, x + (int32_t)(i & 1), y + (int32_t)(i >> 1), e[i]);
+        a[i] = locate(g, q[i] ? q[i] : any, e[i]);
+    }
+    /* a program that takes no pixel and gives no depth is run only for pixels that are seen */
+    const bool late = fp->kills || (fp->outputs >> UAM_GFX_OUT_DEPTH & 1);
+    if (!late) {
+        for (unsigned i = 0; i < 4; i++)
+            if ((in >> i & 1) && !depth_test(g, a[i].z, tx + (i & 1), ty + (i >> 1)))
+                in &= ~(1u << i);
+        if (!in)
+            return;
+    }
+    if (late || g->color.s) {
+        uam_gfxi_vm *vm = &g->vm;
+        for (unsigned i = 0; i < 4; i++) {
+            perspective(&a[i]);
+            for (unsigned k = 0; k < g->nattr; k++) {
+                float v[4];
+                if (!(fp->inputs >> k & 1))
+                    continue;
+                attribute(g, &a[i], k, v);
+                for (unsigned c = 0; c < 4; c++)
+                    memcpy(&vm->in[k][c][i], &v[c], sizeof v[c]);
+            }
+            float (*w)[4] = vm->in[UAM_GFX_IN_WINDOW];
+            w[0][i] = (float)(x + (int32_t)(i & 1)) + 0.5f;
+            w[1][i] = (float)(y + (int32_t)(i >> 1)) + 0.5f;
+            w[2][i] = uam_gfxi_canon(a[i].z);
+            w[3][i] = uam_gfxi_canon(a[i].iw);
+            for (unsigned c = 0; c < 4; c++)
+                vm->in[UAM_GFX_IN_FACE][c][i] = p->front ? 1.0f : -1.0f;
+        }
+        uam_gfxi_exec(vm, fp, g->k, 15, in);
+        g->counts.stopped += vm->stopped;
+        in &= ~vm->killed;
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        const unsigned px = tx + (i & 1), py = ty + (i >> 1);
+        if (!(in >> i & 1) || (late && !depth_test(g, g->vm.out[UAM_GFX_OUT_DEPTH][0][i], px, py)))
+            continue;
+        g->counts.samples++;
+        if (!g->color.s)
+            continue;
+        const float (*o)[4] = (const float (*)[4])g->vm.out[UAM_GFX_OUT_COLOR(0)];
+        const float color[4] = { o[0][i], o[1][i], o[2][i], o[3][i] };
+        uam_gfxi_encode(g->color.s, color, uam_gfxi_tile_px(g, &g->color, px, py));
+        uam_gfxi_tile_dirty(&g->color, px, py);
+    }
 }
 
 /* ---- tiles ------------------------------------------------------------------------------------ */
@@ -212,6 +318,13 @@ void uam_gfxi_flush(uam_gfx *g)
                 const uam_gfxi_poly *p = &g->polys[i];
                 const int32_t x0 = max32(p->box.x0, tx), x1 = min32(p->box.x1, tx + side);
                 const int32_t y0 = max32(p->box.y0, ty), y1 = min32(p->box.y1, ty + side);
+                if (g->fp) {
+                    const uam_gfxi_area box = { x0, y0, x1, y1 };
+                    for (int32_t y = y0 & ~1; y < y1; y += 2)
+                        for (int32_t x = x0 & ~1; x < x1; x += 2)
+                            shade_block(g, p, &box, x, y, (unsigned)(x - tx), (unsigned)(y - ty));
+                    continue;
+                }
                 for (int32_t y = y0; y < y1; y++)
                     for (int32_t x = x0; x < x1; x++) {
                         int64_t e[3];

@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "uam/gfx.h"
+#include "uam/gfx_ir.h"
 #include "uam/video.h"
 
 static int n_checks, n_failed;
@@ -1092,8 +1093,17 @@ static void test_refusals(void)
                                       { .prim = 3, .ninputs = 2, .count = 3, .inputs = v[0].p } };
     for (unsigned i = 0; i < UAM_ARRAY_LEN(bad); i++)
         CHECK(uam_gfx_draw(G, &good, NULL, NULL, NULL, &bad[i], NULL) == UAM_ERR_INVALID, "draw %u", i);
-    CHECK(uam_gfx_draw(G, &good, (const uam_gfx_program *)(const void *)v, NULL, NULL, &d, NULL)
-          == UAM_ERR_INVALID, "a program");
+    /* a program of the other stage (test_gfx_ir.c has the rest about programs) */
+    const uam_gfx_ins end = { 0 };
+    for (uint8_t stage = 0; stage < 2; stage++) {
+        uam_gfx_program *p = uam_gfx_program_create(&(uam_gfx_code){ .stage = stage, .nins = 1,
+                                                                     .ins = &end }, NULL, 0);
+        CHECK(p != NULL, "an empty program");
+        CHECK(uam_gfx_draw(G, &good, stage == UAM_GFX_STAGE_FRAGMENT ? p : NULL,
+                           stage == UAM_GFX_STAGE_VERTEX ? p : NULL, NULL, &d, NULL)
+              == UAM_ERR_INVALID, "a program of the other stage");
+        uam_gfx_program_destroy(p);
+    }
     CHECK(uam_gfx_clear(G, &good, UAM_GFX_CLEAR_COLOR(1), c, 0) == UAM_ERR_INVALID &&
           uam_gfx_clear(G, &good, 1u << 9, c, 0) == UAM_ERR_INVALID &&
           uam_gfx_clear(G, &good, UAM_GFX_CLEAR_COLOR(0), NULL, 0) == UAM_ERR_INVALID, "clear");

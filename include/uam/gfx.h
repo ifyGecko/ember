@@ -47,6 +47,7 @@ typedef struct uam_gfx uam_gfx;
 #define UAM_GFX_MAX_DIM     16384u   /* a surface's largest width and height */
 #define UAM_GFX_MAX_COLOR   4u       /* colour targets in the state (one can be used yet) */
 #define UAM_GFX_MAX_INPUTS  16u      /* four-component inputs of a vertex */
+#define UAM_GFX_MAX_ATTRS   16u      /* four-component attributes of a triangle */
 #define UAM_GFX_VIEWPORT_MAX 32768.0f  /* no edge of a viewport lies further from 0 */
 
 /* ---- memory and surfaces ------------------------------------------------------------- */
@@ -119,6 +120,31 @@ typedef struct uam_gfx_depth {
     uint8_t func;           /* enum uam_gfx_func */
 } uam_gfx_depth;
 
+/* What one element of a vertex stream is: words of one size, a word a component. */
+enum uam_gfx_vtype {
+    UAM_GFX_V_NONE = 0,     /* no stream */
+    UAM_GFX_V_F32,          /* binary32 */
+    UAM_GFX_V_F16,          /* binary16 */
+    UAM_GFX_V_SNORM16,      /* signed 16 bits: v / 32767, not below -1 */
+    UAM_GFX_V_SINT16,       /* signed 16 bits: v */
+    UAM_GFX_V_UNORM8,       /* a byte: v / 255 */
+    UAM_GFX_V_UINT8,        /* a byte: v */
+    UAM_GFX_V_SNORM_10_11_11, /* one 32-bit word, z in bits 31:22, y in 21:11, x in 10:0,
+                             * signed: v / 511, 1023, 1023, not below -1; ncomp is 3 */
+};
+
+/* Vertex input i in the memory the device reaches: element n lies at addr + n * stride (modulo
+ * 2^64). Components an element does not have are 0, 0, 0, 1. */
+typedef struct uam_gfx_stream {
+    uint64_t addr;
+    uint32_t stride;        /* bytes from an element to the next; 0: one for all */
+    uint32_t divisor;       /* 0: element n is vertex n's; d: every vertex of a draw takes
+                             * element `instance` / d */
+    uint8_t  type;          /* enum uam_gfx_vtype */
+    uint8_t  ncomp;         /* components, 1 .. 4 */
+    uint8_t  endian;        /* byte order of each word: UAM_ACC_LE or UAM_ACC_BE */
+} uam_gfx_stream;
+
 /* Plain data. */
 typedef struct uam_gfx_state {
     uam_gfx_surface  color[UAM_GFX_MAX_COLOR];
@@ -133,14 +159,14 @@ typedef struct uam_gfx_state {
     uam_gfx_rect     scissor;
     uam_gfx_viewport viewport;
     uam_gfx_depth    depth_test;
+    uam_gfx_stream   stream[UAM_GFX_MAX_INPUTS];    /* vertex input i from memory */
 } uam_gfx_state;
 
 /* ---- drawing ----------------------------------------------------------------------------- */
 
-/* Shader programs and their constants: not there yet (docs/gfx.md, "Later stages"). A NULL
- * program is a fixed stage and stays one:
+/* Shader programs and their constants: uam/gfx_ir.h. A NULL program is a fixed stage:
  *   vertex    input 0 is the position in clip space, input i + 1 is attribute i
- *   fragment  colour 0 is attribute 0, or 1, 1, 1, 1 where a vertex has no attribute */
+ *   fragment  colour 0 is attribute 0, or 1, 1, 1, 1 where the vertex stage gives none */
 typedef struct uam_gfx_program uam_gfx_program;
 typedef struct uam_gfx_consts  uam_gfx_consts;
 
@@ -152,20 +178,29 @@ enum uam_gfx_prim {
 
 /* The vertices of a draw. Triangle i's first vertex, for flat attributes, is vertex 3i, i or
  * i + 1 of a list, a strip or a fan, and its last 3i + 2, i + 2 or i + 2. Vertices that
- * complete no triangle are ignored. */
+ * complete no triangle are ignored.
+ *
+ * Input i of a vertex comes from the first of these that there is: stream i of the state; the
+ * vertex's vector i of `inputs`, for i < ninputs; vector i of `fixed`; 0, 0, 0, 1. Without a
+ * vertex program, one of the first three must give input 0. */
 typedef struct uam_gfx_draw_info {
     uint8_t      prim;          /* enum uam_gfx_prim */
-    uint8_t      ninputs;       /* inputs a vertex, 1 .. UAM_GFX_MAX_INPUTS */
+    uint8_t      ninputs;       /* vectors a vertex in `inputs`, 0 .. UAM_GFX_MAX_INPUTS */
     uint32_t     count;         /* vertices */
     const float *inputs;        /* count * ninputs * 4 values: vertex after vertex, input
                                  * after input, x y z w */
+    uint32_t     first;         /* the first vertex's number in the streams (modulo 2^32) */
+    uint32_t     instance;      /* for streams with a divisor */
+    const float *fixed;         /* NULL, or UAM_GFX_MAX_INPUTS * 4 values: one of each input for
+                                 * every vertex */
 } uam_gfx_draw_info;
 
 /* What a call did. */
 typedef struct uam_gfx_counts {
-    uint64_t samples;           /* pixels that passed the depth test */
+    uint64_t samples;           /* pixels drawn: they passed the depth test, none was killed */
     uint64_t faults;            /* memory accesses that failed */
     uint64_t fault_addr;        /* the first one's address */
+    uint64_t stopped;           /* runs of a program ended by UAM_GFX_MAX_STEPS (gfx_ir.h) */
 } uam_gfx_counts;
 
 /* A context over `mem` (copied). NULL: out of memory, or a callback is missing. */
@@ -183,7 +218,8 @@ void       uam_gfx_destroy(uam_gfx *g);     /* NULL: nothing */
 uam_status uam_gfx_clear(uam_gfx *g, const uam_gfx_state *s, unsigned what,
                          const float rgba[4], uint32_t zs);
 
-/* Draw. vp, fp and k are NULL (above). `out`, if not NULL, is what the draw did.
+/* Draw. vp and fp are NULL (above) or programs of their stage; k is their constants, or NULL:
+ * all 0. `out`, if not NULL, is what the draw did.
  *
  * Both calls return UAM_ERR_INVALID, with nothing done, for a state, a set or a draw outside
  * what this header describes, and UAM_ERR_FAULT when a memory access failed: a failed read

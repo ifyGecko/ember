@@ -6,15 +6,17 @@
  * in the host's binary32, which IEEE 754 makes the same everywhere for the operations used
  * here, as long as every file of src/gfx keeps to these rules (docs/gfx.md, "Determinism"):
  *
- *   1. float only, and only + - * / and comparisons (later the square root, which IEEE 754
- *      rounds correctly too). No double, no libm function, no <math.h>, no builtin.
+ *   1. float only, and only + - * / and comparisons. No double, no libm function, no
+ *      <math.h>, no builtin: elem.c makes the square root and the other functions of these.
  *   2. No contraction: a * b + c is two roundings on every host. meson.build compiles these
  *      files with -fno-fast-math -ffp-contract=off, after every other flag, so that a
  *      builder's own flags do not undo it; the checks below refuse what the compiler lets us
  *      see. An AArch64 compiler fuses by default: this is the rule that breaks silently.
  *   3. FLT_EVAL_METHOD is 0: no excess precision (an x87 build is refused below).
  *   4. A NaN's sign and payload differ between hosts. None leaves the library: a NaN stored
- *      as a float is UAM_GFXI_NAN, a NaN converted to an integer is 0.
+ *      as a float is UAM_GFXI_NAN, a NaN converted to an integer is 0. A shader program can
+ *      look at a register's bits, so there a NaN that arithmetic made becomes UAM_GFXI_NAN at
+ *      once (uam_gfxi_canon); one that is only moved keeps its bits.
  *   5. A float becomes an integer through uam_gfxi_unorm (exact, integer arithmetic) or a cast
  *      of a value already known to be in range; never a cast that could overflow, which
  *      C leaves undefined and hosts do differently.
@@ -33,6 +35,7 @@
 #include <string.h>
 
 #include "uam/gfx.h"
+#include "uam/gfx_ir.h"
 
 #if defined(__FAST_MATH__)
 #error "src/gfx is not to be compiled with fast-math (rule 2)"
@@ -53,6 +56,19 @@ static inline uint32_t uam_gfxi_bits(float v)
     uint32_t b;
     memcpy(&b, &v, sizeof b);
     return b;
+}
+
+static inline float uam_gfxi_float(uint32_t b)
+{
+    float v;
+    memcpy(&v, &b, sizeof v);
+    return v;
+}
+
+/* A computed value, a NaN as the one pattern (rule 4). */
+static inline float uam_gfxi_canon(float v)
+{
+    return v != v ? uam_gfxi_float(UAM_GFXI_NAN) : v;
 }
 
 /* The bits stored for a value (rule 4). */
@@ -88,6 +104,58 @@ static inline void uam_gfxi_put(uint8_t *p, unsigned n, unsigned endian, uint32_
     for (unsigned i = 0; i < n; i++)
         p[i] = (uint8_t)(v >> 8 * (endian == UAM_ACC_BE ? n - 1 - i : i));
 }
+
+/* The functions of shader programs (elem.c), for every value. A NaN they return is
+ * UAM_GFXI_NAN. */
+float    uam_gfxi_floor(float v);
+float    uam_gfxi_sqrt(float v);            /* correctly rounded */
+float    uam_gfxi_rsq(float v);
+float    uam_gfxi_ex2(float v);
+float    uam_gfxi_lg2(float v);
+float    uam_gfxi_pow(float a, float b);
+float    uam_gfxi_sin(float v);
+float    uam_gfxi_cos(float v);
+uint32_t uam_gfxi_to_half(float v);         /* to nearest, a tie to even */
+float    uam_gfxi_from_half(uint32_t h);
+
+/* ---- shader programs (ir.c, exec.c) ------------------------------------------------------- */
+
+typedef struct uam_gfxi_ins {
+    uam_gfx_ins i;
+    uint16_t    to;         /* IF: its ELSE or ENDIF; ELSE: its ENDIF; LOOP: its ENDLOOP;
+                             * ENDLOOP: its LOOP; BRA, CALL: the target */
+    uint16_t    out;        /* the ELSE, ENDIF or ENDLOOP that ends the block it stands in; the
+                             * number of instructions outside every block */
+} uam_gfxi_ins;
+
+struct uam_gfx_program {
+    uint8_t      stage;
+    bool         kills;             /* has a KIL */
+    uint32_t     nins, nlits;
+    uint32_t     ntemps;            /* temporaries it can touch */
+    uint32_t     inputs, outputs;   /* registers it can read and write, a bit each */
+    float       *lits;              /* after ins, in the same allocation */
+    uam_gfxi_ins ins[];
+};
+
+/* The registers of a run of up to four invocations at once: a vertex in place 0, or the 2 x 2
+ * block of pixels 0 1 / 2 3. [register][component][pixel]; everything is computed for all four
+ * and written for those that run. */
+#define UAM_GFXI_NIN (UAM_GFX_IN_FACE + 1)
+typedef struct uam_gfxi_vm {
+    float    in[UAM_GFXI_NIN][4][4];            /* set by the caller */
+    float    out[UAM_GFX_MAX_OUTPUTS][4][4];
+    float    temp[UAM_GFX_MAX_TEMPS][4][4];
+    int32_t  addr[UAM_GFX_MAX_ADDRS][4][4];
+    uint8_t  cond[UAM_GFX_MAX_CONDS][4][4];     /* one of exec.c's four classes */
+    unsigned killed;                            /* pixels KIL took, a set */
+    bool     stopped;                           /* after UAM_GFX_MAX_STEPS */
+} uam_gfxi_vm;
+
+/* Run p for the set `run` of places, of which those in `real` are wanted (the others are
+ * there for differences). k may be NULL. */
+void uam_gfxi_exec(uam_gfxi_vm *vm, const uam_gfx_program *p, const uam_gfx_consts *k,
+                   unsigned run, unsigned real);
 
 /* ---- surfaces (surface.c) ------------------------------------------------------------------ */
 
@@ -140,9 +208,9 @@ static inline void uam_gfxi_tile_dirty(uam_gfxi_tile *t, unsigned x, unsigned y)
         t->hi[y] = (uint8_t)(x + 1);
 }
 
-/* ---- a draw (draw.c, raster.c) --------------------------------------------------------------- */
+/* ---- a draw (draw.c, vertex.c, raster.c) ----------------------------------------------------- */
 
-#define UAM_GFXI_MAX_ATTR  UAM_GFX_MAX_INPUTS
+#define UAM_GFXI_MAX_ATTR  UAM_GFX_MAX_ATTRS
 #define UAM_GFXI_MAX_POLY  10u  /* corners of a triangle cut by seven planes */
 #define UAM_GFXI_SUB       256  /* window positions are in 1/256 of a pixel */
 
@@ -167,6 +235,7 @@ typedef struct uam_gfxi_piece {
 typedef struct uam_gfxi_poly {
     uint32_t      piece;    /* the first, in the batch's pieces */
     uint32_t      npieces;
+    bool          front;    /* it faces front */
     uam_gfxi_area box;      /* pixels it may cover, inside the draw's area */
 } uam_gfxi_poly;
 
@@ -176,19 +245,39 @@ typedef struct uam_gfxi_poly {
 #define UAM_GFXI_VERTS   4096u
 #define UAM_GFXI_PIECES  4096u
 
+/* A vertex after the vertex stage: position and attributes. */
+typedef struct uam_gfxi_corner {
+    float p[4];
+    float a[UAM_GFXI_MAX_ATTR][4];
+} uam_gfxi_corner;
+
+/* The last vertices of the draw, by their number: a strip's or a fan's is not run again. */
+#define UAM_GFXI_CACHE     32u
+
 struct uam_gfx {
     uam_gfx_mem    mem;
     uam_gfx_counts counts;          /* of the call in progress */
     /* the draw in progress */
     const uam_gfx_state *s;
+    const uam_gfx_draw_info *d;
+    const uam_gfx_program *vp, *fp; /* NULL: the fixed stage */
+    const uam_gfx_consts *k;
     uam_gfxi_area  area;
-    unsigned       nattr;           /* attributes the fragment stage reads */
+    unsigned       nattr;           /* attributes the fragment stage reads: 0 to the last */
+    struct { bool valid; uint32_t n; uam_gfxi_corner v; } cache[UAM_GFXI_CACHE];
+    uam_gfxi_vm    vm;
     uint32_t       npolys, nverts, npieces;
     uam_gfxi_poly  polys[UAM_GFXI_POLYS];
     uam_gfxi_piece pieces[UAM_GFXI_PIECES];
     uam_gfxi_vert  verts[UAM_GFXI_VERTS];
     uam_gfxi_tile  color, depth;
 };
+
+/* Vertex n of the draw, run through the vertex stage (vertex.c). */
+void uam_gfxi_vertex(uam_gfx *g, uint32_t n, uam_gfxi_corner *v);
+/* Whether the draw gives the vertex stage input i. */
+bool uam_gfxi_has_input(const uam_gfx_state *s, const uam_gfx_draw_info *d, unsigned i);
+bool uam_gfxi_stream_ok(const uam_gfx_stream *t);
 
 /* Draw the batch and empty it. */
 void uam_gfxi_flush(uam_gfx *g);

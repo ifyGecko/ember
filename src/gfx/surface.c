@@ -192,13 +192,6 @@ uam_status uam_gfx_clear(uam_gfx *g, const uam_gfx_state *s, unsigned what,
 
 /* ---- reading back ------------------------------------------------------------------------------------ */
 
-static float float_of(uint32_t b)
-{
-    float v;
-    memcpy(&v, &b, sizeof v);
-    return v;
-}
-
 uam_status uam_gfx_read(uam_gfx *g, const uam_gfx_surface *s, const uam_gfx_rect *r,
                         uint32_t *out, size_t stride)
 {
@@ -225,7 +218,7 @@ uam_status uam_gfx_read(uam_gfx *g, const uam_gfx_surface *s, const uam_gfx_rect
             if (s->format == UAM_GFX_RGBA32F) {
                 uint32_t c[4];
                 for (unsigned k = 0; k < 4; k++)
-                    c[k] = uam_gfxi_unorm(float_of(uam_gfxi_get(p + 4 * k, 4, s->endian)), 8);
+                    c[k] = uam_gfxi_unorm(uam_gfxi_float(uam_gfxi_get(p + 4 * k, 4, s->endian)), 8);
                 row[x] = c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2];
             } else {
                 row[x] = uam_gfxi_get(p, bpp, s->endian);
