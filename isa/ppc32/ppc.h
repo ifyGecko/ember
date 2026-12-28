@@ -46,7 +46,24 @@ typedef struct ppc_layout {
     uint32_t fpr;           /* FPR0; FPR n lies 8 * n bytes on */
 } ppc_layout;
 
-extern const ppc_layout ppc_layout32;   /* ppc_system.c */
+extern const ppc_layout ppc_layout32, ppc_layout64;   /* ppc_system.c */
+
+/*
+ * Register file of the 64-bit descriptor: the same registers in the same order, GPRs, LR
+ * and CTR 8 bytes each. What is added later (vector registers) goes after the FPRs, so
+ * that these offsets stay.
+ */
+#define PPC64_GPR_OFF(i)   ((uint32_t)(i) * 8u)
+#define PPC64_LR_OFF       256u
+#define PPC64_CTR_OFF      264u
+#define PPC64_FPSCR_OFF    272u
+#define PPC64_SO_OFF       276u
+#define PPC64_OV_OFF       277u
+#define PPC64_CA_OFF       278u
+#define PPC64_BC_OFF       279u
+#define PPC64_CR_OFF(f)    (280u + (uint32_t)(f))
+#define PPC64_FPR_OFF(i)   (288u + (uint32_t)(i) * 8u)
+#define PPC64_REGFILE_SIZE (288u + 32u * 8u)
 
 static inline uint32_t ppc_gpr_off(const ppc_layout *l, unsigned n) { return l->gpr + n * (l->reg_bits / 8); }
 static inline uint32_t ppc_cr_off(const ppc_layout *l, unsigned f) { return l->cr + f; }
@@ -60,6 +77,8 @@ static inline uint32_t ppc_fpr_off(const ppc_layout *l, unsigned n) { return l->
 
 /* MSR bits: 64-bit constants, so that the complement of one keeps the high half of a
  * 64-bit MSR. */
+#define MSR_SF  (UINT64_C(1) << 63)   /* 64-bit mode */
+#define MSR_HV  (UINT64_C(1) << 60)   /* hypervisor state */
 #define MSR_POW (UINT64_C(1) << 18)
 #define MSR_ILE (UINT64_C(1) << 16)
 #define MSR_EE  (UINT64_C(1) << 15)
@@ -84,6 +103,9 @@ static inline uint32_t ppc_fpr_off(const ppc_layout *l, unsigned n) { return l->
 #define MSR_DS  (UINT64_C(1) << 4)
 /* MSR bits saved in SRR1 by an interrupt and restored by rfi: 16-23, 25-27, 30-31. */
 #define MSR_SRR1_MASK UINT64_C(0xFF73)
+/* The same on the 64-bit descriptor: bits 0-32, 37-41, 48-63 (33-36 and 42-47 are the
+ * interrupt's own). */
+#define MSR_SRR1_MASK64 (~UINT64_C(0x783F0000))
 
 /* SRR1 bits an interrupt sets besides the MSR copy. */
 #define SRR1_ISI_NOPTE  0x40000000u   /* ISI: no translation */
@@ -256,7 +278,7 @@ typedef struct ppc_booke {
 } ppc_booke_regs;
 
 /* The hart's register spaces (uam_isa.reg_spaces): implementation SPRs and DCRs, 4 bytes
- * each. */
+ * each; on the 64-bit descriptor SPRs alone, 8 bytes each. */
 enum { PPC_REG_SPACE_SPR, PPC_REG_SPACE_DCR };
 
 typedef struct ppc_state {
@@ -265,8 +287,9 @@ typedef struct ppc_state {
     uam_timer              dec_timer;
     uint8_t                intlines;  /* levels of UAM_PPC_IRQ_INT(0..7) */
     bool                   sreset_level, mcp_level;
-    /* How ppc_translate translates (ppc_xmode_update): PPC_XMODE_CLASSIC, _BOOKE (the
-     * model), or _KEPT (classic, on a hart whose caches are kept: each answer's scope). */
+    /* How ppc_translate translates (ppc_xmode_update): PPC_XMODE_CLASSIC, _BOOKE, _OEA64
+     * (the model), or _KEPT (classic, on a hart whose caches are kept: each answer's
+     * scope). */
     uint8_t                xmode;
     uint64_t               taken_lines;  /* irq_lines: what the last interrupt came from */
     unsigned               hfault;    /* PPC_HF_*, for the failing helper */
@@ -287,6 +310,9 @@ typedef struct ppc_state {
 } ppc_state;
 
 static inline ppc_state *ppc_st(uam_cpu *cpu) { return (ppc_state *)cpu->isa_state; }
+
+/* The 64-bit descriptor's hart. */
+static inline bool ppc_is64(const ppc_state *s) { return s->lay->reg_bits == 64; }
 
 /* v as a register of the hart, a pc or an effective address holds it: reg_bits wide. */
 static inline uint64_t ppc_reg_val(const ppc_state *s, uint64_t v) { return v & uam_mask(s->lay->reg_bits); }
@@ -313,7 +339,7 @@ uam_status ppc_mem_rw(uam_cpu *cpu, uint64_t ea, unsigned size, bool store, uint
 bool       ppc_peek_insn(uam_cpu *cpu, uint64_t pc, uint32_t *insn);
 
 /* ppc_system.c */
-extern const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT];
+extern const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT], ppc64_helpers[PPC_HELPER__COUNT];
 void       ppc_msr_write(uam_cpu *cpu, uint64_t v);
 uint64_t   ppc_ticks_now(uam_cpu *cpu);
 uint64_t   ppc_tb_now(uam_cpu *cpu);
@@ -325,7 +351,7 @@ uam_cpu   *ppc_next_hart(uam_cpu *cpu);
 void       ppc_update_code_key(uam_cpu *cpu);   /* PPC_KEY_FPTRAP from the FPSCR */
 
 static inline bool ppc_booke(const ppc_state *s) { return s->cfg.model == UAM_PPC_MODEL_BOOKE; }
-enum { PPC_XMODE_CLASSIC, PPC_XMODE_BOOKE, PPC_XMODE_KEPT };
+enum { PPC_XMODE_CLASSIC, PPC_XMODE_BOOKE, PPC_XMODE_KEPT, PPC_XMODE_OEA64 };
 /* Set xmode from the model and from whether the hart's caches are kept (cpu->dtlb_scope,
  * allocated at sealing before the reset sealing does): at init, at uam_ppc_configure and
  * at every reset. */

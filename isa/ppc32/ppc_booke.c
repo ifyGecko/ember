@@ -1116,12 +1116,13 @@ uam_status uam_ppc_tlb_find(uam_hart *hart, uint32_t ea, unsigned ts, uint32_t p
     return lookup(ppc_st(cpu), ea, ts & 1, &pid, 1, array, index) ? UAM_OK : UAM_ERR_XLATE;
 }
 
-uint32_t uam_ppc_gpr(uam_hart *hart, unsigned n)
+uint64_t uam_ppc_gpr(uam_hart *hart, unsigned n)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
-    return (uint32_t)uam_cpu_reg_read(cpu, ppc_gpr_off(ppc_st(cpu)->lay, n & 31), 32);
+    const ppc_layout *l = ppc_st(cpu)->lay;
+    return uam_cpu_reg_read(cpu, ppc_gpr_off(l, n & 31), l->reg_bits);
 }
-void uam_ppc_set_gpr(uam_hart *hart, unsigned n, uint32_t v)
+void uam_ppc_set_gpr(uam_hart *hart, unsigned n, uint64_t v)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
     const ppc_layout *l = ppc_st(cpu)->lay;

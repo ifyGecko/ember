@@ -1,8 +1,9 @@
 /*
- * uam/isa/ppc.h - Public face of the 32-bit PowerPC ISA module.
+ * uam/isa/ppc.h - Public face of the PowerPC ISA module.
  *
- * One instruction set, two privileged architectures, chosen per hart by the CPU
- * model (uam_ppc_config.model):
+ * Two descriptors: uam_isa_ppc32, the 32-bit architecture, and uam_isa_ppc64, the 64-bit
+ * one (below). One instruction set; the privileged architecture is chosen per hart by the
+ * CPU model (uam_ppc_config.model), the first two on uam_isa_ppc32:
  *
  *   UAM_PPC_MODEL_OEA    the classic operating environment (6xx, 7xx, 74xx, e300,
  *                        e600): MSR with IR/DR, SRR0/SRR1, DAR/DSISR, exception
@@ -27,6 +28,28 @@
  * the time base, the cache and synchronisation instructions. AltiVec, SPE and the
  * 40x/8xx privileged architectures are not modelled; their instructions take the
  * illegal-instruction program exception. The processor is big-endian.
+ *
+ * uam_isa_ppc64 takes one model:
+ *
+ *   UAM_PPC_MODEL_OEA64  the classic operating environment at 64 bits. GPRs, LR, CTR,
+ *                        effective addresses, MSR, SRR0/SRR1, DAR and the SPRGs are 64
+ *                        bits wide; the doubleword instructions exist (loads and
+ *                        stores, ldarx/stdcx., rotates, shifts, multiplies, divides,
+ *                        compares and traps), and the word forms leave in a GPR's high
+ *                        half what the architecture says. Interrupts are taken at
+ *                        0x0000000000000nnn.
+ *
+ *   So far the processor is always in 64-bit mode (MSR[SF] reads 1) and in hypervisor
+ *   state (MSR[HV] reads 1, and gives no resource of its own), and addresses are real
+ *   ones: the low 62 bits of the effective address, HRMOR being zero. An access made with
+ *   MSR[IR] or MSR[DR] set takes the instruction or data storage interrupt for "no
+ *   translation". rfid, mtmsrd, the segment lookaside buffer's instructions and AltiVec
+ *   are illegal; so are rfi and the segment register instructions, which a 64-bit
+ *   processor does not have.
+ *
+ *   Results the architecture leaves undefined: mulhw, mulhwu, divw and divwu clear the
+ *   high half of rD; a division by zero gives all ones in the quotient's width, the most
+ *   negative number divided by -1 itself.
  *
  * Interrupt inputs (irq_input line numbers): UAM_PPC_IRQ_INT(0..7) are wired-OR
  * sources of the external interrupt pin (taken while MSR[EE] is set, for as long
@@ -56,9 +79,13 @@
 #include "uam/port.h"
 
 extern const uam_isa uam_isa_ppc32;   /* big-endian */
+extern const uam_isa uam_isa_ppc64;   /* big-endian, 64-bit */
 
-/* True for the PowerPC descriptor. */
-static inline bool uam_ppc_is(const uam_isa *isa) { return isa == &uam_isa_ppc32; }
+/* True for the PowerPC descriptors, of either width. */
+static inline bool uam_ppc_is(const uam_isa *isa)
+{
+    return isa == &uam_isa_ppc32 || isa == &uam_isa_ppc64;
+}
 
 #define UAM_PPC_IRQ_INT_LINES 8u
 #define UAM_PPC_IRQ_INT(n)    ((unsigned)(n))   /* external interrupt sources, wired-OR */
@@ -71,7 +98,14 @@ enum uam_ppc_irq_line {
 typedef enum uam_ppc_model {
     UAM_PPC_MODEL_OEA   = 0,
     UAM_PPC_MODEL_BOOKE = 1,
+    UAM_PPC_MODEL_OEA64 = 2,    /* uam_isa_ppc64's */
 } uam_ppc_model;
+
+/* uam_ppc_config.extras: instructions only some 64-bit implementations have, illegal
+ * without their bit. */
+enum {
+    UAM_PPC_EXTRA_DBRX = 1u << 0,   /* ldbrx, stdbrx */
+};
 
 /* ---- Book E TLB entries ------------------------------------------------------ */
 
@@ -127,7 +161,8 @@ typedef struct uam_ppc_config {
     bool          isel;         /* the isel instruction */
     unsigned      cache_block;  /* bytes dcbz clears: a power of two, 16..128 */
     unsigned      tb_div;       /* virtual ticks per time-base / timer tick, >= 1 */
-    /* classic (OEA) */
+    unsigned      extras;       /* UAM_PPC_EXTRA_*; 0 on uam_isa_ppc32 */
+    /* classic (OEA); 0 and false in the 64-bit model, which has neither BATs nor MSR[IP] */
     unsigned      bat_pairs;    /* 4, or 8 with the second set at SPRs 560-575 */
     bool          reset_ip;     /* MSR[IP] at reset: exception vectors at 0xFFF00000 */
     /* Book E */
@@ -145,14 +180,20 @@ extern const uam_ppc_config uam_ppc_ref;
  * to itself, around the reset vector 0xFFFFFFFC. */
 extern const uam_ppc_config uam_ppc_booke_ref;
 
+/* 64-bit reference identity (what a uam_isa_ppc64 hart is until configured): FPU, isel,
+ * 128-byte cache blocks, no extras, the time base advancing once per virtual tick. */
+extern const uam_ppc_config uam_ppc64_ref;
+
 /* Select the CPU model of a PowerPC hart. Takes effect at the next reset; set before
- * sealing. Returns UAM_ERR_INVALID if hart is not a PowerPC hart or cfg is malformed;
+ * sealing. Returns UAM_ERR_INVALID if hart is not a PowerPC hart, cfg is malformed or its
+ * model is one of the other descriptor's;
  * UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg);
 
 /*
  * Implementation-specific special purpose registers: the hart's "spr" register space
- * (uam_hart_reg_space(hart, "spr"), uam/hart.h), where SPR n is the 4 bytes at 4 * n
+ * (uam_hart_reg_space(hart, "spr"), uam/hart.h), where SPR n is the 4 bytes at 4 * n, on
+ * uam_isa_ppc64 the 8 bytes at 8 * n
  * (n the architectural number, e.g. 1008 for HID0 on many implementations). mfspr and
  * mtspr of an SPR the architecture does not define read and write it through the device
  * the board maps there, the hart as master (in problem state the access carries
@@ -217,9 +258,10 @@ uam_status uam_ppc_tlb_write(uam_hart *hart, unsigned array, unsigned index, con
 uam_status uam_ppc_tlb_find(uam_hart *hart, uint32_t ea, unsigned ts, uint32_t pid,
                             unsigned *array, unsigned *index);
 
-/* Register access for the handlers above. */
-uint32_t uam_ppc_gpr(uam_hart *hart, unsigned n);
-void     uam_ppc_set_gpr(uam_hart *hart, unsigned n, uint32_t v);
+/* Register access for the handlers above, and for boards; a GPR of either descriptor (a
+ * 32-bit one's value is zero-extended when read, cut when written). */
+uint64_t uam_ppc_gpr(uam_hart *hart, unsigned n);
+void     uam_ppc_set_gpr(uam_hart *hart, unsigned n, uint64_t v);
 void     uam_ppc_set_cr_field(uam_hart *hart, unsigned field, unsigned lt_gt_eq_so);
 
 /*
