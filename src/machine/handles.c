@@ -561,6 +561,11 @@ uam_status uam_space_dma_read(uam_space *s, uam_device *dev, uint64_t addr, void
     return uam_bus_dma_read(s->bus, dev, addr, buf, len);
 }
 
+uam_status uam_space_peek_bytes(uam_space *s, uint64_t addr, void *buf, size_t len)
+{
+    return uam_bus_peek_bytes(s->bus, addr, buf, len);
+}
+
 uam_status uam_space_dma_write(uam_space *s, uam_device *dev, uint64_t addr, const void *buf,
                                size_t len)
 {

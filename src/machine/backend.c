@@ -1,7 +1,8 @@
 /*
  * backend.c - Backends as bricks of the world (uam/backend.h): opening one under a name,
  * the world's list of them, taking, liveness, stores, closing; stream input and its
- * observers; a video stream's frames (uam/video.h), an audio stream's chunks (uam/audio.h).
+ * observers; a video stream's frames (uam/video.h), an audio stream's chunks (uam/audio.h), a
+ * stream of 3D calls (uam/gfx_sink.h).
  *
  * A backend is one allocation: the instance its implementation asked for, then its name.
  * The world links it into its own bricks (after its runner, if placed before) and closes
@@ -15,6 +16,7 @@
 #include "uam/blockdev.h"
 #include "uam/audio.h"
 #include "uam/chardev.h"
+#include "uam/gfx_sink.h"
 #include "uam/input.h"
 #include "uam/machine_core.h"
 #include "uam/netdev.h"
@@ -29,6 +31,7 @@ static const char *class_name(uam_backend_class cls)
     case UAM_BACKEND_VIDEO:    return "video";
     case UAM_BACKEND_AUDIO:    return "audio";
     case UAM_BACKEND_INPUT:    return "input";
+    case UAM_BACKEND_GFX:      return "gfx";
     }
     return "backend";
 }
@@ -149,6 +152,17 @@ void *uam_input_new(uam_world *w, const char *name, size_t size, const uam_input
     return in;
 }
 
+void *uam_gfx_sink_new(uam_world *w, const char *name, size_t size, const uam_gfx_sink_ops *ops)
+{
+    if (size < sizeof(uam_gfx_sink))
+        size = sizeof(uam_gfx_sink);
+    uam_gfx_sink *k = (uam_gfx_sink *)backend_new(w, name, size, ops ? &ops->backend : NULL,
+                                                  UAM_BACKEND_GFX);
+    if (k)
+        k->ops = ops;
+    return k;
+}
+
 /* ---- closing ----------------------------------------------------------------------------- */
 
 static void netdev_fini(uam_netdev *nd)
@@ -179,6 +193,7 @@ void uam_backend_close(uam_backend *b)
     case UAM_BACKEND_VIDEO:    break;
     case UAM_BACKEND_AUDIO:    break;
     case UAM_BACKEND_INPUT:    break;
+    case UAM_BACKEND_GFX:      break;
     }
     if (b->brick.type->destroy)
         b->brick.type->destroy(&b->brick);
@@ -221,7 +236,7 @@ uam_status uam_backend_take(uam_backend *b, uam_brick *by)
 bool uam_backend_live(const uam_backend *b)
 {
     if (b->cls == UAM_BACKEND_BLOCKDEV || b->cls == UAM_BACKEND_VIDEO
-        || b->cls == UAM_BACKEND_AUDIO)
+        || b->cls == UAM_BACKEND_AUDIO || b->cls == UAM_BACKEND_GFX)
         return false;
     if (b->cls == UAM_BACKEND_CHARDEV && ((const uam_chardev *)(const void *)b)->held)
         return false;
@@ -271,6 +286,7 @@ size_t uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t 
     case UAM_BACKEND_BLOCKDEV: break;
     case UAM_BACKEND_VIDEO:    break;
     case UAM_BACKEND_AUDIO:    break;
+    case UAM_BACKEND_GFX:      break;
     case UAM_BACKEND_INPUT:    return uam_input_enter_((uam_input *)(void *)b, time, data, len);
     }
     return 0;
@@ -295,7 +311,7 @@ void uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, size_t
 int uam_stream_add_observer(uam_backend *b, uam_stream_observer_fn fn, void *ctx)
 {
     return b && fn && b->cls != UAM_BACKEND_BLOCKDEV && b->cls != UAM_BACKEND_VIDEO
-           && b->cls != UAM_BACKEND_AUDIO
+           && b->cls != UAM_BACKEND_AUDIO && b->cls != UAM_BACKEND_GFX
            ? uam_subs_add(&b->observers, (uam_sub_fn)fn, NULL, ctx) : -1;
 }
 
@@ -367,3 +383,26 @@ uint64_t uam_audio_chunks(const uam_audio *a) { return a ? a->chunks : 0; }
 uint64_t uam_audio_dropped(const uam_audio *a) { return a ? a->dropped : 0; }
 
 uint64_t uam_audio_frames(const uam_audio *a) { return a ? a->frames : 0; }
+
+/* ---- streams of 3D calls (uam/gfx_sink.h) --------------------------------------------------- */
+
+bool uam_gfx_sink_write(uam_gfx_sink *k, const void *bytes, size_t n)
+{
+    if (!k || k->closed)
+        return false;
+    if (n && !k->ops->write(k, bytes, n)) {
+        k->closed = true;
+        return false;
+    }
+    k->bytes += n;
+    return true;
+}
+
+bool uam_gfx_sink_flush(uam_gfx_sink *k)
+{
+    if (!k || k->closed)
+        return false;
+    if (k->ops->flush && !k->ops->flush(k))
+        k->closed = true;
+    return !k->closed;
+}

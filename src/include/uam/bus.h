@@ -337,6 +337,8 @@ uam_status uam_bus_dma_read(uam_bus *bus, struct uam_device *master, uint64_t ad
                             size_t len);
 uam_status uam_bus_dma_write(uam_bus *bus, struct uam_device *master, uint64_t addr,
                              const void *buf, size_t len);
+/* What uam_bus_dma_read would give, with no observer told. */
+uam_status uam_bus_peek_bytes(uam_bus *bus, uint64_t addr, void *buf, size_t len);
 
 /* Watchpoints on physical ranges, for guest data accesses (not fetches or
  * debug accesses). Returns an id (> 0), or a negative value on failure. */

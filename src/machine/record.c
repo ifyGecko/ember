@@ -458,6 +458,8 @@ static const char *unwatchable(const uam_recorder *r, const uam_backend *b)
         return "a video stream (output only: nothing enters it)";
     if (b->cls == UAM_BACKEND_AUDIO)
         return "an audio stream (output only: nothing enters it)";
+    if (b->cls == UAM_BACKEND_GFX)
+        return "a stream of 3D calls (output only: nothing enters it)";
     const uam_backend_ops *ops = (const uam_backend_ops *)(const void *)b->brick.type;
     if (ops->digest)
         return "scripted (it is named in the log, not recorded)";

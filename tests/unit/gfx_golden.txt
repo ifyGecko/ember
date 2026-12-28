@@ -1,0 +1,6 @@
+# test_gfx: scene, hash of the colour surface's bytes, of the depth surface's (0: none)
+gouraud ec987921c4a73f37 0000000000000000
+floor a27bb1b7f39c2fa5 35cd034e3c710009
+cubes 587237c4668ff9d8 64f6e53434aa79c4
+cubes-float 9c1100d46c09597a a69eb59eda711f65
+soup 06f2ce7622e754f4 335955240dd4cd80

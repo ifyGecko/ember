@@ -25,6 +25,7 @@
 #   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module (its FPU
 #                     computes on libuam-fp.a)
 #   libuam-fp.a       the software float core (uam/fp.h; integer arithmetic only)
+#   libuam-gfx.a      3D drawing for device models (uam/gfx.h, docs/gfx.md)
 #   libuam-devices.a  stock device models        libuam-boards.a stock boards (rv32-ref, mips-ref, ...)
 #   libuam-fuzz.a     the fuzz harness and its frontends (fuzz/)
 #   libuam-host.a     host backends, links to hubs in other processes, gdb stub, the stock
@@ -111,6 +112,19 @@ fp_src = files('src/fp/fp_core.c', 'src/fp/fp_conv.c', 'src/fp/fp_arch.c', 'src/
 # floating-point type in it then does not compile (tests/fp/no-host-float.sh checks the
 # objects as well, for a compiler that accepts the flag and calls a library instead).
 fp_args = cc.get_supported_arguments('-mgeneral-regs-only')
+# 3D drawing (uam/gfx.h): surfaces, clipping and the reference rasteriser, in the host's
+# binary32 under rules that give the same bits on every host (src/gfx/gfx_int.h). These flags
+# are two of the rules, so a compiler without them is refused; they come after a builder's
+# c_args, in this order (clang's -fno-fast-math puts the contraction default back).
+gfx_src = files('src/gfx/codec.c', 'src/gfx/surface.c', 'src/gfx/draw.c', 'src/gfx/vertex.c', 'src/gfx/raster.c',
+  'src/gfx/ir.c', 'src/gfx/exec.c', 'src/gfx/elem.c', 'src/gfx/tex.c', 'src/gfx/output.c',
+  'src/gfx/stream.c', 'src/gfx/capture.c', 'src/gfx/reader.c')
+gfx_args = ['-fno-fast-math', '-ffp-contract=off']
+foreach a : gfx_args
+  if not cc.has_argument(a)
+    error('src/gfx needs a compiler that takes ' + a)
+  endif
+endforeach
 
 modules = {
   'core': ir_src + core_src + exec_src + analysis_src + loader_src + machine_src,
@@ -137,6 +151,7 @@ modules = {
   'xtensa': files('isa/xtensa/xtensa_decode.c', 'isa/xtensa/xtensa_lift.c',
     'isa/xtensa/xtensa_system.c', 'isa/xtensa/xtensa_fpu.c'),
   'fp': fp_src,
+  'gfx': gfx_src,
   'devices': files('devices/clint.c', 'devices/plic.c', 'devices/uart16550.c',
     'devices/test_finisher.c', 'devices/unknown_mmio.c', 'devices/unimp.c', 'devices/virtio_net.c',
     'devices/gic.c', 'devices/i8259.c', 'devices/i8254.c',
@@ -145,7 +160,8 @@ modules = {
     'devices/cfi_flash.c', 'devices/pc_misc.c', 'devices/acpi_pm.c', 'devices/ipi.c',
     'devices/i8237.c', 'devices/vga.c', 'devices/vga_present.c', 'devices/fdc.c', 'devices/lpt.c', 'devices/i8042.c',
     'devices/hpet.c', 'devices/gptimer.c', 'devices/avr32_intc.c', 'devices/mcs51_timer.c',
-    'devices/mcs51_serial.c', 'devices/mcs51_port.c', 'devices/pic32_intc.c', 'devices/z80_ctc.c'),
+    'devices/mcs51_serial.c', 'devices/mcs51_port.c', 'devices/pic32_intc.c', 'devices/z80_ctc.c',
+    'devices/scanout_present.c', 'devices/gfx_capture.c'),
   'boards': files('boards/rv32_ref.c', 'boards/mips_ref.c', 'boards/arm_ref.c',
     'boards/x86_64_ref.c', 'boards/ppc_ref.c', 'boards/ppc64_ref.c', 'boards/avr_ref.c',
     'boards/avr32_ref.c',
@@ -156,6 +172,7 @@ modules = {
     'fuzz/cov_region.c', 'fuzz/mutate.c', 'fuzz/campaign.c', 'fuzz/i2s.c'),
   'host': files('src/host/chardev_backends.c', 'src/host/netdev_backends.c',
     'src/host/blockdev_file.c', 'src/host/video_backends.c', 'src/host/audio_backends.c',
+    'src/host/gfx_backends.c',
     'src/host/media_sink.c', 'src/host/link_adapters.c', 'src/host/link_wire.c',
     'src/host/script_text.c', 'src/host/input_script.c', 'src/debug/gdbstub.c',
     'src/debug/debug.c',
@@ -166,9 +183,9 @@ modules = {
 }
 
 # The modules outside the core: built with include/ alone, as an outside board would be.
-outside_modules = ['devices', 'boards', 'fuzz', 'host', 'fp']
+outside_modules = ['devices', 'boards', 'fuzz', 'host', 'fp', 'gfx']
 # Compiler arguments of one module's own sources.
-module_args = {'fp': fp_args}
+module_args = {'fp': fp_args, 'gfx': gfx_args}
 # The core's part of an outside module (the host loop is the core's side of the host
 # bridge): compiled with the core's headers, archived into that module's library.
 core_parts = {
@@ -219,6 +236,14 @@ uam_run = executable('uam-run', 'tools/uam-run.c',
 uam_link_hub = executable('uam-link-hub', 'tools/uam-link-hub.c',
   dependencies: uam_dep,
   install: true)
+
+# What a stream of 3D calls (uam-run --gfx SINK) shows, drawn by the reference rasteriser.
+uam_gfx_replay = executable('uam-gfx-replay', 'tools/uam-gfx-replay.c',
+  dependencies: uam_dep,
+  install: true)
+
+# The same stream drawn with the host's GPU, where its libraries are (-Dgfx_view).
+subdir('tools/gfx-view')
 
 # The monitor's client (uam-run --monitor SPEC); it needs nothing of libuam.
 uam_mon = executable('uam-mon', 'tools/uam-mon.c',

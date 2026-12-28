@@ -327,6 +327,9 @@ uam_status uam_space_dma_read(uam_space *s, uam_device *dev, uint64_t addr, void
                               size_t len);
 uam_status uam_space_dma_write(uam_space *s, uam_device *dev, uint64_t addr, const void *buf,
                                size_t len);
+/* For an instrument: the bytes uam_space_dma_read would give, or its error, with no DMA observer
+ * told: a run with it is the run without it. */
+uam_status uam_space_peek_bytes(uam_space *s, uint64_t addr, void *buf, size_t len);
 /* Fold the writes devices receive (address, size, value, in order) into one number: two
  * runs that program the hardware the same way end with the same digest. Turning it on
  * (again) or off zeroes it. */

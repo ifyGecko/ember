@@ -192,7 +192,8 @@ summary({
 # the generic components they leave out (the 0xB2 SMI port, storage, VGA, printer, virtio-net).
 uam_test_run = executable('uam-test-run',
   'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
-  'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c', dependencies: uam_dep)
+  'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c',
+  'boards/gfx_test.c', 'boards/gfxtoy.c', dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
 # unit
@@ -263,6 +264,17 @@ test('bus_z80', executable('test_bus_z80', 'unit/test_bus_z80.c', 'unit/bus_tabl
 test('audio', executable('test_audio', 'unit/test_audio.c', 'boards/tone.c',
     include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
+# The scan-out presenter (uam/dev/scanout.h) and the tests' 3D device (boards/gfxtoy.h), driven
+# from outside: every format and layout shown, nothing of the machine touched, every command and
+# refusal, a snapshot while a draw is under way, random registers and programs.
+test('scanout', executable('test_scanout', 'unit/test_scanout.c', 'boards/gfxtoy.c',
+    include_directories: include_directories('boards'), dependencies: core_dep),
+  suite: ['unit', 'gfx'], kwargs: std)
+# Streams of 3D calls leaving a machine: the sinks, slow and lost readers, gfxtoy's capture across
+# restores (uam/gfx_sink.h, uam/dev/gfx_capture.h).
+test('gfx-sink', executable('test_gfx_sink', 'unit/test_gfx_sink.c', 'boards/gfxtoy.c',
+    include_directories: include_directories('boards'), dependencies: core_dep),
+  suite: ['unit', 'gfx'], kwargs: std)
 # Input streams (unit/test_input.c, REDESIGN 23.9, stage B5): the encoding, the scripted input
 # file's grammar and refusals, its entries at their times across runs, backends and snapshots,
 # the 8042 on rv32-test -o kbd=1 with a guest reading it (firmware/kbdtest.c), a live test
@@ -689,6 +701,29 @@ cc_cmd = meson.get_compiler('c').cmd_array()
 # source and its object in libuam-x86.a (tests/fp/no-host-float.sh).
 test('no-host-float', sh, args: [files('fp/no-host-float.sh'), src_root, module_libs['fp'],
     '--object', module_libs['x86'], 'x86_x87.c'] + cc_cmd,
+  suite: 'unit', kwargs: std)
+# 3D drawing (uam/gfx.h, docs/gfx.md): exact checks and golden frames, one file for every host
+# (rewritten only by hand: build/tests/test_gfx --write tests/unit/gfx_golden.txt); shader
+# programs and vertex streams (uam/gfx_ir.h), the same way (gfx_ir_golden.txt); textures
+# (gfx_tex_golden.txt); the pixel tests, blending and several targets (gfx_out_golden.txt);
+# layouts, packed targets and compressed blocks (gfx_layout_golden.txt); index buffers
+# (gfx_index_golden.txt); the capture stream and hostile bytes (gfx_stream_golden.txt);
+# no libm and no fused multiply-add in the library (tests/gfx/arith-check.sh).
+test('gfx', executable('test_gfx', 'unit/test_gfx.c', dependencies: [uam_dep, m_dep]),
+  args: [files('unit/gfx_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-ir', executable('test_gfx_ir', 'unit/test_gfx_ir.c', dependencies: [uam_dep, m_dep]),
+  args: [files('unit/gfx_ir_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-tex', executable('test_gfx_tex', 'unit/test_gfx_tex.c', dependencies: [uam_dep, m_dep]),
+  args: [files('unit/gfx_tex_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-out', executable('test_gfx_out', 'unit/test_gfx_out.c', dependencies: [uam_dep, m_dep]),
+  args: [files('unit/gfx_out_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-layout', executable('test_gfx_layout', 'unit/test_gfx_layout.c', dependencies: [uam_dep, m_dep]),
+  args: [files('unit/gfx_layout_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-index', executable('test_gfx_index', 'unit/test_gfx_index.c', dependencies: uam_dep),
+  args: [files('unit/gfx_index_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-stream', executable('test_gfx_stream', 'unit/test_gfx_stream.c', dependencies: uam_dep),
+  args: [files('unit/gfx_stream_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-arith', sh, args: [files('gfx/arith-check.sh'), module_libs['gfx']] + cc_cmd,
   suite: 'unit', kwargs: std)
 test('headers', sh, args: [header_check, 'headers', src_root] + cc_cmd, suite: 'unit', kwargs: std)
 test('headers-no-layout', sh, args: [header_check, 'layout', src_root] + cc_cmd,
@@ -1697,7 +1732,7 @@ custom_target('identity-list', output: 'identity.list',
 # them), built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
 test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
-  dependencies: core_dep)
+  'boards/gfx_test.c', 'boards/gfxtoy.c', dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
 # digest, on every backend and host. A change that moves the rounds' interleaving moves it
 # (and one of the rounds record: its settled tick, format 6, REDESIGN 23.19).
@@ -1779,6 +1814,35 @@ if have_rv
   test('restore-repeat-window', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
     rv['windowtest'], 'sym:work'] + window + ['--fuzz-input', 'mem:0x80f00000,max=4'],
     suite: ['fuzz', 'places'], kwargs: std)
+endif
+# A guest drawing with a 3D device (rv32-gfx-test, boards/gfx_test.c, firmware/gfxtest.c): the
+# frames against runner/gfx_golden.txt, any sink or none, cuts in the middle of a frame, a
+# recording (runner/gfx-run.sh); split by a snapshot into another process, cut anywhere and
+# restored into a machine that ran past (test_cut, both clocks); fuzz iterations of one frame.
+if have_rv
+  gfx_elf = fw_rv['gfxtest']
+  test('gfx-run', sh, args: [files('runner/gfx-run.sh'), uam_test_run, gfx_elf,
+    files('runner/gfx_golden.txt')], suite: ['runner', 'gfx'], kwargs: std)
+  # Its calls as a stream (--gfx), drawn again by uam-gfx-replay.
+  test('gfx-stream-run', sh, args: [files('runner/gfx-stream.sh'), uam_test_run, uam_gfx_replay, gfx_elf],
+    suite: ['runner', 'gfx'], kwargs: std)
+  test('rv32-gfx-snapshot', sh,
+    args: [snapshot_check, uam_test_run, 'rv32-gfx-test', gfx_elf, '60000', '91000', '92500',
+           '200001', '330000'], suite: ['snapshot', 'gfx'], kwargs: std)
+  foreach clk : [['', []], ['u', ['-o', 'clock=unit']]]
+    foreach how : [['cut', []], ['ahead', ['--ahead']]]
+      test(how[0] + clk[0] + '-rv32-gfx', test_cut,
+        args: how[1] + ['rv32-gfx', 'rv32-gfx-test', gfx_elf] + clk[1], suite: ['cut', 'gfx'],
+        kwargs: std)
+    endforeach
+  endforeach
+  test('restore-repeat-gfx', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run, gfx_elf,
+    'sym:work', '-b', 'rv32-gfx-test', '--fuzz-input', 'mem:0x80f00000,max=4'],
+    suite: ['fuzz', 'gfx'], kwargs: std)
+endif
+# The same streams drawn with the host's GPU, where uam-gfx-view was built.
+if gfx_view_ok
+  subdir('gfx-view')
 endif
 # Harts whose caches are kept, on self-checking images made for it (kept out of the identity
 # gate's table): PAE paging with global pages under three roots (firmware-x86/pae.asm), and

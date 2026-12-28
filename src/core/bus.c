@@ -1389,6 +1389,12 @@ uam_status uam_bus_dma_read(uam_bus *bus, uam_device *master, uint64_t addr, voi
     return st;
 }
 
+uam_status uam_bus_peek_bytes(uam_bus *bus, uint64_t addr, void *buf, size_t len)
+{
+    const uam_region *first = NULL;
+    return dma_read(bus, addr, buf, len, &first);
+}
+
 uam_status uam_bus_dma_write(uam_bus *bus, uam_device *master, uint64_t addr, const void *buf,
                              size_t len)
 {

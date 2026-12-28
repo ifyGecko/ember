@@ -1,10 +1,10 @@
 /*
- * media_sink.h - What the video and the audio sinks share (video_backends.c,
- * audio_backends.c): the snapshot digest's step, a buffer kept between calls, little-endian
- * stores, the fd:N spec's number, and the pipe writer: whole messages (a header and its
- * payload) to a FIFO, a file or a descriptor, dropped whole when the reader has no room and
- * never blocking (uam/video.h and uam/audio.h spell out what a reader sees). Internal to
- * src/host.
+ * media_sink.h - What the video, the audio and the 3D call sinks share (video_backends.c,
+ * audio_backends.c, gfx_backends.c): the snapshot digest's step, a buffer kept between calls,
+ * little-endian stores, the fd:N spec's number, and the pipe writer: whole messages (a header and
+ * its payload) to a FIFO, a file or a descriptor, dropped whole when the reader has no room and
+ * never blocking (uam/video.h and uam/audio.h spell out what a reader sees), or waited for
+ * (uam/gfx_sink.h). Internal to src/host.
  */
 #ifndef UAM_HOST_MEDIA_SINK_H
 #define UAM_HOST_MEDIA_SINK_H
@@ -61,6 +61,9 @@ uint8_t *media_pipe_begin(media_pipe *p, size_t len);
 /* Write the message filled (len bytes, as begun): false if it was dropped whole (no room at
  * all, or the reader gone). A message a write took in part is finished before any later one. */
 bool     media_pipe_send(media_pipe *p, size_t len);
+/* The same, waiting for the reader: false, logged, if it closed or took nothing for timeout_ms;
+ * the pipe is `gone` then. */
+bool     media_pipe_send_all(media_pipe *p, size_t len, int timeout_ms);
 /* Write the rest of a message begun (a second at most), and close what the pipe opened. */
 void     media_pipe_close(media_pipe *p);
 

@@ -466,6 +466,8 @@ recording's instead.
 - **Pacing is no concern of the fuzz harness**: `--realtime` only sleeps, and a run
   without live input paced in real time is the run paced virtually (`REDESIGN.md` 23.9,
   decision 11).
+- A stream of 3D calls (`--gfx`, [`gfx.md`](gfx.md#the-capture-stream)) is not in a log: it only leaves.
+  A log made with one replays without, and the other way round.
 - `--audio` and `--video` are refused with fuzzing (every input's run would present to the
   one sink).
 
@@ -604,6 +606,11 @@ snapshot; after a restore it goes on from the restored settled tick, so a run re
 anywhere presents the frames after the cut exactly, and a digest sink, whose chain the
 snapshot holds, ends with the uncut run's digest. One presenter a stream: a second is
 refused (frames of two machines on threads would interleave in the host's order).
+
+A display that is a surface in guest memory (a frame buffer, what a 3D device draws) is shown by
+the **scan-out presenter** (`uam_scanout_presenter_create`, `uam/dev/scanout.h`,
+[`gfx.md`](gfx.md#showing-a-surface)), with the same timer and the same promises: the board gives
+it a function that says which surface is shown now.
 
 `uam-run --video SINK` opens the world's stream `/video` (`digest`, `file:PREFIX`,
 `pipe:PATH`, `fd:N`) before the board is built; a board whose presenter takes it presents,
@@ -882,6 +889,7 @@ the restore follow it.
 | `uam/record.h` | `uam_world_add_recorder`, `uam_recorder_watch`, `_watch_all`, `_script_spec`, `_begin`, `_end`, `_entries`, `_log`, `_stop_input`; `uam_world_add_replayer`, `uam_replayer_begin`, `_until`, `_compare_media`, `_result`, `uam_replay_result`; `uam_record_tool_write`; the log's format |
 | `uam/video.h` | `uam_video_frame`, `uam_video_frames`, `_dropped`, `uam_video_frame_digest`, `uam_video_open` and the sinks' constructors, `uam_video_digest_get`, `_marks`, `uam_video_new` for a sink of one's own |
 | `uam/dev/vga.h` | `uam_vga_presenter_create`, `uam_vga_presenter_skipped`: the VGA presenter |
+| `uam/dev/scanout.h` | `uam_scanout_presenter_create`, `uam_scanout_presenter_skipped`: a presenter of any surface in memory |
 | `uam/clock.h` | `uam_clock_arm_passive`, `uam_clock_cancel_passive`, `uam_machine_settled`: a presenter's timer |
 | `uam/audio.h` | `uam_audio_samples`, `uam_audio_chunks`, `_dropped`, `_frames`, `uam_audio_chunk_digest`, `uam_audio_open` and the sinks, `uam_audio_digest_get`, `_marks`, `uam_audio_wav_files`, `uam_audio_new` |
 | `uam/input.h` | the event and its kinds, `uam_key` and `uam_key_name`, `_from_name`, `uam_input_encode`, `_decode`, `uam_input_set_frontend`, `_accept_input`, `_push`, `_room`, `_hold`, `uam_input_new`; the scripted input file: `uam_input_script_open`, `_create`, `_watch`, `_left` |

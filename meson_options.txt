@@ -3,6 +3,9 @@
 option('tests', type: 'boolean', value: true,
   description: 'Build and register ember\'s tests and their firmware (never as a subproject)')
 
+option('gfx_view', type: 'feature', value: 'auto',
+  description: 'uam-gfx-view, which draws a stream of 3D calls with the host\'s GPU (EGL and OpenGL headers; SDL2 for a window). libuam is the same with it and without')
+
 # The test firmware is built with each guest's own toolchain. A toolchain that is not found
 # leaves its firmware out, and with it the tests that need it (the configure summary says
 # which). The *_cross options are prefixes: the compiler is <prefix>gcc.
