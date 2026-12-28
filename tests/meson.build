@@ -268,6 +268,11 @@ test('audio', executable('test_audio', 'unit/test_audio.c', 'boards/tone.c',
 test('scanout', executable('test_scanout', 'unit/test_scanout.c', 'boards/gfxtoy.c',
     include_directories: include_directories('boards'), dependencies: core_dep),
   suite: ['unit', 'gfx'], kwargs: std)
+# Streams of 3D calls leaving a machine: the sinks, slow and lost readers, gfxtoy's capture across
+# restores (uam/gfx_sink.h, uam/dev/gfx_capture.h).
+test('gfx-sink', executable('test_gfx_sink', 'unit/test_gfx_sink.c', 'boards/gfxtoy.c',
+    include_directories: include_directories('boards'), dependencies: core_dep),
+  suite: ['unit', 'gfx'], kwargs: std)
 # Input streams (unit/test_input.c, REDESIGN 23.9, stage B5): the encoding, the scripted input
 # file's grammar and refusals, its entries at their times across runs, backends and snapshots,
 # the 8042 on rv32-test -o kbd=1 with a guest reading it (firmware/kbdtest.c), a live test
@@ -1729,6 +1734,9 @@ if have_rv
   gfx_elf = fw_rv['gfxtest']
   test('gfx-run', sh, args: [files('runner/gfx-run.sh'), uam_test_run, gfx_elf,
     files('runner/gfx_golden.txt')], suite: ['runner', 'gfx'], kwargs: std)
+  # Its calls as a stream (--gfx), drawn again by uam-gfx-replay.
+  test('gfx-stream-run', sh, args: [files('runner/gfx-stream.sh'), uam_test_run, uam_gfx_replay, gfx_elf],
+    suite: ['runner', 'gfx'], kwargs: std)
   test('rv32-gfx-snapshot', sh,
     args: [snapshot_check, uam_test_run, 'rv32-gfx-test', gfx_elf, '60000', '91000', '92500',
            '200001', '330000'], suite: ['snapshot', 'gfx'], kwargs: std)

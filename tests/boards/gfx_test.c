@@ -5,14 +5,19 @@
  *
  *   0x10060000  gfxtoy (GFXTOY_SIZE bytes), its interrupt to PLIC source 11
  *
+ * With the world's stream "/gfx" (uam-run --gfx SINK) gfxtoy's calls are written there.
+ * -o gfx=capture: it draws nothing itself; -o gfx=draw, the default: it does.
+ *
  * -o gfx-hz=N: frames a second of virtual time (default 60). The firmware is
  * tests/firmware/gfxtest.c.
  */
 #include <stdlib.h>
+#include <string.h>
 
 #include "uam/boards.h"
 #include "uam/clock.h"
 #include "uam/dev/scanout.h"
+#include "uam/gfx_sink.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -47,7 +52,14 @@ static uam_status rv32_gfx_test_build(uam_world *w, const uam_board_config *cfg)
         return st;
     uam_machine *m = uam_world_machine(w, 0);
     uam_machine_set_board_name(m, "rv32-gfx-test");
-    uam_device *toy = test_gfxtoy_create(m, "gfxtoy", NULL);
+    const char *how = uam_board_config_option(cfg, "gfx");
+    if (how && strcmp(how, "draw") && strcmp(how, "capture")) {
+        uam_log(UAM_LOG_ERROR, "rv32-gfx-test", "bad -o gfx=%s: draw or capture", how);
+        return UAM_ERR_INVALID;
+    }
+    uam_device *toy = test_gfxtoy_create(m, "gfxtoy", NULL,
+                                         uam_brick_gfx_sink(uam_world_find(w, "/gfx")),
+                                         how && !strcmp(how, "capture"));
     if (!toy)
         return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(uam_machine_space(m), toy, GFXTOY_BASE, GFXTOY_SIZE, NULL)) != UAM_OK
@@ -59,6 +71,6 @@ static uam_status rv32_gfx_test_build(uam_world *w, const uam_board_config *cfg)
 const uam_board test_board_rv32_gfx = {
     .name = "rv32-gfx-test",
     .description = "rv32-ref plus a 3D test device, shown on the world's video stream (--video, "
-                   "-o gfx-hz=N) (tests only)",
+                   "-o gfx-hz=N), its calls on --gfx, -o gfx=capture (tests only)",
     .build = rv32_gfx_test_build,
 };

@@ -91,7 +91,7 @@ static rig *rig_new(int presenter)
     r->w = uam_machine_world(r->m);
     uam_space *s = uam_machine_space(r->m);
     uam_space_map_ram(s, "ram", 0, RAM_SIZE);
-    r->toy = test_gfxtoy_create(r->m, "gfxtoy", NULL);
+    r->toy = test_gfxtoy_create(r->m, "gfxtoy", NULL, NULL, false);
     uam_space_map_device(s, r->toy, TOY, GFXTOY_SIZE, NULL);
     uam_wire(uam_line_of(&r->toy->brick, "irq"),
              uam_line_of(tm_receiver(r->m, "far", irq_sink, r, 1), "in0"));

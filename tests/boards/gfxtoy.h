@@ -17,18 +17,23 @@
  * Interrupt: the line "irq" is up while STATUS and ENABLE share DONE or ERROR.
  *
  * Snapshots hold the registers, the programs as they were loaded, what is shown, and the timer.
+ *
+ * With a `sink` (uam/gfx_sink.h) its calls are written there; PRESENT is a frame of that stream.
+ * `only`: it draws nothing itself (uam_gfx_set_capture_only); a brick of another type.
  */
 #ifndef UAM_TEST_GFXTOY_H
 #define UAM_TEST_GFXTOY_H
 
 #include "uam/gfx.h"
+#include "uam/gfx_sink.h"
 #include "uam/machine.h"
 
 #include "gfxtoy_regs.h"
 
 /* The device, placed in m as `name` (not mapped: the caller maps it, GFXTOY_SIZE bytes). It
- * reaches memory through `space` (NULL: m's first). NULL, logged. */
-uam_device *test_gfxtoy_create(uam_machine *m, const char *name, uam_space *space);
+ * reaches memory through `space` (NULL: m's first); sink: NULL, none. NULL, logged. */
+uam_device *test_gfxtoy_create(uam_machine *m, const char *name, uam_space *space,
+                               uam_gfx_sink *sink, bool only);
 /* What it shows, for a presenter (uam_scanout_fn, uam/dev/scanout.h): ctx is the device. */
 bool        test_gfxtoy_shown(void *ctx, uam_gfx_surface *s);
 

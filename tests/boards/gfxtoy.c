@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "uam/clock.h"
+#include "uam/dev/gfx_capture.h"
 #include "uam/gfx_ir.h"
 #include "uam/regs.h"
 #include "uam/state.h"
@@ -280,6 +281,7 @@ static uam_status command(uam_reg_device *rd, const uam_reg *r, unsigned i, uint
     case GFXTOY_PRESENT:
         memcpy(t->shown, &REG(t, GFXTOY_COLOR_ADDR), sizeof t->shown);
         REG(t, GFXTOY_FRAMES)++;
+        uam_gfx_capture_present(t->gfx, &s.color[0], uam_device_now(&rd->dev));
         t->result = 0;
         ticks = 10;
         break;
@@ -409,6 +411,7 @@ static void gfxtoy_save(uam_brick *b, uam_state_writer *w)
 static void gfxtoy_restore(uam_brick *b, uam_state_reader *r)
 {
     gfxtoy *t = of_brick(b);
+    uam_gfx_capture_resync(t->gfx);
     for (unsigned i = 0; i < NREGS; i++)
         t->reg[i] = uam_state_get_u32(r);
     t->result = uam_state_get_u32(r);
@@ -438,18 +441,22 @@ static void gfxtoy_destroy(uam_brick *b)
     uam_gfx_destroy(t->gfx);
 }
 
-static const uam_device_ops gfxtoy_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,gfxtoy", .seal = gfxtoy_seal,
-               .reset = uam_regs_reset, .save = gfxtoy_save, .restore = gfxtoy_restore,
-               .describe = uam_regs_describe, .destroy = gfxtoy_destroy },
-    .impl_min = 4, .impl_max = 4,
-    .read = uam_regs_read, .write = uam_regs_write, .write_masked = uam_regs_write_masked,
-    .peek = uam_regs_peek, .regs = uam_regs_view,
-};
+/* [1]: one that draws nothing. Its guests see other memory, so it is another brick, and a snapshot
+ * of one is refused by the other. */
+#define OPS(name) {                                                                             \
+    .brick = { .kind = UAM_KIND_DEVICE, .type = name, .seal = gfxtoy_seal,                      \
+               .reset = uam_regs_reset, .save = gfxtoy_save, .restore = gfxtoy_restore,         \
+               .describe = uam_regs_describe, .destroy = gfxtoy_destroy },                      \
+    .impl_min = 4, .impl_max = 4,                                                               \
+    .read = uam_regs_read, .write = uam_regs_write, .write_masked = uam_regs_write_masked,      \
+    .peek = uam_regs_peek, .regs = uam_regs_view,                                               \
+}
+static const uam_device_ops gfxtoy_ops[2] = { OPS("test,gfxtoy"), OPS("test,gfxtoy-capture") };
 
-uam_device *test_gfxtoy_create(uam_machine *m, const char *name, uam_space *space)
+uam_device *test_gfxtoy_create(uam_machine *m, const char *name, uam_space *space,
+                               uam_gfx_sink *sink, bool only)
 {
-    gfxtoy *t = uam_reg_device_new(m, name, sizeof(*t), &gfxtoy_ops, &gfxtoy_table);
+    gfxtoy *t = uam_reg_device_new(m, name, sizeof(*t), &gfxtoy_ops[only], &gfxtoy_table);
     if (!t)
         return NULL;
     t->space = space ? space : uam_machine_space(m);
@@ -461,5 +468,8 @@ uam_device *test_gfxtoy_create(uam_machine *m, const char *name, uam_space *spac
         uam_log(UAM_LOG_ERROR, "gfxtoy", "%s: out of memory", name);
         return NULL;        /* the machine frees the device */
     }
+    uam_gfx_set_capture_only(t->gfx, only);
+    if (sink && uam_gfx_capture_to(t->gfx, &t->rd.dev, t->space, sink) != UAM_OK)
+        return NULL;
     return &t->rd.dev;
 }
