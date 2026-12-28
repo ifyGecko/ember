@@ -5,7 +5,11 @@
  * the descriptor's (ppc_layout, ppc.h). Registers, effective addresses, LR, CTR, carry,
  * overflow and CR0 are computed at that width; the word forms (word compares and traps,
  * rotates and shifts, word multiplies and divides, the XER and CR images) at 32 bits,
- * widened when they reach a GPR.
+ * widened when they reach a GPR. The instructions only a 64-bit processor has (is64
+ * below) are the doubleword loads, stores, rotates, shifts, multiplies, divides, compares
+ * and traps, ldarx/stdcx., lwa, extsw and cntlzd; a 64-bit processor's word forms that do
+ * more than widen (mullw's whole product, a rotate's doubled word under a mask that wraps,
+ * rlwimi) have their cases beside the 32-bit ones.
  *
  * Covers the user instruction set of 32-bit implementations: integer arithmetic
  * with carry and overflow (XER[CA], XER[OV], XER[SO]) and record forms (CR0),
@@ -17,8 +21,10 @@
  * exception, else ppc_fpu.c's helper, as are the forms left on it). Supervisor instructions (mfmsr/mtmsr, rfi, supervisor SPRs, segment
  * registers, tlbie/tlbia/tlbsync, dcbi) take the privileged-instruction program
  * exception in problem state; cpu->priv carries MSR[PR] and MSR[FP] so that this
- * is decided when the block is lifted. Anything else (64-bit instructions,
- * AltiVec, Book E) is an illegal instruction.
+ * is decided when the block is lifted. Anything else (64-bit instructions on a
+ * 32-bit processor, AltiVec, Book E) is an illegal instruction; so are, on a 64-bit
+ * processor, rfi and the segment register instructions, and for now rfid, mtmsrd and the
+ * segment lookaside buffer's.
  *
  * The CPU model decides the rest: the classic MMU instructions (mfsr, mtsr,
  * mfsrin, mtsrin, tlbie, tlbia) exist only in the classic model, and the Book E
@@ -49,6 +55,8 @@
 #define FRC(i)   (((i) >> 6) & 31u)    /* frC of the A forms */
 #define MB(i)    (((i) >> 6) & 31u)
 #define ME(i)    (((i) >> 1) & 31u)
+#define MDB(i)   ((((i) >> 6) & 31u) | (((i) >> 5) & 1u) << 5)    /* mb or me of the MD forms */
+#define SH6(i)   ((((i) >> 11) & 31u) | (((i) >> 1) & 1u) << 5)   /* sh of the MD and XS forms */
 #define SPRN(i)  ((((i) >> 16) & 31u) | (((i) >> 6) & 0x3E0u))
 
 typedef enum { LIFT_SEQ, LIFT_DONE } lift_result;
@@ -70,6 +78,9 @@ typedef struct pl {
 static uam_ref imm(pl *L, uint64_t v) { return uam_imm(L->b, v); }
 static uint64_t immval(pl *L, uam_ref r) { return L->b->imm[uam_ref_index(r)]; }
 
+/* A 64-bit processor. */
+static bool is64(const pl *L) { return L->rw == 64; }
+
 /* v at a register's width, as an immediate; an instruction's SIMM field so; an address. */
 static uam_ref rimm(pl *L, uint64_t v) { return imm(L, v & uam_mask(L->rw)); }
 static uam_ref simm(pl *L, uint32_t i) { return rimm(L, (uint64_t)(int64_t)(int16_t)i); }
@@ -79,6 +90,7 @@ static uam_ref next_pc(pl *L) { return imm(L, addr(L, L->pc + 4)); }
 /* An operation at a register's width, and at a word's. */
 static uam_ref bin(pl *L, uam_opcode op, uam_ref a, uam_ref b) { return uam_binop(L->b, op, L->rw, a, b); }
 static uam_ref bin32(pl *L, uam_opcode op, uam_ref a, uam_ref b) { return uam_binop(L->b, op, 32, a, b); }
+static uam_ref bin64(pl *L, uam_opcode op, uam_ref a, uam_ref b) { return uam_binop(L->b, op, 64, a, b); }
 static uam_ref bin8(pl *L, uam_opcode op, uam_ref a, uam_ref b) { return uam_binop(L->b, op, 8, a, b); }
 static uam_ref bool_or(pl *L, uam_ref a, uam_ref b) { return uam_binop(L->b, UAM_OP_OR, 1, a, b); }
 static uam_ref bool_and(pl *L, uam_ref a, uam_ref b) { return uam_binop(L->b, UAM_OP_AND, 1, a, b); }
@@ -108,14 +120,15 @@ static uam_ref sx_from(pl *L, uam_ref v, unsigned from)
 }
 
 /* A 32-bit result as a register value, zero- or sign-extended: itself where a GPR is 32
- * bits. Forms whose 64-bit result is neither (mullw's whole product, a rotate whose mask
- * wraps, rlwimi's insert) need a case of their own on a 64-bit descriptor. */
+ * bits. */
 static uam_ref wz(pl *L, uam_ref v) { return L->rw == 32 ? v : zx(L, L->rw, v); }
 static uam_ref ws(pl *L, uam_ref v) { return L->rw == 32 ? v : uam_unop(L->b, UAM_OP_SEXT, L->rw, v); }
 
 static uam_ref gpr(pl *L, unsigned r) { return uam_get(L->b, L->rw, ppc_gpr_off(L->lay, r)); }
 /* Its low word (the register file holds every register little-endian). */
 static uam_ref gpr32(pl *L, unsigned r) { return uam_get(L->b, 32, ppc_gpr_off(L->lay, r)); }
+/* Its low w bits, w 32 or a register's width. */
+static uam_ref gpr_n(pl *L, unsigned w, unsigned r) { return w == 32 ? gpr32(L, r) : gpr(L, r); }
 static uam_ref gpr0(pl *L, unsigned r) { return r ? gpr(L, r) : imm(L, 0); }   /* (rA|0) */
 static void gpr_w(pl *L, unsigned r, uam_ref v) { uam_put(L->b, L->rw, ppc_gpr_off(L->lay, r), v, NONE); }
 
@@ -263,31 +276,49 @@ static lift_result lift_addsub(pl *L, uint32_t i, unsigned xo)
     return LIFT_SEQ;
 }
 
-static lift_result lift_muldiv(pl *L, uint32_t i, unsigned xo)
+/* mullw on a 64-bit processor: the whole signed product of the low words; overflow when it
+ * does not fit in 32 bits. */
+static lift_result lift_mullw64(pl *L, uint32_t i)
 {
-    uam_ref a = gpr32(L, RA(i)), b = gpr32(L, RB(i)), r, ov = NONE;
+    uam_ref r = bin64(L, UAM_OP_MUL, sx_from(L, gpr(L, RA(i)), 32), sx_from(L, gpr(L, RB(i)), 32));
+    gpr_w(L, RD(i), r);
+    if (OE(i))
+        set_ov(L, bin64(L, UAM_OP_NE, r, sx_from(L, r, 32)));
+    if (RCB(i))
+        record(L, r);
+    return LIFT_SEQ;
+}
+
+/* The multiplies and divides, on w-bit operands, by their word forms' XO (a doubleword
+ * form's is two less). */
+static lift_result lift_muldiv(pl *L, uint32_t i, unsigned w, unsigned xo)
+{
+    uam_builder *bl = L->b;
+    uam_ref a = gpr_n(L, w, RA(i)), b = gpr_n(L, w, RB(i)), r, ov = NONE;
     switch (xo) {
-    case 235: /* mullw: overflow when the high word is not the low word's sign */
-        r = bin32(L, UAM_OP_MUL, a, b);
+    case 235: /* mullw, mulld: overflow when the high half is not the low half's sign */
+        r = uam_binop(bl, UAM_OP_MUL, w, a, b);
         if (OE(i))
-            ov = bin32(L, UAM_OP_NE, bin32(L, UAM_OP_MULHS, a, b), bin32(L, UAM_OP_ASHR, r, imm(L, 31)));
+            ov = uam_binop(bl, UAM_OP_NE, w, uam_binop(bl, UAM_OP_MULHS, w, a, b),
+                           uam_binop(bl, UAM_OP_ASHR, w, r, imm(L, w - 1)));
         break;
-    case 75:  r = bin32(L, UAM_OP_MULHS, a, b); break;   /* mulhw */
-    case 11:  r = bin32(L, UAM_OP_MULHU, a, b); break;   /* mulhwu */
-    case 491: /* divw; the quotient of an overflowing division follows the IR (undefined here) */
-        r = bin32(L, UAM_OP_SDIV, a, b);
+    case 75:  r = uam_binop(bl, UAM_OP_MULHS, w, a, b); break;   /* mulhw, mulhd */
+    case 11:  r = uam_binop(bl, UAM_OP_MULHU, w, a, b); break;   /* mulhwu, mulhdu */
+    case 491: /* divw, divd; the quotient of an overflowing division follows the IR (undefined here) */
+        r = uam_binop(bl, UAM_OP_SDIV, w, a, b);
         if (OE(i))
-            ov = bool_or(L, bin32(L, UAM_OP_EQ, b, imm(L, 0)),
-                         bool_and(L, bin32(L, UAM_OP_EQ, a, imm(L, 0x80000000u)),
-                                  bin32(L, UAM_OP_EQ, b, imm(L, 0xFFFFFFFFu))));
+            ov = bool_or(L, uam_binop(bl, UAM_OP_EQ, w, b, imm(L, 0)),
+                         bool_and(L, uam_binop(bl, UAM_OP_EQ, w, a, imm(L, UINT64_C(1) << (w - 1))),
+                                  uam_binop(bl, UAM_OP_EQ, w, b, imm(L, uam_mask(w)))));
         break;
-    default:  /* divwu */
-        r = bin32(L, UAM_OP_UDIV, a, b);
+    default:  /* divwu, divdu */
+        r = uam_binop(bl, UAM_OP_UDIV, w, a, b);
         if (OE(i))
-            ov = bin32(L, UAM_OP_EQ, b, imm(L, 0));
+            ov = uam_binop(bl, UAM_OP_EQ, w, b, imm(L, 0));
         break;
     }
-    r = wz(L, r);
+    if (w == 32)
+        r = wz(L, r);   /* the high half: 0 (undefined here) */
     gpr_w(L, RD(i), r);
     if (OE(i) && xo != 75 && xo != 11)
         set_ov(L, ov);
@@ -309,8 +340,65 @@ static uam_ref rotl(pl *L, uam_ref v, uam_ref n)
     return bin32(L, UAM_OP_ROTR, v, bin32(L, UAM_OP_SUB, imm(L, 32), n));
 }
 
+/* Doubleword bits mb to me, wrapping past bit 63 when mb > me. */
+static uint64_t rot_mask64(unsigned mb, unsigned me)
+{
+    uint64_t a = ~UINT64_C(0) >> mb, b = ~UINT64_C(0) << (63 - me);
+    return mb <= me ? (a & b) : (a | b);
+}
+
+static uam_ref rotl64(pl *L, uam_ref v, uam_ref n)
+{
+    return bin64(L, UAM_OP_ROTR, v, bin64(L, UAM_OP_SUB, imm(L, 64), n));
+}
+
+/* The end of a rotate: r under the mask m, into rA (`insert`: rA's bits elsewhere stay). */
+static lift_result rotate_end64(pl *L, uint32_t i, uam_ref r, uint64_t m, bool insert)
+{
+    r = bin64(L, UAM_OP_AND, r, imm(L, m));
+    if (insert)
+        r = bin64(L, UAM_OP_OR, r, bin64(L, UAM_OP_AND, gpr(L, RA(i)), imm(L, ~m)));
+    gpr_w(L, RA(i), r);
+    if (RCB(i))
+        record(L, r);
+    return LIFT_SEQ;
+}
+
+/* The word rotates of a 64-bit processor: the rotated low word stands in both halves of
+ * the doubleword the mask, bits MB + 32 to ME + 32, applies to. One that does not wrap
+ * leaves only the low half's. */
+static lift_result lift_rotate_word64(pl *L, uint32_t i)
+{
+    uam_ref n = OPCD(i) == 23 ? bin32(L, UAM_OP_AND, gpr32(L, RB(i)), imm(L, 31)) : imm(L, RB(i));
+    uam_ref r = zx(L, 64, bin32(L, UAM_OP_ROTR, gpr32(L, RD(i)), bin32(L, UAM_OP_SUB, imm(L, 32), n)));
+    if (MB(i) > ME(i))
+        r = bin64(L, UAM_OP_OR, r, bin64(L, UAM_OP_SHL, r, imm(L, 32)));
+    return rotate_end64(L, i, r, rot_mask64(MB(i) + 32, ME(i) + 32), OPCD(i) == 20);
+}
+
+/* Opcode 30, the doubleword rotates. */
+static lift_result lift_op30(pl *L, uint32_t i)
+{
+    const unsigned mbe = MDB(i), sh = SH6(i);
+    uam_ref rs = gpr(L, RD(i));
+    switch ((i >> 2) & 7) {
+    case 0: return rotate_end64(L, i, rotl64(L, rs, imm(L, sh)), rot_mask64(mbe, 63), false);       /* rldicl */
+    case 1: return rotate_end64(L, i, rotl64(L, rs, imm(L, sh)), rot_mask64(0, mbe), false);        /* rldicr */
+    case 2: return rotate_end64(L, i, rotl64(L, rs, imm(L, sh)), rot_mask64(mbe, 63 - sh), false);  /* rldic */
+    case 3: return rotate_end64(L, i, rotl64(L, rs, imm(L, sh)), rot_mask64(mbe, 63 - sh), true);   /* rldimi */
+    case 4: { /* rldcl, rldcr */
+        uam_ref n = bin64(L, UAM_OP_AND, gpr(L, RB(i)), imm(L, 63));
+        return rotate_end64(L, i, rotl64(L, rs, n), (i & 2) ? rot_mask64(0, mbe) : rot_mask64(mbe, 63),
+                            false);
+    }
+    default: return illegal(L);
+    }
+}
+
 static lift_result lift_rotate(pl *L, uint32_t i)
 {
+    if (is64(L))
+        return lift_rotate_word64(L, i);
     uint32_t m = rot_mask(MB(i), ME(i));
     uam_ref rs = gpr32(L, RD(i)), r;
     switch (OPCD(i)) {
@@ -327,22 +415,24 @@ static lift_result lift_rotate(pl *L, uint32_t i)
         r = bin32(L, UAM_OP_AND, rotl(L, rs, bin32(L, UAM_OP_AND, gpr32(L, RB(i)), imm(L, 31))), imm(L, m));
         break;
     }
-    r = wz(L, r);
     gpr_w(L, RA(i), r);
     if (RCB(i))
         record(L, r);
     return LIFT_SEQ;
 }
 
-/* sraw / srawi: CA is set when the source is negative and 1 bits were shifted out. */
-static void lift_sra(pl *L, uint32_t i, uam_ref n)
+/* sraw / srawi, srad / sradi (w the operand's width): CA is set when the source is negative and 1 bits were shifted out. */
+static void lift_sra(pl *L, uint32_t i, unsigned w, uam_ref n)
 {
-    uam_ref rs = gpr32(L, RD(i));
-    uam_ref r = bin32(L, UAM_OP_ASHR, rs, n);
-    uam_ref lost = bin32(L, UAM_OP_XOR, bin32(L, UAM_OP_SHL, imm(L, 0xFFFFFFFFu), n), imm(L, 0xFFFFFFFFu));
-    uam_ref ca = bool_and(L, bin32(L, UAM_OP_SLT, rs, imm(L, 0)),
-                          bin32(L, UAM_OP_NE, bin32(L, UAM_OP_AND, rs, lost), imm(L, 0)));
-    r = ws(L, r);
+    uam_builder *b = L->b;
+    uam_ref rs = gpr_n(L, w, RD(i));
+    uam_ref r = uam_binop(b, UAM_OP_ASHR, w, rs, n);
+    uam_ref lost = uam_binop(b, UAM_OP_XOR, w, uam_binop(b, UAM_OP_SHL, w, imm(L, uam_mask(w)), n),
+                             imm(L, uam_mask(w)));
+    uam_ref ca = bool_and(L, uam_binop(b, UAM_OP_SLT, w, rs, imm(L, 0)),
+                          uam_binop(b, UAM_OP_NE, w, uam_binop(b, UAM_OP_AND, w, rs, lost), imm(L, 0)));
+    if (w == 32)
+        r = ws(L, r);
     gpr_w(L, RA(i), r);
     set_ca(L, ca);
     if (RCB(i))
@@ -355,6 +445,9 @@ static uam_ref ea_d(pl *L, uint32_t i)
 {
     return RA(i) ? bin(L, UAM_OP_ADD, gpr(L, RA(i)), simm(L, i)) : simm(L, i);
 }
+
+/* The DS forms' displacement: a multiple of 4, the two low bits being opcode. */
+static uam_ref ea_ds(pl *L, uint32_t i) { return ea_d(L, i & ~UINT32_C(3)); }
 
 static uam_ref ea_x(pl *L, uint32_t i)
 {
@@ -383,6 +476,23 @@ static lift_result store(pl *L, uint32_t i, uam_ref ea, unsigned w, bool update,
     uam_st(L->b, w, order, ea, w < L->rw ? tr(L, w, v) : v, NONE);
     if (update)
         gpr_w(L, RA(i), ea);
+    return LIFT_SEQ;
+}
+
+/* lwarx, ldarx: load w bits with a reservation. */
+static lift_result load_reserved(pl *L, uint32_t i, unsigned w)
+{
+    uam_ref v = uam_ld(L->b, w, UAM_ACC_BE | UAM_ACC_ALIGNED | UAM_ACC_X, ea_x(L, i), NONE);
+    gpr_w(L, RD(i), w == 32 ? wz(L, v) : v);
+    return LIFT_SEQ;
+}
+
+/* stwcx., stdcx.: CR0 = 0 0 stored SO. */
+static lift_result store_conditional(pl *L, uint32_t i, unsigned w)
+{
+    uam_ref ok = uam_stx(L->b, w, UAM_ACC_BE | UAM_ACC_ALIGNED, ea_x(L, i), gpr_n(L, w, RD(i)), NONE);
+    put8(L, ppc_cr_off(L->lay, 0), bin8(L, UAM_OP_OR, uam_select(L->b, 8, ok, imm(L, CR_EQ), imm(L, 0)),
+                                get8(L, L->lay->so)));
     return LIFT_SEQ;
 }
 
@@ -747,6 +857,8 @@ static lift_result lift_op19(pl *L, uint32_t i)
     case 33: case 129: case 193: case 225: case 257: case 289: case 417: case 449:
         return lift_cr_logic(L, i, xo);
     case 50: /* rfi */
+        if (is64(L))
+            return illegal(L);
         if (privileged(L))
             return LIFT_DONE;
         uam_exit(L->b, NONE, helper(L, PPC_HELPER_RFI, NONE, NONE), UAM_EXIT_EXC_RETURN);
@@ -839,6 +951,11 @@ static lift_result lift_mtmsr(pl *L, uint32_t i)
         v = bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, uam_sysrd(L->b, L->rw, PPC_SR_MSR, NONE),
                                   rimm(L, ~(MSR_EE | MSR_RI))),
                 bin(L, UAM_OP_AND, v, imm(L, MSR_EE | MSR_RI)));
+    else if (is64(L)) { /* the high half stays, and ME, which only a return from interrupt sets */
+        const uint64_t keep = ~uam_mask(32) | MSR_ME;
+        v = bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, uam_sysrd(L->b, L->rw, PPC_SR_MSR, NONE), imm(L, keep)),
+                bin(L, UAM_OP_AND, v, imm(L, ~keep)));
+    }
     uam_syswr(L->b, L->rw, PPC_SR_MSR, v, NONE);
     /* MSR[POW]: the processor sleeps until an exception (the power-saving mode
      * itself is the implementation's; any interrupt wakes it). */
@@ -901,6 +1018,64 @@ static int lift_op31_booke(pl *L, uint32_t i, unsigned xo)
     }
 }
 
+/* The instructions of opcode 31 only a 64-bit processor has, and those it lacks (LIFT_SEQ or
+ * LIFT_DONE), or -1 if xo is none of them. */
+static int lift_op31_64(pl *L, uint32_t i, unsigned xo)
+{
+    switch (XO9(i)) {
+    case 235: return lift_mullw64(L, i);
+    case 233: case 73: case 9: case 489: case 457:   /* mulld mulhd mulhdu divd divdu */
+        return lift_muldiv(L, i, 64, XO9(i) + 2);
+    default: break;
+    }
+    switch (xo) {
+    case 0: case 32: { /* cmp, cmpl: doublewords where L = 1 */
+        const unsigned w = (i & 0x00200000u) ? 64 : 32;
+        uam_ref f = cmp_field(L, w, gpr_n(L, w, RA(i)), gpr_n(L, w, RB(i)), xo == 0, get8(L, L->lay->so));
+        put8(L, ppc_cr_off(L->lay, CRFD(i)), f);
+        return LIFT_SEQ;
+    }
+    case 68: return lift_tw(L, 64, RD(i), gpr(L, RA(i)), gpr(L, RB(i)));   /* td */
+    case 58: case 986: { /* cntlzd, extsw */
+        uam_ref s = gpr(L, RD(i));
+        uam_ref r = xo == 58 ? uam_unop(L->b, UAM_OP_CLZ, 64, s) : sx_from(L, s, 32);
+        gpr_w(L, RA(i), r);
+        if (RCB(i))
+            record(L, r);
+        return LIFT_SEQ;
+    }
+    case 27: case 539: { /* sld, srd */
+        uam_ref n = bin64(L, UAM_OP_AND, gpr(L, RB(i)), imm(L, 0x7F));
+        uam_ref r = bin64(L, xo == 27 ? UAM_OP_SHL : UAM_OP_LSHR, gpr(L, RD(i)), n);
+        gpr_w(L, RA(i), r);
+        if (RCB(i))
+            record(L, r);
+        return LIFT_SEQ;
+    }
+    case 794: lift_sra(L, i, 64, bin64(L, UAM_OP_AND, gpr(L, RB(i)), imm(L, 0x7F))); return LIFT_SEQ; /* srad */
+    case 826: case 827: lift_sra(L, i, 64, imm(L, SH6(i))); return LIFT_SEQ;                          /* sradi */
+
+    case 21:  return load(L, i, ea_x(L, i), 64, false, false, UAM_ACC_BE);   /* ldx */
+    case 53:  return load(L, i, ea_x(L, i), 64, false, true, UAM_ACC_BE);    /* ldux */
+    case 341: return load(L, i, ea_x(L, i), 32, true, false, UAM_ACC_BE);    /* lwax */
+    case 373: return load(L, i, ea_x(L, i), 32, true, true, UAM_ACC_BE);     /* lwaux */
+    case 149: return store(L, i, ea_x(L, i), 64, false, UAM_ACC_BE);         /* stdx */
+    case 181: return store(L, i, ea_x(L, i), 64, true, UAM_ACC_BE);          /* stdux */
+    case 84:  return load_reserved(L, i, 64);                                /* ldarx */
+    case 214: return store_conditional(L, i, 64);                            /* stdcx. */
+    case 532: case 660: /* ldbrx, stdbrx */
+        if (!(L->s->cfg.extras & UAM_PPC_EXTRA_DBRX))
+            return illegal(L);
+        return xo == 532 ? load(L, i, ea_x(L, i), 64, false, false, UAM_ACC_LE)
+                         : store(L, i, ea_x(L, i), 64, false, UAM_ACC_LE);
+
+    case 595: case 210: case 659: case 242: /* mfsr mtsr mfsrin mtsrin */
+        return illegal(L);
+    default:
+        return -1;
+    }
+}
+
 static lift_result lift_op31(pl *L, uint32_t i)
 {
     unsigned xo = XO10(i);
@@ -920,12 +1095,17 @@ static lift_result lift_op31(pl *L, uint32_t i)
             break;
         }
     }
+    if (is64(L)) {
+        int r = lift_op31_64(L, i, xo);
+        if (r >= 0)
+            return (lift_result)r;
+    }
     switch (XO9(i)) {   /* XO-form arithmetic (OE in bit 21) */
     case 266: case 10: case 138: case 234: case 202: case 40: case 8: case 136: case 232: case 200:
     case 104:
         return lift_addsub(L, i, XO9(i));
     case 235: case 75: case 11: case 491: case 459:
-        return lift_muldiv(L, i, XO9(i));
+        return lift_muldiv(L, i, 32, XO9(i));
     default:
         break;
     }
@@ -975,8 +1155,8 @@ static lift_result lift_op31(pl *L, uint32_t i)
             record(L, r);
         return LIFT_SEQ;
     }
-    case 792: lift_sra(L, i, bin32(L, UAM_OP_AND, gpr32(L, RB(i)), imm(L, 0x3F))); return LIFT_SEQ; /* sraw */
-    case 824: lift_sra(L, i, imm(L, RB(i))); return LIFT_SEQ;                                  /* srawi */
+    case 792: lift_sra(L, i, 32, bin32(L, UAM_OP_AND, gpr32(L, RB(i)), imm(L, 0x3F))); return LIFT_SEQ; /* sraw */
+    case 824: lift_sra(L, i, 32, imm(L, RB(i))); return LIFT_SEQ;                              /* srawi */
 
     /* condition register, XER, MSR, SPRs */
     case 19: gpr_w(L, RD(i), wz(L, cr_read(L))); return LIFT_SEQ;      /* mfcr (also mfocrf) */
@@ -1067,15 +1247,8 @@ static lift_result lift_op31(pl *L, uint32_t i)
         return LIFT_SEQ;
 
     /* reservations */
-    case 20: /* lwarx */
-        gpr_w(L, RD(i), wz(L, uam_ld(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED | UAM_ACC_X, ea_x(L, i), NONE)));
-        return LIFT_SEQ;
-    case 150: { /* stwcx. */
-        uam_ref ok = uam_stx(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED, ea_x(L, i), gpr32(L, RD(i)), NONE);
-        put8(L, ppc_cr_off(L->lay, 0), bin8(L, UAM_OP_OR, uam_select(L->b, 8, ok, imm(L, CR_EQ), imm(L, 0)),
-                                    get8(L, L->lay->so)));
-        return LIFT_SEQ;
-    }
+    case 20:  return load_reserved(L, i, 32);                                /* lwarx */
+    case 150: return store_conditional(L, i, 32);                            /* stwcx. */
 
     /* integer loads and stores, indexed */
     case 23:  return load(L, i, ea_x(L, i), 32, false, false, UAM_ACC_BE);   /* lwzx */
@@ -1127,6 +1300,8 @@ static lift_result lift_op31(pl *L, uint32_t i)
 static lift_result lift_insn(pl *L, uint32_t i)
 {
     switch (OPCD(i)) {
+    case 2: /* tdi */
+        return is64(L) ? lift_tw(L, 64, RD(i), gpr(L, RA(i)), simm(L, i)) : illegal(L);
     case 3: return lift_tw(L, 32, RD(i), gpr32(L, RA(i)), imm(L, SIMM(i)));      /* twi */
     case 7: { /* mulli */
         gpr_w(L, RD(i), bin(L, UAM_OP_MUL, gpr(L, RA(i)), simm(L, i)));
@@ -1141,6 +1316,12 @@ static lift_result lift_insn(pl *L, uint32_t i)
     }
     case 10: case 11: { /* cmpli, cmpi */
         bool sign = OPCD(i) == 11;
+        if (is64(L) && (i & 0x00200000u)) {   /* L = 1: doublewords */
+            uam_ref f64 = cmp_field(L, 64, gpr(L, RA(i)), sign ? simm(L, i) : imm(L, UIMM(i)), sign,
+                                    get8(L, L->lay->so));
+            put8(L, ppc_cr_off(L->lay, CRFD(i)), f64);
+            return LIFT_SEQ;
+        }
         uam_ref f = cmp_field(L, 32, gpr32(L, RA(i)), imm(L, sign ? SIMM(i) : UIMM(i)), sign,
                               get8(L, L->lay->so));
         put8(L, ppc_cr_off(L->lay, CRFD(i)), f);
@@ -1182,6 +1363,7 @@ static lift_result lift_insn(pl *L, uint32_t i)
             record(L, r);
         return LIFT_SEQ;
     }
+    case 30: return is64(L) ? lift_op30(L, i) : illegal(L);
     case 31: return lift_op31(L, i);
     case 32: return load(L, i, ea_d(L, i), 32, false, false, UAM_ACC_BE);   /* lwz */
     case 33: return load(L, i, ea_d(L, i), 32, false, true, UAM_ACC_BE);    /* lwzu */
@@ -1207,6 +1389,14 @@ static lift_result lift_insn(pl *L, uint32_t i)
     case 53: return fp_store(L, i, ea_d(L, i), 0, true);                    /* stfsu */
     case 54: return fp_store(L, i, ea_d(L, i), 1, false);                   /* stfd */
     case 55: return fp_store(L, i, ea_d(L, i), 1, true);                    /* stfdu */
+    case 58: /* ld, ldu, lwa */
+        if (!is64(L) || (i & 3) == 3)
+            return illegal(L);
+        return load(L, i, ea_ds(L, i), (i & 3) == 2 ? 32 : 64, (i & 3) == 2, (i & 3) == 1, UAM_ACC_BE);
+    case 62: /* std, stdu */
+        if (!is64(L) || (i & 2))
+            return illegal(L);
+        return store(L, i, ea_ds(L, i), 64, i & 1, UAM_ACC_BE);
     case 59: case 63: return lift_fp_arith(L, i);
     default:
         return illegal(L);

@@ -1,0 +1,898 @@
+/*
+ * test_ppc64.c - The 64-bit PowerPC descriptor (uam_isa_ppc64) in real mode.
+ *
+ * Every integer instruction that is new at 64 bits, and every one whose word form leaves
+ * something in a GPR's high half, hand-encoded and run through lifted code on the
+ * interpreter and the JIT (lifted_pin.h) over edge operands: shift counts of 0, 63, 64 and
+ * more, masks that wrap, division by zero and overflow, carries across bit 32 and out of
+ * bit 0, the record and OE forms. The expected values come from a model of its own below,
+ * which works bit by bit or in 128 bits as the books' definitions do. Then loads and stores
+ * at addresses above 4 GiB, reservations, branches, traps and interrupts, the MSR, the CPU
+ * model's refusals, the "spr" space, a snapshot, and a 64-bit big-endian ELF image.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "lifted_pin.h"
+#include "test_machine.h"
+#include "uam/isa/ppc.h"
+#include "uam/loader.h"
+#include "uam/snapshot.h"
+
+static int n_checks, n_failed;
+
+#define CHECK(cond, ...) do {                                              \
+        n_checks++;                                                        \
+        if (!(cond) && n_failed++ < 40) {                                  \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);           \
+            fprintf(stderr, __VA_ARGS__);                                  \
+            fputc('\n', stderr);                                           \
+        }                                                                  \
+    } while (0)
+
+#define EQ64(got, want, what) do {                                         \
+        uint64_t g_ = (got), w_ = (want);                                  \
+        CHECK(g_ == w_, "%s: got 0x%llx want 0x%llx", what,                \
+              (unsigned long long)g_, (unsigned long long)w_);             \
+    } while (0)
+
+__extension__ typedef __int128 s128;
+__extension__ typedef unsigned __int128 u128;
+
+#define HIGH UINT64_C(0x100000000)      /* RAM above 4 GiB */
+#define CODE UINT64_C(0x10000)
+#define SR_MSR 0x1000u
+#define MSR_SF (UINT64_C(1) << 63)
+#define MSR_HV (UINT64_C(1) << 60)
+#define MSR_EE 0x8000u
+#define MSR_PR 0x4000u
+#define MSR_FP 0x2000u
+#define MSR_ME 0x1000u
+#define MSR_IR 0x20u
+#define MSR_DR 0x10u
+#define TRAP_WORD 0x7FE00008u
+
+enum { R_PC = 64, R_MSR, R_CR, R_LR, R_CTR, R_XER };   /* the debugger's numbers */
+
+typedef struct mach { uam_machine *m; lp_ctx lp; int jit; } mach;
+static mach M[2];
+
+static uint64_t reg(uam_machine *m, unsigned n)
+{
+    uint64_t v = 0;
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    CHECK(c->isa->gdb->read_reg(c, n, &v), "register %u", n);
+    return v;
+}
+static void set(uam_machine *m, unsigned n, uint64_t v)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    CHECK(c->isa->gdb->write_reg(c, n, v), "register %u", n);
+}
+static uint64_t sysr(uam_machine *m, uint32_t id)
+{
+    uint64_t v = 0;
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    c->isa->sysreg_read(c, id, &v);
+    return v;
+}
+static void be32(uint8_t *b, uint32_t w)
+{
+    for (int k = 0; k < 4; k++)
+        b[k] = (uint8_t)(w >> (24 - 8 * k));
+}
+static void put(uam_machine *m, uint64_t pa, unsigned n, uint64_t v)
+{
+    uint8_t b[8];
+    for (unsigned k = 0; k < n; k++)
+        b[k] = (uint8_t)(v >> (8 * (n - 1 - k)));
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa, b, n) == UAM_OK, "load");
+}
+static uint64_t get(uam_machine *m, uint64_t pa)
+{
+    uint64_t v = 0;
+    CHECK(uam_bus_read(uam_machine_bus(m), pa, 8, UAM_ACC_BE | UAM_ACC_PHYS | UAM_ACC_DEBUG, &v) == UAM_OK, "peek");
+    return v;
+}
+
+static uam_machine *machine(const uam_ppc_config *cfg, int jit)
+{
+    uam_machine *m = tm_new(&uam_isa_ppc64);
+    if (!m || uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 4 << 20) != UAM_OK
+        || uam_bus_map_ram(uam_machine_bus(m), "high", HIGH, 1 << 20) != UAM_OK
+        || (cfg && uam_ppc_configure(uam_machine_hart(m, 0), cfg) != UAM_OK)
+        || (jit && !uam_machine_set_jit(m, true))) {
+        fprintf(stderr, "machine init failed\n");
+        exit(1);
+    }
+    for (uint32_t v = 0x100; v <= 0xD00; v += 0x100)
+        put(m, v, 4, 0x48000000u);   /* b . */
+    put(m, 0x1000, 4, 0x48000000u);
+    return tm_seal_at(m, 0x1000);
+}
+
+/* ---- one instruction on both backends ---------------------------------------- */
+
+typedef struct in { uint64_t a, b, d; unsigned so, ca; } in;      /* r4, r5, r3; XER */
+typedef struct out { uint64_t d; unsigned so, ov, ca; int cr; unsigned skip_ov; } out;   /* cr: -1 none */
+
+/* rD = r3, operands r4 and r5. cr is the field `crf`'s expected value. */
+static void one(const char *name, uint32_t insn, in x, out want, unsigned crf)
+{
+    for (int k = 0; k < 2; k++) {
+        uam_machine *m = M[k].m;
+        uint8_t c[4], stop[4];
+        be32(c, insn);
+        be32(stop, TRAP_WORD);
+        const uint64_t at = lp_place(&M[k].lp, c, 4, stop, 4);
+        set(m, 3, x.d); set(m, 4, x.a); set(m, 5, x.b);
+        set(m, R_CR, 0x55555555u);
+        set(m, R_XER, (uint64_t)x.so << 31 | (uint64_t)x.ca << 29);
+        const int r = lp_run(&M[k].lp, at, at + 4);
+        const uint64_t d = reg(m, 3), xer = reg(m, R_XER), cr = reg(m, R_CR);
+        const uint64_t wxer = (uint64_t)want.so << 31 | (uint64_t)want.ov << 30 | (uint64_t)want.ca << 29;
+        uint64_t wcr = 0x55555555u;
+        if (want.cr >= 0)
+            wcr = (wcr & ~(UINT64_C(0xF) << (28 - 4 * crf))) | (uint64_t)want.cr << (28 - 4 * crf);
+        CHECK(r == LP_DONE && d == want.d && xer == wxer && cr == wcr,
+              "%s %s (%08x) a=%016llx b=%016llx d=%016llx: run %d, %016llx xer %08llx cr %08llx, want "
+              "%016llx xer %08llx cr %08llx", k ? "jit" : "interp", name, insn, (unsigned long long)x.a,
+              (unsigned long long)x.b, (unsigned long long)x.d, r, (unsigned long long)d,
+              (unsigned long long)xer, (unsigned long long)cr, (unsigned long long)want.d,
+              (unsigned long long)wxer, (unsigned long long)wcr);
+    }
+}
+
+static int cr_of(int64_t v, unsigned so) { return (v < 0 ? 8 : v > 0 ? 4 : 2) | (int)so; }
+
+/* The insn with and without Rc: CR0 is the signed 64-bit result against 0. */
+static void both_rc(const char *name, uint32_t insn, in x, out w)
+{
+    w.cr = -1;
+    one(name, insn, x, w, 0);
+    w.cr = cr_of((int64_t)w.d, w.so);
+    one(name, insn | 1, x, w, 0);
+}
+
+static const uint64_t V[] = {
+    0, 1, 2, 63, 64, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x100000000, 0x7FFFFFFFFFFFFFFF,
+    0x8000000000000000, 0xFFFFFFFF80000000, 0xFFFFFFFFFFFFFFFF, 0x8000000080000001, 0x123456789ABCDEF0,
+};
+#define NV UAM_ARRAY_LEN(V)
+
+/* XO form rD=3 rA=4 rB=5; X form with rA=3 the target, rS=4, rB=5. */
+static uint32_t XO(unsigned xo) { return 31u << 26 | 3 << 21 | 4 << 16 | 5 << 11 | xo << 1; }
+static uint32_t X(unsigned xo) { return 31u << 26 | 4 << 21 | 3 << 16 | 5 << 11 | xo << 1; }
+#define OE_BIT 0x400u
+
+static void test_addsub(void)
+{
+    static const struct { const char *n; unsigned xo; bool inv; int b; int c; bool ca; } T[] = {
+        /* b: 0 rB, 1 zero, 2 all ones; c: 0, 1, 2 = CA */
+        { "add", 266, 0, 0, 0, 0 },  { "addc", 10, 0, 0, 0, 1 },   { "adde", 138, 0, 0, 2, 1 },
+        { "addme", 234, 0, 2, 2, 1 }, { "addze", 202, 0, 1, 2, 1 }, { "subf", 40, 1, 0, 1, 0 },
+        { "subfc", 8, 1, 0, 1, 1 },  { "subfe", 136, 1, 0, 2, 1 }, { "subfme", 232, 1, 2, 2, 1 },
+        { "subfze", 200, 1, 1, 2, 1 }, { "neg", 104, 1, 1, 1, 0 },
+    };
+    for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++)
+        for (size_t i = 0; i < NV; i++) for (size_t j = 0; j < NV; j++) for (unsigned f = 0; f < 4; f++) {
+            in x = { V[i], V[j], 0x1111, f & 1, f >> 1 };
+            const uint32_t insn = XO(T[t].xo) & ~(T[t].b ? 31u << 11 : 0);   /* no rB: the field is 0 */
+            uint64_t a = T[t].inv ? ~x.a : x.a, b = T[t].b == 0 ? x.b : T[t].b == 1 ? 0 : ~UINT64_C(0);
+            unsigned c = T[t].c == 2 ? x.ca : (unsigned)T[t].c;
+            u128 u = (u128)a + b + c;
+            s128 s = (s128)(int64_t)a + (int64_t)b + c;
+            out w = { .d = (uint64_t)u, .so = x.so, .ca = T[t].ca ? (unsigned)(u >> 64) : x.ca };
+            both_rc(T[t].n, insn, x, w);
+            w.ov = s != (int64_t)(uint64_t)u;
+            w.so |= w.ov;
+            both_rc(T[t].n, insn | OE_BIT, x, w);
+        }
+    /* the immediates: SIMM is sign-extended to 64 bits, addis' shifted word too */
+    static const uint32_t S[] = { 0, 1, 0x7FFF, 0x8000, 0xFFFF };
+    for (size_t i = 0; i < NV; i++) for (size_t j = 0; j < UAM_ARRAY_LEN(S); j++) {
+        in x = { V[i], 0, 0, 1, 0 };
+        const uint64_t si = (uint64_t)(int64_t)(int16_t)S[j], f = 3u << 21 | 4u << 16 | S[j];
+        out w = { .so = 1, .cr = -1 };
+        w.d = x.a + si; one("addi", 14u << 26 | (uint32_t)f, x, w, 0);
+        w.d = x.a + si * 65536; one("addis", 15u << 26 | (uint32_t)f, x, w, 0);
+        w.d = (uint64_t)((s128)(int64_t)x.a * (int64_t)si); one("mulli", 7u << 26 | (uint32_t)f, x, w, 0);
+        u128 u = (u128)x.a + si;
+        w.d = (uint64_t)u; w.ca = (unsigned)(u >> 64); one("addic", 12u << 26 | (uint32_t)f, x, w, 0);
+        w.cr = cr_of((int64_t)w.d, 1); one("addic.", 13u << 26 | (uint32_t)f, x, w, 0);
+        w.cr = -1;
+        u = (u128)(uint64_t)~x.a + si + 1;
+        w.d = (uint64_t)u; w.ca = (unsigned)(u >> 64); one("subfic", 8u << 26 | (uint32_t)f, x, w, 0);
+    }
+}
+
+static void test_muldiv(void)
+{
+    for (size_t i = 0; i < NV; i++) for (size_t j = 0; j < NV; j++) for (unsigned so = 0; so < 2; so++) {
+        in x = { V[i], V[j], 0x2222, so, 1 };
+        const int64_t a = (int64_t)x.a, b = (int64_t)x.b;
+        const int32_t aw = (int32_t)x.a, bw = (int32_t)x.b;
+        const uint64_t ones = ~UINT64_C(0);
+        const s128 p = (s128)a * b;
+        const u128 q = (u128)x.a * x.b;
+        const bool dz = b == 0, dov = x.a == UINT64_C(1) << 63 && b == -1;
+        const bool wz = bw == 0, wov = (uint32_t)aw == 0x80000000u && bw == -1;
+        const struct { const char *n; unsigned xo; uint64_t d; int ov; } T[] = {
+            { "mulld", 233, (uint64_t)p, p != (int64_t)p },
+            { "mulhd", 73, (uint64_t)(p >> 64), -1 },
+            { "mulhdu", 9, (uint64_t)(q >> 64), -1 },
+            { "divd", 489, dz ? ones : dov ? x.a : (uint64_t)(a / b), dz || dov },
+            { "divdu", 457, dz ? ones : x.a / x.b, dz },
+            { "mullw", 235, (uint64_t)((int64_t)aw * bw), (int64_t)aw * bw != (int32_t)((int64_t)aw * bw) },
+            /* undefined by the architecture, chosen here: a zero high half, the quotients */
+            { "mulhw", 75, (uint32_t)(((int64_t)aw * bw) >> 32), -1 },
+            { "mulhwu", 11, ((uint64_t)(uint32_t)aw * (uint32_t)bw) >> 32, -1 },
+            { "divw", 491, wz ? 0xFFFFFFFFu : wov ? 0x80000000u : (uint32_t)(aw / bw), wz || wov },
+            { "divwu", 459, wz ? 0xFFFFFFFFu : (uint32_t)aw / (uint32_t)bw, wz },
+        };
+        for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) {
+            out w = { .d = T[t].d, .so = so, .ca = 1 };
+            both_rc(T[t].n, XO(T[t].xo), x, w);
+            if (T[t].ov >= 0) {
+                w.ov = (unsigned)T[t].ov;
+                w.so |= w.ov;
+                both_rc(T[t].n, XO(T[t].xo) | OE_BIT, x, w);
+            }
+        }
+    }
+}
+
+/* Bit n of a doubleword as the books number them; the mask from mb to me, wrapping. */
+static uint64_t bit(unsigned n) { return UINT64_C(1) << (63 - n); }
+static uint64_t mask(unsigned mb, unsigned me)
+{
+    uint64_t m = 0;
+    for (unsigned n = mb;; n = (n + 1) & 63) {
+        m |= bit(n);
+        if (n == me)
+            return m;
+    }
+}
+static uint64_t rot(uint64_t v, unsigned n)
+{
+    while (n--)
+        v = v << 1 | v >> 63;
+    return v;
+}
+static uint64_t rot32(uint64_t v, unsigned n) { v = (uint32_t)v; return rot(v << 32 | v, n); }
+
+static uint32_t MD(unsigned xo, unsigned sh, unsigned mbe)
+{
+    return 30u << 26 | 4 << 21 | 3 << 16 | (sh & 31) << 11 | (mbe & 31) << 6 | (mbe >> 5) << 5 | xo << 2 | (sh >> 5) << 1;
+}
+
+static void test_rotates(void)
+{
+    static const unsigned N[] = { 0, 1, 31, 32, 33, 62, 63 }, W[] = { 0, 1, 15, 16, 30, 31 };
+    static const uint64_t VR[] = { 0x8000000000000001, 0x123456789ABCDEF0, 0xFFFFFFFF00000000, 0x80000001 };
+    const uint64_t old = 0xA5A5A5A55A5A5A5A;
+    for (size_t v = 0; v < UAM_ARRAY_LEN(VR); v++) {
+        for (size_t i = 0; i < UAM_ARRAY_LEN(N); i++) for (size_t j = 0; j < UAM_ARRAY_LEN(N); j++) {
+            const unsigned sh = N[i], m = N[j];
+            in x = { VR[v], 0, old, 0, 1 };
+            out w = { .ca = 1 };
+            const uint64_t r = rot(x.a, sh), k = mask(m, 63 - sh);
+            w.d = r & mask(m, 63); both_rc("rldicl", MD(0, sh, m), x, w);
+            w.d = r & mask(0, m); both_rc("rldicr", MD(1, sh, m), x, w);
+            w.d = r & k; both_rc("rldic", MD(2, sh, m), x, w);
+            w.d = (r & k) | (old & ~k); both_rc("rldimi", MD(3, sh, m), x, w);
+            x.b = sh | 0xFFFFFFFFFFFFFFC0;     /* only the low six bits count */
+            w.d = r & mask(m, 63); both_rc("rldcl", MD(4, 5, m), x, w);
+            w.d = r & mask(0, m); both_rc("rldcr", MD(4, 5, m) | 2, x, w);
+        }
+        for (size_t i = 0; i < UAM_ARRAY_LEN(W); i++) for (size_t j = 0; j < UAM_ARRAY_LEN(W); j++)
+            for (size_t l = 0; l < UAM_ARRAY_LEN(W); l++) {
+                const unsigned sh = W[i], mb = W[j], me = W[l];
+                in x = { VR[v], sh | 0xFFFFFFE0u, old, 0, 0 };
+                const uint32_t f = 4u << 21 | 3u << 16 | mb << 6 | me << 1;
+                const uint64_t r = rot32(x.a, sh), k = mask(mb + 32, me + 32);
+                out w = { .d = r & k };
+                both_rc("rlwinm", 21u << 26 | f | sh << 11, x, w);
+                both_rc("rlwnm", 23u << 26 | f | 5u << 11, x, w);
+                w.d = (r & k) | (old & ~k);
+                both_rc("rlwimi", 20u << 26 | f | sh << 11, x, w);
+            }
+    }
+}
+
+static void test_shifts(void)
+{
+    static const uint64_t N[] = { 0, 1, 31, 32, 33, 63, 64, 65, 127, 128, 0xFFFFFFFFFFFFFF80 };
+    for (size_t i = 0; i < NV; i++) for (size_t j = 0; j < UAM_ARRAY_LEN(N); j++) {
+        in x = { V[i], N[j], 0, 0, j & 1 };
+        out w = { .ca = x.ca };
+        const unsigned n = x.b & 127, nw = x.b & 63;
+        const uint32_t lo = (uint32_t)x.a;
+        w.d = n > 63 ? 0 : x.a << n; both_rc("sld", X(27), x, w);
+        w.d = n > 63 ? 0 : x.a >> n; both_rc("srd", X(539), x, w);
+        w.d = nw > 31 ? 0 : (uint32_t)(lo << nw); both_rc("slw", X(24), x, w);
+        w.d = nw > 31 ? 0 : lo >> nw; both_rc("srw", X(536), x, w);
+        /* arithmetic: floor of the division by 2^n; CA where a negative one was inexact */
+        s128 s = (int64_t)x.a, q = s >> n;
+        w.d = (uint64_t)q; w.ca = s < 0 && (u128)q << n != (u128)s;
+        both_rc("srad", X(794), x, w);
+        if (j < 6)
+            both_rc("sradi", 31u << 26 | 4 << 21 | 3 << 16 | (n & 31) << 11 | 413 << 2 | (n >> 5) << 1, x, w);
+        s = (int32_t)lo; q = s >> nw;
+        w.d = (uint64_t)q; w.ca = s < 0 && (u128)q << nw != (u128)s;
+        both_rc("sraw", X(792), x, w);
+        if (nw < 32)
+            both_rc("srawi", 31u << 26 | 4 << 21 | 3 << 16 | nw << 11 | 824 << 1, x, w);
+    }
+}
+
+static unsigned lead(uint64_t v, unsigned w)
+{
+    unsigned n = 0;
+    while (n < w && !(v >> (w - 1 - n) & 1))
+        n++;
+    return n;
+}
+
+static void test_logical(void)
+{
+    for (size_t i = 0; i < NV; i++) {
+        in x = { V[i], 0, 0, 1, 1 };
+        out w = { .so = 1, .ca = 1 };
+        w.d = (uint64_t)(int64_t)(int8_t)x.a; both_rc("extsb", X(954) & ~(31u << 11), x, w);
+        w.d = (uint64_t)(int64_t)(int16_t)x.a; both_rc("extsh", X(922) & ~(31u << 11), x, w);
+        w.d = (uint64_t)(int64_t)(int32_t)x.a; both_rc("extsw", X(986) & ~(31u << 11), x, w);
+        w.d = lead(x.a, 64); both_rc("cntlzd", X(58) & ~(31u << 11), x, w);
+        w.d = lead((uint32_t)x.a, 32); both_rc("cntlzw", X(26) & ~(31u << 11), x, w);
+        for (size_t j = 0; j < NV; j++) {
+            x.b = V[j];
+            const uint64_t a = x.a, b = x.b;
+            w.d = a & b; both_rc("and", X(28), x, w);
+            w.d = a & ~b; both_rc("andc", X(60), x, w);
+            w.d = a | b; both_rc("or", X(444), x, w);
+            w.d = a | ~b; both_rc("orc", X(412), x, w);
+            w.d = a ^ b; both_rc("xor", X(316), x, w);
+            w.d = ~(a & b); both_rc("nand", X(476), x, w);
+            w.d = ~(a | b); both_rc("nor", X(124), x, w);
+            w.d = ~(a ^ b); both_rc("eqv", X(284), x, w);
+        }
+        /* the immediates are zero-extended */
+        const uint32_t f = 4u << 21 | 3u << 16 | 0x8001;
+        w.cr = -1;
+        w.d = x.a | 0x8001; one("ori", 24u << 26 | f, x, w, 0);
+        w.d = x.a | 0x80010000u; one("oris", 25u << 26 | f, x, w, 0);
+        w.d = x.a ^ 0x80010000u; one("xoris", 27u << 26 | f, x, w, 0);
+        w.d = x.a & 0x80010000u; w.cr = cr_of((int64_t)w.d, 1); one("andis.", 29u << 26 | f, x, w, 0);
+    }
+}
+
+static void test_compare(void)
+{
+    static const uint32_t S[] = { 0, 1, 0x7FFF, 0x8000, 0xFFFF };
+    for (size_t i = 0; i < NV; i++) {
+        const uint64_t a = V[i];
+        for (size_t j = 0; j < NV; j++) {
+            const uint64_t b = V[j];
+            in x = { a, b, 7, 1, 0 };
+            out w = { .d = 7, .so = 1 };
+#define C3(p, q) (((p) < (q) ? 8 : (p) > (q) ? 4 : 2) | 1)
+            const uint32_t f = 31u << 26 | 3u << 23 | 4u << 16 | 5u << 11, L = 1u << 21;
+            w.cr = C3((int64_t)a, (int64_t)b); one("cmpd", f | L, x, w, 3);
+            w.cr = C3((int32_t)a, (int32_t)b); one("cmpw", f, x, w, 3);
+            w.cr = C3(a, b); one("cmpld", f | L | 32 << 1, x, w, 3);
+            w.cr = C3((uint32_t)a, (uint32_t)b); one("cmplw", f | 32 << 1, x, w, 3);
+        }
+        for (size_t j = 0; j < UAM_ARRAY_LEN(S); j++) {
+            const int64_t s = (int16_t)S[j];
+            const uint64_t u = S[j];
+            in x = { a, 0, 7, 1, 0 };
+            out w = { .d = 7, .so = 1 };
+            const uint32_t f = 3u << 23 | 4u << 16 | S[j], L = 1u << 21;
+            w.cr = C3((int64_t)a, s); one("cmpdi", 11u << 26 | f | L, x, w, 3);
+            w.cr = C3((int32_t)a, s); one("cmpwi", 11u << 26 | f, x, w, 3);
+            w.cr = C3(a, u); one("cmpldi", 10u << 26 | f | L, x, w, 3);
+            w.cr = C3((uint32_t)a, u); one("cmplwi", 10u << 26 | f, x, w, 3);
+        }
+    }
+}
+
+/* ---- sequences ----------------------------------------------------------------- */
+
+/* Run `n` words and the trap after them on machine k; LP_* as lp_run says. */
+static int seq(int k, const uint32_t *w, unsigned n, uint64_t *at)
+{
+    uint8_t c[128], stop[4];
+    for (unsigned i = 0; i < n; i++)
+        be32(c + 4 * i, w[i]);
+    be32(stop, TRAP_WORD);
+    const uint64_t a = lp_place(&M[k].lp, c, 4 * n, stop, 4);
+    if (at)
+        *at = a;
+    return lp_run(&M[k].lp, a, a + 4 * n);
+}
+
+static void test_traps(void)
+{
+    for (size_t i = 0; i < NV; i++) for (size_t j = 0; j < NV; j++) for (unsigned to = 0; to < 32; to++) {
+        const uint64_t a = V[i], b = V[j];
+        const int64_t s = (int16_t)b;
+        const uint32_t aw = (uint32_t)a, bw = (uint32_t)b;
+#define TO(sa, sb, ua, ub) (((to & 16) && (sa) < (sb)) || ((to & 8) && (sa) > (sb)) || ((to & 4) && (ua) == (ub)) \
+                            || ((to & 2) && (ua) < (ub)) || ((to & 1) && (ua) > (ub)))
+        const struct { const char *n; uint32_t insn; bool hit; } T[] = {
+            { "td", 31u << 26 | to << 21 | 4 << 16 | 5 << 11 | 68 << 1, TO((int64_t)a, (int64_t)b, a, b) },
+            { "tw", 31u << 26 | to << 21 | 4 << 16 | 5 << 11 | 4 << 1, TO((int32_t)aw, (int32_t)bw, aw, bw) },
+            { "tdi", 2u << 26 | to << 21 | 4 << 16 | (uint16_t)b, TO((int64_t)a, s, a, (uint64_t)s) },
+        };
+        for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) for (int k = 0; k < 2; k++) {
+            set(M[k].m, 4, a);
+            set(M[k].m, 5, b);
+            const int r = seq(k, &T[t].insn, 1, NULL);
+            CHECK(r == (T[t].hit ? LP_FAULT : LP_DONE), "%s to=%u %llx %llx: %d", T[t].n, to,
+                  (unsigned long long)a, (unsigned long long)b, r);
+        }
+    }
+}
+
+static uint32_t D(unsigned op, unsigned rt, unsigned ra, unsigned d) { return op << 26 | rt << 21 | ra << 16 | (d & 0xFFFF); }
+static uint32_t XM(unsigned xo) { return 31u << 26 | 3 << 21 | 4 << 16 | 5 << 11 | xo << 1; }
+
+static void test_memory(void)
+{
+    /* The two high bits of an effective address do not reach the bus; the rest does. */
+    const uint64_t pa = HIGH + 0x200, ea = pa | UINT64_C(3) << 62, D1 = 0x8182838485868788, D2 = 0xF1F2F3F4F5F6F7F8;
+    static const struct { const char *n; uint32_t i, x; uint64_t want; bool upd; } L[] = {
+        { "ld", 58, 21, 0x8182838485868788, 0 },  { "ldu", 58, 53, 0x8182838485868788, 1 },
+        { "lwa", 58, 341, 0xFFFFFFFF81828384, 0 }, { "lwz", 32, 23, 0x81828384, 0 },
+        { "lwzu", 33, 55, 0x81828384, 1 },         { "lha", 42, 343, 0xFFFFFFFFFFFF8182, 0 },
+        { "lhau", 43, 375, 0xFFFFFFFFFFFF8182, 1 }, { "lhz", 40, 279, 0x8182, 0 },
+        { "lbz", 34, 87, 0x81, 0 },
+    };
+    for (int k = 0; k < 2; k++) {
+        uam_machine *m = M[k].m;
+        for (size_t t = 0; t < UAM_ARRAY_LEN(L); t++) for (int x = 0; x < 2; x++) for (int off = -8; off <= 8; off += 16) {
+            const unsigned ds = !strcmp(L[t].n, "ldu") ? 1 : !strcmp(L[t].n, "lwa") ? 2 : 0;
+            uint32_t w = x ? XM(L[t].x) : (D(L[t].i, 3, 4, (unsigned)off) | ds);
+            put(m, pa, 8, D1);
+            set(m, 4, ea - (uint64_t)(int64_t)off);
+            set(m, 5, (uint64_t)(int64_t)off);
+            CHECK(seq(k, &w, 1, NULL) == LP_DONE, "%s ran", L[t].n);
+            EQ64(reg(m, 3), L[t].want, L[t].n);
+            EQ64(reg(m, 4), L[t].upd ? ea : ea - (uint64_t)(int64_t)off, "rA");
+        }
+        uint32_t w = XM(373);   /* lwaux */
+        set(m, 4, ea - 8); set(m, 5, 8);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lwaux ran");
+        EQ64(reg(m, 3), 0xFFFFFFFF81828384, "lwaux");
+        EQ64(reg(m, 4), ea, "lwaux rA");
+        static const struct { const char *n; uint32_t w; bool upd; uint64_t want; } S[] = {
+            { "std", 62u << 26 | 3 << 21 | 4 << 16 | 8, 0, 0xF1F2F3F4F5F6F7F8 },
+            { "stdu", 62u << 26 | 3 << 21 | 4 << 16 | 9, 1, 0xF1F2F3F4F5F6F7F8 },
+            { "stdx", 31u << 26 | 3 << 21 | 4 << 16 | 5 << 11 | 149 << 1, 0, 0xF1F2F3F4F5F6F7F8 },
+            { "stdux", 31u << 26 | 3 << 21 | 4 << 16 | 5 << 11 | 181 << 1, 1, 0xF1F2F3F4F5F6F7F8 },
+            { "stw", 36u << 26 | 3 << 21 | 4 << 16 | 8, 0, 0xF5F6F7F885868788 },
+            { "stwbrx", 31u << 26 | 3 << 21 | 4 << 16 | 5 << 11 | 662 << 1, 0, 0xF8F7F6F585868788 },
+        };
+        for (size_t t = 0; t < UAM_ARRAY_LEN(S); t++) {
+            put(m, pa, 8, D1);
+            set(m, 3, D2); set(m, 4, ea - 8); set(m, 5, 8);
+            CHECK(seq(k, &S[t].w, 1, NULL) == LP_DONE, "%s ran", S[t].n);
+            EQ64(get(m, pa), S[t].want, S[t].n);
+            EQ64(reg(m, 4), S[t].upd ? ea : ea - 8, "rA");
+        }
+        /* rA = 0 is no base, and the address may wrap through 2^64 */
+        put(m, 0x208, 8, D1);
+        w = 31u << 26 | 3 << 21 | 5 << 11 | 21 << 1;   /* ldx r3,0,r5 */
+        set(m, 0, 0x123456); set(m, 5, 0x208);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "ldx 0 ran");
+        EQ64(reg(m, 3), D1, "ldx r3,0,r5");
+        w = XM(21);
+        set(m, 4, ~UINT64_C(0)); set(m, 5, 0x209);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "ldx wrap ran");
+        EQ64(reg(m, 3), D1, "ldx through 2^64");
+        /* lmw, lswi, lswx clear the high halves */
+        put(m, pa, 8, D1);
+        for (unsigned r = 28; r < 32; r++) set(m, r, ~UINT64_C(0));
+        set(m, 4, ea);
+        w = D(46, 30, 4, 0);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lmw ran");
+        EQ64(reg(m, 30), 0x81828384, "lmw r30"); EQ64(reg(m, 31), 0x85868788, "lmw r31");
+        w = 31u << 26 | 28 << 21 | 4 << 16 | 6 << 11 | 597 << 1;
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lswi ran");
+        EQ64(reg(m, 28), 0x81828384, "lswi first"); EQ64(reg(m, 29), 0x85860000, "lswi last");
+        set(m, 28, ~UINT64_C(0)); set(m, 29, ~UINT64_C(0)); set(m, 5, 0); set(m, R_XER, 7);
+        w = 31u << 26 | 28 << 21 | 4 << 16 | 5 << 11 | 533 << 1;
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lswx ran");
+        EQ64(reg(m, 28), 0x81828384, "lswx first"); EQ64(reg(m, 29), 0x85868700, "lswx last");
+        w = 31u << 26 | 28 << 21 | 4 << 16 | 5 << 11 | 661 << 1;   /* stswx at +0x10 */
+        set(m, 5, 0x10); put(m, pa + 0x10, 8, 0);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "stswx ran");
+        EQ64(get(m, pa + 0x10), 0x8182838485868700, "stswx");
+        /* dcbz: 128 bytes */
+        for (unsigned o = 0; o < 0x180; o += 8) put(m, HIGH + 0x400 + o, 8, D1);
+        w = 31u << 26 | 4 << 16 | 5 << 11 | 1014 << 1;
+        set(m, 4, (HIGH + 0x4C5)); set(m, 5, 0);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "dcbz ran");
+        EQ64(get(m, HIGH + 0x478), D1, "before the block"); EQ64(get(m, HIGH + 0x480), 0, "its start");
+        EQ64(get(m, HIGH + 0x4F8), 0, "its end"); EQ64(get(m, HIGH + 0x500), D1, "after it");
+    }
+}
+
+static void test_reservation(void)
+{
+    const uint32_t ldarx = XM(84), stdcx = 31u << 26 | 6 << 21 | 4 << 16 | 5 << 11 | 214 << 1 | 1;
+    for (int k = 0; k < 2; k++) {
+        uam_machine *m = M[k].m;
+        put(m, HIGH + 0x600, 8, 0x1122334455667788);
+        set(m, 4, HIGH); set(m, 5, 0x600); set(m, 6, 0x99AABBCCDDEEFF00); set(m, R_XER, 0x80000000u); set(m, R_CR, 0);
+        const uint32_t p[] = { ldarx, stdcx };
+        CHECK(seq(k, p, 2, NULL) == LP_DONE, "ldarx stdcx.");
+        EQ64(reg(m, 3), 0x1122334455667788, "ldarx");
+        EQ64(get(m, HIGH + 0x600), 0x99AABBCCDDEEFF00, "stdcx. stored");
+        EQ64(reg(m, R_CR) >> 28, 3, "stdcx.: EQ and SO");
+        set(m, 6, 1);
+        const uint32_t q[] = { ldarx, stdcx, stdcx };
+        CHECK(seq(k, q, 3, NULL) == LP_DONE, "a second stdcx.");
+        EQ64(reg(m, R_CR) >> 28, 1, "the reservation was used");
+        set(m, 5, 0x604);
+        CHECK(seq(k, &ldarx, 1, NULL) == LP_FAULT, "ldarx at a multiple of 4");
+        EQ64(M[k].lp.exc.kind, UAM_EXC_LOAD_MISALIGNED, "alignment");
+    }
+}
+
+static void test_brx(void)
+{
+    const uint32_t l = XM(532), s = XM(660);
+    for (int k = 0; k < 2; k++) {
+        CHECK(seq(k, &l, 1, NULL) == LP_FAULT, "ldbrx is illegal without its extra");
+        CHECK(seq(k, &s, 1, NULL) == LP_FAULT, "stdbrx too");
+        uam_ppc_config c = uam_ppc64_ref;
+        c.extras = UAM_PPC_EXTRA_DBRX;
+        mach old = M[k];
+        M[k].m = machine(&c, k);
+        lp_init(&M[k].lp, M[k].m, CODE, 1 << 20, 0);
+        uam_machine *m = M[k].m;
+        put(m, HIGH, 8, 0x0102030405060708);
+        set(m, 4, HIGH); set(m, 5, 0);
+        CHECK(seq(k, &l, 1, NULL) == LP_DONE, "ldbrx");
+        EQ64(reg(m, 3), 0x0807060504030201, "ldbrx");
+        set(m, 3, 0x1122334455667788);
+        CHECK(seq(k, &s, 1, NULL) == LP_DONE, "stdbrx");
+        EQ64(get(m, HIGH), 0x8877665544332211, "stdbrx");
+        lp_fini(&M[k].lp);
+        tm_free(m);
+        M[k] = old;
+    }
+}
+
+/* mtspr / mfspr, the CR fields, and what a 32-bit register gives a GPR. */
+static uint32_t SPR(unsigned xo, unsigned r, unsigned n) { return 31u << 26 | r << 21 | (n & 31) << 16 | (n >> 5) << 11 | xo << 1; }
+
+static void test_registers(void)
+{
+    const uint64_t P = 0xFEDCBA9876543210;
+    static const unsigned full[] = { 8, 9, 19, 26, 27, 272, 275, 1008 }, word[] = { 18 };
+    for (int k = 0; k < 2; k++) {
+        uam_machine *m = M[k].m;
+        for (size_t i = 0; i < UAM_ARRAY_LEN(full) + UAM_ARRAY_LEN(word); i++) {
+            const bool wd = i >= UAM_ARRAY_LEN(full);
+            const unsigned n = wd ? word[i - UAM_ARRAY_LEN(full)] : full[i];
+            const uint32_t w[] = { SPR(467, 4, n), SPR(339, 3, n) };
+            set(m, 4, P);
+            CHECK(seq(k, w, 2, NULL) == LP_DONE, "spr %u ran", n);
+            EQ64(reg(m, 3), wd ? (uint32_t)P : P, "an SPR's width");
+        }
+        uint32_t w = 31u << 26 | 3 << 21 | 19 << 1;     /* mfcr */
+        set(m, R_CR, 0x87654321u); set(m, 3, P);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "mfcr");
+        EQ64(reg(m, 3), 0x87654321u, "mfcr zero-extends");
+        w = 31u << 26 | 3 << 21 | 1 << 20 | 0x04 << 12 | 19 << 1;   /* mfocrf r3,cr5 */
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "mfocrf");
+        EQ64((reg(m, 3) >> 8) & 0xF, 3, "mfocrf: the field asked for");
+        w = 31u << 26 | 4 << 21 | 1 << 20 | 0x04 << 12 | 144 << 1;  /* mtocrf cr5,r4 */
+        set(m, 4, 0xFFFFFFFF00000C00);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "mtocrf");
+        EQ64(reg(m, R_CR), 0x87654C21u, "mtocrf: that field alone");
+        w = 31u << 26 | 3 << 21 | 1 << 16 | 339 << 1;   /* mfxer */
+        set(m, R_XER, 0xE0000012u);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "mfxer");
+        EQ64(reg(m, 3), 0xE0000012u, "mfxer zero-extends");
+        w = 31u << 26 | 3 << 21 | 4 << 16 | 5 << 11 | 15 << 1;      /* isel r3,r4,r5,0 */
+        set(m, 4, P); set(m, 5, ~P); set(m, R_CR, 0x80000000u);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "isel");
+        EQ64(reg(m, 3), P, "isel");
+        /* the time base: 64 bits in TB (268), its high half in TBU */
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        c->isa->sysreg_write(c, 285, 5);
+        w = SPR(371, 3, 268);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "mftb");
+        EQ64(reg(m, 3) >> 32, 5, "mftb gives 64 bits");
+        w = SPR(371, 3, 269);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "mftbu");
+        EQ64(reg(m, 3), 5, "mftbu");
+    }
+}
+
+static void test_branches(void)
+{
+    const uint64_t far = HIGH + 0x8000;
+    for (int k = 0; k < 2; k++) {
+        uam_machine *m = M[k].m;
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        put(m, far, 4, 0x4E800020u);      /* blr */
+        uint64_t at;
+        /* bcctrl to above 4 GiB, back through a 64-bit LR; the two low bits are dropped */
+        const uint32_t p[] = { SPR(467, 4, 9), 0x4E800421u };
+        set(m, 4, far | 3 | UINT64_C(1) << 63);
+        CHECK(seq(k, p, 2, &at) == LP_DONE, "bctrl");
+        EQ64(c->pc, at + 8, "bctrl and back");
+        EQ64(reg(m, R_LR), at + 8, "LR");
+        /* a call placed high links high */
+        put(m, far + 0x100, 4, 0x48000005u);   /* bl +4 */
+        put(m, far + 0x104, 4, TRAP_WORD);
+        CHECK(lp_run(&M[k].lp, far + 0x100, far + 0x104) == LP_DONE, "bl");
+        EQ64(reg(m, R_LR), far + 0x104, "bl's LR");
+        /* CTR counts and compares all 64 bits: 2^32 is not 1 */
+        const uint32_t bdnz = 0x42000008u, bdz = 0x42400008u;
+        static const struct { uint64_t ctr; bool z; } T[] = {
+            { 1, true }, { 0x100000001, false }, { 0x100000000, false }, { 0, false }, { 2, false } };
+        for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) for (int z = 0; z < 2; z++) {
+            const uint32_t w[] = { z ? bdz : bdnz, TRAP_WORD, 0x60000000u };
+            set(m, R_CTR, T[t].ctr);
+            seq(k, w, 3, &at);
+            EQ64(c->pc, (T[t].z == (z != 0)) ? at + 12 : at + 4, z ? "bdz" : "bdnz");
+            EQ64(reg(m, R_CTR), T[t].ctr - 1, "CTR");
+        }
+    }
+}
+
+static void test_illegal(void)
+{
+    static const struct { const char *n; uint32_t w; } T[] = {
+        { "rfi", 0x4C000064u }, { "rfid", 0x4C000024u }, { "mtmsrd", 0x7C600164u },
+        { "mfsr", 0x7C6004A6u }, { "mtsr", 0x7C6001A4u }, { "mfsrin", 0x7C602D26u }, { "mtsrin", 0x7C6029E4u },
+        { "slbia", 0x7C0003E4u }, { "ldu r3,8(0)", 0xE8600009u }, { "stdux r3,0,r5", 0x7C60296Au },
+        { "58 with 3", 0xE8640003u }, { "62 with 2", 0xF8640002u }, { "30 with 5", 0x78830014u },
+        { "vector", 0x10000000u },
+    };
+    for (int k = 0; k < 2; k++) for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) {
+        CHECK(seq(k, &T[t].w, 1, NULL) == LP_FAULT, "%s is illegal", T[t].n);
+        EQ64(M[k].lp.exc.tval, T[t].w, "the instruction in tval");
+    }
+}
+
+/* ---- interrupts and the MSR ------------------------------------------------------ */
+
+static void test_interrupts(void)
+{
+    for (int jit = 0; jit < 2; jit++) {
+        uam_machine *m = machine(NULL, jit);
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        const uint64_t base = MSR_SF | MSR_HV;
+        EQ64(sysr(m, SR_MSR), base, "MSR at reset");
+        EQ64(sysr(m, 287), uam_ppc64_ref.pvr, "PVR");
+        /* sc from above 4 GiB: SRR0 and SRR1 in full, vector 0xC00 */
+        put(m, HIGH + 0x40, 4, 0x44000002u);
+        set(m, R_MSR, MSR_EE | MSR_FP | MSR_ME);
+        c->pc = HIGH + 0x40;
+        uam_machine_run(m, 3);
+        EQ64(c->pc, 0xC00, "sc"); EQ64(sysr(m, 26), HIGH + 0x44, "sc: SRR0");
+        EQ64(sysr(m, 27), base | MSR_EE | MSR_FP | MSR_ME, "sc: SRR1");
+        EQ64(sysr(m, SR_MSR), base | MSR_ME, "the MSR an interrupt leaves");
+        /* illegal: SRR1 bit 44 */
+        put(m, HIGH + 0x40, 4, 0);
+        c->pc = HIGH + 0x40;
+        uam_machine_run(m, 3);
+        EQ64(c->pc, 0x700, "illegal"); EQ64(sysr(m, 27), base | MSR_ME | 0x80000, "illegal: SRR1");
+        /* ldarx misaligned: DAR in full */
+        put(m, HIGH + 0x40, 4, 0x7C6020A8u);   /* ldarx r3,0,r4 */
+        set(m, 4, UINT64_C(0xC000000100000804));
+        c->pc = HIGH + 0x40;
+        uam_machine_run(m, 3);
+        EQ64(c->pc, 0x600, "alignment"); EQ64(sysr(m, 19), UINT64_C(0xC000000100000804), "alignment: DAR");
+        /* nothing at the address: a machine check, or a checkstop without ME */
+        put(m, HIGH + 0x40, 4, 0xE8640000u);   /* ld r3,0(r4) */
+        set(m, 4, UINT64_C(0x3000000000000000));
+        c->pc = HIGH + 0x40;
+        uam_machine_run(m, 3);
+        EQ64(c->pc, 0x200, "machine check"); EQ64(sysr(m, SR_MSR), base, "ME cleared");
+        /* translation on: there is none */
+        set(m, R_MSR, MSR_DR | MSR_ME);
+        c->pc = HIGH + 0x40;
+        uam_machine_run(m, 3);
+        EQ64(c->pc, 0x300, "DSI with MSR[DR]"); EQ64(sysr(m, 19), UINT64_C(0x3000000000000000), "DSI: DAR");
+        EQ64(sysr(m, 18), 0x40000000u, "DSI: DSISR");
+        set(m, R_MSR, MSR_IR | MSR_ME);
+        c->pc = HIGH + 0x40;
+        uam_machine_run(m, 3);
+        EQ64(c->pc, 0x400, "ISI with MSR[IR]"); EQ64(sysr(m, 27), base | MSR_IR | MSR_ME | 0x40000000u, "ISI: SRR1");
+        /* problem state (which a debugger may set untranslated) */
+        put(m, HIGH + 0x40, 4, 0x7C6000A6u);   /* mfmsr */
+        set(m, R_MSR, MSR_PR | MSR_ME);
+        c->pc = HIGH + 0x40;
+        uam_machine_run(m, 3);
+        EQ64(c->pc, 0x700, "mfmsr in problem state"); EQ64(sysr(m, 27), base | MSR_PR | MSR_ME | 0x40000, "privileged");
+        /* mtmsr: neither the high half nor ME; PR brings EE, IR and DR */
+        put(m, HIGH + 0x40, 4, 0x7C600124u);   /* mtmsr r3 */
+        set(m, R_MSR, MSR_ME);
+        set(m, 3, MSR_FP | MSR_EE);
+        c->pc = HIGH + 0x40;
+        uam_machine_run(m, 1);
+        EQ64(sysr(m, SR_MSR), base | MSR_ME | MSR_FP | MSR_EE, "mtmsr");
+        set(m, 3, MSR_PR);
+        c->pc = HIGH + 0x40;
+        uam_machine_run(m, 1);
+        EQ64(sysr(m, SR_MSR), base | MSR_ME | MSR_PR | MSR_EE | MSR_IR | MSR_DR, "mtmsr to problem state");
+        /* the external interrupt and the decrementer */
+        set(m, R_MSR, MSR_EE | MSR_ME);
+        c->pc = 0x1000;
+        uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_PPC_IRQ_INT(3), 1);
+        uam_machine_run(m, 5);
+        EQ64(c->pc, 0x500, "external"); EQ64(sysr(m, 26), 0x1000, "external: SRR0");
+        uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_PPC_IRQ_INT(3), 0);
+        c->isa->sysreg_write(c, 22, 20);
+        set(m, R_MSR, MSR_EE | MSR_ME);
+        c->pc = 0x1000;
+        uam_machine_run(m, 60);
+        EQ64(c->pc, 0x900, "decrementer");
+        tm_free(m);
+    }
+}
+
+/* ---- the CPU model, the "spr" space, snapshots, the loader ----------------------- */
+
+static void test_config(void)
+{
+    uam_machine *m = tm_new(&uam_isa_ppc64), *n = tm_new(&uam_isa_ppc32);
+    uam_hart *h = uam_machine_hart(m, 0), *g = uam_machine_hart(n, 0);
+    uam_ppc_config c = uam_ppc64_ref;
+    CHECK(uam_ppc_is(uam_machine_cpu(m, 0)->isa) && uam_ppc_is(uam_machine_cpu(n, 0)->isa), "uam_ppc_is");
+    EQ64(uam_ppc_configure(h, &c), UAM_OK, "its own model");
+    EQ64(uam_ppc_configure(h, &uam_ppc_ref), UAM_ERR_INVALID, "a 32-bit model");
+    EQ64(uam_ppc_configure(h, &uam_ppc_booke_ref), UAM_ERR_INVALID, "Book E");
+    EQ64(uam_ppc_configure(g, &c), UAM_ERR_INVALID, "the 64-bit model on a 32-bit hart");
+    c.extras = 0x80; EQ64(uam_ppc_configure(h, &c), UAM_ERR_INVALID, "an unknown extra");
+    c = uam_ppc64_ref; c.bat_pairs = 4; EQ64(uam_ppc_configure(h, &c), UAM_ERR_INVALID, "BATs");
+    c = uam_ppc64_ref; c.reset_ip = true; EQ64(uam_ppc_configure(h, &c), UAM_ERR_INVALID, "MSR[IP]");
+    c = uam_ppc_ref; c.extras = UAM_PPC_EXTRA_DBRX;
+    EQ64(uam_ppc_configure(g, &c), UAM_ERR_INVALID, "an extra on a 32-bit hart");
+    tm_free(n);
+    CHECK(tm_seal_at(m, 0) != NULL, "seal");
+    uam_ppc_set_gpr(h, 7, 0x123456789ABCDEF0);
+    EQ64(uam_ppc_gpr(h, 7), 0x123456789ABCDEF0, "uam_ppc_gpr");
+    EQ64(reg(m, 7), 0x123456789ABCDEF0, "the debugger's r7");
+    tm_free(m);
+}
+
+static uint64_t spr_off, spr_val;
+static unsigned spr_size;
+static uam_status spr_read(uam_device *d, uint64_t off, unsigned size, uint64_t *v)
+{
+    (void)d; spr_off = off; spr_size = size; *v = spr_val;
+    return UAM_OK;
+}
+static uam_status spr_write(uam_device *d, uint64_t off, unsigned size, uint64_t v)
+{
+    (void)d; spr_off = off; spr_size = size; spr_val = v;
+    return UAM_OK;
+}
+static const uam_device_ops spr_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-sprs", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 8, .impl_max = 8, .read = spr_read, .write = spr_write,
+};
+
+static void test_spr_space(void)
+{
+    for (int jit = 0; jit < 2; jit++) {
+        uam_machine *m = tm_new(&uam_isa_ppc64);
+        CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "ram");
+        uam_space *s = uam_hart_reg_space(uam_machine_hart(m, 0), "spr");
+        CHECK(s && !uam_hart_reg_space(uam_machine_hart(m, 0), "dcr"), "spr and no dcr");
+        uam_device d;
+        memset(&d, 0, sizeof d);
+        uam_device_init(&d, &spr_ops, "hid");
+        CHECK(uam_space_map_device(s, &d, 8 * 1008, 8, NULL) == UAM_OK, "SPR 1008 at 8 * 1008");
+        CHECK(!jit || uam_machine_set_jit(m, true), "jit");
+        put(m, 0x1000, 4, SPR(467, 4, 1008));
+        put(m, 0x1004, 4, SPR(339, 3, 1008));
+        put(m, 0x1008, 4, 0x48000000u);
+        tm_seal_at(m, 0x1000);
+        set(m, 4, 0x0102030405060708);
+        uam_machine_run(m, 5);
+        EQ64(spr_val, 0x0102030405060708, "all 64 bits reach the device");
+        EQ64(spr_size, 8, "one 8-byte access"); EQ64(spr_off, 0, "at its place");
+        EQ64(reg(m, 3), 0x0102030405060708, "and come back");
+        tm_free(m);
+    }
+}
+
+static void test_snapshot(void)
+{
+    uam_machine *m = machine(NULL, 0), *n = machine(NULL, 0);
+    static const unsigned S[] = { 19, 26, 27, 272, 273, 274, 275, 1008 };
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (unsigned r = 0; r < 32; r++) set(m, r, UINT64_C(0x1000000100000001) * r);
+    set(m, R_LR, ~UINT64_C(5)); set(m, R_CTR, ~UINT64_C(6)); set(m, R_MSR, MSR_FP | MSR_ME);
+    for (size_t i = 0; i < UAM_ARRAY_LEN(S); i++) c->isa->sysreg_write(c, S[i], UINT64_C(0xA000000B00000000) + S[i]);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take");
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore");
+    uam_snapshot *t = NULL;
+    char path[] = "test_ppc64_XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0 && close(fd) == 0 && uam_snapshot_save(s, path) == UAM_OK, "save");
+    CHECK(uam_snapshot_load(path, &t) == UAM_OK && uam_snapshot_restore(n, t) == UAM_OK, "into another machine");
+    remove(path);
+    for (unsigned r = 0; r < 70; r++) EQ64(reg(n, r), reg(m, r), "a register restored");
+    for (size_t i = 0; i < UAM_ARRAY_LEN(S); i++) EQ64(sysr(n, S[i]), UINT64_C(0xA000000B00000000) + S[i], "an SPR restored");
+    uam_ppc_config x = uam_ppc64_ref;
+    x.extras = UAM_PPC_EXTRA_DBRX;
+    uam_machine *o = machine(&x, 0);
+    CHECK(uam_snapshot_restore(o, t) != UAM_OK, "not into a hart with other instructions");
+    uam_snapshot_free(s); uam_snapshot_free(t);
+    tm_free(m); tm_free(n); tm_free(o);
+}
+
+/* A big-endian ELF64 image of machine 21 with one segment above 4 GiB. */
+static void test_elf(void)
+{
+    uint8_t e[64 + 56 + 8] = { 0x7F, 'E', 'L', 'F', 2, 2, 1 };
+    const uint64_t at = HIGH + 0x3000;
+    e[17] = 2; e[19] = 21; e[23] = 1;                           /* EXEC, PPC64, version */
+    be32(e + 24, (uint32_t)(at >> 32)); be32(e + 28, (uint32_t)at + 4);   /* e_entry */
+    e[39] = 64; e[53] = 64; e[55] = 56; e[57] = 1;              /* phoff, ehsize, phentsize, phnum */
+    uint8_t *p = e + 64;
+    p[3] = 1; p[7] = 5; p[15] = 120;                            /* LOAD, R+X, offset */
+    be32(p + 16, (uint32_t)(at >> 32)); be32(p + 20, (uint32_t)at);
+    be32(p + 24, (uint32_t)(at >> 32)); be32(p + 28, (uint32_t)at);
+    p[39] = 8; p[47] = 8; p[55] = 8;
+    be32(e + 120, 0x60000000u); be32(e + 124, 0x48000000u);
+    char path[] = "test_ppc64_XXXXXX";
+    FILE *f = NULL;
+    int fd = mkstemp(path);
+    if (fd >= 0) f = fdopen(fd, "wb");
+    CHECK(f && fwrite(e, 1, sizeof e, f) == sizeof e, "write the image");
+    if (f) fclose(f);
+    uam_machine *m = machine(NULL, 0);
+    uam_image_info info = { 0 };
+    CHECK(uam_load_elf(uam_machine_space(m), uam_machine_hart(m, 0), path, &info) == UAM_OK, "load");
+    EQ64(info.entry, at + 4, "entry"); EQ64(info.elf_class, 64, "class"); EQ64(info.elf_machine, 21, "machine");
+    EQ64(get(m, at), 0x6000000048000000, "contents");
+    remove(path);
+    tm_free(m);
+}
+
+int main(void)
+{
+    for (int k = 0; k < 2; k++) {
+        M[k].m = machine(NULL, k);
+        M[k].jit = k;
+        lp_init(&M[k].lp, M[k].m, CODE, (4 << 20) - CODE, 0);
+    }
+    test_addsub();
+    test_muldiv();
+    test_rotates();
+    test_shifts();
+    test_logical();
+    test_compare();
+    test_traps();
+    test_memory();
+    test_reservation();
+    test_brx();
+    test_registers();
+    test_branches();
+    test_illegal();
+    for (int k = 0; k < 2; k++) {
+        CHECK(lp_backend_held(&M[k].lp, k), "the blocks did not run on the %s", k ? "JIT" : "interpreter");
+        lp_fini(&M[k].lp);
+        tm_free(M[k].m);
+    }
+    test_interrupts();
+    test_config();
+    test_spr_space();
+    test_snapshot();
+    test_elf();
+    printf("test_ppc64: %d checks, %d failed\n", n_checks, n_failed);
+    return n_failed ? 1 : 0;
+}
