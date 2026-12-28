@@ -681,10 +681,13 @@ test('no-host-float', sh, args: [files('fp/no-host-float.sh'), src_root, module_
     '--object', module_libs['x86'], 'x86_x87.c'] + cc_cmd,
   suite: 'unit', kwargs: std)
 # 3D drawing (uam/gfx.h, docs/gfx.md): exact checks and golden frames, one file for every host
-# (rewritten only by hand: build/tests/test_gfx --write tests/unit/gfx_golden.txt); no libm
+# (rewritten only by hand: build/tests/test_gfx --write tests/unit/gfx_golden.txt); shader
+# programs and vertex streams (uam/gfx_ir.h), the same way (gfx_ir_golden.txt); no libm
 # and no fused multiply-add in the library (tests/gfx/arith-check.sh).
 test('gfx', executable('test_gfx', 'unit/test_gfx.c', dependencies: [uam_dep, m_dep]),
   args: [files('unit/gfx_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-ir', executable('test_gfx_ir', 'unit/test_gfx_ir.c', dependencies: [uam_dep, m_dep]),
+  args: [files('unit/gfx_ir_golden.txt')], suite: 'unit', kwargs: std)
 test('gfx-arith', sh, args: [files('gfx/arith-check.sh'), module_libs['gfx']] + cc_cmd,
   suite: 'unit', kwargs: std)
 test('headers', sh, args: [header_check, 'headers', src_root] + cc_cmd, suite: 'unit', kwargs: std)
