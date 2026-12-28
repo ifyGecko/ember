@@ -394,6 +394,14 @@ foreach backend : ['interp', 'jit']
   test('ppc_fpu_pin-lifted-' + backend, test_ppc_fpu_pin,
     args: ['--lifted', backend, files('unit/ppc_fpu_pin_golden.txt')], suite: 'unit', kwargs: std)
 endforeach
+# The conversions only the 64-bit descriptor has (--ppc64 --write rewrites their file).
+test('ppc64_fpu_pin', test_ppc_fpu_pin, args: ['--ppc64', files('unit/ppc64_fpu_pin_golden.txt')],
+  suite: 'unit', kwargs: std)
+foreach backend : ['interp', 'jit']
+  test('ppc64_fpu_pin-lifted-' + backend, test_ppc_fpu_pin,
+    args: ['--ppc64', '--lifted', backend, files('unit/ppc64_fpu_pin_golden.txt')],
+    suite: 'unit', kwargs: std)
+endforeach
 
 # The MIPS FPU against the PIC32 self-test's vectors (tests/firmware-pic32/gen_fpvectors.py,
 # exact arithmetic, computed when it is built), through the helper, so that MIPS float is

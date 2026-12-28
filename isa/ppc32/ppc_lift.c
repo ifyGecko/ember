@@ -609,9 +609,10 @@ static lift_result fp_store(pl *L, uint32_t i, uam_ref ea, unsigned kind, bool u
  * Floating point on F ops (REDESIGN 20.10). While the FPSCR enables no exception (the
  * code key's PPC_KEY_FPTRAP clear) a form whose FPSCR effect the fold (ppc_fp_fold) can
  * give is lifted to F ops on the PowerPC rule set (uam_fp_ppc), each reporting what the
- * form replaces (ir.h, cpu.h): the arithmetic forms, the multiply-adds and frsp a result
- * report (UAM_F_REPORT and UAM_F_RCLASS: FR, FI and FPRF), fctiw and fctiwz a flags report
- * (UAM_F_REPORT: FR and FI), fcmpu and fcmpo a compare report (UAM_F_RCMP: FPCC alone).
+ * form replaces (ir.h, cpu.h): the arithmetic forms, the multiply-adds, frsp and fcfid a
+ * result report (UAM_F_REPORT and UAM_F_RCLASS: FR, FI and FPRF), fctiw, fctiwz, fctid and
+ * fctidz a flags report (UAM_F_REPORT: FR and FI), fcmpu and fcmpo a compare report
+ * (UAM_F_RCMP: FPCC alone).
  * The fold raises the exception bits and FX from the accumulated flags, replaces those
  * fields from the reports and summarises VX and FEX, as the helper does. A single-precision
  * result is rounded once to binary32 and delivered as its binary64 in the same call
@@ -685,6 +686,22 @@ static bool lift_fop(pl *L, uint32_t i)
              tr(L, 8, bin32(L, UAM_OP_AND, bin32(L, UAM_OP_LSHR, imm(L, 0x1428), sh), imm(L, 0xF))));
         return true;
     }
+    case 814: case 815: { /* fctid, fctidz: to a signed doubleword, saturating; a NaN gives the
+                           * most negative one; FPRF kept */
+        const uint64_t sign = UINT64_C(1) << 63;
+        uam_ref e = f_env(L), x = fpr(L, RB(i));
+        uam_ref v = uam_fop(b, UAM_OP_FTOI, 64,
+                            UAM_F_REPORT | UAM_F_SIGNED | UAM_F_I64 | (xo == 815 ? UAM_F_TRUNC : 0),
+                            x, NONE, e);
+        uam_ref nan = uam_binop(b, UAM_OP_ULT, 64, imm(L, UINT64_C(0x7FF0000000000000)),
+                                uam_binop(b, UAM_OP_AND, 64, x, imm(L, ~sign)));
+        fpr_w(L, RD(i), uam_select(b, 64, nan, imm(L, sign), v));
+        return true;
+    }
+    case 846: /* fcfid: from a signed doubleword */
+        fpr_w(L, RD(i), uam_fop(b, UAM_OP_FFROMI, 64, UAM_F_REPORT | UAM_F_RCLASS | UAM_F_SIGNED | UAM_F_I64,
+                                fpr(L, RB(i)), NONE, f_env(L)));
+        return true;
     case 14: case 15: { /* fctiw, fctiwz: to a signed word, saturating; FPRF kept */
         /* frD's low word is the integer, its high word 0xFFF80000; a NaN gives
          * 0x0000000080000000 */
@@ -731,6 +748,10 @@ static lift_result lift_fp_arith(pl *L, uint32_t i)
         switch (xo) {
         case 0: case 12: case 14: case 15: case 32: case 38: case 64: case 70: case 134: case 583:
         case 711: case 40: case 72: case 136: case 264:
+            break;
+        case 814: case 815: case 846: /* fctid, fctidz, fcfid */
+            if (!is64(L))
+                return illegal(L);
             break;
         default:
             return illegal(L);

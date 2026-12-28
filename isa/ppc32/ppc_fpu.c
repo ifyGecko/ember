@@ -1,6 +1,6 @@
 /*
  * ppc_fpu.c - The PowerPC floating-point unit: arithmetic, multiply-add,
- * rounding to single, conversions to integer, compares, estimates, fsel, and the
+ * rounding to single, conversions to and from integer, compares, estimates, fsel, and the
  * FPSCR instructions, with the FPSCR's exception, status and result-class bits.
  *
  * Arithmetic, conversions and compares compute on the software floating-point core
@@ -298,18 +298,31 @@ static fres arith(enum fop op, uint64_t A, uint64_t B, uint64_t C, bool single, 
     return o;
 }
 
-/* fctiw / fctiwz: to a signed word, saturating. */
-static fres to_int(uint64_t B, bool toward_zero, uint32_t fpscr)
+/* fctiw / fctiwz, fctid / fctidz: to a signed word or doubleword (`bits`), saturating. */
+static fres to_int(uint64_t B, unsigned bits, bool toward_zero, uint32_t fpscr)
 {
     fres o;
     uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_ppc, UAM_FP_RNE);
-    uint64_t v = uam_fp_to_int(&c, UAM_FP_B64, uam_fp_b64(B), 32, true,
+    uint64_t v = uam_fp_to_int(&c, UAM_FP_B64, uam_fp_b64(B), bits, true,
                                toward_zero ? UAM_FP_RTZ : fp_rm[fpscr & 3], 0);
     o.exc = exc_of(c.flags);
     o.fi = c.flags & UAM_FP_INEXACT;
     o.fr = c.flags & UAM_FP_ROUNDED_UP;
     o.suppress = (o.exc & VXCVI) && (fpscr & VE);
-    o.r = is_nan(B) ? 0x80000000u : UINT64_C(0xFFF8000000000000) | (uint32_t)v;
+    if (bits == 64)
+        o.r = is_nan(B) ? D_SIGN : v;
+    else
+        o.r = is_nan(B) ? 0x80000000u : UINT64_C(0xFFF8000000000000) | (uint32_t)v;
+    return o;
+}
+
+/* fcfid: from a signed doubleword. */
+static fres from_int(uint64_t B, uint32_t fpscr)
+{
+    fres o;
+    uam_fp_ctx c = ctx_of(fpscr);
+    uam_fpv v = uam_fp_from_int(&c, UAM_FP_B64, B, 64, true, 0);
+    settle(&o, c.flags, UAM_FP_B64, v, fpscr);
     return o;
 }
 
@@ -373,8 +386,14 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
             o = round_single(B, f);
             write = !o.suppress;
             break;
+        case 846: /* fcfid */
+            arithmetic = true;
+            o = from_int(B, f);
+            write = true;
+            break;
         case 14: case 15: /* fctiw, fctiwz */
-            o = to_int(B, xo == 15, f);
+        case 814: case 815: /* fctid, fctidz */
+            o = to_int(B, xo >= 814 ? 64 : 32, xo & 1, f);
             f = raise(f, o.exc);
             f = (f & ~(FR | FI)) | (o.fr ? FR : 0) | (o.fi ? FI : 0);
             write = !o.suppress;

@@ -33,6 +33,9 @@
  *                                        mode), run on the interpreter or the JIT, checked
  *                                        against the same golden file
  *
+ * With --ppc64 first, the same on the 64-bit descriptor for the instructions only it has,
+ * fctid, fctidz and fcfid (tests/unit/ppc64_fpu_pin_golden.txt).
+ *
  * Through lifted code, a case whose instruction raises an exception stops there (the
  * exception is not delivered) and is recorded as the helper's run records it: status
  * UAM_ERR_ILLEGAL (the only one the FPU helper fails with) and the hart's helper fault.
@@ -94,7 +97,7 @@ enum kind {
 };
 
 /* Which operands an arithmetic instruction's special cases are built for. */
-enum special { S_NONE, S_ADD, S_MUL, S_DIV, S_SQRT, S_RSP, S_CTI, S_EST };
+enum special { S_NONE, S_ADD, S_MUL, S_DIV, S_SQRT, S_RSP, S_CTI, S_EST, S_CTID, S_CFID };
 
 typedef struct insn_def {
     const char *name;
@@ -108,7 +111,7 @@ typedef struct insn_def {
 #define X_OP(xo)     (63u << 26 | (uint32_t)(xo) << 1)
 
 /* In this order in the golden file. */
-static const insn_def insns[] = {
+static const insn_def insns32[] = {
     { "fadd",    K_AB,   A_OP(63, 21), false, S_ADD },
     { "fadds",   K_AB,   A_OP(59, 21), true,  S_ADD },
     { "fsub",    K_AB,   A_OP(63, 20), false, S_ADD },
@@ -148,7 +151,17 @@ static const insn_def insns[] = {
     { "lfs",     K_LFS,    0,          false, S_NONE },
     { "stfs",    K_STFS,   0,          false, S_NONE },
 };
-#define N_INSNS (sizeof insns / sizeof insns[0])
+#define N_INSNS (sizeof insns32 / sizeof insns32[0])
+
+/* The 64-bit descriptor's own (--ppc64). */
+static const insn_def insns64[] = {
+    { "fctid",   K_B,    X_OP(814),    false, S_CTID },
+    { "fctidz",  K_B,    X_OP(815),    false, S_CTID },
+    { "fcfid",   K_B,    X_OP(846),    false, S_CFID },
+};
+
+static const insn_def *insns = insns32;
+static unsigned n_insns = N_INSNS;
 
 enum { E_CLEAR, E_STICKY, E_VZX, E_OEUE, N_ENVS };
 static const char *const envname[N_ENVS] = { "clear", "sticky", "vzx", "oeue" };
@@ -471,6 +484,37 @@ static void gen_special(const insn_def *d)
             push(0, x, 0, 0);
         }
         break;
+    case S_CTID:
+        /* n + q/4 around 0 and 2^51 to 2^53, and the doubles next to +-2^62, 2^63, 2^64 */
+        for (unsigned k = 0; k < 2000; k++) {
+            uint64_t x;
+            if (k & 1) {
+                int64_t v = below(3) ? (int64_t)((UINT64_C(1) << (51 + below(3))) + below(64)) : (int64_t)below(64);
+                x = v ? from_int(v, -(int)below(3)) : 0;
+            } else {
+                x = with_exp(0, 1023 + 62 + below(3)) + below(9) - 4;
+            }
+            push(0, below(2) ? x | SIGN : x, 0, 0);
+        }
+        break;
+    case S_CFID:
+        /* integers of every length, ending at, next to and between the rounding points */
+        for (unsigned k = 0; k < 3000; k++) {
+            const unsigned len = 1 + below(63), cut = len > 53 ? len - 53 : 0;
+            uint64_t v = (rng() | UINT64_C(1) << 63) >> (64 - len);
+            if (cut) {
+                const uint64_t half = UINT64_C(1) << (cut - 1);
+                v = (v & ~(2 * half - 1)) + half * below(3) + below(3) - 1;
+                if (k % 7 == 0)
+                    v |= ~(2 * half - 1) & ((UINT64_C(1) << (len - 1)) - 1);     /* the carry */
+            }
+            push(0, below(2) ? 0 - v : v, 0, 0);
+        }
+        for (unsigned k = 0; k < 64; k++) {
+            push(0, UINT64_C(0x7FFFFFFFFFFFFFFF) - k * 64, 0, 0);
+            push(0, SIGN + k * 64, 0, 0);
+        }
+        break;
     case S_EST:
         for (unsigned k = 0; k < 1000; k++) {
             uint64_t r = rng();
@@ -620,7 +664,7 @@ static void gen_group(unsigned g)
 
 static uam_machine *m;
 static uam_cpu *cpu;
-static uint32_t cur_msr = UINT32_MAX;
+static uint64_t cur_msr = UINT64_MAX;
 
 #define STICKY_BITS 0xFFFFFF00u     /* every FPSCR bit but the enables, NI and RN */
 #define SENTINEL UINT64_C(0x5A5A5A5A5A5A5A5A)
@@ -686,23 +730,29 @@ static uint32_t encode(const insn_def *d, unsigned k, const pcase *p)
     }
 }
 
+/* Where the hart's descriptor keeps its registers. */
+#define CR_AT(f)  ppc_cr_off(ppc_st(cpu)->lay, f)
+#define FPR_AT(n) ppc_fpr_off(ppc_st(cpu)->lay, n)
+#define GPR_AT(n) ppc_gpr_off(ppc_st(cpu)->lay, n)
+#define FPSCR_AT  (ppc_st(cpu)->lay->fpscr)
+
 /* Fill the register file with a pattern of the case's (CR fields 4 bits each). */
 static void scramble(uint32_t seed)
 {
     uint32_t x = seed * 2654435761u + 1;
-    for (unsigned i = 0; i < PPC_REGFILE_SIZE; i++) {
+    for (unsigned i = 0; i < cpu->regfile_size; i++) {
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
         cpu->regfile[i] = (uint8_t)x;
     }
     for (unsigned f = 0; f < 8; f++)
-        cpu->regfile[PPC_CR_OFF(f)] &= 0xF;
+        cpu->regfile[CR_AT(f)] &= 0xF;
 }
 
 static void set_msr(uint32_t fe)
 {
-    uint32_t v = MSR_FP | fe;
+    uint64_t v = MSR_FP | fe | (ppc_is64(ppc_st(cpu)) ? MSR_SF : 0);
     if (v != cur_msr) {
         uam_machine_cpu(m, 0)->isa->sysreg_write(cpu, PPC_SR_MSR, v);
         cur_msr = v;
@@ -797,7 +847,7 @@ static uint64_t cr_all(void)
 {
     uint64_t v = 0;
     for (unsigned f = 0; f < 8; f++)
-        v = v << 8 | cpu->regfile[PPC_CR_OFF(f)];
+        v = v << 8 | cpu->regfile[CR_AT(f)];
     return v;
 }
 
@@ -811,13 +861,13 @@ static void run_conv(unsigned g)
         if (lifted >= 0) {       /* lfs f1, 0(r3) / stfs f1, 0(r3) */
             unsigned hf = 0;
             set_msr(0);
-            wr(PPC_GPR_OFF(3), 32, L_DATA);
+            wr(GPR_AT(3), 32, L_DATA);
             if (d->kind == K_LFS) {
                 uam_bus_write(uam_machine_bus(m), L_DATA, 4, UAM_ACC_BE, (uint32_t)p->a);
                 st = lifted_exec(48u << 26 | 1u << 21 | 3u << 16, &hf, d->name, k);
-                out[1] = rd(PPC_FPR_OFF(1), 64);
+                out[1] = rd(FPR_AT(1), 64);
             } else {
-                wr(PPC_FPR_OFF(1), 64, p->b);
+                wr(FPR_AT(1), 64, p->b);
                 st = lifted_exec(52u << 26 | 1u << 21 | 3u << 16, &hf, d->name, k);
                 uam_bus_read(uam_machine_bus(m), L_DATA, 4, UAM_ACC_BE, &out[1]);
             }
@@ -850,18 +900,18 @@ static void run_insn(unsigned g, unsigned rm, unsigned env)
         uint32_t fe;
         const uint32_t fpscr = env_fpscr(env, rm, p, &fe);
         scramble(g * 1000003u + k);
-        wr(PPC_FPR_OFF(rD), 64, SENTINEL);
-        wr(PPC_FPR_OFF(rA), 64, p->a);
-        wr(PPC_FPR_OFF(rB), 64, p->b);
-        wr(PPC_FPR_OFF(rC), 64, p->c);
-        wr(PPC_FPSCR_OFF, 32, fpscr);
+        wr(FPR_AT(rD), 64, SENTINEL);
+        wr(FPR_AT(rA), 64, p->a);
+        wr(FPR_AT(rB), 64, p->b);
+        wr(FPR_AT(rC), 64, p->c);
+        wr(FPSCR_AT, 32, fpscr);
         if (lifted >= 0)
             ppc_update_code_key(cpu);
         set_msr(fe);
         ppc_st(cpu)->hfault = 0;
-        const uint64_t dprev = rd(PPC_FPR_OFF(rD), 64);
-        uint8_t before[PPC_REGFILE_SIZE];
-        memcpy(before, cpu->regfile, sizeof before);
+        const uint64_t dprev = rd(FPR_AT(rD), 64);
+        uint8_t before[PPC64_REGFILE_SIZE];
+        memcpy(before, cpu->regfile, cpu->regfile_size);
 
         uam_status st = UAM_OK;
         unsigned hf;
@@ -873,18 +923,18 @@ static void run_insn(unsigned g, unsigned rm, unsigned env)
         }
 
         bool others = true;
-        for (unsigned b = 0; b < PPC_REGFILE_SIZE; b++) {
-            bool allowed = (b >= PPC_FPR_OFF(rD) && b < PPC_FPR_OFF(rD) + 8)
-                        || (b >= PPC_FPSCR_OFF && b < PPC_FPSCR_OFF + 4)
-                        || (b >= PPC_CR_OFF(0) && b < PPC_CR_OFF(8));
+        for (unsigned b = 0; b < cpu->regfile_size; b++) {
+            bool allowed = (b >= FPR_AT(rD) && b < FPR_AT(rD) + 8)
+                        || (b >= FPSCR_AT && b < FPSCR_AT + 4)
+                        || (b >= CR_AT(0) && b < CR_AT(8));
             if (!allowed && cpu->regfile[b] != before[b])
                 others = false;
         }
-        CHECK(others && ppc_st(cpu)->s.msr == (MSR_FP | fe),
+        CHECK(others && (uint32_t)ppc_st(cpu)->s.msr == (MSR_FP | fe),
               "%s %s %s case %u (0x%08x): %s", d->name, rmname[rm], envname[env], k,
               (unsigned)insn, others ? "MSR changed" : "another register written");
         const uint64_t in[N_IN] = { insn, fpscr, fe, p->a, p->b, p->c, dprev };
-        const uint64_t out[N_OUT] = { rd(PPC_FPR_OFF(rD), 64), rd(PPC_FPSCR_OFF, 32), cr_all(),
+        const uint64_t out[N_OUT] = { rd(FPR_AT(rD), 64), rd(FPSCR_AT, 32), cr_all(),
                                       (uint64_t)st << 8 | hf };
         record(g, rm, env, in, out);
     }
@@ -894,7 +944,7 @@ static unsigned long total_cases;
 
 static void run_all(void)
 {
-    for (unsigned g = 0; g < N_INSNS; g++) {
+    for (unsigned g = 0; g < n_insns; g++) {
         gen_group(g);
         if (once(&insns[g])) {
             run_conv(g);
@@ -924,7 +974,7 @@ static int write_golden(const char *path)
         return 1;
     }
     fprintf(fp, "# test_ppc_fpu_pin: instruction, rounding mode, FPSCR environment, cases, hash\n");
-    for (unsigned g = 0; g < N_INSNS; g++)
+    for (unsigned g = 0; g < n_insns; g++)
         for (unsigned rm = 0; rm < 4; rm++)
             for (unsigned env = 0; env < N_ENVS; env++)
                 if (used(g, rm, env))
@@ -964,7 +1014,7 @@ static void check_golden(const char *path)
             continue;
         }
         int g = -1;
-        for (unsigned k = 0; k < N_INSNS; k++)
+        for (unsigned k = 0; k < n_insns; k++)
             if (!strcmp(insns[k].name, name))
                 g = (int)k;
         int rm = find(rmname, 4, rms), env = find(envname, N_ENVS, envs);
@@ -979,7 +1029,7 @@ static void check_golden(const char *path)
               gr->count, (unsigned long long)gr->hash, count, hash);
     }
     fclose(fp);
-    for (unsigned g = 0; g < N_INSNS; g++)
+    for (unsigned g = 0; g < n_insns; g++)
         for (unsigned rm = 0; rm < 4; rm++)
             for (unsigned env = 0; env < N_ENVS; env++)
                 if (used(g, rm, env)) {
@@ -1033,7 +1083,7 @@ static uint64_t time_insn(const tcase *tc, unsigned n)
                 wr(tc[k].off[0], 64, tc[k].val[0]);
                 wr(tc[k].off[1], 64, tc[k].val[1]);
                 wr(tc[k].off[2], 64, tc[k].val[2]);
-                wr(PPC_FPSCR_OFF, 32, tc[k].fpscr);
+                wr(FPSCR_AT, 32, tc[k].fpscr);
                 exec_fn(cpu, tc[k].insn, 0, 0, &st);
             }
         uint64_t dt = now_ns() - t0;
@@ -1059,7 +1109,7 @@ static void time_all(const char *only)
     printf("# insn\tmode\tcases\tns per helper call (best of %u, %u passes)\n", T_RUNS,
            T_PASSES);
     set_msr(0);
-    for (unsigned g = 0; g < N_INSNS; g++) {
+    for (unsigned g = 0; g < n_insns; g++) {
         const insn_def *d = &insns[g];
         if ((only && strcmp(only, d->name)) || once(d))
             continue;
@@ -1078,9 +1128,9 @@ static void time_all(const char *only)
                 regs_of(k, &rD, &rA, &rB, &rC);
                 tc[k].insn = encode(d, k, &cases[k]);
                 tc[k].fpscr = rm;
-                tc[k].off[0] = PPC_FPR_OFF(rA);
-                tc[k].off[1] = PPC_FPR_OFF(rB);
-                tc[k].off[2] = PPC_FPR_OFF(rC);
+                tc[k].off[0] = FPR_AT(rA);
+                tc[k].off[1] = FPR_AT(rB);
+                tc[k].off[2] = FPR_AT(rC);
                 tc[k].val[0] = cases[k].a;
                 tc[k].val[1] = cases[k].b;
                 tc[k].val[2] = cases[k].c;
@@ -1100,6 +1150,15 @@ int main(int argc, char **argv)
 {
     const char *golden = NULL, *out = NULL;
     bool timing = false;
+    const uam_isa *isa = &uam_isa_ppc32;
+    if (argc >= 2 && !strcmp(argv[1], "--ppc64")) {
+        isa = &uam_isa_ppc64;
+        insns = insns64;
+        n_insns = sizeof insns64 / sizeof insns64[0];
+        argv[1] = argv[0];
+        argv++;
+        argc--;
+    }
     if (argc >= 3 && !strcmp(argv[1], "--lifted")) {     /* then GOLDEN or --dump */
         lifted = lp_backend(argv[2]);
         argv[2] = argv[0];
@@ -1122,12 +1181,12 @@ int main(int argc, char **argv)
     } else if (argc == 2) {
         golden = argv[1];
     } else {
-        fprintf(stderr, "usage: %s [--lifted interp|jit] GOLDEN | [--lifted interp|jit] --dump FILE"
+        fprintf(stderr, "usage: %s [--ppc64] [--lifted interp|jit] GOLDEN | [--lifted interp|jit] --dump FILE"
                 " [INSN] | --write FILE | --time [INSN]\n", argv[0]);
         return 2;
     }
 
-    m = tm_new(&uam_isa_ppc32);
+    m = tm_new(isa);
     if (!m || (lifted >= 0 && uam_bus_map_ram(uam_machine_bus(m), "ram", 0, L_RAM) != UAM_OK)
         || (lifted == 1 && !uam_machine_set_jit(m, true))) {
         fprintf(stderr, "machine init failed\n");
