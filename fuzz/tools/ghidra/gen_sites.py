@@ -74,6 +74,7 @@ import sys
 from ghidra.app.cmd.disassemble import DisassembleCommand
 from ghidra.app.cmd.function import CreateFunctionCmd
 from ghidra.program.model.block import BasicBlockModel
+from ghidra.program.model.symbol import SourceType
 from ghidra.util.task import TaskMonitor
 
 
@@ -209,18 +210,34 @@ def _func_bits(program, func):
 
 def ensure_functions(program, entries):
     """Make every address in `entries` (Ghidra addresses: ProgramImage's)
-    a function where Ghidra has none (rizin's `af @ ADDR`)."""
+    a function where Ghidra has none (rizin's `af @ ADDR`). A 64-bit
+    PowerPC function starts at its local entry point, under its name (the
+    rizin tool's start_at_local_entries)."""
     fm = program.getFunctionManager()
     listing = program.getListing()
+    lang = program.getLanguage()
+    local = (lang.getProcessor().toString() == "PowerPC"
+             and lang.getLanguageDescription().getSize() == 64)
     tx = program.startTransaction("ember function entries")
     try:
         for off in sorted(entries):
             a = addr_of(program, off)
+            named = None
+            for skip in (4, 8, 16, 32, 64) if local else ():
+                f = fm.getFunctionAt(a.subtract(skip))
+                if (f is not None and off - skip not in entries
+                        and f.getSymbol().getSource() != SourceType.DEFAULT):
+                    named = f.getName()
+                    fm.removeFunction(f.getEntryPoint())
+                    fm.removeFunction(a)
+                    break
             if fm.getFunctionAt(a) is not None:
                 continue
             if listing.getInstructionAt(a) is None:
                 DisassembleCommand(a, None, True).applyTo(program)
             CreateFunctionCmd(a).applyTo(program)
+            if named is not None and fm.getFunctionAt(a) is not None:
+                fm.getFunctionAt(a).setName(named, SourceType.IMPORTED)
     finally:
         program.endTransaction(tx, True)
 

@@ -179,7 +179,7 @@ _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 # ELF e_machine -> the rizin arch that disassembles it. rizin opens an ELF
 # of any other machine as x86 (AVR32, 8-bit PIC, ...), i.e. as garbage.
-ELF_MACHINES = {3: "x86", 62: "x86", 8: "mips", 10: "mips", 20: "ppc",
+ELF_MACHINES = {3: "x86", 62: "x86", 8: "mips", 10: "mips", 20: "ppc", 21: "ppc",
                 40: "arm", 183: "arm", 243: "riscv", 83: "avr", 94: "xtensa",
                 165: "8051", 220: "z80"}
 
@@ -253,9 +253,31 @@ def open_rizin(binary, image=None, entries=(), machine=None):
                  f"{ELF_MACHINES[machine]!r} (built without its plugin; `rz-asm -L` "
                  f"lists those it has)")
     rz.cmd("aaa")
+    if machine == 21:
+        start_at_local_entries(rz, entries)
     for a in sorted(entries):
         rz.cmd(f"af @ 0x{a:x}")       # a no-op where one exists
     return rz
+
+
+def start_at_local_entries(rz, entries):
+    """64-bit PowerPC: rizin starts a function at its symbol, the entry that
+    calls through a pointer take, or splits it at its local entry point and
+    leaves the name on the few instructions before. `entries` has the local
+    entries (image_resolve.ppc64_local_entry), where every call arrives: each
+    function starts there, under its name."""
+    fns = sorted((int(f["offset"]), f.get("name", "")) for f in rz.cmdj("aflj") or [])
+    for a in sorted(entries):
+        before = [f for f in fns if f[0] < a and a - f[0] in (4, 8, 16, 32, 64)
+                  and f[0] not in entries and not f[1].startswith("fcn.")]
+        if not before:
+            continue
+        off, name = before[-1]
+        rz.cmd(f"af- @ 0x{off:x}")
+        rz.cmd(f"af- @ 0x{a:x}")
+        rz.cmd(f"af @ 0x{a:x}")
+        rz.cmd(f"afn {name} @ 0x{a:x}")
+        fns.remove(before[-1])
 
 
 def get_bin_info(rz, image=None):

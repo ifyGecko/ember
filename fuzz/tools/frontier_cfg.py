@@ -45,6 +45,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import image_resolve  # noqa: E402
 GHIDRA_SCRIPTS = os.path.join(HERE, "ghidra")
 FORMAT, VERSION = "ember-cfg", 1
 
@@ -225,7 +227,7 @@ def ghidra_language(spec):
 def elf_symbols(path):
     """({name: (addr, size)}, e_machine) of an ELF's symbol table; ({}, None) if the file
     is not an ELF or cannot be read. On ARM and MIPS a function symbol's state bit (Thumb,
-    MIPS16e/microMIPS) is cleared, so the address is the function's first instruction."""
+    MIPS16e/microMIPS) is cleared and a 64-bit PowerPC one is at its local entry, so the address is the function's first instruction."""
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -236,6 +238,7 @@ def elf_symbols(path):
     cls, enc = struct.unpack_from("BB", data, 4)
     e = "<" if enc == 1 else ">"
     machine, = struct.unpack_from(e + "H", data, 18)
+    eflags = struct.unpack_from(e + "I", data, 48)[0] if cls == 2 else 0
     if cls == 1:
         shoff, = struct.unpack_from(e + "I", data, 32)
         shentsize, shnum = struct.unpack_from(e + "HH", data, 46)
@@ -261,9 +264,9 @@ def elf_symbols(path):
         stroff, strsize = secs[link][1], secs[link][2]
         for at in range(off, min(off + size, len(data)) - sym_size + 1, sym_size):
             if cls == 1:
-                n, value, ssize, info, _o, shndx = struct.unpack_from(e + "IIIBBH", data, at)
+                n, value, ssize, info, other, shndx = struct.unpack_from(e + "IIIBBH", data, at)
             else:
-                n, info, _o, shndx, value, ssize = struct.unpack_from(e + "IBBHQQ", data, at)
+                n, info, other, shndx, value, ssize = struct.unpack_from(e + "IBBHQQ", data, at)
             typ = info & 0xf
             if not n or n >= strsize or shndx == 0 or typ in (3, 4):   # SECTION, FILE
                 continue
@@ -272,6 +275,9 @@ def elf_symbols(path):
                 "utf-8", "replace")
             if typ in (2, 10) and machine in (8, 40):
                 value &= ~1
+            if typ in (2, 10):
+                skip = image_resolve.ppc64_local_entry(machine, eflags, other)
+                value, ssize = value + skip, max(ssize - skip, 0)
             if name and not name.startswith("$") and name not in out:
                 out[name] = (value, ssize)
     return out, machine
