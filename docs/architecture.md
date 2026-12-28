@@ -845,8 +845,9 @@ devices.
   440-style tlbwe), and what the watchdog's reset does (its ports `reset-core`, `reset-chip`,
   `reset-system`, by WRC). The external interrupt pin has
   eight wired-OR inputs; an interrupt controller (OpenPIC, a SoC's own) is the board's.
-  The vector facility (AltiVec) is a descriptor of its own, `uam_isa_ppc32v` (`ppc-ref -o
-  altivec=1`): the classic processor with the vector registers, the VSCR, VRSAVE, MSR[VEC]
+  The vector facility (AltiVec) is a descriptor of its own at 32 bits, `uam_isa_ppc32v`
+  (`ppc-ref -o altivec=1`), a classic processor, and an option of the model on `uam_isa_ppc64`
+  (`ppc64-ref -o altivec=1`): the vector registers, the VSCR, VRSAVE, MSR[VEC]
   and the vector-unavailable interrupt, and all its instructions, floating point included
   ([`uam-isa.md`](uam-isa.md) 10c: NJ, NaNs, what the estimates give). The unaligned loads
   and stores some implementations add (`lvlx`, `lvrx`, `stvlx`, `stvrx` and their `l` forms)
@@ -1628,14 +1629,15 @@ Implemented (`meson test -C build`):
   either pair, the DCRs (the `dcr` space), the TLB handlers and the TLB entry API. The self-test is also built for Book E
   (`-o model=booke`: the boot page, IVORs, ESR/DEAR, the timers and watchdog, TLB0/TLB1 through
   MAS with a software TLB reload, PIDs and address spaces, IPROT, debug events).
-- PowerPC vector facility (`test_ppc_vec`, on the interpreter and the JIT): availability,
+- PowerPC vector facility (`test_ppc_vec`, on the interpreter and the JIT, on `uam_isa_ppc32v`
+  and on `uam_isa_ppc64` in both computation modes): availability,
   every form at every offset of a quadword, faults, the integer arithmetic over every pair
   of bytes and the edges of wider elements with SAT and CR6, the permutes, packs, multiplies
   and sums across likewise, the floating point with NJ 0 and 1 over every pair (triple) of
   edge values and against the manual's tables, with a digest that is the same on every host,
   the unaligned loads and stores, random programs against a model that works on bytes and
   numbers, snapshots, the debugger view and what `uam_ppc_configure` refuses; the firmware
-  `vectest` does the same with a compiler's code on `ppc-ref -o altivec=1`.
+  `vectest` does the same with a compiler's code on `ppc-ref` and `ppc64-ref`, `-o altivec=1`.
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC
   under every backend: each verdict and its detail, identical maps and results across
   backends and across restores, paired and begin-only modes, the exception-class policy,
