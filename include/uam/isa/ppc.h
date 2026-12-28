@@ -24,9 +24,18 @@
  *
  * Common to both: the user instruction set (integer, branch, condition register,
  * every load/store form, lwarx/stwcx.), the floating-point unit with the FPSCR,
- * the time base, the cache and synchronisation instructions. AltiVec, SPE and the
- * 40x/8xx privileged architectures are not modelled; their instructions take the
+ * the time base, the cache and synchronisation instructions. SPE and the 40x/8xx
+ * privileged architectures are not modelled; their instructions take the
  * illegal-instruction program exception. The processor is big-endian.
+ *
+ * The vector facility (AltiVec) is a descriptor of its own, uam_isa_ppc32v: the classic
+ * processor with 32 vector registers of 128 bits, the VSCR and VRSAVE (SPR 256), MSR[VEC]
+ * and the vector-unavailable interrupt (0xF20). Implemented of its instructions: the loads
+ * and stores, lvsl and lvsr, the data-stream touches (no-ops), mfvscr and mtvscr, the
+ * logical instructions, vsel and vspltisb/h/w; the others are illegal instructions. What
+ * the architecture leaves undefined: the elements an element load does not name become 0,
+ * the VSCR's reserved bits stay 0, and the VSCR is 0 after reset. On uam_isa_ppc32 every
+ * vector instruction is illegal.
  *
  * Interrupt inputs (irq_input line numbers): UAM_PPC_IRQ_INT(0..7) are wired-OR
  * sources of the external interrupt pin (taken while MSR[EE] is set, for as long
@@ -56,9 +65,10 @@
 #include "uam/port.h"
 
 extern const uam_isa uam_isa_ppc32;   /* big-endian */
+extern const uam_isa uam_isa_ppc32v;  /* the same with the vector facility; classic models only */
 
-/* True for the PowerPC descriptor. */
-static inline bool uam_ppc_is(const uam_isa *isa) { return isa == &uam_isa_ppc32; }
+/* True for the PowerPC descriptors. */
+static inline bool uam_ppc_is(const uam_isa *isa) { return isa == &uam_isa_ppc32 || isa == &uam_isa_ppc32v; }
 
 #define UAM_PPC_IRQ_INT_LINES 8u
 #define UAM_PPC_IRQ_INT(n)    ((unsigned)(n))   /* external interrupt sources, wired-OR */
@@ -125,6 +135,8 @@ typedef struct uam_ppc_config {
     uint32_t      pvr;          /* Processor Version Register */
     bool          fpu;          /* floating-point unit present (else FP instructions are illegal) */
     bool          isel;         /* the isel instruction */
+    bool          altivec;      /* the vector facility (uam_isa_ppc32v only; false there: its
+                                 * instructions are illegal and MSR[VEC] stays 0) */
     unsigned      cache_block;  /* bytes dcbz clears: a power of two, 16..128 */
     unsigned      tb_div;       /* virtual ticks per time-base / timer tick, >= 1 */
     /* classic (OEA) */
@@ -138,6 +150,10 @@ typedef struct uam_ppc_config {
  * 0xFFF00000 at reset, the time base advancing once per virtual tick. */
 extern const uam_ppc_config uam_ppc_ref;
 
+/* The classic reference identity with the vector facility: what a uam_isa_ppc32v hart is
+ * without uam_ppc_configure. */
+extern const uam_ppc_config uam_ppc_vec_ref;
+
 /* Book E reference identity: FPU, isel, a 512-entry 4-way TLB0 of 4 KiB pages and a
  * 16-entry fully associative TLB1 of 4 KiB .. 1 GiB pages (MAS interface v1), one
  * PID, MCSRR0/1 for machine checks, CSRR0/1 for debug, and the boot page mapped:
@@ -146,7 +162,8 @@ extern const uam_ppc_config uam_ppc_ref;
 extern const uam_ppc_config uam_ppc_booke_ref;
 
 /* Select the CPU model of a PowerPC hart. Takes effect at the next reset; set before
- * sealing. Returns UAM_ERR_INVALID if hart is not a PowerPC hart or cfg is malformed;
+ * sealing. Returns UAM_ERR_INVALID if hart is not a PowerPC hart or cfg is malformed or not
+ * one of its descriptor's (the vector facility on uam_isa_ppc32, Book E on uam_isa_ppc32v);
  * UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg);
 

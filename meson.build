@@ -125,7 +125,7 @@ modules = {
     'isa/x86/x86_mmu.c', 'isa/x86/x86_seg.c', 'isa/x86/x86_msr.c', 'isa/x86/x86_smm.c',
     'isa/x86/x86_gdb.c', 'isa/x86/x86_system.c', 'isa/x86/x86_task.c'),
   'ppc': files('isa/ppc32/ppc_lift.c', 'isa/ppc32/ppc_fpu.c', 'isa/ppc32/ppc_mmu.c',
-    'isa/ppc32/ppc_booke.c', 'isa/ppc32/ppc_system.c'),
+    'isa/ppc32/ppc_booke.c', 'isa/ppc32/ppc_vec.c', 'isa/ppc32/ppc_system.c'),
   'avr': files('isa/avr8/avr_lift.c', 'isa/avr8/avr_system.c', 'isa/avr8/avr_des.c'),
   'avr32': files('isa/avr32/avr32_lift.c', 'isa/avr32/avr32_dec.c', 'isa/avr32/avr32_dsp.c',
     'isa/avr32/avr32_system.c'),

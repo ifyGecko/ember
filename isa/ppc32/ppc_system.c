@@ -18,6 +18,7 @@
  *   0x800 FP unavailable    an FP instruction with MSR[FP] = 0
  *   0xC00 system call       sc (SRR0 = the next instruction)
  *   0xD00 trace             after an instruction with MSR[SE] (a branch with MSR[BE])
+ *   0xF20 vector unavailable  a vector instruction with MSR[VEC] = 0 (ppc_vec.c)
  * Asynchronous: 0x100 soft reset, 0x200 machine check pin, 0x500 external, 0x900
  * decrementer (the last two while MSR[EE] is set, external first).
  */
@@ -42,8 +43,19 @@ const ppc_layout ppc_layout32 = {
     .cr = PPC_CR_OFF(0), .fpr = PPC_FPR_OFF(0),
 };
 
+const ppc_layout ppc_layout32v = {
+    .reg_bits = 32,
+    .gpr = PPC_GPR_OFF(0), .lr = PPC_LR_OFF, .ctr = PPC_CTR_OFF, .fpscr = PPC_FPSCR_OFF,
+    .so = PPC_SO_OFF, .ov = PPC_OV_OFF, .ca = PPC_CA_OFF, .bc = PPC_BC_OFF,
+    .cr = PPC_CR_OFF(0), .fpr = PPC_FPR_OFF(0),
+    .vscr = PPC_VSCR_OFF, .vrsave = PPC_VRSAVE_OFF, .vr = PPC_VR_OFF(0),
+};
+
 #define G(n, i) { n, PPC_GPR_OFF(i), 32, UAM_REG_GPR }
 #define F(n, i) { n, PPC_FPR_OFF(i), 64, UAM_REG_OTHER }
+/* A vector register's doublewords, the accesses lifted code makes. */
+#define V(n) { "vr" #n ".hi", PPC_VR_OFF(n) + 8, 64, UAM_REG_OTHER }, { "vr" #n ".lo", PPC_VR_OFF(n), 64, UAM_REG_OTHER }
+#define PPC_NREGS_VEC 66u   /* the last ones, which only ppc32v has */
 static const uam_regdesc ppc_regs[] = {
     G("r0", 0),   G("r1", 1),   G("r2", 2),   G("r3", 3),   G("r4", 4),   G("r5", 5),
     G("r6", 6),   G("r7", 7),   G("r8", 8),   G("r9", 9),   G("r10", 10), G("r11", 11),
@@ -65,9 +77,13 @@ static const uam_regdesc ppc_regs[] = {
     F("f18", 18), F("f19", 19), F("f20", 20), F("f21", 21), F("f22", 22), F("f23", 23),
     F("f24", 24), F("f25", 25), F("f26", 26), F("f27", 27), F("f28", 28), F("f29", 29),
     F("f30", 30), F("f31", 31),
+    { "vscr", PPC_VSCR_OFF, 32, UAM_REG_OTHER }, { "vrsave", PPC_VRSAVE_OFF, 32, UAM_REG_OTHER },
+    V(0),  V(1),  V(2),  V(3),  V(4),  V(5),  V(6),  V(7),  V(8),  V(9),  V(10), V(11), V(12), V(13), V(14), V(15),
+    V(16), V(17), V(18), V(19), V(20), V(21), V(22), V(23), V(24), V(25), V(26), V(27), V(28), V(29), V(30), V(31),
 };
 #undef G
 #undef F
+#undef V
 
 /* ------------------------------------------------------------------------ */
 /* CPU models                                                                */
@@ -78,6 +94,18 @@ const uam_ppc_config uam_ppc_ref = {
     .model       = UAM_PPC_MODEL_OEA,
     .pvr         = 0x00FF0000u,   /* version 0x00FF: no implementation, revision 0 */
     .fpu         = true,
+    .bat_pairs   = 4,
+    .cache_block = 32,
+    .reset_ip    = true,
+    .tb_div      = 1,
+};
+
+const uam_ppc_config uam_ppc_vec_ref = {
+    .name        = "ppc32v-ref",
+    .model       = UAM_PPC_MODEL_OEA,
+    .pvr         = 0x00FD0000u,   /* version 0x00FD: no implementation, revision 0 */
+    .fpu         = true,
+    .altivec     = true,
     .bat_pairs   = 4,
     .cache_block = 32,
     .reset_ip    = true,
@@ -112,8 +140,11 @@ const uam_ppc_config uam_ppc_booke_ref = {
     },
 };
 
-static bool valid_config(const uam_ppc_config *c)
+static bool valid_config(const ppc_layout *lay, const uam_ppc_config *c)
 {
+    /* the vector facility: only where there are registers for it, and those only classic */
+    if (lay->vr ? c->model != UAM_PPC_MODEL_OEA : c->altivec)
+        return false;
     if (c->cache_block < 16 || c->cache_block > 128 || (c->cache_block & (c->cache_block - 1))
         || c->tb_div < 1)
         return false;
@@ -125,7 +156,8 @@ static bool valid_config(const uam_ppc_config *c)
 uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!cpu || !cfg || !uam_ppc_is(cpu->isa) || !cpu->isa_state || !valid_config(cfg))
+    if (!cpu || !cfg || !uam_ppc_is(cpu->isa) || !cpu->isa_state
+        || !valid_config(ppc_st(cpu)->lay, cfg))
         return UAM_ERR_INVALID;
     uam_status model = uam_cpu_model_check(cpu, "uam_ppc_configure");
     if (model != UAM_OK)
@@ -146,7 +178,8 @@ static unsigned priv_of(uint64_t msr)
 {
     return ((msr & MSR_PR) ? PPC_PRIV_PR : 0) | ((msr & MSR_FP) ? PPC_PRIV_FP : 0)
          | ((msr & MSR_SE) ? PPC_PRIV_SE : 0) | ((msr & MSR_BE) ? PPC_PRIV_BE : 0)
-         | ((msr & MSR_IR) ? PPC_PRIV_IR : 0) | ((msr & MSR_DR) ? PPC_PRIV_DR : 0);
+         | ((msr & MSR_IR) ? PPC_PRIV_IR : 0) | ((msr & MSR_DR) ? PPC_PRIV_DR : 0)
+         | ((msr & MSR_VEC) ? PPC_PRIV_VEC : 0);
 }
 
 /* Loads and stores translate by MSR[PR] and MSR[DR] (Book E: DS) among the bits of
@@ -166,7 +199,7 @@ static bool ppc_keeps_scopes(const uam_cpu *cpu)
 static void dec_timer_update(uam_cpu *cpu);
 
 /* Set the MSR. Writes to LE and ILE are ignored (the processor is big-endian), and
- * so is FP without an FPU. */
+ * so are FP without an FPU and VEC without the vector facility. */
 void ppc_msr_write(uam_cpu *cpu, uint64_t v)
 {
     ppc_state *s = ppc_st(cpu);
@@ -175,7 +208,8 @@ void ppc_msr_write(uam_cpu *cpu, uint64_t v)
         return;
     }
     uint64_t mask = MSR_POW | MSR_EE | MSR_PR | MSR_ME | MSR_FE0 | MSR_SE | MSR_BE | MSR_FE1
-                  | MSR_IP | MSR_IR | MSR_DR | MSR_RI | (s->cfg.fpu ? MSR_FP : 0);
+                  | MSR_IP | MSR_IR | MSR_DR | MSR_RI | (s->cfg.fpu ? MSR_FP : 0)
+                  | (s->cfg.altivec ? MSR_VEC : 0);
     uint64_t old = s->s.msr;
     s->s.msr = v & mask;
     /* IR, DR and PR choose among translations without changing any: cpu->priv carries
@@ -268,7 +302,7 @@ static void dec_write(uam_cpu *cpu, uint32_t v)
 enum {
     VEC_SRESET = 0x100, VEC_MCHECK = 0x200, VEC_DSI = 0x300, VEC_ISI = 0x400, VEC_EXT = 0x500,
     VEC_ALIGN = 0x600, VEC_PROGRAM = 0x700, VEC_FPU = 0x800, VEC_DEC = 0x900, VEC_SC = 0xC00,
-    VEC_TRACE = 0xD00,
+    VEC_TRACE = 0xD00, VEC_VECTOR = 0xF20,
 };
 
 /* Enter the interrupt at `vec`: SRR0 = srr0, SRR1 = the MSR's saved bits | extra. */
@@ -277,7 +311,7 @@ static void enter(uam_cpu *cpu, uint32_t vec, uint64_t srr0, uint32_t extra)
     ppc_state *s = ppc_st(cpu);
     uint64_t msr = s->s.msr;
     s->s.srr0 = srr0;
-    s->s.srr1 = (msr & MSR_SRR1_MASK) | extra;
+    s->s.srr1 = (msr & ppc_srr1_mask(s)) | extra;
     s->s.trace_pending = false;
     cpu->resv.valid = false;
     uint64_t keep = MSR_IP | (vec == VEC_MCHECK ? 0 : MSR_ME);
@@ -351,6 +385,7 @@ static void ppc_take_exception(uam_cpu *cpu, const uam_exception *e)
         switch (e->cause) {
         case PPC_TRAP_SC:   enter(cpu, VEC_SC, ppc_reg_val(s, pc + 4), 0); break;
         case PPC_TRAP_FPU:  enter(cpu, VEC_FPU, pc, 0); break;
+        case PPC_TRAP_VEC:  enter(cpu, VEC_VECTOR, pc, 0); break;
         case PPC_TRAP_PRIV: enter(cpu, VEC_PROGRAM, pc, SRR1_PROG_PRIV); break;
         case PPC_TRAP_TRAP: enter(cpu, VEC_PROGRAM, pc, SRR1_PROG_TRAP); break;
         default:            enter(cpu, VEC_PROGRAM, pc, SRR1_PROG_ILL); break;
@@ -671,7 +706,7 @@ static uint64_t helper_rfi(void *env, uint64_t a, uint64_t b, uint64_t c, uam_st
     if (ppc_booke(s))   /* Book E: SRR1 is the whole MSR */
         ppc_msr_write(cpu, s->s.srr1);
     else
-        ppc_msr_write(cpu, (s->s.msr & ~MSR_SRR1_MASK) | (s->s.srr1 & MSR_SRR1_MASK));
+        ppc_msr_write(cpu, (s->s.msr & ~ppc_srr1_mask(s)) | (s->s.srr1 & ppc_srr1_mask(s)));
     return s->s.srr0 & ~UINT64_C(3);
 }
 
@@ -856,6 +891,7 @@ static uam_status init_hart(uam_cpu *cpu, const ppc_layout *lay, const uam_ppc_c
 }
 
 static uam_status ppc_init(uam_cpu *cpu) { return init_hart(cpu, &ppc_layout32, &uam_ppc_ref); }
+static uam_status ppc32v_init(uam_cpu *cpu) { return init_hart(cpu, &ppc_layout32v, &uam_ppc_vec_ref); }
 
 static void ppc_fini(uam_cpu *cpu)
 {
@@ -972,6 +1008,8 @@ static void ppc_dump_state(uam_cpu *cpu, FILE *out)
             d, (unsigned long long)s->s.srr0, d, (unsigned long long)s->s.srr1,
             d, (unsigned long long)s->s.dar, s->s.dsisr, dec_now(cpu),
             (unsigned long long)tb_now(cpu), d, (unsigned long long)s->s.sdr1);
+    if (s->cfg.altivec)
+        ppc_vec_dump(cpu, out);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1084,7 +1122,7 @@ static void ppc_restore(uam_cpu *cpu, uam_state_reader *r)
 /* ------------------------------------------------------------------------ */
 
 /* r0-r31 (0-31), f0-f31 (32-63), pc msr cr lr ctr xer (64-69), fpscr (70). */
-#define GDB_PPC_NREGS 71u
+#define GDB_PPC_NREGS PPC_GDB_NREGS
 
 #define GDB_R(n) "<reg name=\"r" #n "\" bitsize=\"32\" type=\"uint32\" regnum=\"" #n "\"/>"
 #define GDB_F(n, num) "<reg name=\"f" #n "\" bitsize=\"64\" type=\"ieee_double\" regnum=\"" #num "\"/>"
@@ -1120,7 +1158,7 @@ static const uint8_t ppc_gdb_sizes[GDB_PPC_NREGS] = {
     4, 4, 4, 4, 4, 4, 4,
 };
 
-static bool ppc_gdb_read(uam_cpu *cpu, unsigned n, uint64_t *v)
+bool ppc_gdb_read(uam_cpu *cpu, unsigned n, uint64_t *v)
 {
     const ppc_state *s = ppc_st(cpu);
     const ppc_layout *l = s->lay;
@@ -1137,7 +1175,7 @@ static bool ppc_gdb_read(uam_cpu *cpu, unsigned n, uint64_t *v)
     return true;
 }
 
-static bool ppc_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v)
+bool ppc_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v)
 {
     const ppc_state *s = ppc_st(cpu);
     const ppc_layout *l = s->lay;
@@ -1206,7 +1244,7 @@ const uam_isa uam_isa_ppc32 = {
     .byte_order = UAM_ORDER_BIG,
     .regfile_size   = PPC_REGFILE_SIZE,
     .regs           = ppc_regs,
-    .n_regs         = UAM_ARRAY_LEN(ppc_regs),
+    .n_regs         = UAM_ARRAY_LEN(ppc_regs) - PPC_NREGS_VEC,
     .helpers        = { ppc_helpers, PPC_HELPER__COUNT },
     .init           = ppc_init,
     .fini           = ppc_fini,
@@ -1222,6 +1260,44 @@ const uam_isa uam_isa_ppc32 = {
     .xlate_class    = ppc_xlate_class,
     .keeps_scopes   = ppc_keeps_scopes,
     .gdb            = &ppc_gdb,
+    .dump_state     = ppc_dump_state,
+    .regs_written   = ppc_regs_written,
+    .save           = ppc_save,
+    .restore        = ppc_restore,
+    .irq_lines      = ppc_irq_lines,
+    .access_state   = ppc_access_state,
+    .reg_spaces     = ppc_reg_spaces,
+    .n_reg_spaces   = UAM_ARRAY_LEN(ppc_reg_spaces),
+    .profiles       = UAM_PROFILE_F,
+    .fp_arch        = &uam_fp_ppc,
+    .fp_fold        = ppc_fp_fold,
+    .sysreg_accesses = ppc_sysreg_accesses,
+    .widest_access  = 4,   /* an SPR's or a DCR's register (isa.h) */
+};
+
+/* The same with the vector facility (classic models only). */
+const uam_isa uam_isa_ppc32v = {
+    .name           = "ppc32v",
+    .addr_width     = 32,
+    .byte_order = UAM_ORDER_BIG,
+    .regfile_size   = PPCV_REGFILE_SIZE,
+    .regs           = ppc_regs,
+    .n_regs         = UAM_ARRAY_LEN(ppc_regs),
+    .helpers        = { ppc_helpers, PPC_HELPER__COUNT },
+    .init           = ppc32v_init,
+    .fini           = ppc_fini,
+    .reset          = ppc_reset,
+    .lift           = ppc_lift,
+    .take_exception = ppc_take_exception,
+    .irq_take       = ppc_irq_take,
+    .irq_wakeup     = ppc_irq_wakeup,
+    .irq_input      = ppc_irq_input,
+    .sysreg_read    = ppc_sysreg_read,
+    .sysreg_write   = ppc_sysreg_write,
+    .translate      = ppc_translate,
+    .xlate_class    = ppc_xlate_class,
+    .keeps_scopes   = ppc_keeps_scopes,
+    .gdb            = &ppc_vec_gdb,
     .dump_state     = ppc_dump_state,
     .regs_written   = ppc_regs_written,
     .save           = ppc_save,
