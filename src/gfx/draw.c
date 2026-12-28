@@ -226,7 +226,8 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
         (fp && fp->stage != UAM_GFX_STAGE_FRAGMENT) || !state_ok(s))
         return UAM_ERR_INVALID;
     if (d->prim > UAM_GFX_TRIANGLE_FAN || d->ninputs > UAM_GFX_MAX_INPUTS ||
-        (d->count && d->ninputs && !d->inputs) || (!vp && !uam_gfxi_has_input(s, d, 0)))
+        (d->count && d->ninputs && !d->inputs) || !uam_gfxi_indices_ok(&d->index) ||
+        (d->index.type && d->ninputs) || (!vp && !uam_gfxi_has_input(s, d, 0)))
         return UAM_ERR_INVALID;
 
     memset(&g->counts, 0, sizeof g->counts);
@@ -251,22 +252,33 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
     }
     g->area = uam_gfxi_scissored(s, w, h);
 
+    /* Each corner is taken once, in order; a strip and a fan keep two. */
     const uint32_t ntri = d->count < 3 ? 0
                         : d->prim == UAM_GFX_TRIANGLES ? d->count / 3 : d->count - 2;
     const bool first = s->provoking == UAM_GFX_PROVOKING_FIRST;
+    const uint32_t each = d->prim == UAM_GFX_TRIANGLES ? 3 : 1;
+    uint32_t left = each == 3 ? 3 * ntri : ntri ? ntri + 2 : 0, v[3] = { 0, 0, 0 };
+    g->ntaken = 0;
+    for (unsigned c = 0; ntri && each == 1 && c < 2; c++)
+        v[c] = uam_gfxi_next_index(g, left--);
     for (uint32_t i = 0; i < ntri; i++) {
+        for (unsigned c = 3 - each; c < 3; c++)
+            v[c] = uam_gfxi_next_index(g, left--);
         switch (d->prim) {
         case UAM_GFX_TRIANGLES:
-            triangle(g, (const uint32_t[]){ 3 * i, 3 * i + 1, 3 * i + 2 }, first ? 0 : 2);
+            triangle(g, v, first ? 0 : 2);
             break;
         case UAM_GFX_TRIANGLE_STRIP:
             if (i & 1)
-                triangle(g, (const uint32_t[]){ i + 1, i, i + 2 }, first ? 1 : 2);
+                triangle(g, (const uint32_t[]){ v[1], v[0], v[2] }, first ? 1 : 2);
             else
-                triangle(g, (const uint32_t[]){ i, i + 1, i + 2 }, first ? 0 : 2);
+                triangle(g, v, first ? 0 : 2);
+            v[0] = v[1];
+            v[1] = v[2];
             break;
         default:
-            triangle(g, (const uint32_t[]){ 0, i + 1, i + 2 }, first ? 1 : 2);
+            triangle(g, v, first ? 1 : 2);
+            v[1] = v[2];
             break;
         }
     }

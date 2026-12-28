@@ -1,6 +1,7 @@
 /*
  * vertex.c - The vertex stage of the 3D library (uam/gfx.h): a vertex's inputs, from streams
- * in the device's memory or from the caller, and the vertex program, or the fixed stage.
+ * in the device's memory or from the caller, and the vertex program, or the fixed stage; the index
+ * buffer that says which vertex is next.
  * Arithmetic: gfx_int.h's rules.
  */
 #include "gfx_int.h"
@@ -73,6 +74,39 @@ static void fetch(uam_gfx *g, const uam_gfx_stream *t, uint32_t n, float in[4])
         const float v = component(uam_gfxi_get(buf + c * size, size, t->endian), t->type);
         memcpy(&in[c], &v, sizeof v);
     }
+}
+
+/* ---- indices --------------------------------------------------------------------------------- */
+
+bool uam_gfxi_indices_ok(const uam_gfx_indices *x)
+{
+    return x->type == UAM_GFX_INDEX_NONE ||
+           (x->type <= UAM_GFX_INDEX_U32 && (x->endian == UAM_ACC_LE || x->endian == UAM_ACC_BE));
+}
+
+/* Read n indices from the draw's index `from` on. If the read fails, one by one: one that
+ * cannot be read is 0, and only that one. */
+static void load_indices(uam_gfx *g, uint32_t from, uint32_t n)
+{
+    const uam_gfx_indices *x = &g->d->index;
+    const unsigned size = x->type == UAM_GFX_INDEX_U16 ? 2 : 4;
+    uint8_t buf[UAM_GFXI_INDICES * 4];
+    const uint64_t at = x->addr + (uint64_t)from * size;
+    if (at > UINT64_MAX - n * size || !g->mem.read(g->mem.ctx, at, buf, (size_t)n * size))
+        for (uint32_t i = 0; i < n; i++)
+            uam_gfxi_read_mem(g, at + i * size, buf + i * size, size);
+    for (uint32_t i = 0; i < n; i++)
+        g->index[i] = uam_gfxi_get(buf + i * size, size, x->endian);
+}
+
+uint32_t uam_gfxi_next_index(uam_gfx *g, uint32_t left)
+{
+    const uint32_t i = g->ntaken++, k = i % UAM_GFXI_INDICES;
+    if (g->d->index.type == UAM_GFX_INDEX_NONE)
+        return i;
+    if (!k)
+        load_indices(g, i, left < UAM_GFXI_INDICES ? left : UAM_GFXI_INDICES);
+    return g->index[k];
 }
 
 /* ---- the stage ------------------------------------------------------------------------------- */

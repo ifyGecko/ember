@@ -351,23 +351,40 @@ enum uam_gfx_prim {
     UAM_GFX_TRIANGLE_FAN,       /* (0 1 2) (0 2 3) ... */
 };
 
+/* What an index is. */
+enum uam_gfx_index_type { UAM_GFX_INDEX_NONE = 0, UAM_GFX_INDEX_U16, UAM_GFX_INDEX_U32 };
+
+/* An index buffer in the memory the device reaches: `count` numbers without a gap, each the number
+ * of a vertex. */
+typedef struct uam_gfx_indices {
+    uint64_t addr;          /* of the draw's first index; index i is i words on, modulo 2^64 */
+    uint8_t  type;          /* enum uam_gfx_index_type; NONE: vertex i of the draw is number i */
+    uint8_t  endian;        /* byte order of each word: UAM_ACC_LE or UAM_ACC_BE */
+} uam_gfx_indices;
+
 /* The vertices of a draw. Triangle i's first vertex, for flat attributes, is vertex 3i, i or
  * i + 1 of a list, a strip or a fan, and its last 3i + 2, i + 2 or i + 2. Vertices that
  * complete no triangle are ignored.
  *
  * Input i of a vertex comes from the first of these that there is: stream i of the state; the
  * vertex's vector i of `inputs`, for i < ninputs; vector i of `fixed`; 0, 0, 0, 1. Without a
- * vertex program, one of the first three must give input 0. */
+ * vertex program, one of the first three must give input 0.
+ *
+ * With an index buffer, the draw's vertex i (above) is the vertex whose number is index i, for the
+ * streams: element first + that number, modulo 2^32, so `first` moves every index. Any number is
+ * taken: an element where there is no memory is a failed read like any other. `inputs` has
+ * no indexed vertices, so ninputs is 0 then. */
 typedef struct uam_gfx_draw_info {
     uint8_t      prim;          /* enum uam_gfx_prim */
     uint8_t      ninputs;       /* vectors a vertex in `inputs`, 0 .. UAM_GFX_MAX_INPUTS */
-    uint32_t     count;         /* vertices */
+    uint32_t     count;         /* vertices; with an index buffer, indices */
     const float *inputs;        /* count * ninputs * 4 values: vertex after vertex, input
                                  * after input, x y z w */
     uint32_t     first;         /* the first vertex's number in the streams (modulo 2^32) */
     uint32_t     instance;      /* for streams with a divisor */
     const float *fixed;         /* NULL, or UAM_GFX_MAX_INPUTS * 4 values: one of each input for
                                  * every vertex */
+    uam_gfx_indices index;      /* zero: none */
 } uam_gfx_draw_info;
 
 /* What a call did. */

@@ -322,6 +322,8 @@ typedef struct uam_gfxi_corner {
 
 /* The last vertices of the draw, by their number: a strip's or a fan's is not run again. */
 #define UAM_GFXI_CACHE     32u
+/* Indices read at once. */
+#define UAM_GFXI_INDICES   64u
 
 struct uam_gfx {
     uam_gfx_mem    mem;
@@ -333,6 +335,8 @@ struct uam_gfx {
     const uam_gfx_consts *k;
     uam_gfxi_area  area;
     unsigned       nattr;           /* attributes the fragment stage reads: 0 to the last */
+    uint32_t       ntaken;          /* of the draw's vertices, taken in their order */
+    uint32_t       index[UAM_GFXI_INDICES];     /* the index buffer from a multiple of that on */
     struct { bool valid; uint32_t n; uam_gfxi_corner v; } cache[UAM_GFXI_CACHE];
     uam_gfxi_vm    vm;
     uint32_t       npolys, nverts, npieces;
@@ -343,7 +347,12 @@ struct uam_gfx {
     uam_gfxi_line  lines[UAM_GFXI_LINES];
 };
 
-/* Vertex n of the draw, run through the vertex stage (vertex.c). */
+/* The number of the draw's next vertex: its place, or what the index buffer says (vertex.c). Asked
+ * for only as often as triangles need: no index past the last whole one is read. `left` is how many
+ * more will be, this one counted. */
+uint32_t uam_gfxi_next_index(uam_gfx *g, uint32_t left);
+bool uam_gfxi_indices_ok(const uam_gfx_indices *x);
+/* Vertex number n, run through the vertex stage (vertex.c). */
 void uam_gfxi_vertex(uam_gfx *g, uint32_t n, uam_gfxi_corner *v);
 /* Whether the draw gives the vertex stage input i. */
 bool uam_gfxi_has_input(const uam_gfx_state *s, const uam_gfx_draw_info *d, unsigned i);

@@ -22,11 +22,11 @@ Contents: [status](#status) · [quick start](#quick-start) · [memory](#memory-a
 ## Status
 
 There now: colour and depth surfaces, linear or swizzled, of 16 bits a pixel and more, clears, triangle lists, strips and fans, vertex
-streams in memory, vertex and fragment programs in a neutral instruction set, clipping,
+streams and index buffers in memory, vertex and fragment programs in a neutral instruction set, clipping,
 viewport, scissor, culling, flat and perspective-correct attributes, a depth offset, the alpha,
 stencil and depth tests, blending, up to four colour targets with masks, textures for fragment
-programs (1D, 2D and cubes, with mip levels, compressed too), reading a surface back. No 3D textures and no
-index buffers yet: see [later stages](#later-stages).
+programs (1D, 2D and cubes, with mip levels, compressed too), reading a surface back. No 3D textures
+yet: see [later stages](#later-stages).
 
 ## Quick start
 
@@ -174,6 +174,30 @@ components are words of one size, each in the stream's byte order; those it does
 The divisions are binary32's. A part whose rule for signed values is another needs its own type
 here. How often a vertex is read and its program run is no promise: a strip's vertices are
 kept for the triangles that follow.
+
+### Index buffers
+
+With `index` in the draw, the numbers of the vertices are words in memory, 16 or 32 bits each in the
+buffer's byte order: vertex i of the draw is the one whose number is index i, for every primitive.
+
+```c
+uam_gfx_draw(g, &s, vp, fp, &k, &(uam_gfx_draw_info){ .prim = UAM_GFX_TRIANGLES, .count = 36,
+    .index = { .addr = indices, .type = UAM_GFX_INDEX_U16, .endian = UAM_ACC_BE } }, NULL);
+```
+
+- Index i lies at `addr` + i words, modulo 2^64. An offset into the buffer is a sum the device makes.
+- A stream's element is `first` + the index, modulo 2^32: `first` is what parts call a base vertex.
+  A stream with a divisor does not look at the index.
+- **Any index is taken.** No largest one is given or checked, because nothing is indexed by it but
+  the guest's memory: an element where there is none is zeros and a fault, as in any draw. An index
+  that cannot be read is 0, and a fault. The work is bounded by `count` alone, which is the
+  device's to bound ([a device](#writing-a-device)).
+- Each index of a whole triangle is read once, in order, and none after the last whole triangle.
+- `inputs` has no indexed vertices: with a buffer, `ninputs` is 0, or the draw is refused. `fixed`
+  works as ever.
+
+There is no index that ends a strip and begins another ("primitive restart"), and there are no 8-bit
+indices: a device that has them makes several draws, or a buffer of its own.
 
 ## Shader programs
 
@@ -685,7 +709,6 @@ stage raises `UAM_ABI_VERSION`.
 | Stage | Adds | Where it goes |
 |---|---|---|
 | More targets | binary16 and one- and two-component formats to draw to, logic operations, equations for each target | `src/gfx/codec.c`, `src/gfx/output.c`; the state. A mask is stored so that zero means "written" |
-| Index buffers | vertices named by numbers in memory | `uam_gfx_draw_info` |
 | More textures | 3D, the vertex stage's own units, depth textures with a comparison, anisotropy | `uam_gfx_texture`, the state; `src/gfx/tex.c` |
 | Host graphics | a stream of the calls for a separate program that draws with a GPU | output only, outside libuam: nothing of it returns to a guest |
 
@@ -713,6 +736,9 @@ stage raises `UAM_ABI_VERSION`.
   blending against a second model, every code of a compressed block by hand, random blocks
   against a second decoder, sizes that are no multiple of 4, hostile descriptions, and golden hashes
   (`tests/unit/gfx_layout_golden.txt`).
+- `gfx-index` (`tests/unit/test_gfx_index.c`): indexed draws against the same corners written out,
+  which bytes of the buffer are read, wild indices, faults, refusals, and golden hashes
+  (`tests/unit/gfx_index_golden.txt`).
 - `scanout` (`tests/unit/test_scanout.c`): the presenter and the tests' device, driven from
   outside; a snapshot while a draw is under way; random registers and programs.
 - `gfx-run` (`tests/runner/gfx-run.sh`) and the other tests of the suite `gfx` with `rv32-gfx-test`
@@ -722,4 +748,4 @@ stage raises `UAM_ABI_VERSION`.
   instruction.
 
 `build/tests/test_gfx --ppm DIR` writes the frames as pictures, and `test_gfx_ir`, `test_gfx_tex`,
-`test_gfx_out` and `test_gfx_layout` with `--ppm DIR` their own.
+`test_gfx_out`, `test_gfx_layout` and `test_gfx_index` with `--ppm DIR` their own.
