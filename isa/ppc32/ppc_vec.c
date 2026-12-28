@@ -19,8 +19,8 @@
  * them, and all the floating-point ones are PPC_HELPER_VEC's (ppc_vec.h, ppc_vec_ops.c,
  * ppc_vec_fp.c).
  *
- * The caller (ppc_lift.c) computes the effective address, so its width is the hart's, and
- * takes the vector-unavailable interrupt.
+ * The caller (ppc_lift.c) computes the effective address, at a register's width and, in a
+ * 64-bit processor's 32-bit mode, with a zero high half, and takes the vector-unavailable interrupt.
  */
 #include "ppc_vec.h"
 
@@ -590,54 +590,62 @@ void ppc_vec_dump(uam_cpu *cpu, FILE *out)
             (unsigned long long)uam_cpu_reg_read(cpu, l->vrsave, 32));
 }
 
-/* gdb: the 71 registers of the 32-bit view (ppc_system.c), then feature power.altivec:
- * vr0-vr31 (71-102), vscr (103), vrsave (104). A register without a number follows the one
- * before it. */
+/* gdb: the 71 registers of the view without the facility (ppc_system.c), then feature
+ * power.altivec: vr0-vr31 (71-102), vscr (103), vrsave (104). A register without a number
+ * follows the one before it. The 64-bit descriptor's view has them whether its model has the
+ * facility or not, as its register file does. */
 #define NVR0   PPC_GDB_NREGS
 #define NVSCR  (NVR0 + 32)
 #define NVSAVE (NVR0 + 33)
 #define NREGS  (NVR0 + 34)
 
-#define R(n) "<reg name=\"r" #n "\" bitsize=\"32\" type=\"uint32\"/>"
+#define R(n, bits) "<reg name=\"r" #n "\" bitsize=\"" bits "\" type=\"uint" bits "\"/>"
 #define F(n) "<reg name=\"f" #n "\" bitsize=\"64\" type=\"ieee_double\"/>"
 #define V(n) "<reg name=\"vr" #n "\" bitsize=\"128\" type=\"vec128\"/>"
+#define R8(b, n0, n1, n2, n3, n4, n5, n6, n7) \
+    R(n0, b) R(n1, b) R(n2, b) R(n3, b) R(n4, b) R(n5, b) R(n6, b) R(n7, b)
 #define ALL32(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
     X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31)
-static const char target_xml[] =
-    "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\">"
-    "<target><architecture>powerpc:common</architecture>"
-    "<feature name=\"org.gnu.gdb.power.core\">" ALL32(R)
-    "<reg name=\"pc\" bitsize=\"32\" type=\"code_ptr\" regnum=\"64\"/>"
-    "<reg name=\"msr\" bitsize=\"32\" type=\"uint32\"/>"
-    "<reg name=\"cr\" bitsize=\"32\" type=\"uint32\"/>"
-    "<reg name=\"lr\" bitsize=\"32\" type=\"code_ptr\"/>"
-    "<reg name=\"ctr\" bitsize=\"32\" type=\"uint32\"/>"
-    "<reg name=\"xer\" bitsize=\"32\" type=\"uint32\"/>"
-    "</feature><feature name=\"org.gnu.gdb.power.fpu\">"
-    "<reg name=\"f0\" bitsize=\"64\" type=\"ieee_double\" regnum=\"32\"/>"
-    F(1) F(2) F(3) F(4) F(5) F(6) F(7) F(8) F(9) F(10) F(11) F(12) F(13) F(14) F(15) F(16)
-    F(17) F(18) F(19) F(20) F(21) F(22) F(23) F(24) F(25) F(26) F(27) F(28) F(29) F(30) F(31)
-    "<reg name=\"fpscr\" bitsize=\"32\" group=\"float\" regnum=\"70\"/>"
-    "</feature><feature name=\"org.gnu.gdb.power.altivec\">"
-    "<vector id=\"v4f\" type=\"ieee_single\" count=\"4\"/>"
-    "<vector id=\"v4i32\" type=\"int32\" count=\"4\"/>"
-    "<vector id=\"v8i16\" type=\"int16\" count=\"8\"/>"
-    "<vector id=\"v16i8\" type=\"int8\" count=\"16\"/>"
-    "<union id=\"vec128\">"
-    "<field name=\"uint128\" type=\"uint128\"/><field name=\"v4_float\" type=\"v4f\"/>"
-    "<field name=\"v4_int32\" type=\"v4i32\"/><field name=\"v8_int16\" type=\"v8i16\"/>"
-    "<field name=\"v16_int8\" type=\"v16i8\"/></union>" ALL32(V)
-    "<reg name=\"vscr\" bitsize=\"32\" type=\"int\" group=\"vector\"/>"
-    "<reg name=\"vrsave\" bitsize=\"32\" type=\"int\" group=\"vector\"/>"
-    "</feature></target>";
-#undef R
-#undef F
-#undef V
+/* arch: gdb's name; bits: the width of r0-r31, pc, msr, lr and ctr */
+#define TARGET_XML(arch, bits) \
+    "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\">" \
+    "<target><architecture>" arch "</architecture>" \
+    "<feature name=\"org.gnu.gdb.power.core\">" \
+    R8(bits, 0, 1, 2, 3, 4, 5, 6, 7) R8(bits, 8, 9, 10, 11, 12, 13, 14, 15) \
+    R8(bits, 16, 17, 18, 19, 20, 21, 22, 23) R8(bits, 24, 25, 26, 27, 28, 29, 30, 31) \
+    "<reg name=\"pc\" bitsize=\"" bits "\" type=\"code_ptr\" regnum=\"64\"/>" \
+    "<reg name=\"msr\" bitsize=\"" bits "\" type=\"uint" bits "\"/>" \
+    "<reg name=\"cr\" bitsize=\"32\" type=\"uint32\"/>" \
+    "<reg name=\"lr\" bitsize=\"" bits "\" type=\"code_ptr\"/>" \
+    "<reg name=\"ctr\" bitsize=\"" bits "\" type=\"uint" bits "\"/>" \
+    "<reg name=\"xer\" bitsize=\"32\" type=\"uint32\"/>" \
+    "</feature><feature name=\"org.gnu.gdb.power.fpu\">" \
+    "<reg name=\"f0\" bitsize=\"64\" type=\"ieee_double\" regnum=\"32\"/>" \
+    F(1) F(2) F(3) F(4) F(5) F(6) F(7) F(8) F(9) F(10) F(11) F(12) F(13) F(14) F(15) F(16) \
+    F(17) F(18) F(19) F(20) F(21) F(22) F(23) F(24) F(25) F(26) F(27) F(28) F(29) F(30) F(31) \
+    "<reg name=\"fpscr\" bitsize=\"32\" group=\"float\" regnum=\"70\"/>" \
+    "</feature><feature name=\"org.gnu.gdb.power.altivec\">" \
+    "<vector id=\"v4f\" type=\"ieee_single\" count=\"4\"/>" \
+    "<vector id=\"v4i32\" type=\"int32\" count=\"4\"/>" \
+    "<vector id=\"v8i16\" type=\"int16\" count=\"8\"/>" \
+    "<vector id=\"v16i8\" type=\"int8\" count=\"16\"/>" \
+    "<union id=\"vec128\">" \
+    "<field name=\"uint128\" type=\"uint128\"/><field name=\"v4_float\" type=\"v4f\"/>" \
+    "<field name=\"v4_int32\" type=\"v4i32\"/><field name=\"v8_int16\" type=\"v8i16\"/>" \
+    "<field name=\"v16_int8\" type=\"v16i8\"/></union>" ALL32(V) \
+    "<reg name=\"vscr\" bitsize=\"32\" type=\"int\" group=\"vector\"/>" \
+    "<reg name=\"vrsave\" bitsize=\"32\" type=\"int\" group=\"vector\"/>" \
+    "</feature></target>"
+static const char target_xml[] = TARGET_XML("powerpc:common", "32");
+static const char target_xml64[] = TARGET_XML("powerpc:common64", "64");
 
 #define S8(n) n, n, n, n, n, n, n, n
 #define S32(n) S8(n), S8(n), S8(n), S8(n)
 static const uint8_t reg_sizes[NREGS] = {
     S32(4), S32(8), 4, 4, 4, 4, 4, 4, 4, S32(16), 4, 4,
+};
+static const uint8_t reg_sizes64[NREGS] = {
+    S32(8), S32(8), 8, 8, 4, 8, 8, 4, 4, S32(16), 4, 4,
 };
 
 static bool gdb_read(uam_cpu *cpu, unsigned n, uint64_t *v)
@@ -679,13 +687,9 @@ static bool gdb_write_wide(uam_cpu *cpu, unsigned n, const uint8_t *buf)
     return true;
 }
 
-const uam_gdb_arch ppc_vec_gdb = {
-    .target_xml = target_xml,
-    .n_regs = NREGS,
-    .reg_bytes = 4,
-    .read_reg = gdb_read,
-    .write_reg = gdb_write,
-    .reg_sizes = reg_sizes,
-    .read_wide = gdb_read_wide,
-    .write_wide = gdb_write_wide,
-};
+/* bytes: a GPR's */
+#define VIEW(xml, bytes, sizes) { \
+    .target_xml = xml, .n_regs = NREGS, .reg_bytes = bytes, .read_reg = gdb_read, .write_reg = gdb_write, \
+    .reg_sizes = sizes, .read_wide = gdb_read_wide, .write_wide = gdb_write_wide }
+const uam_gdb_arch ppc_vec_gdb = VIEW(target_xml, 4, reg_sizes);
+const uam_gdb_arch ppc64_vec_gdb = VIEW(target_xml64, 8, reg_sizes64);

@@ -48,6 +48,7 @@ const ppc_layout ppc_layout64 = {
     .gpr = PPC64_GPR_OFF(0), .lr = PPC64_LR_OFF, .ctr = PPC64_CTR_OFF, .fpscr = PPC64_FPSCR_OFF,
     .so = PPC64_SO_OFF, .ov = PPC64_OV_OFF, .ca = PPC64_CA_OFF, .bc = PPC64_BC_OFF,
     .cr = PPC64_CR_OFF(0), .fpr = PPC64_FPR_OFF(0),
+    .vscr = PPC64_VSCR_OFF, .vrsave = PPC64_VRSAVE_OFF, .vr = PPC64_VR_OFF(0),
 };
 
 const ppc_layout ppc_layout32v = {
@@ -94,6 +95,7 @@ static const uam_regdesc ppc_regs[] = {
 
 #define G(n, i) { n, PPC64_GPR_OFF(i), 64, UAM_REG_GPR }
 #define F(n, i) { n, PPC64_FPR_OFF(i), 64, UAM_REG_OTHER }
+#define V(n) { "vr" #n ".hi", PPC64_VR_OFF(n) + 8, 64, UAM_REG_OTHER }, { "vr" #n ".lo", PPC64_VR_OFF(n), 64, UAM_REG_OTHER }
 static const uam_regdesc ppc64_regs[] = {
     G("r0", 0),   G("r1", 1),   G("r2", 2),   G("r3", 3),   G("r4", 4),   G("r5", 5),
     G("r6", 6),   G("r7", 7),   G("r8", 8),   G("r9", 9),   G("r10", 10), G("r11", 11),
@@ -115,9 +117,13 @@ static const uam_regdesc ppc64_regs[] = {
     F("f18", 18), F("f19", 19), F("f20", 20), F("f21", 21), F("f22", 22), F("f23", 23),
     F("f24", 24), F("f25", 25), F("f26", 26), F("f27", 27), F("f28", 28), F("f29", 29),
     F("f30", 30), F("f31", 31),
+    { "vscr", PPC64_VSCR_OFF, 32, UAM_REG_OTHER }, { "vrsave", PPC64_VRSAVE_OFF, 32, UAM_REG_OTHER },
+    V(0),  V(1),  V(2),  V(3),  V(4),  V(5),  V(6),  V(7),  V(8),  V(9),  V(10), V(11), V(12), V(13), V(14), V(15),
+    V(16), V(17), V(18), V(19), V(20), V(21), V(22), V(23), V(24), V(25), V(26), V(27), V(28), V(29), V(30), V(31),
 };
 #undef G
 #undef F
+#undef V
 
 /* ------------------------------------------------------------------------ */
 /* CPU models                                                                */
@@ -187,8 +193,7 @@ const uam_ppc_config uam_ppc64_ref = {
 /* A model of the descriptor whose layout is `lay`. */
 static bool valid_config(const ppc_layout *lay, const uam_ppc_config *c)
 {
-    /* the vector facility: only where there are registers for it, and those only classic */
-    if (lay->vr ? c->model != UAM_PPC_MODEL_OEA : c->altivec)
+    if (c->altivec && !lay->vr)   /* only where there are registers for it */
         return false;
     unsigned extras = (c->altivec ? UAM_PPC_EXTRA_VLX : 0)
                     | (lay->reg_bits == 64 ? UAM_PPC_EXTRA_DBRX : 0);
@@ -200,7 +205,7 @@ static bool valid_config(const ppc_layout *lay, const uam_ppc_config *c)
     if (lay->reg_bits == 64)
         return c->model == UAM_PPC_MODEL_OEA64 && c->bat_pairs == 0 && !c->reset_ip;
     if (c->model == UAM_PPC_MODEL_BOOKE)
-        return ppc_booke_config_ok(c);
+        return !lay->vr && ppc_booke_config_ok(c);
     return c->model == UAM_PPC_MODEL_OEA && (c->bat_pairs == 4 || c->bat_pairs == 8);
 }
 
@@ -972,6 +977,8 @@ const uam_helper_desc ppc64_helpers[PPC_HELPER__COUNT] = {
                             .effect = RW | UAM_HELPER_MAY_FAULT, .fn = helper_stswx, .accesses = 127 },
     [PPC_HELPER_TRACE]  = { .name = "ppc_trace", .n_args = 0, .result_width = 0, .effect = RW,
                             .fn = helper_trace },
+    [PPC_HELPER_VEC]    = { .name = "ppc_vec", .n_args = 1, .arg_width = { 32 }, .result_width = 0,
+                            .effect = RW, .fn = ppc_helper_vec },
 };
 
 /* ------------------------------------------------------------------------ */
@@ -1153,8 +1160,8 @@ static uint64_t get_reg(uam_state_reader *r, const ppc_state *s)
     return s->lay->reg_bits == 32 ? uam_state_get_u32(r) : uam_state_get_u64(r);
 }
 
-/* The 64-bit descriptor's record has the model's extras, and neither BATs, segment
- * registers nor the Book E part. */
+/* The 64-bit descriptor's record has the model's extras and vector facility, and neither BATs,
+ * segment registers nor the Book E part. */
 static void ppc_save(uam_cpu *cpu, uam_state_writer *w)
 {
     const ppc_state *s = ppc_st(cpu);
@@ -1162,6 +1169,8 @@ static void ppc_save(uam_cpu *cpu, uam_state_writer *w)
     uam_state_put_u32(w, s->cfg.pvr);
     uam_state_put_u32(w, s->cfg.model);
     uam_state_put_u32(w, ppc_is64(s) ? s->cfg.extras : s->cfg.bat_pairs);
+    if (ppc_is64(s))
+        uam_state_put_u32(w, s->cfg.altivec);
     uam_state_put_u8(w, s->intlines);
     uam_state_put_bool(w, s->sreset_level);
     uam_state_put_bool(w, s->mcp_level);
@@ -1205,9 +1214,10 @@ static void ppc_restore(uam_cpu *cpu, uam_state_reader *r)
     ppc_sys *y = &s->s;
     uam_state_expect_u32(r, s->cfg.pvr, "PowerPC PVR");
     uam_state_expect_u32(r, s->cfg.model, "PowerPC model");
-    if (ppc_is64(s))
+    if (ppc_is64(s)) {
         uam_state_expect_u32(r, s->cfg.extras, "PowerPC extra instructions");
-    else
+        uam_state_expect_u32(r, s->cfg.altivec, "PowerPC vector facility");
+    } else
         uam_state_expect_u32(r, s->cfg.bat_pairs, "PowerPC BAT pairs");
     s->intlines = uam_state_get_u8(r);
     s->sreset_level = uam_state_get_bool(r);
@@ -1284,45 +1294,10 @@ static const char ppc_target_xml[] =
 #undef GDB_R
 #undef GDB_F
 
-/* The 64-bit descriptor's: r0-r31, pc, msr, lr and ctr 64 bits wide. */
-#define GDB_R(n) "<reg name=\"r" #n "\" bitsize=\"64\" type=\"uint64\" regnum=\"" #n "\"/>"
-#define GDB_F(n, num) "<reg name=\"f" #n "\" bitsize=\"64\" type=\"ieee_double\" regnum=\"" #num "\"/>"
-static const char ppc64_target_xml[] =
-    "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\">"
-    "<target><architecture>powerpc:common64</architecture>"
-    "<feature name=\"org.gnu.gdb.power.core\">"
-    GDB_R(0) GDB_R(1) GDB_R(2) GDB_R(3) GDB_R(4) GDB_R(5) GDB_R(6) GDB_R(7)
-    GDB_R(8) GDB_R(9) GDB_R(10) GDB_R(11) GDB_R(12) GDB_R(13) GDB_R(14) GDB_R(15)
-    GDB_R(16) GDB_R(17) GDB_R(18) GDB_R(19) GDB_R(20) GDB_R(21) GDB_R(22) GDB_R(23)
-    GDB_R(24) GDB_R(25) GDB_R(26) GDB_R(27) GDB_R(28) GDB_R(29) GDB_R(30) GDB_R(31)
-    "<reg name=\"pc\" bitsize=\"64\" type=\"code_ptr\" regnum=\"64\"/>"
-    "<reg name=\"msr\" bitsize=\"64\" type=\"uint64\" regnum=\"65\"/>"
-    "<reg name=\"cr\" bitsize=\"32\" type=\"uint32\" regnum=\"66\"/>"
-    "<reg name=\"lr\" bitsize=\"64\" type=\"code_ptr\" regnum=\"67\"/>"
-    "<reg name=\"ctr\" bitsize=\"64\" type=\"uint64\" regnum=\"68\"/>"
-    "<reg name=\"xer\" bitsize=\"32\" type=\"uint32\" regnum=\"69\"/>"
-    "</feature><feature name=\"org.gnu.gdb.power.fpu\">"
-    GDB_F(0, 32) GDB_F(1, 33) GDB_F(2, 34) GDB_F(3, 35) GDB_F(4, 36) GDB_F(5, 37)
-    GDB_F(6, 38) GDB_F(7, 39) GDB_F(8, 40) GDB_F(9, 41) GDB_F(10, 42) GDB_F(11, 43)
-    GDB_F(12, 44) GDB_F(13, 45) GDB_F(14, 46) GDB_F(15, 47) GDB_F(16, 48) GDB_F(17, 49)
-    GDB_F(18, 50) GDB_F(19, 51) GDB_F(20, 52) GDB_F(21, 53) GDB_F(22, 54) GDB_F(23, 55)
-    GDB_F(24, 56) GDB_F(25, 57) GDB_F(26, 58) GDB_F(27, 59) GDB_F(28, 60) GDB_F(29, 61)
-    GDB_F(30, 62) GDB_F(31, 63)
-    "<reg name=\"fpscr\" bitsize=\"32\" group=\"float\" regnum=\"70\"/>"
-    "</feature></target>";
-#undef GDB_R
-#undef GDB_F
-
 static const uint8_t ppc_gdb_sizes[PPC_GDB_NREGS] = {
     4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
     8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
     4, 4, 4, 4, 4, 4, 4,
-};
-
-static const uint8_t ppc64_gdb_sizes[PPC_GDB_NREGS] = {
-    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-    8, 8, 4, 8, 8, 4, 4,
 };
 
 bool ppc_gdb_read(uam_cpu *cpu, unsigned n, uint64_t *v)
@@ -1373,15 +1348,6 @@ static const uam_gdb_arch ppc_gdb = {
     .read_reg = ppc_gdb_read,
     .write_reg = ppc_gdb_write,
     .reg_sizes = ppc_gdb_sizes,
-};
-
-static const uam_gdb_arch ppc64_gdb = {
-    .target_xml = ppc64_target_xml,
-    .n_regs = PPC_GDB_NREGS,
-    .reg_bytes = 8,
-    .read_reg = ppc_gdb_read,
-    .write_reg = ppc_gdb_write,
-    .reg_sizes = ppc64_gdb_sizes,
 };
 
 /* ------------------------------------------------------------------------ */
@@ -1515,7 +1481,7 @@ const uam_isa uam_isa_ppc64 = {
     .translate      = ppc_translate,
     .xlate_class    = ppc_xlate_class,
     .keeps_scopes   = ppc_keeps_scopes,
-    .gdb            = &ppc64_gdb,
+    .gdb            = &ppc64_vec_gdb,
     .dump_state     = ppc_dump_state,
     .regs_written   = ppc_regs_written,
     .save           = ppc_save,

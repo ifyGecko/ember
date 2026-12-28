@@ -683,7 +683,7 @@ static void test_illegal(void)
         { "mfsr", 0x7C6004A6u }, { "mtsr", 0x7C6001A4u }, { "mfsrin", 0x7C602D26u }, { "mtsrin", 0x7C6029E4u },
         { "slbia", 0x7C0003E4u }, { "ldu r3,8(0)", 0xE8600009u }, { "stdux r3,0,r5", 0x7C60296Au },
         { "58 with 3", 0xE8640003u }, { "62 with 2", 0xF8640002u }, { "30 with 5", 0x78830014u },
-        { "vector", 0x10000000u },
+        { "vector", 0x10000000u }, { "lvx", 0x7C6428CEu },
     };
     for (int k = 0; k < 2; k++) for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) {
         CHECK(seq(k, &T[t].w, 1, NULL) == LP_FAULT, "%s is illegal", T[t].n);

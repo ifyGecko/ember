@@ -1,6 +1,7 @@
 /*
- * test_ppc_vec.c - The PowerPC vector facility (uam_isa_ppc32v, isa/ppc32/ppc_vec.c), on
- * the interpreter and the JIT with hand-assembled programs.
+ * test_ppc_vec.c - The PowerPC vector facility (isa/ppc32/ppc_vec.c), on the interpreter
+ * and the JIT with hand-assembled programs: on uam_isa_ppc32v, and all of it again on
+ * uam_isa_ppc64 with the facility, in 64-bit and in 32-bit mode.
  *
  * Expected values are written out from the AltiVec Technology Programming Environments
  * Manual (PEM), Rev. 3, or come from a model of its own that works on registers as sixteen
@@ -35,7 +36,8 @@
  *     same registers
  *   - random programs of all of these with registers and memory that overlap
  *   - snapshots, the debugger view, uam_ppc_configure's refusals, and a hart without the
- *     facility (both descriptors)
+ *     facility (every descriptor)
+ *   - effective addresses above 4 GiB in 64-bit mode, and none in 32-bit mode
  */
 #include <math.h>
 #include <stdio.h>
@@ -77,13 +79,21 @@ static int n_checks, n_failed;
 #define MSR_ME  0x1000u
 #define MSR_DR  0x0010u
 
-/* The register file of ppc32v (isa/ppc32/ppc.h): byte element k of VR n. */
-#define OFF_VSCR   408u
-#define OFF_VRSAVE 412u
-#define OFF_VB(n, k) (416u + 16u * (n) + 15u - (k))
+#define MSR_SF  (UINT64_C(1) << 63)
+
+/* What the tests run on: ppc32v, or ppc64 in 64-bit or (narrow) 32-bit mode. */
+static bool wide, narrow;
+/* MSR[PR]. Problem state on ppc64 has translation on, which needs a page table. */
+static uint32_t user_pr(void) { return wide ? 0 : MSR_PR; }
+static const uam_isa *the_isa(void) { return wide ? &uam_isa_ppc64 : &uam_isa_ppc32v; }
+
+/* The register files of ppc32v and ppc64 (isa/ppc32/ppc.h): byte element k of VR n. */
+#define OFF_VSCR   (wide ? 544u : 408u)
+#define OFF_VRSAVE (wide ? 548u : 412u)
+#define OFF_VB(n, k) ((wide ? 560u : 416u) + 16u * (n) + 15u - (k))
 
 #define B_SELF 0x48000000u
-#define RFI    0x4C000064u
+#define RFI    (wide ? 0x4C000024u : 0x4C000064u)   /* rfid */
 static uint32_t MFSPR(unsigned rd, unsigned n) { return 0x7C0002A6u | rd << 21 | (n & 31) << 16 | (n >> 5) << 11; }
 static uint32_t MTSPR(unsigned n, unsigned rs) { return 0x7C0003A6u | rs << 21 | (n & 31) << 16 | (n >> 5) << 11; }
 /* opcode 31, X form; opcode 4, VX and VA forms */
@@ -105,6 +115,11 @@ static void put32(uam_machine *m, uint64_t pa, uint32_t w)
     CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa, b, 4) == UAM_OK, "load word at 0x%llx", (unsigned long long)pa);
 }
 
+static void put8(uam_machine *m, uint64_t pa, uint8_t v)
+{
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa, &v, 1) == UAM_OK, "load byte");
+}
+
 static uint8_t mem8(uam_machine *m, uint64_t pa)
 {
     uint64_t v = 0;
@@ -112,9 +127,20 @@ static uint8_t mem8(uam_machine *m, uint64_t pa)
     return (uint8_t)v;
 }
 
-static uint32_t gpr(uam_machine *m, unsigned r) { return (uint32_t)uam_cpu_reg_read(cpu0(m), r * 4, 32); }
-static void set_gpr(uam_machine *m, unsigned r, uint32_t v) { uam_cpu_reg_write(cpu0(m), r * 4, 32, v); }
-static void sysw(uam_machine *m, uint32_t id, uint32_t v) { cpu0(m)->isa->sysreg_write(cpu0(m), id, v); }
+static uint32_t gpr(uam_machine *m, unsigned r) { return (uint32_t)uam_cpu_reg_read(cpu0(m), r * (wide ? 8 : 4), 32); }
+/* In 32-bit mode the high half, which no address may use, is not zero. */
+static void set_gpr(uam_machine *m, unsigned r, uint32_t v)
+{
+    if (wide)
+        uam_cpu_reg_write(cpu0(m), r * 8, 64, (narrow ? UINT64_C(0xDEADBEEF) << 32 : 0) | v);
+    else
+        uam_cpu_reg_write(cpu0(m), r * 4, 32, v);
+}
+static void sysw(uam_machine *m, uint32_t id, uint32_t v)
+{
+    cpu0(m)->isa->sysreg_write(cpu0(m), id, v | (wide && !narrow && id == SR_MSR ? MSR_SF : 0));
+}
+/* the low half: MSR[SF] and what else is above it is not of interest here */
 static uint32_t sysr(uam_machine *m, uint32_t id)
 {
     uint64_t v = 0;
@@ -158,7 +184,9 @@ static void eqv(uam_machine *m, unsigned n, vec want, const char *what, unsigned
     CHECK(!memcmp(&got, &want, 16), "%s (%u): vr%u = %s want %s", what, arg, n, g, w);
 }
 
-/* RAM at 0 (1 MiB), a spin at every vector; MSR = ME | VEC. */
+#define HIGH UINT64_C(0x100000000)
+
+/* RAM at 0 (1 MiB; on ppc64 also at HIGH), a spin at every vector; MSR = ME | VEC. */
 static uam_machine *machine_of(const uam_isa *isa, const uam_ppc_config *cfg, bool jit)
 {
     uam_machine *m = tm_new(isa);
@@ -168,6 +196,8 @@ static uam_machine *machine_of(const uam_isa *isa, const uam_ppc_config *cfg, bo
     if (jit)
         CHECK(uam_machine_set_jit(m, true), "JIT");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
+    if (isa == &uam_isa_ppc64)
+        CHECK(uam_bus_map_ram(uam_machine_bus(m), "high", HIGH, 1 << 20) == UAM_OK, "map high ram");
     if (cfg)
         CHECK(uam_ppc_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "configure");
     for (uint32_t v = 0x100; v <= 0xF00; v += 0x100)
@@ -178,14 +208,26 @@ static uam_machine *machine_of(const uam_isa *isa, const uam_ppc_config *cfg, bo
     return m;
 }
 
-static uam_machine *vec_machine(bool jit) { return machine_of(&uam_isa_ppc32v, NULL, jit); }
+/* The descriptor's reference identity with the facility, and `extras` */
+static uam_ppc_config vec_config(unsigned extras)
+{
+    uam_ppc_config c = wide ? uam_ppc64_ref : uam_ppc_vec_ref;
+    c.altivec = true;
+    c.extras = extras;
+    return c;
+}
+
+static uam_machine *vec_machine(bool jit)
+{
+    const uam_ppc_config c = vec_config(0);
+    return machine_of(the_isa(), wide ? &c : NULL, jit);
+}
 
 /* ... with the unaligned loads and stores */
 static uam_machine *vlx_machine(bool jit)
 {
-    uam_ppc_config c = uam_ppc_vec_ref;
-    c.extras = UAM_PPC_EXTRA_VLX;
-    return machine_of(&uam_isa_ppc32v, &c, jit);
+    const uam_ppc_config c = vec_config(UAM_PPC_EXTRA_VLX);
+    return machine_of(the_isa(), &c, jit);
 }
 
 /* Run the instructions of `code` (a spin after them) at the next free address, so that no
@@ -629,7 +671,7 @@ static void test_unavailable(bool jit)
     set_gpr(m, 1, 0x30000);
     set_gpr(m, 3, 0x40);
     const vec v2 = words(1, 2, 3, 4);
-    const uint32_t st = MSR_ME | MSR_EE | MSR_FP | MSR_PR;
+    const uint32_t st = MSR_ME | MSR_EE | MSR_FP | user_pr();
     for (unsigned k = 0; k < UAM_ARRAY_LEN(all_insns) + N_OPS; k++) {
         const struct op *o = k < UAM_ARRAY_LEN(all_insns) ? NULL : &ops[k - UAM_ARRAY_LEN(all_insns)];
         const char *name = o ? o->name : all_insns[k].name;
@@ -648,7 +690,7 @@ static void test_unavailable(bool jit)
     }
     for (unsigned k = 0; k < UAM_ARRAY_LEN(streams); k++) {   /* never unavailable, no access */
         set_gpr(m, 1, 0x7FFFFF00u);
-        sysw(m, SR_MSR, MSR_ME | (k & 1 ? MSR_PR : 0));
+        sysw(m, SR_MSR, MSR_ME | (k & 1 ? user_pr() : 0));
         uint32_t at = exec1(m, streams[k].insn);
         EQ64(cpu0(m)->pc, at + 4, streams[k].name);
     }
@@ -734,12 +776,25 @@ static void test_memory(bool jit)
         }
     }
 
-    /* the sum wraps at 32 bits */
+    /* the sum wraps at 32 bits, but not in 64-bit mode */
+    const uint64_t sum = wide && !narrow ? HIGH + 0x30000 : 0x30000;
     fill(m, 0x30000, 16);
+    if (wide)
+        for (unsigned k = 0; k < 16; k++)
+            put8(m, HIGH + 0x30000 + k, (uint8_t)~pattern(0x30000 + k));
     set_gpr(m, 4, 0xFFFFFFF0u);
     set_gpr(m, 5, 0x30013u);
     exec1(m, X(LVX, 9, 4, 5));
-    CHECK(get_vr(m, 9).b[0] == pattern(0x30000) && get_vr(m, 9).b[15] == pattern(0x3000F), "EA wraps");
+    for (unsigned k = 0; k < 16; k++)
+        EQ64(get_vr(m, 9).b[k], mem8(m, sum + k), "the sum's width: lvx");
+    for (unsigned k = 0; k < 4; k++) {
+        static const struct { unsigned xo, size; } st[] = { { STVX, 16 }, { STVEBX, 1 }, { STVEHX, 2 }, { STVEWX, 4 } };
+        set_vr(m, 9, words(0x01020304u * (k + 1), ~0x01020304u, 0x55AA00FFu - k, k));
+        exec1(m, X(st[k].xo, 9, 4, 5));
+        const unsigned al = 3 & ~(st[k].size - 1);
+        for (unsigned i = al; i < al + st[k].size; i++)
+            EQ64(mem8(m, sum + i), get_vr(m, 9).b[i], "the sum's width: a store");
+    }
     tm_free(m);
 }
 
@@ -747,6 +802,8 @@ static void test_memory(bool jit)
  * 0xA0000-0xBFFFF read only; nothing maps 0x60000. */
 static void test_faults(bool jit)
 {
+    if (wide)   /* no BATs */
+        return;
     uam_machine *m = vec_machine(jit);
     sysw(m, 536, 0x00040000u | 0x3u);
     sysw(m, 537, 0x00080000u | 0x2u);
@@ -877,7 +934,7 @@ static void test_status(bool jit)
     eqv(m, 5, words(0, 0, 0, 0), "cleared", 0);
 
     /* VRSAVE (SPR 256): a user register MSR[VEC] does not protect */
-    sysw(m, SR_MSR, MSR_ME | MSR_PR);
+    sysw(m, SR_MSR, MSR_ME | user_pr());
     set_gpr(m, 6, 0x89ABCDEFu);
     const uint32_t save[] = { MTSPR(256, 6), MFSPR(7, 256) };
     const uint32_t at = exec(m, save, 2);
@@ -892,7 +949,7 @@ static void test_status(bool jit)
 
 /* ---- the integer arithmetic ---------------------------------------------------------- */
 
-#define OFF_CR(f) (144u + (f))
+#define OFF_CR(f) ((wide ? 280u : 144u) + (f))
 static uint32_t MFCR(unsigned rd) { return 0x7C000026u | rd << 21; }
 static uint32_t MTCRF(unsigned mask, unsigned rs) { return 0x7C000120u | rs << 21 | mask << 12; }
 
@@ -1404,7 +1461,7 @@ static void f_run(uam_machine *m, const struct op *o, uint32_t insn, uint32_t at
     f_digest = (f_digest ^ v ^ f) * UINT64_C(0x100000001B3);
 }
 
-#define OFF_FPSCR 136u
+#define OFF_FPSCR (wide ? 272u : 136u)
 static void test_float(bool jit)
 {
     uam_machine *m = vec_machine(jit);
@@ -1677,9 +1734,11 @@ static void test_unaligned(bool jit)
     }
 
     /* 0x40000-0x5FFFF mapped to 0x80000; nothing at 0x60000 */
-    sysw(m, 536, 0x00040000u | 0x3u);
-    sysw(m, 537, 0x00080000u | 0x2u);
-    for (unsigned k = 0; k < UAM_ARRAY_LEN(f); k++)
+    if (!wide) {
+        sysw(m, 536, 0x00040000u | 0x3u);
+        sysw(m, 537, 0x00080000u | 0x2u);
+    }
+    for (unsigned k = 0; !wide && k < UAM_ARRAY_LEN(f); k++)
         for (unsigned st = 0; st < 2; st++)
             for (unsigned eb = 0; eb < 2; eb++) {
                 const bool none = f[k].right && eb == 0;   /* no byte before an aligned address */
@@ -1963,9 +2022,9 @@ static void test_snapshot(bool jit)
     CHECK(uam_snapshot_restore(o, s) == UAM_OK, "restore into another machine");
     check_numbered(o, "in another machine");
     tm_free(o);
-    o = machine_of(&uam_isa_ppc32, NULL, jit);
+    o = wide ? machine_of(&uam_isa_ppc64, &uam_ppc64_ref, jit) : machine_of(&uam_isa_ppc32, NULL, jit);
     fprintf(stderr, "test_ppc_vec: a refused restore follows\n");
-    CHECK(uam_snapshot_restore(o, s) != UAM_OK, "a hart without vector registers refuses it");
+    CHECK(uam_snapshot_restore(o, s) != UAM_OK, "a hart without the facility refuses it");
     tm_free(o);
     uam_snapshot_free(s);
     tm_free(m);
@@ -1977,9 +2036,10 @@ static void test_debugger(void)
     uam_cpu *c = cpu0(m);
     unsigned r = 0;
     EQ64(uam_debug_reg_count(c), 105, "registers of the view");
-    static const struct { const char *name; unsigned no, size; } t[] = {
-        { "r0", 0, 4 }, { "r31", 31, 4 }, { "f0", 32, 8 }, { "f31", 63, 8 }, { "pc", 64, 4 },
-        { "msr", 65, 4 }, { "xer", 69, 4 }, { "fpscr", 70, 4 }, { "vr0", 71, 16 }, { "vr31", 102, 16 },
+    const unsigned w = wide ? 8 : 4;
+    const struct { const char *name; unsigned no, size; } t[] = {
+        { "r0", 0, w }, { "r31", 31, w }, { "f0", 32, 8 }, { "f31", 63, 8 }, { "pc", 64, w },
+        { "msr", 65, w }, { "cr", 66, 4 }, { "lr", 67, w }, { "ctr", 68, w }, { "xer", 69, 4 }, { "fpscr", 70, 4 }, { "vr0", 71, 16 }, { "vr31", 102, 16 },
         { "vscr", 103, 4 }, { "vrsave", 104, 4 },
     };
     for (unsigned k = 0; k < UAM_ARRAY_LEN(t); k++) {
@@ -2023,11 +2083,23 @@ static void test_config(bool jit)
     c.extras = UAM_PPC_EXTRA_VLX | 0x80000000u;
     EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &c), UAM_ERR_INVALID, "an unknown extra");
     tm_free(m);
+    m = tm_new(&uam_isa_ppc64);
+    c = uam_ppc64_ref;
+    c.extras = UAM_PPC_EXTRA_VLX;
+    EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &c), UAM_ERR_INVALID, "ppc64: without the facility");
+    c.altivec = true;
+    c.extras = UAM_PPC_EXTRA_VLX | UAM_PPC_EXTRA_DBRX;
+    EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &c), UAM_OK, "ppc64: both extras");
+    c = uam_ppc_vec_ref;
+    EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &c), UAM_ERR_INVALID, "a 32-bit model on ppc64");
+    tm_free(m);
 
-    /* a hart without the facility, on either descriptor: MSR[VEC] stays 0, everything is
+    /* a hart without the facility, on any descriptor: MSR[VEC] stays 0, everything is
      * illegal, the data-stream touches too, and SPR 256 is an SPR like any other */
-    for (unsigned k = 0; k < 2; k++) {
-        m = machine_of(k ? &uam_isa_ppc32v : &uam_isa_ppc32, &uam_ppc_ref, jit);
+    for (unsigned k = 0; k < 3; k++) {
+        wide = k == 2;
+        m = machine_of(k == 2 ? &uam_isa_ppc64 : k ? &uam_isa_ppc32v : &uam_isa_ppc32,
+                       wide ? &uam_ppc64_ref : &uam_ppc_ref, jit);
         EQ64(sysr(m, SR_MSR), MSR_ME, "no MSR[VEC]");
         const uint32_t insns[] = { VX(VOR, 1, 1, 1), X(LVX, 1, 0, 5), X(DSS, 0, 0, 0), VX(MFVSCR, 1, 0, 0),
                                    ops[0].insn, ops[3].insn };
@@ -2039,16 +2111,20 @@ static void test_config(bool jit)
         const uint32_t spr[] = { MTSPR(256, 6), MFSPR(7, 256) };
         exec(m, spr, 2);
         EQ64(gpr(m, 7), 0x1357, "supervisor: storage");
-        sysw(m, SR_MSR, MSR_ME | MSR_PR);
-        exec1(m, MFSPR(7, 256));
-        EQ64(cpu0(m)->pc, 0x700, "problem state: illegal");
+        sysw(m, SR_MSR, MSR_ME | user_pr());
+        const uint32_t at = exec1(m, MFSPR(7, 256));
+        EQ64(cpu0(m)->pc, wide ? at + 4 : 0x700, "problem state: illegal");
         tm_free(m);
     }
+    wide = false;
 }
 
 int main(void)
 {
-    for (unsigned jit = 0; jit < 2; jit++) {
+    for (unsigned run = 0; run < 6; run++) {
+        const bool jit = run & 1;
+        wide = run >= 2;
+        narrow = run >= 4;
         next_code = 0x1000;
         test_unavailable(jit);
         test_memory(jit);
@@ -2071,8 +2147,12 @@ int main(void)
         test_helper_state(jit);
         test_random(jit);
         test_snapshot(jit);
-        test_config(jit);
+        if (!wide)
+            test_config(jit);
+        else if (!narrow)
+            test_debugger();
     }
+    wide = narrow = false;
     test_debugger();
     printf("test_ppc_vec: digest of the floating point 0x%016llx\n", (unsigned long long)f_digest);
     printf("test_ppc_vec: %d/%d checks passed\n", n_checks - n_failed, n_checks);

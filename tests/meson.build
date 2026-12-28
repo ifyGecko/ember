@@ -1655,7 +1655,7 @@ cut_pins = {
   'arm-smptest-thumb-be-unit': '7fca701bcb5952df',
   'x86-smp-unit': 'f35cdc337f9ac128',
   'ppc-smptest-unit': '82b3e42c85d99b79',
-  'ppc64-smptest-unit': 'c759b4a737fd521d',
+  'ppc64-smptest-unit': 'a70ed281bf1252ba',
   'rv32-mips-unit': 'ec4370478b26163b',
   'rv32-mips-div2': '48af617a577fe2bc',
 }

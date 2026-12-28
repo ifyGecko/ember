@@ -53,8 +53,8 @@
  *   address, HRMOR being zero. An access made with MSR[IR] or MSR[DR] set takes the
  *   instruction or data storage interrupt for "no translation", and since MSR[PR] set by
  *   an instruction brings EE, IR and DR with it, a guest's problem-state code stops there.
- *   The segment lookaside buffer's instructions and AltiVec are illegal; so are rfi and the
- *   segment register instructions, which a 64-bit processor does not have.
+ *   The segment lookaside buffer's instructions are illegal; so are rfi and the segment
+ *   register instructions, which a 64-bit processor does not have.
  *
  *   MSR[ME] is changed by rfid alone. A reservation survives an interrupt and rfid. A write
  *   that sets the sign of a decrementer that was not negative requests its interrupt. ASR
@@ -69,16 +69,18 @@
  *   high half of rD; a division by zero gives all ones in the quotient's width, the most
  *   negative number divided by -1 itself.
  *
- * The vector facility (AltiVec) is a descriptor of its own, uam_isa_ppc32v: the classic
- * processor with 32 vector registers of 128 bits, the VSCR and VRSAVE (SPR 256), MSR[VEC]
- * and the vector-unavailable interrupt (0xF20). All its instructions are implemented; the
+ * The vector facility (AltiVec): 32 vector registers of 128 bits, the VSCR and VRSAVE (SPR
+ * 256), MSR[VEC] and the vector-unavailable interrupt (0xF20). A uam_isa_ppc64 hart has it
+ * where its model says so (uam_ppc_config.altivec; the registers exist in either case); at
+ * 32 bits it is a descriptor of its own, uam_isa_ppc32v, a classic processor. All its instructions are implemented; the
  * data-stream touches are no-ops. The unaligned loads and stores of some implementations are
  * an extra (uam_ppc_config.extras). The floating point is exact and the same on every host,
  * in both modes of VSCR[NJ]; the estimates are accurate values (docs/uam-isa.md 10c), which
  * no processor's need equal.
  * What the architecture leaves undefined: the elements an element load does not name become
  * 0, vsl and vsr take their count from vB's last byte alone, the VSCR's reserved bits stay
- * 0, and the VSCR is 0 after reset. On uam_isa_ppc32 every vector instruction is illegal.
+ * 0, and the VSCR is 0 after reset. Without the facility every vector instruction is
+ * illegal.
  *
  * Interrupt inputs (irq_input line numbers): UAM_PPC_IRQ_INT(0..7) are wired-OR
  * sources of the external interrupt pin (taken while MSR[EE] is set, for as long
@@ -195,8 +197,8 @@ typedef struct uam_ppc_config {
     uint32_t      pvr;          /* Processor Version Register */
     bool          fpu;          /* floating-point unit present (else FP instructions are illegal) */
     bool          isel;         /* the isel instruction */
-    bool          altivec;      /* the vector facility (uam_isa_ppc32v only; false there: its
-                                 * instructions are illegal and MSR[VEC] stays 0) */
+    bool          altivec;      /* the vector facility (not on uam_isa_ppc32); false: its
+                                 * instructions are illegal and MSR[VEC] stays 0 */
     unsigned      cache_block;  /* bytes dcbz clears: a power of two, 16..128 */
     unsigned      tb_div;       /* virtual ticks per time-base / timer tick, >= 1 */
     unsigned      extras;       /* UAM_PPC_EXTRA_*, those of the descriptor; 0 on uam_isa_ppc32 */
@@ -223,7 +225,7 @@ extern const uam_ppc_config uam_ppc_vec_ref;
 extern const uam_ppc_config uam_ppc_booke_ref;
 
 /* 64-bit reference identity (what a uam_isa_ppc64 hart is until configured): FPU, isel,
- * 128-byte cache blocks, no extras, the time base advancing once per virtual tick. */
+ * 128-byte cache blocks, no vector facility, no extras, the time base advancing once per virtual tick. */
 extern const uam_ppc_config uam_ppc64_ref;
 
 /* Select the CPU model of a PowerPC hart. Takes effect at the next reset; set before

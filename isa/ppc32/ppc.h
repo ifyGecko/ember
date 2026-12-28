@@ -58,8 +58,8 @@ extern const ppc_layout ppc_layout32, ppc_layout32v, ppc_layout64;   /* ppc_syst
 
 /*
  * Register file of the 64-bit descriptor: the same registers in the same order, GPRs, LR
- * and CTR 8 bytes each. What is added later (vector registers) goes after the FPRs, so
- * that these offsets stay.
+ * and CTR 8 bytes each, then the vector facility's, which are there whether the model has
+ * the facility or not.
  */
 #define PPC64_GPR_OFF(i)   ((uint32_t)(i) * 8u)
 #define PPC64_LR_OFF       256u
@@ -71,7 +71,10 @@ extern const ppc_layout ppc_layout32, ppc_layout32v, ppc_layout64;   /* ppc_syst
 #define PPC64_BC_OFF       279u
 #define PPC64_CR_OFF(f)    (280u + (uint32_t)(f))
 #define PPC64_FPR_OFF(i)   (288u + (uint32_t)(i) * 8u)
-#define PPC64_REGFILE_SIZE (288u + 32u * 8u)
+#define PPC64_VSCR_OFF     544u
+#define PPC64_VRSAVE_OFF   548u
+#define PPC64_VR_OFF(i)    (560u + (uint32_t)(i) * 16u)
+#define PPC64_REGFILE_SIZE (560u + 32u * 16u)
 
 static inline uint32_t ppc_gpr_off(const ppc_layout *l, unsigned n) { return l->gpr + n * (l->reg_bits / 8); }
 static inline uint32_t ppc_cr_off(const ppc_layout *l, unsigned f) { return l->cr + f; }
@@ -121,8 +124,8 @@ static inline uint32_t ppc_vr_byte(const ppc_layout *l, unsigned n, unsigned k) 
 /* MSR bits saved in SRR1 by an interrupt and restored by rfi: 16-23, 25-27, 30-31 (and 6,
  * VEC, on a hart with the vector facility: ppc_srr1_mask). */
 #define MSR_SRR1_MASK UINT64_C(0xFF73)
-/* The same on the 64-bit descriptor: bits 0-32, 37-41, 48-63 (33-36 and 42-47 are the
- * interrupt's own). */
+/* The same on the 64-bit descriptor: bits 0-32, 37-41 (VEC, 38, among them), 48-63 (33-36
+ * and 42-47 are the interrupt's own). */
 #define MSR_SRR1_MASK64 (~UINT64_C(0x783F0000))
 
 /* SRR1 bits an interrupt sets besides the MSR copy. */
@@ -354,7 +357,7 @@ static inline uint64_t ppc_ea_val(const ppc_state *s, uint64_t v)
 /* The MSR bits an interrupt saves in SRR1 and rfi restores. */
 static inline uint64_t ppc_srr1_mask(const ppc_state *s)
 {
-    return (ppc_is64(s) ? MSR_SRR1_MASK64 : MSR_SRR1_MASK) | (s->cfg.altivec ? MSR_VEC : 0);
+    return ppc_is64(s) ? MSR_SRR1_MASK64 : MSR_SRR1_MASK | (s->cfg.altivec ? MSR_VEC : 0);
 }
 
 /* ppc_lift.c */
@@ -375,7 +378,8 @@ ppc_vec_form ppc_vec_decode(uint32_t i, unsigned extras);
 void         ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table *helpers,
                           uint32_t i, uam_ref ea);
 void         ppc_vec_dump(uam_cpu *cpu, FILE *out);
-extern const uam_gdb_arch ppc_vec_gdb;   /* the 32-bit view and the vector registers */
+/* The descriptors' views and the vector registers. */
+extern const uam_gdb_arch ppc_vec_gdb, ppc64_vec_gdb;
 
 /* ppc_fpu.c */
 uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
@@ -397,7 +401,7 @@ bool       ppc_peek_insn(uam_cpu *cpu, uint64_t pc, uint32_t *insn);
 
 /* ppc_system.c */
 extern const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT], ppc64_helpers[PPC_HELPER__COUNT];
-#define PPC_GDB_NREGS 71u   /* the 32-bit descriptor's debugger view */
+#define PPC_GDB_NREGS 71u   /* the debugger view without the vector registers */
 bool       ppc_gdb_read(uam_cpu *cpu, unsigned n, uint64_t *v);
 bool       ppc_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v);
 void       ppc_msr_write(uam_cpu *cpu, uint64_t v);
