@@ -282,8 +282,6 @@ void ppc64_tlb_flush_va(uam_cpu *cpu, uint64_t rb)
             tlb_drop(&m->dtlb[k], ea >> 12);
         }
         uam_cpu_xlate_changed_page(cpu, ea);
-        if (!(e->esid & SLB_ESID))      /* in 32-bit mode page 0 is also asked for at 2^32 */
-            uam_cpu_xlate_changed_page(cpu, ea | UINT64_C(1) << 32);
     }
 }
 

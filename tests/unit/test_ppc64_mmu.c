@@ -640,6 +640,21 @@ static void test_page(bool jit)
     uam_machine_run(m, 3);
     EQ64(C0(m)->pc, 0x10C, "the low code");
     EQ64(gpr(m, 5), 0x1111111166666666, "page 0 anew");
+    /* and as what code runs on into across 4 GiB */
+    put(m, 0x710FFC, 4, 0x38A00007);                    /* li r5,7 */
+    for (unsigned j = 0; j < 2; j++) {
+        put(m, 0x711000 + 0x1000 * j, 4, 0x38C00001 + j); /* li r6,1 + j */
+        put(m, 0x711004 + 0x1000 * j, 4, SPIN);
+    }
+    for (unsigned j = 0; j < 2; j++) {
+        put_pte(m, (pte){ .vsid = 0x201, .ea = 0, .pa = 0x711000 + 0x1000 * j, .p = 12, .low = 2 });
+        EQ64(run1(m, ON, TLBIE(10)), 0, "tlbie");
+        sysw(C0(m), SR_MSR, ON & ~MSR_SF);
+        C0(m)->pc = 0xFFFFFFFC;
+        uam_machine_run(m, 3);
+        EQ64(gpr(m, 5), 7, "the last word below 4 GiB");
+        EQ64(gpr(m, 6), 1 + j, "page 0's code anew");
+    }
     tm_free(m);
 }
 
