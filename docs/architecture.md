@@ -848,7 +848,9 @@ devices.
   The vector facility (AltiVec) is a descriptor of its own, `uam_isa_ppc32v` (`ppc-ref -o
   altivec=1`): the classic processor with the vector registers, the VSCR, VRSAVE, MSR[VEC]
   and the vector-unavailable interrupt; all its instructions but the
-  floating-point ones, which are illegal so far.
+  floating-point ones, which are illegal so far. The unaligned loads and stores some
+  implementations add (`lvlx`, `lvrx`, `stvlx`, `stvrx` and their `l` forms) exist with
+  `UAM_PPC_EXTRA_VLX` in the model's `extras`, which no reference identity has.
   `cpu->priv` carries MSR[PR], MSR[FP] and the trace (Book E: debug event) enables, so
   privileged and FP-unavailable checks are made when a block is lifted, and MSR[IR] and
   MSR[DR] (Book E: IS and DS), so that a change of them or of PR alone (every exception and
@@ -1629,7 +1631,7 @@ Implemented (`meson test -C build`):
 - PowerPC vector facility (`test_ppc_vec`, on the interpreter and the JIT): availability,
   every form at every offset of a quadword, faults, the integer arithmetic over every pair
   of bytes and the edges of wider elements with SAT and CR6, the permutes, packs, multiplies
-  and sums across likewise, random programs against a model that
+  and sums across likewise, the unaligned loads and stores, random programs against a model that
   works on bytes and numbers, snapshots, the debugger view and what `uam_ppc_configure` refuses; the
   firmware `vectest` does the same with a compiler's code on `ppc-ref -o altivec=1`.
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC

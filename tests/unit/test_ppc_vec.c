@@ -22,6 +22,8 @@
  *     the PEM gives them and computes on numbers; every vsldoi count and splat element,
  *     vperm's ignored index bits, the pixel formats bit by bit, where a sum lands, and that
  *     only a whole sum saturates
+ *   - the unaligned loads and stores of UAM_PPC_EXTRA_VLX at every offset, the memory they
+ *     leave alone, their faults and the access they do not make
  *   - what the vector helper reads and writes, among ops of the same block that touch the
  *     same registers
  *   - random programs of all of these with registers and memory that overlap
@@ -82,7 +84,8 @@ static uint32_t VX(unsigned xo, unsigned d, unsigned a, unsigned b) { return 4u 
 static uint32_t VSEL(unsigned d, unsigned a, unsigned b, unsigned c) { return 4u << 26 | d << 21 | a << 16 | b << 11 | c << 6 | 42; }
 
 enum { LVSL = 6, LVEBX = 7, LVSR = 38, LVEHX = 39, LVEWX = 71, LVX = 103, STVEBX = 135, STVEHX = 167,
-       STVEWX = 199, STVX = 231, DST = 342, LVXL = 359, DSTST = 374, STVXL = 487, DSS = 822 };
+       STVEWX = 199, LVLX = 519, LVRX = 551, STVLX = 647, STVRX = 679, LVLXL = 775, LVRXL = 807,
+       STVLXL = 903, STVRXL = 935, STVX = 231, DST = 342, LVXL = 359, DSTST = 374, STVXL = 487, DSS = 822 };
 enum { VSPLTISB = 780, VSPLTISH = 844, VSPLTISW = 908, VAND = 1028, VANDC = 1092, VOR = 1156,
        VXOR = 1220, VNOR = 1284, MFVSCR = 1540, MTVSCR = 1604 };
 
@@ -168,6 +171,14 @@ static uam_machine *machine_of(const uam_isa *isa, const uam_ppc_config *cfg, bo
 }
 
 static uam_machine *vec_machine(bool jit) { return machine_of(&uam_isa_ppc32v, NULL, jit); }
+
+/* ... with the unaligned loads and stores */
+static uam_machine *vlx_machine(bool jit)
+{
+    uam_ppc_config c = uam_ppc_vec_ref;
+    c.extras = UAM_PPC_EXTRA_VLX;
+    return machine_of(&uam_isa_ppc32v, &c, jit);
+}
 
 /* Run the instructions of `code` (a spin after them) at the next free address, so that no
  * run finds the code of another there. Returns where they were put. */
@@ -1195,6 +1206,91 @@ static void test_wide_written_out(bool jit)
     tm_free(m);
 }
 
+/* The unaligned loads and stores: what each does at every offset; the pairs that move a
+ * quadword; no access where there is none to make; illegal without UAM_PPC_EXTRA_VLX. */
+static void test_unaligned(bool jit)
+{
+    static const struct { unsigned ld, st; bool right; } f[] = {
+        { LVLX, STVLX, false }, { LVRX, STVRX, true }, { LVLXL, STVLXL, false }, { LVRXL, STVRXL, true },
+    };
+    uam_machine *m = vlx_machine(jit);
+    const vec s = words(0xA0A1A2A3u, 0xA4A5A6A7u, 0xA8A9AAABu, 0xACADAEAFu);
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(f); k++)
+        for (unsigned eb = 0; eb < 16; eb++) {
+            const uint32_t q = 0x30FF0u, ea = q + eb, base = q - 32;   /* a page's last quadword */
+            fill(m, base, 64);
+            vec want = { { 0 } };
+            for (unsigned i = 0; i < 16; i++)
+                if (f[k].right ? i >= 16 - eb : i < 16 - eb)
+                    want.b[i] = pattern(f[k].right ? ea - 16 + i : ea + i);
+            set_vr(m, 7, s);
+            set_gpr(m, 4, ea - 0x1234);
+            set_gpr(m, 5, 0x1234);
+            exec1(m, X(f[k].ld, 7, 4, 5));
+            eqv(m, 7, want, "unaligned load", k * 16 + eb);
+            set_gpr(m, 5, ea);
+            set_vr(m, 8, s);
+            exec1(m, X(f[k].st, 8, 0, 5));
+            eqv(m, 8, s, "a store leaves its register", eb);
+            for (uint32_t a = base; a < base + 64; a++) {
+                const bool in = f[k].right ? a >= q && a < ea : a >= ea && a < q + 16;
+                EQ64(mem8(m, a), in ? s.b[f[k].right ? a + 16 - ea : a - ea] : pattern(a), "unaligned store: its bytes alone");
+            }
+        }
+
+    /* a copy between any two alignments: lvlx, lvrx 16 on, vor; stvlx, stvrx 16 on */
+    set_gpr(m, 6, 16);
+    for (unsigned n = 0; n < 256; n++) {
+        const uint32_t from = 0x31FF0u + n % 16, to = 0x33FF0u + n / 16;
+        fill(m, 0x31FF0u, 64);
+        fill(m, 0x33FF0u, 64);
+        set_gpr(m, 4, from);
+        set_gpr(m, 5, to);
+        const uint32_t copy[] = { X(LVLX, 1, 0, 4), X(LVRX, 2, 4, 6), VX(VOR, 1, 1, 2), X(STVLX, 1, 0, 5), X(STVRX, 1, 5, 6) };
+        exec(m, copy, UAM_ARRAY_LEN(copy));
+        bool ok = true;
+        for (uint32_t a = 0x33FF0u; a < 0x33FF0u + 64; a++)
+            ok = ok && mem8(m, a) == pattern(a - to < 16 ? from + (a - to) : a);
+        CHECK(ok, "unaligned copy from offset %u to %u", n % 16, n / 16);
+    }
+
+    /* 0x40000-0x5FFFF mapped to 0x80000; nothing at 0x60000 */
+    sysw(m, 536, 0x00040000u | 0x3u);
+    sysw(m, 537, 0x00080000u | 0x2u);
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(f); k++)
+        for (unsigned st = 0; st < 2; st++)
+            for (unsigned eb = 0; eb < 2; eb++) {
+                const bool none = f[k].right && eb == 0;   /* no byte before an aligned address */
+                set_vr(m, 3, s);
+                set_gpr(m, 5, 0x60000u + eb);
+                sysw(m, SR_MSR, MSR_ME | MSR_VEC | MSR_DR);
+                const uint32_t at = exec1(m, X(st ? f[k].st : f[k].ld, 3, 0, 5));
+                EQ64(cpu0(m)->pc, none ? at + 4 : 0x300, "unaligned access of an unmapped page");
+                eqv(m, 3, none && !st ? words(0, 0, 0, 0) : s, "its register", k);
+                if (none)
+                    continue;
+                EQ64(sysr(m, SPR_SRR0), at, "at the instruction");
+                EQ64(sysr(m, SPR_DAR), 0x60000u + (st && !f[k].right ? eb : 0), "DAR: a load's quadword, a store's first byte");
+                EQ64(sysr(m, SPR_DSISR), st ? 0x42000000u : 0x40000000u, "DSISR");
+            }
+
+    /* availability is as the other vector instructions' */
+    sysw(m, SR_MSR, MSR_ME);
+    for (unsigned k = 0; k < 2 * UAM_ARRAY_LEN(f); k++) {
+        exec1(m, X(k & 1 ? f[k / 2].st : f[k / 2].ld, 3, 0, 5));
+        EQ64(cpu0(m)->pc, 0xF20, "MSR[VEC] = 0: unavailable");
+        sysw(m, SR_MSR, MSR_ME);
+    }
+    tm_free(m);
+    m = vec_machine(jit);
+    for (unsigned k = 0; k < 2 * UAM_ARRAY_LEN(f); k++) {
+        exec1(m, X(k & 1 ? f[k / 2].st : f[k / 2].ld, 3, 0, 5));
+        EQ64(cpu0(m)->pc, 0x700, "without the extra: illegal");
+        sysw(m, SR_MSR, MSR_ME | MSR_VEC);
+    }
+    tm_free(m);
+}
+
 /* vD the same register as vA, as vB, as both, as vC, as all. */
 static void test_aliases(bool jit)
 {
@@ -1289,7 +1385,7 @@ static uint32_t step(model *s, const uint32_t *offs)
     static const struct { unsigned ld, st, size; } f[] = {
         { LVEBX, STVEBX, 1 }, { LVEHX, STVEHX, 2 }, { LVEWX, STVEWX, 4 }, { LVX, STVX, 16 },
     };
-    const unsigned what = rnd() % 34;
+    const unsigned what = rnd() % 38;
     if (what < 8) {
         const unsigned size = f[what / 2].size;
         const uint32_t al = o & ~(size - 1);
@@ -1330,6 +1426,19 @@ static uint32_t step(model *s, const uint32_t *offs)
         s->v[d] = r;
         return VSEL(d, a, b, c);
     }
+    if (what > 33) {   /* the unaligned forms, by the bytes from o or before it */
+        const bool store = what & 1, right = rnd() & 1;
+        const unsigned eb = o % 16, n = right ? eb : 16 - eb, m0 = right ? o - eb : o, r0 = right ? 16 - eb : 0;
+        for (unsigned i = 0; i < n; i++) {
+            if (store)
+                s->mem[m0 + i] = s->v[d].b[r0 + i];
+            else
+                r.b[r0 + i] = s->mem[m0 + i];
+        }
+        if (!store)
+            s->v[d] = r;
+        return X(store ? (right ? STVRX : STVLX) : right ? LVRX : LVLX, d, 8, 9 + k);
+    }
     if (what > 14) {
         const struct op *p = &ops[rnd() % N_OPS];
         /* a splat's element number is where vA is, vsldoi's count where vC is */
@@ -1350,7 +1459,7 @@ static uint32_t step(model *s, const uint32_t *offs)
 
 static void test_random(bool jit)
 {
-    uam_machine *m = vec_machine(jit);
+    uam_machine *m = vlx_machine(jit);
     rng = 0x123456789ABCDEFull;
     for (unsigned round = 0; round < 8000; round++) {
         model s;
@@ -1475,12 +1584,21 @@ static void test_config(bool jit)
 {
     uam_machine *m = tm_new(&uam_isa_ppc32);
     uam_ppc_config c = uam_ppc_ref;
+    c.extras = UAM_PPC_EXTRA_VLX;
+    EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &c), UAM_ERR_INVALID, "nor the extra vector instructions");
+    c.extras = 0;
     CHECK(uam_ppc_is(&uam_isa_ppc32) && uam_ppc_is(&uam_isa_ppc32v), "both are PowerPC");
     c.altivec = true;
     EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &c), UAM_ERR_INVALID, "ppc32 has no vector registers");
     tm_free(m);
     m = tm_new(&uam_isa_ppc32v);
     EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &uam_ppc_booke_ref), UAM_ERR_INVALID, "ppc32v is classic");
+    c = uam_ppc_ref;
+    c.extras = UAM_PPC_EXTRA_VLX;
+    EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &c), UAM_ERR_INVALID, "extra vector instructions without the facility");
+    c = uam_ppc_vec_ref;
+    c.extras = UAM_PPC_EXTRA_VLX | 0x80000000u;
+    EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &c), UAM_ERR_INVALID, "an unknown extra");
     tm_free(m);
 
     /* a hart without the facility, on either descriptor: MSR[VEC] stays 0, everything is
@@ -1523,6 +1641,7 @@ int main(void)
         test_whole_shifts(jit);
         test_wide(jit);
         test_wide_written_out(jit);
+        test_unaligned(jit);
         test_aliases(jit);
         test_helper_state(jit);
         test_random(jit);

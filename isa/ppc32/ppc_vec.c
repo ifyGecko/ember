@@ -9,9 +9,9 @@
  * highest address (ppc.h, ppc_vr_off and ppc_vr_byte).
  *
  * What exists as plain IR on a register's two doublewords: the loads and stores (whole
- * registers, elements), lvsl and lvsr, the data-stream touches (no-ops: memory is always
- * coherent and nothing is prefetched), mfvscr and mtvscr, the logical instructions, vsel,
- * the splats; of the integer arithmetic
+ * registers, elements, and the unaligned ones some implementations have), lvsl and lvsr,
+ * the data-stream touches (no-ops: memory is always coherent and nothing is prefetched),
+ * mfvscr and mtvscr, the logical instructions, vsel, the splats; of the integer arithmetic
  * what a few ops a doubleword give with every element in its place: the modulo sums and
  * differences, the averages, the compares for equality, and the shifts of the whole
  * register; and what moves elements by fixed distances: vsldoi, the merges, the modulo
@@ -50,12 +50,15 @@ enum {
     X_LVSL = 6, X_LVEBX = 7, X_LVSR = 38, X_LVEHX = 39, X_LVEWX = 71, X_LVX = 103,
     X_STVEBX = 135, X_STVEHX = 167, X_STVEWX = 199, X_STVX = 231, X_DST = 342, X_LVXL = 359,
     X_DSTST = 374, X_STVXL = 487, X_DSS = 822,
+    /* UAM_PPC_EXTRA_VLX */
+    X_LVLX = 519, X_LVRX = 551, X_STVLX = 647, X_STVRX = 679,
+    X_LVLXL = 775, X_LVRXL = 807, X_STVLXL = 903, X_STVRXL = 935,
 };
 #define XO_VX    PPC_XO_VX
 #define XO_VA    PPC_XO_VA
 #define XO_X(i)  (((i) >> 1) & 0x3FFu)
 
-ppc_vec_form ppc_vec_decode(uint32_t i)
+ppc_vec_form ppc_vec_decode(uint32_t i, unsigned extras)
 {
     if ((i >> 26) == 31) {
         switch (XO_X(i)) {
@@ -64,6 +67,9 @@ ppc_vec_form ppc_vec_decode(uint32_t i)
         case X_LVSL: case X_LVSR: case X_LVEBX: case X_LVEHX: case X_LVEWX: case X_LVX: case X_LVXL:
         case X_STVEBX: case X_STVEHX: case X_STVEWX: case X_STVX: case X_STVXL:
             return PPC_VEC_EA;
+        case X_LVLX: case X_LVLXL: case X_LVRX: case X_LVRXL:
+        case X_STVLX: case X_STVLXL: case X_STVRX: case X_STVRXL:
+            return extras & UAM_PPC_EXTRA_VLX ? PPC_VEC_EA : PPC_VEC_NONE;
         default:
             return PPC_VEC_NONE;
         }
@@ -191,6 +197,58 @@ static uam_ref bytes_at(vl *V, v2 v, unsigned size, uam_ref o)
     uam_ref sh = op64(V, UAM_OP_SHL, op64(V, UAM_OP_SUB, imm(V, 16 - size), o), imm(V, 3));
     return op64(V, UAM_OP_OR, op64(V, UAM_OP_LSHR, v.hi, op64(V, UAM_OP_SUB, sh, imm(V, 64))),
                 op64(V, UAM_OP_LSHR, v.lo, sh));
+}
+
+/*
+ * lvlx, lvrx, stvlx, stvrx and their forms with a cache hint: the two parts of an unaligned
+ * quadword, for eb = EA[60:63]. Left is the 16 - eb bytes from EA to the end of the aligned
+ * quadword, in the first elements of the register; right the eb bytes before EA in it, none
+ * if eb is 0, in the last elements. A load clears the other elements.
+ *
+ * A load reads the aligned quadword, as lvx does, and shifts (so its fault is at the aligned
+ * address), except lvrx with eb = 0, which accesses nothing. A store writes its bytes alone,
+ * another processor's beside them being untouched: by aligned pieces, one of each size that
+ * is a bit of their number, the lowest address first.
+ */
+static void unaligned_load(vl *V, uint32_t i, uam_ref ea, bool right)
+{
+    uam_ref eb = ea_offset(V, ea, 1), a = ea_align(V, ea, 16);
+    uam_ref guard = right ? uam_binop(V->b, UAM_OP_NE, 64, eb, imm(V, 0)) : NONE;
+    v2 v;
+    v.hi = uam_ld(V->b, 64, UAM_ACC_BE, a, guard);   /* 0 if the guard is */
+    v.lo = uam_ld(V->b, 64, UAM_ACC_BE, uam_binop(V->b, UAM_OP_OR, V->lay->reg_bits, a, imm(V, 8)), guard);
+    uam_ref n = op64(V, UAM_OP_SHL, right ? op64(V, UAM_OP_SUB, imm(V, 16), eb) : eb, imm(V, 3));
+    vr_w(V, VD(i), shift128(V, v, n, !right, false));
+}
+
+/* Store the `size` bytes of v at offset o there, if (n & mask) is not 0. */
+static void store_piece(vl *V, uam_ref quadword, v2 v, unsigned size, uam_ref o, uam_ref n, unsigned mask)
+{
+    const unsigned w = V->lay->reg_bits;
+    uam_ref at = w == 64 || uam_ref_is_imm(o) ? o : uam_unop(V->b, UAM_OP_TRUNC, w, o);
+    uam_ref e = bytes_at(V, v, size, o);
+    uam_ref guard = uam_binop(V->b, UAM_OP_NE, 64, op64(V, UAM_OP_AND, n, imm(V, mask)), imm(V, 0));
+    uam_st(V->b, 8 * size, UAM_ACC_BE, uam_binop(V->b, UAM_OP_OR, w, quadword, at),
+           size == 8 ? e : uam_unop(V->b, UAM_OP_TRUNC, 8 * size, e), guard);
+}
+
+static void unaligned_store(vl *V, uint32_t i, uam_ref ea, bool right)
+{
+    uam_ref eb = ea_offset(V, ea, 1), a = ea_align(V, ea, 16), rest = op64(V, UAM_OP_SUB, imm(V, 16), eb);
+    /* the quadword as it will be, where it is written */
+    v2 v = shift128(V, vr(V, VD(i)), op64(V, UAM_OP_SHL, right ? rest : eb, imm(V, 3)), right, false);
+    if (right) {
+        store_piece(V, a, v, 8, imm(V, 0), eb, 8);
+        for (unsigned size = 4; size; size /= 2)   /* after the greater pieces */
+            store_piece(V, a, v, size, op64(V, UAM_OP_AND, eb, imm(V, 16 - 2 * size)), eb, size);
+    } else {
+        for (unsigned size = 1; size < 8; size *= 2) {   /* before them */
+            uam_ref greater = op64(V, UAM_OP_AND, rest, imm(V, 16 - 2 * size));
+            store_piece(V, a, v, size, op64(V, UAM_OP_SUB, imm(V, 16 - size), greater), rest, size);
+        }
+        store_piece(V, a, v, 8, imm(V, 0), rest, 16);
+        store_piece(V, a, v, 8, imm(V, 8), rest, 8 | 16);
+    }
 }
 
 /*
@@ -447,6 +505,10 @@ void ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table 
         case X_STVEHX: element(V, i, ea, 2, true); break;
         case X_STVEWX: element(V, i, ea, 4, true); break;
         case X_STVX: case X_STVXL: quad(V, i, ea, true); break;
+        case X_LVLX: case X_LVLXL: unaligned_load(V, i, ea, false); break;
+        case X_LVRX: case X_LVRXL: unaligned_load(V, i, ea, true); break;
+        case X_STVLX: case X_STVLXL: unaligned_store(V, i, ea, false); break;
+        case X_STVRX: case X_STVRXL: unaligned_store(V, i, ea, true); break;
         default: break;   /* the streams: nothing */
         }
         return;

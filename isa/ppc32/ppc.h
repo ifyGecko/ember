@@ -327,8 +327,9 @@ typedef enum ppc_vec_form {
     PPC_VEC_REG,      /* works on registers alone */
     PPC_VEC_EA,       /* has an effective address (rA|0) + rB */
 } ppc_vec_form;
-/* What instruction i, of primary opcode 4 or 31, is. */
-ppc_vec_form ppc_vec_decode(uint32_t i);
+/* What instruction i, of primary opcode 4 or 31, is on a processor with `extras`
+ * (UAM_PPC_EXTRA_*). */
+ppc_vec_form ppc_vec_decode(uint32_t i, unsigned extras);
 /* Emit i, whose form is not PPC_VEC_NONE; helpers: the descriptor's; ea: its address, a
  * register wide (PPC_VEC_EA). */
 void         ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table *helpers,

@@ -1077,6 +1077,10 @@ PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32
   modulo packs (the same steps backwards). The helper has `vperm`, the saturating and pixel
   packs, the pixel unpacks, the multiplies, multiply-sums and sums across. A sum is exact until
   it is whole; only then does it saturate or wrap.
+- **Unaligned vector loads and stores** (`UAM_PPC_EXTRA_VLX`). `lvlx` and `lvrx` load the
+  aligned quadword and shift it as one 128-bit integer, `lvrx` of an aligned address under a
+  false guard, since it accesses nothing. `stvlx` and `stvrx` are guarded `ST`s of 1, 2, 4 and 8
+  bytes, one for each bit of the number of bytes, so that no byte beside them is written.
 
 ## 10d. Two address spaces and registers in memory (8-bit AVR)
 

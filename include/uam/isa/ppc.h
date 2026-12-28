@@ -31,7 +31,8 @@
  * The vector facility (AltiVec) is a descriptor of its own, uam_isa_ppc32v: the classic
  * processor with 32 vector registers of 128 bits, the VSCR and VRSAVE (SPR 256), MSR[VEC]
  * and the vector-unavailable interrupt (0xF20). Its instructions are implemented but the
- * floating-point ones, which are illegal so far; the data-stream touches are no-ops.
+ * floating-point ones, which are illegal so far; the data-stream touches are no-ops. The
+ * unaligned loads and stores of some implementations are an extra (uam_ppc_config.extras).
  * What the architecture leaves undefined: the elements an element load does not name become
  * 0, vsl and vsr take their count from vB's last byte alone, the VSCR's reserved bits stay
  * 0, and the VSCR is 0 after reset. On uam_isa_ppc32 every vector instruction is illegal.
@@ -81,6 +82,13 @@ typedef enum uam_ppc_model {
     UAM_PPC_MODEL_OEA   = 0,
     UAM_PPC_MODEL_BOOKE = 1,
 } uam_ppc_model;
+
+/* uam_ppc_config.extras: instructions only some implementations have, illegal without
+ * their bit. (Bit 0 is left free.) */
+enum {
+    UAM_PPC_EXTRA_VLX = 1u << 1,   /* the unaligned vector loads and stores lvlx, lvrx, stvlx,
+                                    * stvrx and lvlxl, lvrxl, stvlxl, stvrxl; needs altivec */
+};
 
 /* ---- Book E TLB entries ------------------------------------------------------ */
 
@@ -138,6 +146,7 @@ typedef struct uam_ppc_config {
                                  * instructions are illegal and MSR[VEC] stays 0) */
     unsigned      cache_block;  /* bytes dcbz clears: a power of two, 16..128 */
     unsigned      tb_div;       /* virtual ticks per time-base / timer tick, >= 1 */
+    unsigned      extras;       /* UAM_PPC_EXTRA_* */
     /* classic (OEA) */
     unsigned      bat_pairs;    /* 4, or 8 with the second set at SPRs 560-575 */
     bool          reset_ip;     /* MSR[IP] at reset: exception vectors at 0xFFF00000 */

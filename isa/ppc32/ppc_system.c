@@ -145,6 +145,8 @@ static bool valid_config(const ppc_layout *lay, const uam_ppc_config *c)
     /* the vector facility: only where there are registers for it, and those only classic */
     if (lay->vr ? c->model != UAM_PPC_MODEL_OEA : c->altivec)
         return false;
+    if (c->extras && (!c->altivec || (c->extras & ~(unsigned)UAM_PPC_EXTRA_VLX)))
+        return false;
     if (c->cache_block < 16 || c->cache_block > 128 || (c->cache_block & (c->cache_block - 1))
         || c->tb_div < 1)
         return false;

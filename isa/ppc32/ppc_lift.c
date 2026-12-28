@@ -654,7 +654,7 @@ static lift_result lift_fp_arith(pl *L, uint32_t i)
  * instructions but the data-stream touches are unavailable. */
 static lift_result lift_vec(pl *L, uint32_t i)
 {
-    const ppc_vec_form f = L->s->cfg.altivec ? ppc_vec_decode(i) : PPC_VEC_NONE;
+    const ppc_vec_form f = L->s->cfg.altivec ? ppc_vec_decode(i, L->s->cfg.extras) : PPC_VEC_NONE;
     if (f == PPC_VEC_NONE)
         return illegal(L);
     if (f != PPC_VEC_STREAM && !(L->priv & PPC_PRIV_VEC)) {
