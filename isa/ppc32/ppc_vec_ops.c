@@ -10,14 +10,7 @@
 
 #define INLINE static inline __attribute__((always_inline))
 
-/* ---- one element ------------------------------------------------------------- */
-
-/* Each takes elements a and b of w bits, zero-extended, and returns the element of vD, of
- * which the low w bits count. *sat is set, never cleared, when the result was saturated. */
-typedef uint64_t lane_fn(unsigned w, uint64_t a, uint64_t b, bool *sat);
-
-#define S(v) ((int64_t)uam_sext(v, w))
-
+/* v limited to lo .. hi; *sat is set, never cleared, when that changed it. */
 INLINE uint64_t clamp(int64_t v, int64_t lo, int64_t hi, bool *sat)
 {
     if (v < lo || v > hi)
@@ -31,40 +24,7 @@ INLINE uint64_t clamp_s(unsigned w, int64_t v, bool *sat)
     return clamp(v, -max - 1, max, sat);
 }
 
-INLINE uint64_t addus(unsigned w, uint64_t a, uint64_t b, bool *sat) { return clamp_u(w, (int64_t)(a + b), sat); }
-INLINE uint64_t subus(unsigned w, uint64_t a, uint64_t b, bool *sat) { return clamp_u(w, (int64_t)(a - b), sat); }
-INLINE uint64_t addss(unsigned w, uint64_t a, uint64_t b, bool *sat) { return clamp_s(w, S(a) + S(b), sat); }
-INLINE uint64_t subss(unsigned w, uint64_t a, uint64_t b, bool *sat) { return clamp_s(w, S(a) - S(b), sat); }
-
-/* The carry out of a + b, and of a + ~b + 1: 1 when the difference does not borrow. */
-INLINE uint64_t addcu(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)sat; return (a + b) >> w; }
-INLINE uint64_t subcu(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)w; (void)sat; return a >= b; }
-
-INLINE uint64_t maxu(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)w; (void)sat; return a > b ? a : b; }
-INLINE uint64_t minu(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)w; (void)sat; return a < b ? a : b; }
-INLINE uint64_t maxs(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)sat; return S(a) > S(b) ? a : b; }
-INLINE uint64_t mins(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)sat; return S(a) < S(b) ? a : b; }
-
-INLINE uint64_t gtu(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)w; (void)sat; return a > b ? ~UINT64_C(0) : 0; }
-INLINE uint64_t gts(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)sat; return S(a) > S(b) ? ~UINT64_C(0) : 0; }
-
-/* The count is b's low log2(w) bits (PEM 6: for vsrab the text says so too, though its
- * pseudocode takes six bits of the byte). */
-INLINE uint64_t shl(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)sat; return a << (b & (w - 1)); }
-INLINE uint64_t shr(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)sat; return a >> (b & (w - 1)); }
-INLINE uint64_t sar(unsigned w, uint64_t a, uint64_t b, bool *sat) { (void)sat; return (uint64_t)(S(a) >> (b & (w - 1))); }
-INLINE uint64_t rotl(unsigned w, uint64_t a, uint64_t b, bool *sat)
-{
-    (void)sat;
-    const unsigned n = (unsigned)b & (w - 1);
-    return a << n | a >> (w - n);
-}
-
-/* ---- whole registers ---------------------------------------------------------- */
-
-/* Which end an element is counted from does not matter to an op that stays within it
- * (lanes); the others go through el and put, which count as the architecture does, from the
- * left. */
+/* Elements are counted as the architecture does, from the left. */
 typedef ppc_quad quad;
 
 /* Element k of w bits, zero-extended or, if sgn, sign-extended; and OR v into one that is 0. */
@@ -78,26 +38,6 @@ INLINE void put(quad *q, unsigned w, unsigned k, uint64_t v)
 {
     const unsigned at = k * w;
     q->d[1 - at / 64] |= (v & uam_mask(w)) << (64 - w - at % 64);
-}
-
-INLINE quad lanes(lane_fn *f, unsigned w, quad a, quad b, bool *sat)
-{
-    quad r = { { 0, 0 } };
-    for (unsigned h = 0; h < 2; h++)
-        for (unsigned k = 0; k < 64; k += w)
-            r.d[h] |= (f(w, a.d[h] >> k & uam_mask(w), b.d[h] >> k & uam_mask(w), sat) & uam_mask(w)) << k;
-    return r;
-}
-
-/* The elements of vA, then vB's, each cut to half its width w by saturation. */
-INLINE quad pack(quad a, quad b, unsigned w, bool from_signed, bool to_signed, bool *sat)
-{
-    quad r = { { 0, 0 } };
-    for (unsigned k = 0, n = 128 / w; k < 2 * n; k++) {
-        const int64_t v = el(k < n ? a : b, w, k % n, from_signed);
-        put(&r, w / 2, k, to_signed ? clamp_s(w / 2, v, sat) : clamp_u(w / 2, v, sat));
-    }
-    return r;
 }
 
 /* A word's bit 7 and the five high bits of its bytes 1, 2 and 3 (of 8:8:8:8, 1:5:5:5) ... */
@@ -121,15 +61,6 @@ INLINE quad unpack_pixel(quad b, unsigned from)
     return r;
 }
 
-/* The products, twice as wide, of the even (odd = 0) or odd elements. */
-INLINE quad mul(quad a, quad b, unsigned w, bool sgn, unsigned odd)
-{
-    quad r = { { 0, 0 } };
-    for (unsigned k = 0; k < 64 / w; k++)
-        put(&r, 2 * w, k, (uint64_t)(el(a, w, 2 * k + odd, sgn) * el(b, w, 2 * k + odd, sgn)));
-    return r;
-}
-
 /* In each `span` bits: vA's elements and the last word of vB, saturated as they are signed,
  * in the last word; the other words 0. The sum is exact until then. */
 INLINE quad sum(quad a, quad b, unsigned w, bool sgn, unsigned span, bool *sat)
@@ -145,21 +76,6 @@ INLINE quad sum(quad a, quad b, unsigned w, bool sgn, unsigned span, bool *sat)
     return r;
 }
 
-/* In each word: vC's and the products of vA's and vB's elements there; modulo if sat is
- * NULL, else saturated as they are signed. Only the whole sum saturates, not one on the way
- * to it. */
-INLINE quad mul_sum(quad a, quad b, quad c, unsigned w, bool sgn_a, bool sgn_b, bool *sat)
-{
-    quad r = { { 0, 0 } };
-    for (unsigned g = 0; g < 4; g++) {
-        int64_t v = el(c, 32, g, sgn_a);
-        for (unsigned k = g * 32 / w; k < (g + 1) * 32 / w; k++)
-            v += el(a, w, k, sgn_a) * el(b, w, k, sgn_b);
-        put(&r, 32, g, !sat ? (uint64_t)v : sgn_a ? clamp_s(32, v, sat) : clamp_u(32, v, sat));
-    }
-    return r;
-}
-
 /* Halfwords: the product's high 17 bits, `round` added to it first, plus vC's, saturated. */
 INLINE quad mul_high_add(quad a, quad b, quad c, int64_t round, bool *sat)
 {
@@ -170,27 +86,6 @@ INLINE quad mul_high_add(quad a, quad b, quad c, int64_t round, bool *sat)
     }
     return r;
 }
-INLINE quad mul_low_add(quad a, quad b, quad c)
-{
-    quad r = { { 0, 0 } };
-    for (unsigned k = 0; k < 8; k++)
-        put(&r, 16, k, (uint64_t)(el(a, 16, k, false) * el(b, 16, k, false) + el(c, 16, k, false)));
-    return r;
-}
-
-/* Byte k is the one of vA and vB together that the low five bits of vC's byte k number. */
-INLINE quad perm(quad a, quad b, quad c)
-{
-    const uint64_t from[4] = { a.d[1], a.d[0], b.d[1], b.d[0] };
-    quad r = { { 0, 0 } };
-    for (unsigned h = 0; h < 2; h++)
-        for (unsigned k = 0; k < 64; k += 8) {
-            const unsigned n = (unsigned)(c.d[h] >> k) & 31u;
-            r.d[h] |= (from[n / 8] >> (56 - 8 * (n % 8)) & 0xFFu) << k;
-        }
-    return r;
-}
-
 /* ---- the helper --------------------------------------------------------------- */
 
 static quad get(const uam_cpu *cpu, uint32_t off)
@@ -224,13 +119,6 @@ uint64_t ppc_helper_vec(void *env, uint64_t insn, uint64_t b_, uint64_t c_, uam_
             return 0;   /* ppc_vec_decode lets no other through */
         }
     } else switch (PPC_XO_VX(i)) {
-#define CASE(xo, w, f) case xo: r = lanes(f, w, a, b, &sat); break;
-    PPC_VEC_LANE_OPS(CASE)
-#undef CASE
-#define CASE(xo, w, f) \
-    case xo: case (xo) | PPC_VXR_RC: r = lanes(f, w, a, b, &sat); record = PPC_XO_VX(i) & PPC_VXR_RC; break;
-    PPC_VEC_COMPARE_OPS(CASE)
-#undef CASE
 #define CASE(xo, call) case xo: r = call; break;
     PPC_VEC_WIDE_OPS(CASE)
 #undef CASE

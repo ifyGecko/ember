@@ -15,9 +15,10 @@
  * what a few ops a doubleword give with every element in its place: the modulo sums and
  * differences, the averages, the compares for equality, and the shifts of the whole
  * register; and what moves elements by fixed distances: vsldoi, the merges, the modulo
- * packs, the unpacks of signed elements. The rest of the integer instructions, vperm among
- * them, and all the floating-point ones are PPC_HELPER_VEC's (ppc_vec.h, ppc_vec_ops.c,
- * ppc_vec_fp.c).
+ * packs, the unpacks of signed elements. Nearly all the other integer instructions, vperm
+ * among them, are one V operation of the IR each (docs/uam-isa.md section 7.9; the table is in
+ * ppc_vec.h). The pixel packs and unpacks, the sums across, vmhaddshs and vmhraddshs, and all
+ * the floating-point ones are PPC_HELPER_VEC's (ppc_vec_ops.c, ppc_vec_fp.c).
  *
  * The caller (ppc_lift.c) computes the effective address, at a register's width and, in a
  * 64-bit processor's 32-bit mode, with a zero high half, and takes the vector-unavailable interrupt.
@@ -79,6 +80,7 @@ ppc_vec_form ppc_vec_decode(uint32_t i, unsigned extras)
     if (PPC_IS_VA(i)) {
         switch (XO_VA(i)) {
         case VA_VSEL: case VA_VSLDOI:
+        PPC_VEC_V_VA_OPS(CASE)
         PPC_VEC_VA_OPS(CASE)
         PPC_VEC_FLOAT_VA_OPS(CASE)
             return PPC_VEC_REG;
@@ -100,14 +102,14 @@ ppc_vec_form ppc_vec_decode(uint32_t i, unsigned extras)
     case VX_VCMPEQUB: case VX_VCMPEQUH: case VX_VCMPEQUW:
     case VX_VCMPEQUB | PPC_VXR_RC: case VX_VCMPEQUH | PPC_VXR_RC: case VX_VCMPEQUW | PPC_VXR_RC:
     case VX_VSL: case VX_VSR: case VX_VSLO: case VX_VSRO:
-    PPC_VEC_LANE_OPS(CASE)
-    PPC_VEC_COMPARE_OPS(CASE)
+    PPC_VEC_V_OPS(CASE)
+    PPC_VEC_V_COMPARE_OPS(CASE)
     PPC_VEC_WIDE_OPS(CASE)
     PPC_VEC_FLOAT_OPS(CASE)
     PPC_VEC_FLOAT_COMPARE_OPS(CASE)
 #undef CASE
 #define CASE(xo, ...) case (xo) | PPC_VXR_RC:
-    PPC_VEC_COMPARE_OPS(CASE)
+    PPC_VEC_V_COMPARE_OPS(CASE)
     PPC_VEC_FLOAT_COMPARE_OPS(CASE)
 #undef CASE
         return PPC_VEC_REG;
@@ -494,6 +496,26 @@ static void vupks(vl *V, uint32_t i, unsigned w, bool low)
     vr_w(V, VD(i), (v2){ r[0], r[1] });
 }
 
+/* An instruction that is one V operation: n registers are read, vA, vB and vC in this order.
+ * A limited element sets VSCR[SAT], which stays set; a compare with the record bit gives CR6:
+ * all elements true, 0, none true, 0. */
+_Static_assert(UAM_V_SATURATED == PPC_VSCR_SAT, "the summary is VSCR's bit");
+_Static_assert(CR_LT == UAM_V_ALL << 3 && CR_EQ == UAM_V_NONE, "the summary is CR6's bits");
+static void vop(vl *V, uint32_t i, uam_vop_op op, unsigned w, unsigned n_imm, unsigned n, bool record)
+{
+    const ppc_layout *l = V->lay;
+    const bool sat = uam_vopinfo_table[op].summary == 1 && (op != UAM_V_MSUM || (n_imm & UAM_V_SATURATE));
+    uam_ref s = uam_vop(V->b, op, w, n_imm, ppc_vr_off(l, VD(i)), ppc_vr_off(l, VA(i)), ppc_vr_off(l, VB(i)),
+                        n > 2 ? ppc_vr_off(l, VC(i)) : 0, sat || record);
+    if (sat) {
+        uam_put(V->b, 32, l->vscr, uam_binop(V->b, UAM_OP_OR, 32, uam_get(V->b, 32, l->vscr), s), NONE);
+    } else if (record) {
+        uam_ref all = uam_binop(V->b, UAM_OP_AND, 32, uam_binop(V->b, UAM_OP_SHL, 32, s, imm(V, 3)), imm(V, CR_LT));
+        uam_ref cr = uam_binop(V->b, UAM_OP_OR, 32, all, uam_binop(V->b, UAM_OP_AND, 32, s, imm(V, CR_EQ)));
+        uam_put(V->b, 8, ppc_cr_off(l, 6), uam_unop(V->b, UAM_OP_TRUNC, 8, cr), NONE);
+    }
+}
+
 void ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table *helpers, uint32_t i,
                   uam_ref ea)
 {
@@ -571,6 +593,16 @@ void ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table 
     case VX_VSR:  vshift(V, i, false, 7); break;
     case VX_VSLO: vshift(V, i, true, 0x78); break;
     case VX_VSRO: vshift(V, i, false, 0x78); break;
+#define CASE(xo, op, w, m) case xo: vop(V, i, UAM_V_##op, w, m, 2, false); break;
+    PPC_VEC_V_OPS(CASE)
+#undef CASE
+#define CASE(xo, op, w, m) \
+    case xo: case (xo) | PPC_VXR_RC: vop(V, i, UAM_V_##op, w, m, 2, XO_VX(i) & PPC_VXR_RC); break;
+    PPC_VEC_V_COMPARE_OPS(CASE)
+#undef CASE
+#define CASE(xo, op, w, m) case xo: vop(V, i, UAM_V_##op, w, m, 3, false); break;
+    PPC_VEC_V_VA_OPS(CASE)
+#undef CASE
     default:   /* ppc_vec_decode lets nothing else through */
         uam_helper(b, helpers, PPC_HELPER_VEC, imm(V, i), NONE, NONE, NONE);
         break;

@@ -1,6 +1,7 @@
 /*
- * ppc_vec.h - The vector instructions that are a helper's, for the decoder and lifter
- * (ppc_vec.c) and the helper (ppc_vec_ops.c, ppc_vec_fp.c). Not part of the public interface.
+ * ppc_vec.h - The vector instructions that are a V operation of the IR and those that are a
+ * helper's, for the decoder and lifter (ppc_vec.c) and the helper (ppc_vec_ops.c,
+ * ppc_vec_fp.c). Not part of the public interface.
  */
 #ifndef UAM_PPC_VEC_H
 #define UAM_PPC_VEC_H
@@ -17,72 +18,72 @@
 #define PPC_XO_VA(i) ((i) & 0x3Fu)      /* ... of a VA form */
 #define PPC_IS_VA(i) ((i) & 0x20u)      /* no VX form's opcode has this bit */
 
-/* X(extended opcode, element width, function of ppc_vec_ops.c): each element of vD is the
- * function of the same element of vA and vB. */
-#define PPC_VEC_LANE_OPS(X)                                                        \
-    X( 384, 32, addcu)  /* vaddcuw */    X(1408, 32, subcu)  /* vsubcuw */         \
-    X( 512,  8, addus)  /* vaddubs */    X( 576, 16, addus)  /* vadduhs */         \
-    X( 640, 32, addus)  /* vadduws */    X( 768,  8, addss)  /* vaddsbs */         \
-    X( 832, 16, addss)  /* vaddshs */    X( 896, 32, addss)  /* vaddsws */         \
-    X(1536,  8, subus)  /* vsububs */    X(1600, 16, subus)  /* vsubuhs */         \
-    X(1664, 32, subus)  /* vsubuws */    X(1792,  8, subss)  /* vsubsbs */         \
-    X(1856, 16, subss)  /* vsubshs */    X(1920, 32, subss)  /* vsubsws */         \
-    X(   2,  8, maxu)   /* vmaxub */     X(  66, 16, maxu)   /* vmaxuh */          \
-    X( 130, 32, maxu)   /* vmaxuw */     X( 258,  8, maxs)   /* vmaxsb */          \
-    X( 322, 16, maxs)   /* vmaxsh */     X( 386, 32, maxs)   /* vmaxsw */          \
-    X( 514,  8, minu)   /* vminub */     X( 578, 16, minu)   /* vminuh */          \
-    X( 642, 32, minu)   /* vminuw */     X( 770,  8, mins)   /* vminsb */          \
-    X( 834, 16, mins)   /* vminsh */     X( 898, 32, mins)   /* vminsw */          \
-    X(   4,  8, rotl)   /* vrlb */       X(  68, 16, rotl)   /* vrlh */            \
-    X( 132, 32, rotl)   /* vrlw */       X( 260,  8, shl)    /* vslb */            \
-    X( 324, 16, shl)    /* vslh */       X( 388, 32, shl)    /* vslw */            \
-    X( 516,  8, shr)    /* vsrb */       X( 580, 16, shr)    /* vsrh */            \
-    X( 644, 32, shr)    /* vsrw */       X( 772,  8, sar)    /* vsrab */           \
-    X( 836, 16, sar)    /* vsrah */      X( 900, 32, sar)    /* vsraw */
+/* X(extended opcode, V operation, lane width, immediate): the instructions that are one V
+ * operation of the IR (uam/ir.h, UAM_VOPS) on vA and vB. A shift or rotate count is an
+ * element's low log2(width) bits (PEM 6: for vsrab the text says so too, though its
+ * pseudocode takes six bits of the byte). */
+#define PPC_VEC_V_OPS(X)                                                                   \
+    X( 384, ADDC, 32, 0)    /* vaddcuw */    X(1408, SUBC, 32, 0)    /* vsubcuw */         \
+    X( 512, ADDUS, 8, 0)    /* vaddubs */    X( 576, ADDUS, 16, 0)   /* vadduhs */         \
+    X( 640, ADDUS, 32, 0)   /* vadduws */    X( 768, ADDSS, 8, 0)    /* vaddsbs */         \
+    X( 832, ADDSS, 16, 0)   /* vaddshs */    X( 896, ADDSS, 32, 0)   /* vaddsws */         \
+    X(1536, SUBUS, 8, 0)    /* vsububs */    X(1600, SUBUS, 16, 0)   /* vsubuhs */         \
+    X(1664, SUBUS, 32, 0)   /* vsubuws */    X(1792, SUBSS, 8, 0)    /* vsubsbs */         \
+    X(1856, SUBSS, 16, 0)   /* vsubshs */    X(1920, SUBSS, 32, 0)   /* vsubsws */         \
+    X(   2, MAXU, 8, 0)     /* vmaxub */     X(  66, MAXU, 16, 0)    /* vmaxuh */          \
+    X( 130, MAXU, 32, 0)    /* vmaxuw */     X( 258, MAXS, 8, 0)     /* vmaxsb */          \
+    X( 322, MAXS, 16, 0)    /* vmaxsh */     X( 386, MAXS, 32, 0)    /* vmaxsw */          \
+    X( 514, MINU, 8, 0)     /* vminub */     X( 578, MINU, 16, 0)    /* vminuh */          \
+    X( 642, MINU, 32, 0)    /* vminuw */     X( 770, MINS, 8, 0)     /* vminsb */          \
+    X( 834, MINS, 16, 0)    /* vminsh */     X( 898, MINS, 32, 0)    /* vminsw */          \
+    X(   4, ROTL, 8, 0)     /* vrlb */       X(  68, ROTL, 16, 0)    /* vrlh */            \
+    X( 132, ROTL, 32, 0)    /* vrlw */                                                     \
+    X( 260, SHL, 8, UAM_V_MODULO)   /* vslb */    X( 324, SHL, 16, UAM_V_MODULO)  /* vslh */  \
+    X( 388, SHL, 32, UAM_V_MODULO)  /* vslw */    X( 516, SHR, 8, UAM_V_MODULO)   /* vsrb */  \
+    X( 580, SHR, 16, UAM_V_MODULO)  /* vsrh */    X( 644, SHR, 32, UAM_V_MODULO)  /* vsrw */  \
+    X( 772, SAR, 8, UAM_V_MODULO)   /* vsrab */   X( 836, SAR, 16, UAM_V_MODULO)  /* vsrah */ \
+    X( 900, SAR, 32, UAM_V_MODULO)  /* vsraw */                                            \
+    X( 142, PACKUU, 16, 0)  /* vpkuhus */    X( 206, PACKUU, 32, 0)  /* vpkuwus */         \
+    X( 270, PACKSU, 16, 0)  /* vpkshus */    X( 334, PACKSU, 32, 0)  /* vpkswus */         \
+    X( 398, PACKSS, 16, 0)  /* vpkshss */    X( 462, PACKSS, 32, 0)  /* vpkswss */         \
+    X( 520, MULEU, 8, 0)    /* vmuleub */    X( 584, MULEU, 16, 0)   /* vmuleuh */         \
+    X( 776, MULES, 8, 0)    /* vmulesb */    X( 840, MULES, 16, 0)   /* vmulesh */         \
+    X(   8, MULOU, 8, 0)    /* vmuloub */    X(  72, MULOU, 16, 0)   /* vmulouh */         \
+    X( 264, MULOS, 8, 0)    /* vmulosb */    X( 328, MULOS, 16, 0)   /* vmulosh */
 
 /* The same for the compares, which also exist with PPC_VXR_RC: CR6 from the result. */
-#define PPC_VEC_COMPARE_OPS(X)                                                     \
-    X( 518,  8, gtu)    /* vcmpgtub */   X( 582, 16, gtu)    /* vcmpgtuh */        \
-    X( 646, 32, gtu)    /* vcmpgtuw */   X( 774,  8, gts)    /* vcmpgtsb */        \
-    X( 838, 16, gts)    /* vcmpgtsh */   X( 902, 32, gts)    /* vcmpgtsw */
+#define PPC_VEC_V_COMPARE_OPS(X)                                                           \
+    X( 518, CMPGTU, 8, 0)   /* vcmpgtub */   X( 582, CMPGTU, 16, 0)  /* vcmpgtuh */        \
+    X( 646, CMPGTU, 32, 0)  /* vcmpgtuw */   X( 774, CMPGTS, 8, 0)   /* vcmpgtsb */        \
+    X( 838, CMPGTS, 16, 0)  /* vcmpgtsh */   X( 902, CMPGTS, 32, 0)  /* vcmpgtsw */
 
-/* X(extended opcode, function of ppc_vec_ops.c with its arguments): vD from the whole of vA
- * and vB. The arguments: the width of a source element, whether the elements (of a pack: the
- * sources, the results) are signed, which of each pair is multiplied (0: the even ones), how
- * many bits of vA a sum takes in. */
-#define PPC_VEC_WIDE_OPS(X)                                                                         \
-    X( 142, pack(a, b, 16, false, false, &sat)) /* vpkuhus */                                       \
-    X( 206, pack(a, b, 32, false, false, &sat)) /* vpkuwus */                                       \
-    X( 270, pack(a, b, 16, true, false, &sat))  /* vpkshus */                                       \
-    X( 334, pack(a, b, 32, true, false, &sat))  /* vpkswus */                                       \
-    X( 398, pack(a, b, 16, true, true, &sat))   /* vpkshss */                                       \
-    X( 462, pack(a, b, 32, true, true, &sat))   /* vpkswss */                                       \
-    X( 782, pack_pixel(a, b))                   /* vpkpx */                                         \
-    X( 846, unpack_pixel(b, 0))                 /* vupkhpx */                                       \
-    X( 974, unpack_pixel(b, 4))                 /* vupklpx */                                       \
-    X( 520, mul(a, b, 8, false, 0))   /* vmuleub */  X( 584, mul(a, b, 16, false, 0)) /* vmuleuh */ \
-    X( 776, mul(a, b, 8, true, 0))    /* vmulesb */  X( 840, mul(a, b, 16, true, 0))  /* vmulesh */ \
-    X(   8, mul(a, b, 8, false, 1))   /* vmuloub */  X(  72, mul(a, b, 16, false, 1)) /* vmulouh */ \
-    X( 264, mul(a, b, 8, true, 1))    /* vmulosb */  X( 328, mul(a, b, 16, true, 1))  /* vmulosh */ \
-    X(1544, sum(a, b, 8, false, 32, &sat))      /* vsum4ubs */                                      \
-    X(1800, sum(a, b, 8, true, 32, &sat))       /* vsum4sbs */                                      \
-    X(1608, sum(a, b, 16, true, 32, &sat))      /* vsum4shs */                                      \
-    X(1672, sum(a, b, 32, true, 64, &sat))      /* vsum2sws */                                      \
+/* The same for the VA forms, on vA, vB and vC. */
+#define PPC_VEC_V_VA_OPS(X)                                                                \
+    X(34, MULADD, 16, 0)    /* vmladduhm */  X(43, PERM, 8, 0)       /* vperm */           \
+    X(36, MSUM, 8, 0)       /* vmsumubm */   X(37, MSUM, 8, UAM_V_A_SIGNED) /* vmsummbm */ \
+    X(38, MSUM, 16, 0)      /* vmsumuhm */   X(39, MSUM, 16, UAM_V_SATURATE) /* vmsumuhs */ \
+    X(40, MSUM, 16, UAM_V_A_SIGNED | UAM_V_B_SIGNED)                  /* vmsumshm */       \
+    X(41, MSUM, 16, UAM_V_A_SIGNED | UAM_V_B_SIGNED | UAM_V_SATURATE) /* vmsumshs */
+
+/*
+ * The integer ones no V operation is, the helper's. X(extended opcode, function of
+ * ppc_vec_ops.c with its arguments): vD from the whole of vA and vB. A sum's arguments: the
+ * width of a source element, whether the elements are signed, how many bits of vA it takes in.
+ */
+#define PPC_VEC_WIDE_OPS(X)                                                                \
+    X( 782, pack_pixel(a, b))                   /* vpkpx */                                \
+    X( 846, unpack_pixel(b, 0))                 /* vupkhpx */                              \
+    X( 974, unpack_pixel(b, 4))                 /* vupklpx */                              \
+    X(1544, sum(a, b, 8, false, 32, &sat))      /* vsum4ubs */                             \
+    X(1800, sum(a, b, 8, true, 32, &sat))       /* vsum4sbs */                             \
+    X(1608, sum(a, b, 16, true, 32, &sat))      /* vsum4shs */                             \
+    X(1672, sum(a, b, 32, true, 64, &sat))      /* vsum2sws */                             \
     X(1928, sum(a, b, 32, true, 128, &sat))     /* vsumsws */
 
-/* The same for the VA forms, which read vC too. A multiply-sum's arguments: the width of a
- * factor, whether vA's are signed, whether vB's are, NULL for a modulo sum. */
-#define PPC_VEC_VA_OPS(X)                                                                           \
-    X(32, mul_high_add(a, b, c, 0, &sat))       /* vmhaddshs */                                     \
-    X(33, mul_high_add(a, b, c, 0x4000, &sat))  /* vmhraddshs */                                    \
-    X(34, mul_low_add(a, b, c))                 /* vmladduhm */                                     \
-    X(36, mul_sum(a, b, c, 8, false, false, NULL))  /* vmsumubm */                                  \
-    X(37, mul_sum(a, b, c, 8, true, false, NULL))   /* vmsummbm */                                  \
-    X(38, mul_sum(a, b, c, 16, false, false, NULL)) /* vmsumuhm */                                  \
-    X(39, mul_sum(a, b, c, 16, false, false, &sat)) /* vmsumuhs */                                  \
-    X(40, mul_sum(a, b, c, 16, true, true, NULL))   /* vmsumshm */                                  \
-    X(41, mul_sum(a, b, c, 16, true, true, &sat))   /* vmsumshs */                                  \
-    X(43, perm(a, b, c))                        /* vperm */
+/* The same for the VA forms, which read vC too. */
+#define PPC_VEC_VA_OPS(X)                                                                  \
+    X(32, mul_high_add(a, b, c, 0, &sat))       /* vmhaddshs */                            \
+    X(33, mul_high_add(a, b, c, 0x4000, &sat))  /* vmhraddshs */
 
 /*
  * The floating-point ones. X(extended opcode, function of ppc_vec_fp.c with its arguments):
@@ -114,7 +115,7 @@ typedef struct ppc_quad { uint64_t d[2]; } ppc_quad;
  * set, never cleared, when a conversion saturated. */
 ppc_quad ppc_vec_fp(uint32_t insn, ppc_quad a, ppc_quad b, ppc_quad c, bool nj, bool *sat);
 
-/* PPC_HELPER_VEC: run vector instruction `insn`, one of the above. It reads and writes the
+/* PPC_HELPER_VEC: run vector instruction `insn`, one of the helper's above. It reads and writes the
  * vector registers, the VSCR and CR6 in the register file, and never fails. */
 uint64_t ppc_helper_vec(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
 
