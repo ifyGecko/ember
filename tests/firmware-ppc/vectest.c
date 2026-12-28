@@ -6,6 +6,8 @@
  * stores, lvsl and lvsr, the logical instructions, vsel, the splats of immediates, the
  * VSCR, the integer arithmetic as the compiler's intrinsics and predicates use it (against
  * the same sums in scalar C), the permutes, packs, multiplies and sums across likewise,
+ * the floating point against the scalar unit, the compiler's float arithmetic, with VSCR[NJ]
+ * as 0 and 1, a division refined from the estimate,
  * VRSAVE and the registers in problem state, the data-stream touches, and all 32 registers
  * kept across interrupts.
  *
@@ -682,6 +684,174 @@ static void t_sum(void)
     }
 }
 
+/* ---- floating point: the intrinsics against the scalar unit ---- */
+
+typedef vector float vf;
+typedef union fquad { float f[4]; uint32_t w[4]; vf v; vu32 u; vs32 s; } fquad;
+
+static void eq_f(vf got, const fquad *want, const char *what)
+{
+    const fquad g = { .v = got };
+    for (unsigned i = 0; i < 4; i++)
+        eq(g.w[i], want->w[i], what);
+}
+
+/* Any bits; numbers near 1, that cancel and round; the ends of the range, NaNs, zeros. */
+static void float_operand(fquad *q, unsigned how)
+{
+    static const uint32_t ends[16] = {
+        0x00000000u, 0x80000000u, 0x00000001u, 0x807FFFFFu, 0x00800000u, 0x7F7FFFFFu, 0x7F800000u, 0xFF800000u,
+        0x7FC00001u, 0xFF800002u, 0x3F800000u, 0xBF800000u, 0x3F000000u, 0xC0200000u, 0x4B000001u, 0xCF000000u,
+    };
+    for (unsigned i = 0; i < 4; i++)
+        q->w[i] = how == 0 ? rnd() : how == 1 ? (rnd() & 0x83FFFFFFu) | 0x3C000000u : ends[rnd() & 15];
+}
+
+static float flush(float x, int nj)   /* a denormal as NJ makes it */
+{
+    fquad q;
+    q.f[0] = x;
+    if (nj && !(q.w[0] & 0x7F800000u))
+        q.w[0] &= 0x80000000u;
+    return q.f[0];
+}
+
+static void t_float(void)
+{
+    static vs32 nj_on;
+    nj_on = (vs32){ 0, 0, 0, 0x00010000 };
+    for (unsigned round = 0; round < 72; round++) {
+        const int nj = round & 1;
+        vec_mtvscr(nj ? nj_on : vec_splat_s32(0));
+        fquad a, b, c, r[6];
+        unsigned n_eq = 0, n_ge = 0, n_gt = 0, n_in = 0;
+        float_operand(&a, round / 2 % 3);
+        float_operand(&b, round / 6 % 3);
+        float_operand(&c, round / 18 % 3);
+        for (unsigned i = 0; i < 4; i++) {
+            const float x = flush(a.f[i], nj), y = flush(b.f[i], nj), z = flush(c.f[i], nj);
+            float fused;
+            r[0].f[i] = flush(x + y, nj);
+            r[1].f[i] = flush(x - y, nj);
+            __asm__("fmadds %0,%1,%2,%3" : "=f"(fused) : "f"(x), "f"(z), "f"(y));
+            r[2].f[i] = flush(fused, nj);
+            __asm__("fnmsubs %0,%1,%2,%3" : "=f"(fused) : "f"(x), "f"(z), "f"(y));
+            r[3].f[i] = flush(fused, nj);
+            r[4].f[i] = flush(1.0f / y, nj);
+            r[5].w[i] = (x <= y ? 0 : 0x80000000u) | (x >= -y ? 0 : 0x40000000u);
+            n_eq += x == y;
+            n_ge += x >= y;
+            n_gt += x > y;
+            n_in += x <= y && x >= -y;
+        }
+        eq_f(vec_add(a.v, b.v), &r[0], "vaddfp");
+        eq_f(vec_sub(a.v, b.v), &r[1], "vsubfp");
+        eq_f(vec_madd(a.v, c.v, b.v), &r[2], "vmaddfp");
+        eq_f(vec_nmsub(a.v, c.v, b.v), &r[3], "vnmsubfp");
+        eq_f(vec_re(b.v), &r[4], "vrefp");
+        eq_f((vf)vec_cmpb(a.v, b.v), &r[5], "vcmpbfp");
+        eq((uint32_t)vec_all_eq(a.v, b.v), n_eq == 4, "vec_all_eq");
+        eq((uint32_t)vec_any_eq(a.v, b.v), n_eq != 0, "vec_any_eq");
+        eq((uint32_t)vec_all_ge(a.v, b.v), n_ge == 4, "vec_all_ge");
+        eq((uint32_t)vec_any_ge(a.v, b.v), n_ge != 0, "vec_any_ge");
+        eq((uint32_t)vec_all_gt(a.v, b.v), n_gt == 4, "vec_all_gt");
+        eq((uint32_t)vec_all_ngt(a.v, b.v), n_gt == 0, "vec_all_ngt");
+        eq((uint32_t)vec_all_in(a.v, b.v), n_in == 4, "vec_all_in");
+        eq((uint32_t)vec_any_out(a.v, b.v), n_in != 4, "vec_any_out");
+        for (unsigned i = 0; i < 4; i++) {
+            const float x = flush(a.f[i], nj), y = flush(b.f[i], nj);
+            const uint32_t nan = x != x ? a.w[i] : y != y ? b.w[i] : 0;
+            fquad xq = { .f = { x, y } };
+            r[0].w[i] = x == y ? ~0u : 0;
+            r[1].w[i] = x >= y ? ~0u : 0;
+            r[2].w[i] = x > y ? ~0u : 0;
+            r[3].w[i] = nan ? nan | 0x00400000u : x > y ? xq.w[0] : x < y ? xq.w[1] : xq.w[0] & xq.w[1];
+            r[4].w[i] = nan ? nan | 0x00400000u : x < y ? xq.w[0] : x > y ? xq.w[1] : xq.w[0] | xq.w[1];
+        }
+        eq_f((vf)vec_cmpeq(a.v, b.v), &r[0], "vcmpeqfp");
+        eq_f((vf)vec_cmpge(a.v, b.v), &r[1], "vcmpgefp");
+        eq_f((vf)vec_cmpgt(a.v, b.v), &r[2], "vcmpgtfp");
+        eq_f(vec_max(a.v, b.v), &r[3], "vmaxfp");
+        eq_f(vec_min(a.v, b.v), &r[4], "vminfp");
+    }
+    vec_mtvscr(vec_splat_s32(0));
+}
+
+static void t_float_int(void)
+{
+    vec_mtvscr(vec_splat_u32(0));
+    for (unsigned round = 0; round < 24; round++) {
+        fquad a, r[8];
+        uint32_t sat[2] = { 0, 0 };
+        quad n;
+        for (unsigned i = 0; i < 4; i++) {
+            n.w[i] = rnd() >> (rnd() & 31);
+            a.f[i] = (float)(int32_t)rnd() * (round & 1 ? 0x1p-30f : 0x1p-12f);
+            const float x = a.f[i];
+            int32_t t = (int32_t)x;   /* toward zero */
+            const float d = x - (float)t, m = d < 0 ? -d : d;
+            const int32_t away = x < 0 ? -1 : 1, near = m > 0.5f || (m == 0.5f && (t & 1)) ? t + away : t;
+            const uint32_t sign = a.w[i] & 0x80000000u;
+            r[0].f[i] = (float)near;
+            r[1].f[i] = (float)t;
+            r[2].f[i] = (float)(d > 0 ? t + 1 : t);
+            r[3].f[i] = (float)(d < 0 ? t - 1 : t);
+            for (unsigned k = 0; k < 4; k++)
+                r[k].w[i] |= sign;            /* a zero keeps the sign */
+            r[4].f[i] = (float)((double)n.w[i] * 0x1p-9);
+            r[5].f[i] = (float)((double)(int32_t)n.w[i] * 0x1p-31);
+            const double u = (double)x * 0x1p12, s = (double)x * 0x1p14;
+            r[6].w[i] = u <= -1.0 ? 0 : u >= 0x1p32 ? ~0u
+                      : u < 0 ? 0 : u >= 0x1p31 ? (uint32_t)(int32_t)(u - 0x1p31) + 0x80000000u : (uint32_t)(int32_t)u;
+            r[7].w[i] = s < -0x1p31 ? 0x80000000u : s >= 0x1p31 ? 0x7FFFFFFFu : (uint32_t)(int32_t)s;
+            sat[0] |= u <= -1.0 || u >= 0x1p32;
+            sat[1] |= s < -0x1p31 || s >= 0x1p31;
+        }
+        eq_f(vec_round(a.v), &r[0], "vrfin");
+        eq_f(vec_trunc(a.v), &r[1], "vrfiz");
+        eq_f(vec_ceil(a.v), &r[2], "vrfip");
+        eq_f(vec_floor(a.v), &r[3], "vrfim");
+        eq_f(vec_ctf(n.v, 9), &r[4], "vcfux");
+        eq_f(vec_ctf((vs32)n.v, 31), &r[5], "vcfsx");
+        eq(take_sat(), 0, "these leave SAT");
+        eq_f((vf)vec_ctu(a.v, 12), &r[6], "vctuxs");
+        eq(take_sat(), sat[0], "vctuxs: SAT");
+        eq_f((vf)vec_cts(a.v, 14), &r[7], "vctsxs");
+        eq(take_sat(), sat[1], "vctsxs: SAT");
+    }
+}
+
+/* What the estimates are for: a quotient by the manual's Newton-Raphson step (4.2.2.1.1),
+ * two of them and the residual, is the divide instruction's; and powers of two, exact. */
+static void t_estimates(void)
+{
+    const vf one = vec_ctf(vec_splat_u32(1), 0);
+    for (unsigned round = 0; round < 24; round++) {
+        fquad a, b, w, l;
+        for (unsigned i = 0; i < 4; i++) {
+            a.w[i] = (rnd() & 0x07FFFFFFu) | 0x3C000000u;
+            b.w[i] = (rnd() & 0x07FFFFFFu) | 0x3C000000u;
+            w.f[i] = a.f[i] / b.f[i];
+        }
+        vf y = vec_re(b.v);
+        y = vec_madd(vec_nmsub(y, b.v, one), y, y);
+        y = vec_madd(vec_nmsub(y, b.v, one), y, y);
+        const vf q = vec_madd(a.v, y, (vf)vec_sl(vec_splat_u32(-1), vec_splat_u32(-1)));
+        eq_f(vec_madd(vec_nmsub(b.v, q, a.v), y, q), &w, "a / b");
+        for (unsigned i = 0; i < 4; i++) {
+            const uint32_t e = 1 + rnd() % 254;
+            w.w[i] = e << 23;                        /* 2^(e - 127) */
+            l.f[i] = (float)((int32_t)e - 127);
+            const uint32_t h = (e - 1) / 2;
+            a.w[i] = (1 + 2 * h) << 23;              /* 2^(2h - 126), and one over its root */
+            b.w[i] = (127 + 63 - h) << 23;
+        }
+        eq_f(vec_expte(l.v), &w, "vexptefp");
+        eq_f(vec_loge(w.v), &l, "vlogefp");
+        eq_f(vec_rsqrte(a.v), &b, "vrsqrtefp");
+    }
+}
+
 static volatile uint32_t user_vrsave;
 static quad user_v __attribute__((aligned(16)));
 
@@ -750,6 +920,9 @@ int main(void)
     run("pack", t_pack);
     run("multiply", t_multiply);
     run("sum", t_sum);
+    run("float", t_float);
+    run("float integers", t_float_int);
+    run("estimates", t_estimates);
     run("user", t_user);
     run("registers", t_registers);
     eq(n_other, 0, "other interrupts");
