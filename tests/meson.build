@@ -214,7 +214,7 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
     suite: 'unit', kwargs: std)
 endforeach
 # The SPU, with its test programs assembled by unit/spu_asm.h on the module's own table.
-foreach n : ['spu_decode']
+foreach n : ['spu_decode', 'spu']
   test(n, executable('test_' + n, 'unit/test_' + n + '.c',
       include_directories: include_directories('../isa/spu'), dependencies: core_dep),
     suite: 'unit', kwargs: std)

@@ -330,6 +330,8 @@ isa/m6502/        m6502_lift.c m6502_system.c m6502.h (private)
 isa/z80/          z80_lift.c z80_system.c z80.h (private)
 isa/xtensa/       xtensa_decode.c xtensa_opc.h (generated) xtensa_lift.c xtensa_system.c
                   xtensa_fpu.c xtensa.h (private)
+isa/spu/          spu_opc.h (the instruction table) spu_decode.c spu_lift.c spu_system.c
+                  spu.h (private)
 isa/x86/          x86_decode.c x86_decode.h x86_lift*.[ch] x86_string.c x86_sse*.c x86_x87.c
                   x86_helpers.c
                   x86_mmu.c x86_seg.c x86_task.c x86_msr.c x86_smm.c x86_gdb.c x86_system.c
