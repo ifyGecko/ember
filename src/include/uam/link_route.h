@@ -54,6 +54,10 @@ bool       uam_link_node_feeds(const uam_link_node *n, const void *ctx);
 /* The same of one port. */
 bool       uam_link_port_feeds(const uam_link_port *p, const void *ctx);
 
+/* n's place among the nodes bound to its machine, 0 the first (uam_link_node_bind): the order
+ * in which nodes with a delivery at one tick hand theirs over. */
+void       uam_link_node_set_rank(uam_link_node *n, unsigned rank);
+
 /* Whether n is connected to a hub outside this process (its transport is not the in-process
  * hub's): what it hears then comes from no machine of the run. */
 bool       uam_link_node_outside(const uam_link_node *n);

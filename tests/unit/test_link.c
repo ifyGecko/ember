@@ -337,6 +337,148 @@ static void test_timed(void)
     uam_link_node_destroy(n);
 }
 
+/* ---- what shares a delivery's tick ------------------------------------------- */
+
+typedef struct tick_mark {
+    sink *s;
+    char  c;
+} tick_mark;
+
+static void mark_fire(void *ctx)
+{
+    tick_mark *k = ctx;
+    if (k->s->n < sizeof(k->s->log) - 1)
+        k->s->log[k->s->n] = k->c;
+    k->s->n++;
+}
+
+/* A machine with two nodes bound to it, x before y, each with a port; both ports and two timers
+ * (an ordinary one 'o', one of the class of a recorder's or replayer's input 'i') write to one
+ * log. The timers stand for the host's, which no snapshot holds. */
+typedef struct tick_rig {
+    uam_machine   *m;
+    uam_sched     *s;
+    uam_link_node *n[2];
+    fake_hub       h[2];
+    sink           log;
+    uam_timer      ordinary, input;
+    tick_mark      ko, ki;
+} tick_rig;
+
+static void rig_new(tick_rig *t)
+{
+    memset(t, 0, sizeof(*t));
+    t->m = tm_new(&uam_isa_rv32);
+    CHECK(t->m != NULL, "machine");
+    if (!t->m)
+        exit(1);
+    t->log.ready = true;
+    for (unsigned i = 0; i < 2; i++) {
+        t->n[i] = uam_link_node_create(i ? "y" : "x");
+        uam_link_port *p = uam_link_node_add_port(t->n[i], i ? "py" : "px", "bus", 0);
+        t->h[i].node = t->n[i];
+        uam_link_port_set_frontend(p, sink_can, sink_rx, NULL, &t->log);
+        uam_link_node_set_transport(t->n[i], &fh_driven, &t->h[i]);
+        CHECK(uam_link_node_bind(t->n[i], t->m, 1000000000u) == UAM_OK, "bind node %u", i);
+        uam_link_node_set_sync(t->n[i], UAM_LINK_EXACT, 0);   /* a tick is 1000 units */
+    }
+    tm_sealed(t->m);
+    t->s = uam_machine_sched(t->m);
+    t->ko = (tick_mark){ &t->log, 'o' };
+    t->ki = (tick_mark){ &t->log, 'i' };
+    uam_timer_init(&t->ordinary, mark_fire, &t->ko);
+    uam_timer_init(&t->input, mark_fire, &t->ki);
+    t->ordinary.host = t->input.host = true;
+    t->input.order = UAM_TIMER_ORDER_INPUT;
+}
+
+static void rig_free(tick_rig *t)
+{
+    for (unsigned i = 0; i < 2; i++)
+        uam_link_node_destroy(t->n[i]);
+    tm_free(t->m);
+}
+
+/* Arm `what` for `tick`: a timer, or a message of that letter for node x ('a') or y ('b'). */
+static void rig_arm(tick_rig *t, char what, uint64_t tick)
+{
+    if (what == 'o' || what == 'i') {
+        uam_timer_arm(t->s, what == 'o' ? &t->ordinary : &t->input, tick);
+        return;
+    }
+    const char text[2] = { what, 0 };
+    uam_link_msg m = msg(tick * 1000, 1, 0, text);
+    uam_link_node_input(t->n[what == 'b'], 0, &m);
+}
+
+/* Every order of arming the things in `set` for one tick: they happen in the order of `want`,
+ * each timer firing once, and the state saved beforehand is the same. */
+static void same_tick(const char *set, const char *want)
+{
+    const unsigned len = (unsigned)strlen(set);
+    unsigned orders = 1;
+    for (unsigned k = 2; k <= len; k++)
+        orders *= k;
+    uint64_t digest = 0;
+    for (unsigned o = 0; o < orders; o++) {
+        char left[8], seq[8] = "";
+        snprintf(left, sizeof(left), "%s", set);
+        for (unsigned k = 0, r = o; k < len; k++) {
+            const unsigned at = r % (len - k);
+            r /= len - k;
+            seq[k] = left[at];
+            memmove(left + at, left + at + 1, strlen(left + at));
+        }
+        static tick_rig t;
+        rig_new(&t);
+        for (unsigned k = 0; k < len; k++)
+            rig_arm(&t, seq[k], 9);
+        uam_snapshot *snap = NULL;
+        CHECK(uam_snapshot_take(t.m, &snap) == UAM_OK, "snapshot: %s", uam_snapshot_error());
+        const uint64_t d = snap ? uam_snapshot_digest(snap) : 0;
+        uam_snapshot_free(snap);
+        if (!o)
+            digest = d;
+        CHECK(d == digest, "armed %s: the saved state depends on the order", seq);
+        uam_sched_skip_to(t.s, 9);
+        const unsigned fired = uam_sched_run_due(t.s);
+        CHECK(fired == len, "armed %s: %u timers fired, not %u", seq, fired, len);
+        CHECK(!strcmp(t.log.log, want), "armed %s: happened as %s, not %s", seq, t.log.log, want);
+        CHECK(uam_sched_next(t.s) == UINT64_MAX && uam_sched_check(t.s), "armed %s: nothing left",
+              seq);
+        rig_free(&t);
+    }
+}
+
+static void test_same_tick(void)
+{
+    same_tick("ai", "ai");       /* an input entry sorts after a delivery */
+    same_tick("ab", "ab");       /* two nodes: as they were bound */
+    same_tick("abi", "abi");
+    same_tick("oabi", "oabi");
+
+    /* Fired late (time went past several ticks at once), a delivery waits for the ordinary
+     * timer due since, not for the input or the other node's. */
+    static tick_rig t;
+    rig_new(&t);
+    rig_arm(&t, 'b', 5);
+    rig_arm(&t, 'i', 6);
+    rig_arm(&t, 'a', 7);
+    uam_sched_skip_to(t.s, 10);
+    uam_sched_run_due(t.s);
+    CHECK(!strcmp(t.log.log, "bia"), "late, no ordinary timer: %s", t.log.log);
+    rig_free(&t);
+    rig_new(&t);
+    rig_arm(&t, 'b', 5);
+    rig_arm(&t, 'i', 6);
+    rig_arm(&t, 'a', 7);
+    rig_arm(&t, 'o', 8);
+    uam_sched_skip_to(t.s, 10);
+    uam_sched_run_due(t.s);
+    CHECK(!strcmp(t.log.log, "ioab"), "late, behind the ordinary timer: %s", t.log.log);
+    rig_free(&t);
+}
+
 /* ---- waiting for grants ------------------------------------------------------ */
 
 static void test_grants(void)
@@ -1159,6 +1301,7 @@ int main(void)
     test_ports();
     test_send();
     test_timed();
+    test_same_tick();
     test_grants();
     test_state();
     test_input_records();

@@ -68,6 +68,10 @@ uam_status uam_link_node_bind(uam_link_node *n, uam_machine *m, uint64_t tick_hz
     }
     if (st != UAM_OK)
         return st;
+    unsigned rank = 0;
+    while (uam_machine_bound_node(m, rank) != n)
+        rank++;
+    uam_link_node_set_rank(n, rank);
     uam_clock *c = uam_machine_clock(m);
     st = uam_link_node_set_clock(n, c, tick_hz ? tick_hz : uam_clock_hz(c));
     for (unsigned i = 0; st == UAM_OK && i < uam_link_node_ports(n); i++) {

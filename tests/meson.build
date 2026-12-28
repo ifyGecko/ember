@@ -1031,6 +1031,10 @@ if have_rv
   test('record-link', sh,
     args: [files('runner/record-link.sh'), uam_test_run, fw_rv['linktest'], uam_link_hub],
     suite: 'runner', kwargs: std)
+  # a recorded console entry on the tick a message is delivered (runner/record-tick.py).
+  test('record-tick', python,
+    args: [files('runner/record-tick.py'), uam_test_run, fw_rv['linktest'], fw_rv['echotest']],
+    suite: 'runner', kwargs: std)
   # uam-run --input end to end (runner/input-run.sh, REDESIGN 23.9, stage B5): rv32-test -o
   # kbd=1 and a guest printing what its 8042 gives (firmware/kbdtest.c), interpreter and JIT;
   # a recording naming the script and its replay; runs cut by snapshots; the refusals.

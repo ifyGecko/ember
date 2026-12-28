@@ -54,6 +54,7 @@ struct uam_link_node {
     qmsg           *pend;          /* not yet due, sorted by (tick, time, src, seq) */
     size_t          n_pend, cap_pend;
     uam_timer       deliver_t, grant_t;
+    unsigned        rank;          /* its place among the nodes bound to its machine */
     uint64_t        grant_time, grant_tick;
     uam_link_tap_fn tap;
     void           *tap_ctx;
@@ -192,6 +193,23 @@ static bool pend_insert(uam_link_node *n, qmsg q)
     return true;
 }
 
+static void delivery_fire(void *ctx);
+
+/* The delivery timer at `when`: among the nodes of the machine with a delivery at that
+ * tick, in the order they were bound, whichever was armed first. */
+static void arm_at(uam_link_node *n, uint64_t when)
+{
+    uam_clock_arm(n->clock, &n->deliver_t, when);
+    /* It is behind every delivery of its tick now: those of nodes bound later go behind it,
+     * in the order they stand in. */
+    for (uam_timer *t = uam_clock_sched(n->clock)->head, *next; t != &n->deliver_t; t = next) {
+        next = t->next;
+        if (t->when == when && t->fn == delivery_fire
+            && ((const uam_link_node *)t->ctx)->rank > n->rank)
+            uam_clock_arm(n->clock, t, when);
+    }
+}
+
 static void arm_delivery(uam_link_node *n)
 {
     if (!n->clock)
@@ -201,20 +219,22 @@ static void arm_delivery(uam_link_node *n)
         return;
     }
     if (!n->deliver_t.armed || n->deliver_t.when > n->pend[0].tick)
-        uam_clock_arm(n->clock, &n->deliver_t, n->pend[0].tick);
+        arm_at(n, n->pend[0].tick);
 }
 
-/* Hand over everything due. A delivery is the last thing to happen at its tick:
- * with another timer due, step behind it, so that the order does not depend on
- * when the message was read from the host. */
+/* Hand over everything due. A delivery comes after every timer of an earlier order
+ * (UAM_TIMER_ORDER_*): with one due, step behind it, so that the order does not depend on
+ * when the message was read from the host. What sorts after a delivery (an input entry) or
+ * beside it (another node's) is not waited for: it would wait for this one in turn. */
 static void delivery_fire(void *ctx)
 {
     uam_link_node *n = ctx;
     uint64_t now = uam_sched_due_now(uam_clock_sched(n->clock), uam_clock_now(n->clock));
-    uint64_t next = uam_clock_next(n->clock);
-    if (next <= now) {
-        uam_clock_arm(n->clock, &n->deliver_t, next);
-        return;
+    for (const uam_timer *t = uam_clock_sched(n->clock)->head; t && t->when <= now; t = t->next) {
+        if (t->order < UAM_TIMER_ORDER_DELIVERY) {
+            arm_at(n, t->when);
+            return;
+        }
     }
     size_t due = 0;
     while (due < n->n_pend && n->pend[due].tick <= now) {
@@ -496,6 +516,8 @@ uam_status uam_link_node_set_clock(uam_link_node *n, uam_clock *clock, uint64_t 
     arm_grant(n);
     return UAM_OK;
 }
+
+void uam_link_node_set_rank(uam_link_node *n, unsigned rank) { n->rank = rank; }
 
 uam_clock *uam_link_node_clock(const uam_link_node *n) { return n->clock; }
 
