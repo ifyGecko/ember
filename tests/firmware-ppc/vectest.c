@@ -15,6 +15,9 @@
  */
 #include <altivec.h>
 #include <stdint.h>
+#ifdef __powerpc64__
+#include "mmu.h"
+#endif
 
 #define UART0 0xf0000000u
 #define UART_THR (*(volatile uint8_t *)(UART0 + 0))
@@ -852,7 +855,6 @@ static void t_estimates(void)
     }
 }
 
-#ifndef __powerpc64__   /* there, problem state needs translation */
 static volatile uint32_t user_vrsave;
 static quad user_v __attribute__((aligned(16)));
 
@@ -880,7 +882,6 @@ static void t_user(void)
     eq_quad(user_v.v, &w, "vnor in problem state");
     eq(n_vec, 1, "still one interrupt");
 }
-#endif
 
 #define EACH(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
     X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31)
@@ -926,9 +927,11 @@ int main(void)
     run("float", t_float);
     run("float integers", t_float_int);
     run("estimates", t_estimates);
-#ifndef __powerpc64__
-    run("user", t_user);
+#ifdef __powerpc64__   /* problem state is translated there */
+    mmu_table();
+    mmu_identity();
 #endif
+    run("user", t_user);
     run("registers", t_registers);
     eq(n_other, 0, "other interrupts");
 

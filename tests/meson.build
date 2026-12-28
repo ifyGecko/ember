@@ -1143,7 +1143,9 @@ endif
 if have_ppc64
   runs += [
     ['ppc64', 'selftest', uam_run, ['-b', 'ppc64-ref', '--stats'], fw_ppc64['selftest'], both],
+    ['ppc64', 'mmutest', uam_run, ['-b', 'ppc64-ref', '--stats'], fw_ppc64['mmutest'], both],
     ['ppc64', 'smptest', uam_run, ['-b', 'ppc64-ref', '-o', 'cpus=4'], fw_ppc64['smptest'], both],
+    ['ppc64', 'smptest-mmu', uam_run, ['-b', 'ppc64-ref', '-o', 'cpus=4'], fw_ppc64['smptest-mmu'], both],
     ['ppc64', 'smptest-unit', uam_run, ['-b', 'ppc64-ref', '-o', 'cpus=4', '-o', 'clock=unit'],
      fw_ppc64['smptest'], both],
     ['ppc64', 'vectest', uam_run, ['-b', 'ppc64-ref'] + vec + ['--stats'], fw_ppc64['vectest'], both],
@@ -1152,8 +1154,12 @@ if have_ppc64
     ['ppc64-selftest', uam_run, 'ppc64-ref', fw_ppc64['selftest'],
      ['1', '777', '60000', '190000', '199500', '200000', '201100', '201500', '202500',
       '203500', '211500']],
+    ['ppc64-mmutest', uam_run, 'ppc64-ref', fw_ppc64['mmutest'],
+     ['100000', '135000', '141000', '150000', '165000', '180000', '200000', '300000', '450000', '600000']],
     ['ppc64-smptest', uam_run, 'ppc64-ref', fw_ppc64['smptest'],
      ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97']],
+    ['ppc64-smptest-mmu', uam_run, 'ppc64-ref', fw_ppc64['smptest-mmu'],
+     ['300000', '370001', '430000', '--', '-o', 'cpus=4', '--quantum', '97']],
     ['ppc64-smptest-unit', uam_run, 'ppc64-ref', fw_ppc64['smptest'],
      ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
     ['ppc64-vectest', uam_run, 'ppc64-ref', fw_ppc64['vectest'],
@@ -1165,6 +1171,7 @@ if have_ppc64
     suite: 'runner', kwargs: std)
   covs += [
     ['ppc64-selftest', 'ppc64-ref', fw_ppc64['selftest'], []],
+    ['ppc64-mmutest', 'ppc64-ref', fw_ppc64['mmutest'], []],
     ['ppc64-vectest', 'ppc64-ref', fw_ppc64['vectest'], ['--'] + vec],
   ]
 endif

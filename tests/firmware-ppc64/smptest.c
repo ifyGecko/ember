@@ -3,6 +3,10 @@
  * with -o cpus=4: each processor's decrementer (vector 0x900), the IPI doorbells on the
  * external interrupt (vector 0x500), the console UART and the test finisher. The atomic
  * index and the counter are doublewords: ldarx and stdcx. contend.
+ *
+ * With SMP_TRANSLATED defined (the image smptest-mmu) every processor runs translated, all
+ * through one page table, which processor 0 builds and whose referenced and changed bits they
+ * all set; interrupts are taken untranslated.
  */
 #include <stdint.h>
 
@@ -26,11 +30,28 @@ static uint64_t msr(void)
     return v;
 }
 
+#ifdef SMP_TRANSLATED
+#include "mmu.h"
+static void arch_init_cpu(unsigned id)
+{
+    static volatile unsigned ready;
+    if (id == 0) {
+        mmu_table();
+        __asm__ volatile("sync" ::: "memory");
+        ready = 1;
+    }
+    while (!ready) {}
+    __asm__ volatile("isync" ::: "memory");
+    mmu_identity();
+    __asm__ volatile("mtmsr %0; isync" :: "r"(msr() | 0x8030ul) : "memory");   /* EE, IR, DR */
+}
+#else
 static void arch_init_cpu(unsigned id)
 {
     (void)id;
     __asm__ volatile("mtmsr %0; isync" :: "r"(msr() | 0x8000ul) : "memory");   /* EE */
 }
+#endif
 
 /* MSR[POW]: sleep until an interrupt, which returns past the mtmsr. */
 static void arch_wait(void) { __asm__ volatile("mtmsr %0; isync" :: "r"(msr() | 0x40000ul) : "memory"); }
