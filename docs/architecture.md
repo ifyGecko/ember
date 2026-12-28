@@ -318,7 +318,8 @@ isa/mips32/       mips_lift.c mips_system.c mips16.c (MIPS16e) mips_umips.c (mic
                   mips_fpu.c mips_dsp.c (the DSP ASE) umips_dsp.h mips.h (private)
 isa/arm/          arm_lift.c (A32 and the shared emitters) arm_thumb.c (T16/T32) arm_system.c
                   arm.h (private)
-isa/ppc32/        ppc_lift.c ppc_fpu.c ppc_vec.c ppc_mmu.c ppc_booke.c ppc_system.c ppc.h (private)
+isa/ppc32/        ppc_lift.c ppc_fpu.c ppc_vec.c ppc_vec_ops.c ppc_mmu.c ppc_booke.c ppc_system.c
+                  ppc.h ppc_vec.h (private)
 isa/avr8/         avr_lift.c avr_system.c avr_des.c avr.h (private)
 isa/avr32/        avr32_dec.c avr32_op.h avr32_lift.c avr32_dsp.c avr32_system.c avr32.h (private)
 isa/pic8/         pic_lift.c pic_system.c pic.h (private)
@@ -846,8 +847,9 @@ devices.
   eight wired-OR inputs; an interrupt controller (OpenPIC, a SoC's own) is the board's.
   The vector facility (AltiVec) is a descriptor of its own, `uam_isa_ppc32v` (`ppc-ref -o
   altivec=1`): the classic processor with the vector registers, the VSCR, VRSAVE, MSR[VEC]
-  and the vector-unavailable interrupt; so far its loads and stores, logical instructions
-  and splats of immediates, its other instructions being illegal.
+  and the vector-unavailable interrupt; so far its loads and stores, logical instructions,
+  splats of immediates, integer arithmetic but the multiplies and sums across, and shifts of
+  the whole register by a register's count, its other instructions being illegal.
   `cpu->priv` carries MSR[PR], MSR[FP] and the trace (Book E: debug event) enables, so
   privileged and FP-unavailable checks are made when a block is lifted, and MSR[IR] and
   MSR[DR] (Book E: IS and DS), so that a change of them or of PR alone (every exception and
@@ -1626,8 +1628,9 @@ Implemented (`meson test -C build`):
   (`-o model=booke`: the boot page, IVORs, ESR/DEAR, the timers and watchdog, TLB0/TLB1 through
   MAS with a software TLB reload, PIDs and address spaces, IPROT, debug events).
 - PowerPC vector facility (`test_ppc_vec`, on the interpreter and the JIT): availability,
-  every form at every offset of a quadword, faults, random programs against a model that
-  works on bytes, snapshots, the debugger view and what `uam_ppc_configure` refuses; the
+  every form at every offset of a quadword, faults, the integer arithmetic over every pair
+  of bytes and the edges of wider elements with SAT and CR6, random programs against a model that
+  works on bytes and numbers, snapshots, the debugger view and what `uam_ppc_configure` refuses; the
   firmware `vectest` does the same with a compiler's code on `ppc-ref -o altivec=1`.
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC
   under every backend: each verdict and its detail, identical maps and results across

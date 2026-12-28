@@ -1061,6 +1061,16 @@ PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32
   load or store shifts by the address's place in its quadword: a shift of 64 or more gives
   0, so each half takes one shift and nothing is tested. MSR[VEC] is in `cpu->priv`, as
   MSR[FP] is.
+- **Vector integer arithmetic: IR where a few ops do a whole half, else one helper.** Pure
+  64-bit ops, the elements side by side and kept apart by masking their top bits: the modulo
+  sums and differences (`vaddu*m`, `vsubu*m`), the averages (`vavg*`) and the compares for
+  equality (`vcmpequ*`, CR6 from the two halves of the result). `vsl`, `vsr`, `vslo` and
+  `vsro` shift the two halves as one 128-bit integer. One `HELPER` with the instruction word
+  (`isa/ppc32/ppc_vec_ops.c`, plain integer C): the saturating sums and differences, the
+  carries (`vaddcuw`, `vsubcuw`), minimum, maximum, the compares for greater, and the shifts
+  and rotates by element. It reads and writes the vector registers, VSCR[SAT] and CR6 in the
+  register file itself. For `vsl` and `vsr` the architecture leaves the result undefined
+  unless every byte of vB has the same three low bits; here the last byte's always count.
 
 ## 10d. Two address spaces and registers in memory (8-bit AVR)
 
