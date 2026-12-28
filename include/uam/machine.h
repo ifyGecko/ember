@@ -489,6 +489,16 @@ uint32_t    uam_machine_n_unrestorable(const uam_machine *m);
 /* Item i: what it is (and *remedy, if remedy is not NULL), or NULL past the end. */
 const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const char **remedy);
 /*
+ * The same, for what writes through to a host file as the guest runs (a store that a device
+ * took, noted by uam_backend_take; a device that writes a file itself, noted by the device):
+ * `what` names it and says so ("the flash main/flash writes through to its host file"). The
+ * item is noted unrestorable and marked: a recording and a replay of the machine are refused
+ * (record.h), since a replay would start from what the recording left in the file.
+ */
+uam_status  uam_machine_note_write_through(uam_machine *m, const char *what, const char *remedy);
+/* Whether item i of the list above was noted so; false past the end. */
+bool        uam_machine_writes_through(const uam_machine *m, uint32_t i);
+/*
  * The machine's reset requests as line ends (wire.h) and ports (port.h): a brick named
  * "reset", placed the first time it is asked for, with the inputs "system" and "cpu", and
  * notify offers of the same names. A high level on a wire into an input requests a reset

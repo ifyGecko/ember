@@ -766,8 +766,10 @@ void uam_machine_destroy(uam_machine *m)
     free(m->inputs);
     m->inputs = NULL;
     m->n_inputs = m->cap_inputs = 0;
-    for (uint32_t i = 0; i < 2 * m->n_unrestorable; i++)
-        free(m->unrestorable[i]);
+    for (uint32_t i = 0; i < m->n_unrestorable; i++) {
+        free(m->unrestorable[i].what);
+        free(m->unrestorable[i].remedy);
+    }
     free(m->unrestorable);
     m->unrestorable = NULL;
     m->n_unrestorable = 0;
@@ -847,11 +849,11 @@ const uam_access *uam_device_access(const uam_device *dev)
     return NULL;
 }
 
-uam_status uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy)
+static uam_status note(uam_machine *m, const char *what, const char *remedy, bool write_through)
 {
     if (!what || !remedy)
         return UAM_ERR_INVALID;
-    char **n = realloc(m->unrestorable, sizeof(*n) * 2 * (m->n_unrestorable + 1));
+    struct uam_unrestorable *n = realloc(m->unrestorable, sizeof(*n) * (m->n_unrestorable + 1));
     if (!n)
         return UAM_ERR_NOMEM;
     m->unrestorable = n;
@@ -861,10 +863,23 @@ uam_status uam_machine_note_unrestorable(uam_machine *m, const char *what, const
         free(r);
         return UAM_ERR_NOMEM;
     }
-    n[2 * m->n_unrestorable] = w;
-    n[2 * m->n_unrestorable + 1] = r;
-    m->n_unrestorable++;
+    n[m->n_unrestorable++] = (struct uam_unrestorable){ w, r, write_through };
     return UAM_OK;
+}
+
+uam_status uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy)
+{
+    return note(m, what, remedy, false);
+}
+
+uam_status uam_machine_note_write_through(uam_machine *m, const char *what, const char *remedy)
+{
+    return note(m, what, remedy, true);
+}
+
+bool uam_machine_writes_through(const uam_machine *m, uint32_t i)
+{
+    return i < m->n_unrestorable && m->unrestorable[i].write_through;
 }
 
 uint32_t uam_machine_n_unrestorable(const uam_machine *m) { return m->n_unrestorable; }
@@ -874,8 +889,8 @@ const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const cha
     if (i >= m->n_unrestorable)
         return NULL;
     if (remedy)
-        *remedy = m->unrestorable[2 * i + 1];
-    return m->unrestorable[2 * i];
+        *remedy = m->unrestorable[i].remedy;
+    return m->unrestorable[i].what;
 }
 
 uam_status uam_machine_add_input(uam_machine *m, const char *name, uam_input_fn fn, void *ctx)

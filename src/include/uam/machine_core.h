@@ -501,7 +501,10 @@ struct uam_machine {
     uint32_t           n_inputs, cap_inputs;
     struct uam_guard_record *guards;       /* the record of guard hits (guard.h); NULL: none yet */
     struct uam_uninit *uninit;             /* the uninit instrument placed (uninit.h); NULL: none */
-    char             **unrestorable;       /* uam_machine_note_unrestorable: what, remedy, ... */
+    struct uam_unrestorable {              /* uam_machine_note_unrestorable, _note_write_through */
+        char *what, *remedy;
+        bool  write_through;
+    }                 *unrestorable;
     uint32_t           n_unrestorable;
     /* Commands a board offered a monitor not created yet (uam_monitor_offer_command), and
      * what frees them with the machine (set by the monitor; NULL: none offered). */

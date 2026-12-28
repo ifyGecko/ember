@@ -215,7 +215,7 @@ uam_status uam_backend_take(uam_backend *b, uam_brick *by)
     char what[256], path[160];
     snprintf(what, sizeof(what), "the store /%s (%s), taken by %s, writes through to its host "
              "file", b->brick.name, b->brick.type->type, uam_brick_path(by, path, sizeof(path)));
-    return uam_machine_note_unrestorable(by->machine, what, "open it volatile");
+    return uam_machine_note_write_through(by->machine, what, "open it volatile");
 }
 
 bool uam_backend_live(const uam_backend *b)

@@ -380,6 +380,7 @@ static void test_fit_rules(void)
     /* Fuzzing: an unrestorable store. */
     m = tm_new(&uam_isa_rv32);
     uam_machine_note_unrestorable(m, "a disk written in place", "give it a copy");
+    CHECK(!uam_machine_writes_through(m, 0), "noted unrestorable alone: not as writing through");
     log_capture();
     st = uam_world_require(uam_machine_world(m), UAM_NEED_RESTORABLE, "the test tool");
     log = log_release();

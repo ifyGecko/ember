@@ -72,8 +72,8 @@
  *
  * Stores. A store says which it is: read-only, volatile (writes kept in host memory and
  * saved by its controller with its own state) or persistent (writes reach the host file).
- * A persistent store taken by a device notes that device's machine unrestorable
- * (uam_machine_note_unrestorable), so UAM_NEED_RESTORABLE refuses the machine without the
+ * A persistent store taken by a device is noted with that device's machine
+ * (uam_machine_note_write_through), so UAM_NEED_RESTORABLE refuses the machine without the
  * board saying so.
  *
  * Threads. A backend is its world's and is touched by the thread that runs that world:
@@ -163,8 +163,8 @@ uam_world  *uam_backend_world(const uam_backend *b);
 /* The brick that took the backend (a device), or NULL. */
 uam_brick  *uam_backend_taker(const uam_backend *b);
 /* A device takes (`by`) or lets go of (NULL) the backend. A persistent store taken by a
- * brick of a machine notes that machine unrestorable (machine.h); the status is that
- * call's. A storage controller calls it when a store is attached; a stream records its
+ * brick of a machine is noted with that machine as writing through (machine.h); the status
+ * is that call's. A storage controller calls it when a store is attached; a stream records its
  * taker when its frontend is set. */
 uam_status  uam_backend_take(uam_backend *b, uam_brick *by);
 /* Whether the stream is live now (above); false for a store and an output-only stream. */

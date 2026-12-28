@@ -1141,6 +1141,8 @@ static void test_cfi_flash(void)
     CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "backing file");
     CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "the file given again");
     EQ64(uam_machine_n_unrestorable(dm), 1, "the flash notes its machine unrestorable, once");
+    CHECK(uam_machine_writes_through(dm, 0) && !uam_machine_writes_through(dm, 1),
+          "and marks the note as writing through");
     const char *what = uam_machine_unrestorable(dm, 0, NULL);
     CHECK(what && strstr(what, "main/flash") && strstr(what, "writes through to its host file"),
           "the note names the flash and what it does: %s", what ? what : "(none)");

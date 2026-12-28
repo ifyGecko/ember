@@ -279,7 +279,7 @@ uam_status uam_cfi_flash_set_backing_file(uam_device *d, const char *path)
         char what[256];
         snprintf(what, sizeof(what), "the flash %s/%s writes through to its host file",
                  uam_machine_name(m), uam_brick_name(&d->brick));
-        uam_status st = uam_machine_note_unrestorable(m, what,
+        uam_status st = uam_machine_note_write_through(m, what,
                 "drop the option that gives it one (-o persist)");
         if (st != UAM_OK) {
             close(fd);
