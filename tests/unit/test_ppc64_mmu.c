@@ -120,6 +120,7 @@ static uint64_t hash_of(uint64_t vsid, uint64_t ea, unsigned p, unsigned h)
 typedef struct pte {
     uint64_t vsid, ea, pa;
     unsigned p;                 /* log2 of the page's size */
+    unsigned lp;                /* a large page's size in the LP field */
     unsigned low;               /* the second doubleword's low 12 bits: AC R C WIMG N PP */
     unsigned h, slot;           /* secondary group; the entry in it */
 } pte;
@@ -138,7 +139,7 @@ static uint64_t put_pte(uam_machine *m, pte e)
      * others that are in the page */
     const u128 vpn = va_of(e.vsid, e.ea) >> 23 << 23 >> e.p << e.p;
     put(m, at, 8, (uint64_t)(vpn >> 23) << 7 | (e.p > 12 ? 4 : 0) | e.h << 1 | 1);
-    put(m, at + 8, 8, e.pa >> e.p << e.p | e.low);
+    put(m, at + 8, 8, e.pa >> e.p << e.p | (uint64_t)e.lp << 12 | e.low);
     return at;
 }
 
@@ -417,15 +418,17 @@ static void test_protection(bool jit)
 static void test_large(bool jit)
 {
     uam_ppc_config cfg = uam_ppc64_ref;
-    static const uint8_t sizes[4] = { 24, 16, 20, 0 };
+    /* 1 says 64 KiB in four bits, 0x82 1 MiB and 0 16 MiB in all eight */
+    static const uint8_t sizes[4] = { 24, 16, 20, 0 }, lps[4] = { 0, 1, 0x82, 0 };
     memcpy(cfg.large_pages, sizes, 4);
+    memcpy(cfg.large_pte_lp, lps, 4);
     uam_machine *m = machine_n(&cfg, jit, 1);
     for (unsigned lp = 0; lp < 4; lp++) for (unsigned h = 0; h < 2; h++) {
         const unsigned p = sizes[lp] ? sizes[lp] : 24;
         const uint64_t size = UINT64_C(1) << p, ea = DATA + (0xB000000 & ~(size - 1)) + (p < 24 ? 3 * size : 0);
         const uint64_t pa = 0x2000000;
         slb(m, 1, DATA, 0x99, L | lp << 4);
-        pte e = { .vsid = 0x99, .ea = ea, .pa = pa, .p = p, .low = 2, .h = h, .slot = 3 };
+        pte e = { .vsid = 0x99, .ea = ea, .pa = pa, .p = p, .lp = lps[lp], .low = 2, .h = h, .slot = 3 };
         const uint64_t at = put_pte(m, e);
         set(m, 3, 0x1234567800000000 + p);
         for (uint64_t off = 0; off < size; off += size / 8) {
@@ -450,6 +453,23 @@ static void test_large(bool jit)
             put(m, at, 8, get(m, at) & ~UINT64_C(4));
             real1(m, 0, TLBIEL(4));
             EQ64(run1(m, ON, LD(5, 4, 0)), 0x300, "an entry for a 4 KiB page");
+            /* the entry says another size than the segment: no match, nor R set in it */
+            for (unsigned k = 0; k < 3; k++) {
+                pte o = e;
+                o.lp = lps[k];
+                put_pte(m, o);
+                real1(m, 0, TLBIEL(4));
+                EQ64(run1(m, ON, LD(5, 4, 0)), k == lp ? 0 : 0x300, "an entry's own size");
+                EQ64(get(m, at + 8) & 0x100, k == lp ? 0x100 : 0, "R of an entry that matches only");
+            }
+            if (p == 16) {      /* bits of the real page number above the size's four */
+                pte o = e;
+                o.pa = 0x20F0000;
+                put_pte(m, o);
+                put(m, o.pa, 8, 0xF0F0);
+                real1(m, 0, TLBIEL(4));
+                EQ64(run1(m, ON, LD(5, 4, 0)), 0, "a 64 KiB page"); EQ64(gpr(m, 5), 0xF0F0, "its real address");
+            }
         }
         put(m, at, 8, 0);
         real1(m, 0, TLBIEL(4));
@@ -636,12 +656,16 @@ static void test_snapshot(bool jit)
         real1(x, 0, SLBMFEV(9, 8));
         EQ64(gpr(x, 9), 0x333000 | KP | C, "the one it had");
     }
-    for (unsigned k = 0; k < 2; k++) {
+    for (unsigned k = 0; k < 3; k++) {
         uam_ppc_config c = uam_ppc64_ref;
-        if (k)
+        if (k == 2) {
+            c.large_pte_lp[0] = 0x10;
+        } else if (k) {
             c.large_pages[1] = 16;
-        else
+            c.large_pte_lp[1] = 1;
+        } else {
             c.slb_entries = 32;
+        }
         uam_machine *o = machine_n(&c, jit, 1);
         fprintf(stderr, "test_ppc64_mmu: a refused restore follows\n");
         CHECK(uam_snapshot_restore(o, t) != UAM_OK, "not into a hart with another SLB or other pages");
@@ -656,15 +680,22 @@ static void test_snapshot(bool jit)
 static void test_config(void)
 {
     uam_machine *m = tm_new(&uam_isa_ppc64), *n = tm_new(&uam_isa_ppc32);
-    static const struct { unsigned slb; uint8_t lp[4]; uam_status st; } T[] = {
-        { 64, { 24 }, UAM_OK }, { 32, { 0 }, UAM_OK }, { 64, { 13, 16, 20, 28 }, UAM_OK },
-        { 0, { 24 }, UAM_ERR_INVALID }, { 48, { 24 }, UAM_ERR_INVALID }, { 128, { 24 }, UAM_ERR_INVALID },
-        { 64, { 12 }, UAM_ERR_INVALID }, { 64, { 24, 0, 0, 29 }, UAM_ERR_INVALID },
+    static const struct { unsigned slb; uint8_t size[4]; uam_status st; uint8_t lp[4]; } T[] = {
+        { 64, { 24 }, UAM_OK, { 0 } }, { 32, { 0 }, UAM_OK, { 0 } }, { 64, { 13, 16, 20, 28 }, UAM_OK, { 1, 2, 4, 8 } },
+        { 0, { 24 }, UAM_ERR_INVALID, { 0 } }, { 48, { 24 }, UAM_ERR_INVALID, { 0 } }, { 128, { 24 }, UAM_ERR_INVALID, { 0 } },
+        { 64, { 12 }, UAM_ERR_INVALID, { 0 } }, { 64, { 24, 0, 0, 29 }, UAM_ERR_INVALID, { 0, 0, 0, 1 } },
+        /* the entry's size encoding: distinct in the bits two sizes share, within the size's
+         * own bits, and none for no size */
+        { 64, { 24, 16 }, UAM_ERR_INVALID, { 0 } }, { 64, { 24, 16 }, UAM_OK, { 0, 1 } },
+        { 64, { 24, 16 }, UAM_OK, { 1, 0 } }, { 64, { 24, 16 }, UAM_ERR_INVALID, { 0x10, 0 } },
+        { 64, { 24, 16 }, UAM_ERR_INVALID, { 0, 0x11 } }, { 64, { 24 }, UAM_ERR_INVALID, { 0, 1 } },
+        { 64, { 24 }, UAM_OK, { 0x80 } }, { 64, { 24, 24 }, UAM_ERR_INVALID, { 0 } },
     };
     for (unsigned k = 0; k < UAM_ARRAY_LEN(T); k++) {
         uam_ppc_config c = uam_ppc64_ref;
         c.slb_entries = T[k].slb;
-        memcpy(c.large_pages, T[k].lp, 4);
+        memcpy(c.large_pages, T[k].size, 4);
+        memcpy(c.large_pte_lp, T[k].lp, 4);
         EQ64(uam_ppc_configure(uam_machine_hart(m, 0), &c), T[k].st, "uam_ppc_configure");
     }
     uam_ppc_config c = uam_ppc_ref;
@@ -673,6 +704,9 @@ static void test_config(void)
     c.slb_entries = 0;
     c.large_pages[2] = 24;
     EQ64(uam_ppc_configure(uam_machine_hart(n, 0), &c), UAM_ERR_INVALID, "nor large pages");
+    c.large_pages[2] = 0;
+    c.large_pte_lp[0] = 1;
+    EQ64(uam_ppc_configure(uam_machine_hart(n, 0), &c), UAM_ERR_INVALID, "nor their encodings");
     tm_free(m);
     tm_free(n);
 }

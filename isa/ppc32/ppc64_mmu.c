@@ -26,9 +26,15 @@
  * What the architecture leaves undefined: of two SLB entries for one segment the one with
  * the lower index counts; slbie ignores the class; slbmfev and slbmfee of an invalid entry
  * give 0; a segment whose large page size the model does not have (large_pages) has no
- * translations. Beyond Version 2.01, where the bits are reserved, bits 58:59 of slbmte's RS
- * select among several large page sizes. The PTE's own size encoding, in the RPN bits below
- * the page size, is not looked at: these bits come from the effective address.
+ * translations.
+ *
+ * Several large page sizes are later than Version 2.02, which has one and wants the bits
+ * below 0: as in Power ISA Version 3.0 B (Book III, 5.7.8.1, 5.7.9.1, Figures 28, 32 and 48),
+ * SLBE[LP], bits 58:59 of slbmte's RS, selects the segment's, and a PTE with L = 1 says its
+ * own in the low bits of its LP field, bits 44:51 of the second doubleword, whose values are
+ * the implementation's (large_pte_lp). A PTE of another size than the segment's is no match;
+ * the later versions' pages larger than their segment's base size are not modelled. Of a page
+ * above 1 MiB the RPN bits between the LP field and the page's size are ignored.
  */
 #include <stdlib.h>
 
@@ -54,6 +60,7 @@
 #define PTE0_H    UINT64_C(2)
 #define PTE0_V    UINT64_C(1)
 #define PTE1_RPN  UINT64_C(0x3FFFFFFFFFFFF000)   /* bits 2:51 */
+#define PTE1_LP(lp) ((uint64_t)(lp) << 12)        /* bits 44:51 */
 #define PTE1_R    UINT64_C(0x100)
 #define PTE1_C    UINT64_C(0x80)
 #define PTE1_G    UINT64_C(0x8)
@@ -82,11 +89,20 @@ ppc64_mmu *ppc64_mmu_new(void)
     return m;
 }
 
+/* The bits of a PTE's LP field that say the size 2^shift: those below the real page number. */
+static uint8_t lp_mask(unsigned shift) { return (uint8_t)uam_mask(shift < 20 ? shift - 12 : 8); }
+
 bool ppc64_config_ok(const uam_ppc_config *c)
 {
-    for (unsigned k = 0; k < UAM_ARRAY_LEN(c->large_pages); k++)
-        if (c->large_pages[k] && (c->large_pages[k] < 13 || c->large_pages[k] > 28))
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(c->large_pages); k++) {
+        const unsigned p = c->large_pages[k];
+        if (p ? p < 13 || p > 28 || (c->large_pte_lp[k] & ~lp_mask(p)) : c->large_pte_lp[k] != 0)
             return false;
+        for (unsigned j = 0; p && j < k; j++)     /* an entry says one size */
+            if (c->large_pages[j]
+                && !((c->large_pte_lp[j] ^ c->large_pte_lp[k]) & lp_mask(p) & lp_mask(c->large_pages[j])))
+                return false;
+    }
     return c->slb_entries == 32 || c->slb_entries == 64;
 }
 
@@ -125,10 +141,10 @@ static bool pa_read64(uam_cpu *cpu, uint64_t pa, uint64_t *v)
     return uam_bus_read(cpu->bus, pa, 8, UAM_ACC_BE | UAM_ACC_PHYS | UAM_ACC_DEBUG, v) == UAM_OK;
 }
 
-/* Search the hashed page table for ea's page of 2^shift bytes in the segment `e`: true with
- * the PTE's address and second doubleword. */
+/* Search the hashed page table for ea's page of 2^shift bytes in the segment `e`, whose PTEs
+ * have `lp` in the size's bits of LP: true with the PTE's address and second doubleword. */
 static bool pte_find(uam_cpu *cpu, const ppc64_slbe *e, uint64_t ea, unsigned shift,
-                     uint64_t *pte_pa, uint64_t *dw1)
+                     uint8_t lp, uint64_t *pte_pa, uint64_t *dw1)
 {
     const uint64_t sdr1 = ppc_st(cpu)->s.sdr1;
     const unsigned size = (unsigned)(sdr1 & 31) > 28 ? 28 : (unsigned)(sdr1 & 31);   /* HTABSIZE */
@@ -137,6 +153,7 @@ static bool pte_find(uam_cpu *cpu, const ppc64_slbe *e, uint64_t ea, unsigned sh
     const uint64_t vpn = (e->vsid & SLB_VSID) | ((ea >> 23 & 31) << 7);
     const uint64_t avpn = shift <= 23 ? PTE0_AVPN : PTE0_AVPN & ~uam_mask(7 + shift - 23);
     const uint64_t mask = avpn | PTE0_L | PTE0_H | PTE0_V;
+    const uint64_t size_bits = shift > 12 ? PTE1_LP(lp_mask(shift)) : 0;
     uint64_t hash = (e->vsid >> 12 & uam_mask(39)) ^ ((ea & uam_mask(28)) >> shift);
     for (unsigned h = 0; h < 2; h++, hash = ~hash & uam_mask(39)) {
         const uint64_t pteg = (sdr1 & UINT64_C(0x3FFFFFFFFFFC0000))
@@ -146,7 +163,7 @@ static bool pte_find(uam_cpu *cpu, const ppc64_slbe *e, uint64_t ea, unsigned sh
             uint64_t dw0;
             if (!pa_read64(cpu, pteg + 16 * k, &dw0) || (dw0 & mask) != want)
                 continue;
-            if (!pa_read64(cpu, pteg + 16 * k + 8, dw1))
+            if (!pa_read64(cpu, pteg + 16 * k + 8, dw1) || (*dw1 & size_bits) != PTE1_LP(lp))
                 continue;
             *pte_pa = pteg + 16 * k;
             return true;
@@ -194,9 +211,11 @@ uam_status ppc64_translate(uam_cpu *cpu, uint64_t ea, bool fetch, bool store, bo
         out->fault = PPC_XF_NOEXEC;
         return UAM_ERR_XLATE;
     }
-    const unsigned shift = e->vsid & SLB_L ? s->cfg.large_pages[SLB_LP(e->vsid)] : 12;
+    const bool large = e->vsid & SLB_L;
+    const unsigned shift = large ? s->cfg.large_pages[SLB_LP(e->vsid)] : 12;
+    const uint8_t lp = large ? s->cfg.large_pte_lp[SLB_LP(e->vsid)] : 0;
     uint64_t pte_pa, dw1;
-    if (!shift || !pte_find(cpu, e, ea, shift, &pte_pa, &dw1)) {
+    if (!shift || !pte_find(cpu, e, ea, shift, lp, &pte_pa, &dw1)) {
         out->fault = PPC_XF_NOPTE;
         return UAM_ERR_XLATE;
     }

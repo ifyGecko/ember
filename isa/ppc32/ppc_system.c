@@ -192,6 +192,11 @@ const uam_ppc_config uam_ppc64_ref = {
     .large_pages = { 24 },
 };
 
+static uint32_t four(const uint8_t v[4])
+{
+    return (uint32_t)v[0] << 24 | (uint32_t)v[1] << 16 | (uint32_t)v[2] << 8 | v[3];
+}
+
 /* A model of the descriptor whose layout is `lay`. */
 static bool valid_config(const ppc_layout *lay, const uam_ppc_config *c)
 {
@@ -206,7 +211,7 @@ static bool valid_config(const ppc_layout *lay, const uam_ppc_config *c)
         return false;
     if (lay->reg_bits == 64)
         return c->model == UAM_PPC_MODEL_OEA64 && c->bat_pairs == 0 && !c->reset_ip && ppc64_config_ok(c);
-    if (c->slb_entries || c->large_pages[0] || c->large_pages[1] || c->large_pages[2] || c->large_pages[3])
+    if (c->slb_entries || four(c->large_pages) || four(c->large_pte_lp))
         return false;
     if (c->model == UAM_PPC_MODEL_BOOKE)
         return !lay->vr && ppc_booke_config_ok(c);
@@ -1184,12 +1189,6 @@ static uint64_t get_reg(uam_state_reader *r, const ppc_state *s)
     return s->lay->reg_bits == 32 ? uam_state_get_u32(r) : uam_state_get_u64(r);
 }
 
-static uint32_t large_pages(const uam_ppc_config *c)
-{
-    return (uint32_t)c->large_pages[0] << 24 | (uint32_t)c->large_pages[1] << 16
-         | (uint32_t)c->large_pages[2] << 8 | c->large_pages[3];
-}
-
 /* The 64-bit descriptor's record has the model's extras, vector facility and page sizes and
  * the SLB, and neither BATs, segment registers nor the Book E part. */
 static void ppc_save(uam_cpu *cpu, uam_state_writer *w)
@@ -1202,7 +1201,8 @@ static void ppc_save(uam_cpu *cpu, uam_state_writer *w)
     if (ppc_is64(s)) {
         uam_state_put_u32(w, s->cfg.altivec);
         uam_state_put_u32(w, s->cfg.slb_entries);
-        uam_state_put_u32(w, large_pages(&s->cfg));
+        uam_state_put_u32(w, four(s->cfg.large_pages));
+        uam_state_put_u32(w, four(s->cfg.large_pte_lp));
         ppc64_mmu_save(s, w);
     }
     uam_state_put_u8(w, s->intlines);
@@ -1252,7 +1252,8 @@ static void ppc_restore(uam_cpu *cpu, uam_state_reader *r)
         uam_state_expect_u32(r, s->cfg.extras, "PowerPC extra instructions");
         uam_state_expect_u32(r, s->cfg.altivec, "PowerPC vector facility");
         uam_state_expect_u32(r, s->cfg.slb_entries, "PowerPC SLB entries");
-        uam_state_expect_u32(r, large_pages(&s->cfg), "PowerPC large page sizes");
+        uam_state_expect_u32(r, four(s->cfg.large_pages), "PowerPC large page sizes");
+        uam_state_expect_u32(r, four(s->cfg.large_pte_lp), "PowerPC large page encodings");
         ppc64_mmu_restore(s, r);
     } else
         uam_state_expect_u32(r, s->cfg.bat_pairs, "PowerPC BAT pairs");

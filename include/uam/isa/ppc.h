@@ -52,7 +52,8 @@
  *   which software fills (slbmte, slbmfee, slbmfev, slbie, slbia; a miss is the instruction
  *   segment interrupt 0x480 or the data segment interrupt 0x380), and the hashed page table
  *   at SDR1, with its referenced and changed bits, 4 KiB pages and the model's large ones
- *   (uam_ppc_config.large_pages). tlbie reaches every hart of the machine, tlbiel and tlbia
+ *   (uam_ppc_config.large_pages, large_pte_lp); a segment's pages all have the segment's
+ *   size. tlbie reaches every hart of the machine, tlbiel and tlbia
  *   their own; each drops all translations. With translation off the real address is the
  *   low 62 bits of the effective address, HRMOR being zero. MSR[PR] set by an instruction
  *   brings EE, IR and DR with it. rfi and the segment register instructions are illegal.
@@ -68,6 +69,9 @@
  *   (uam_machine_add_exc_hook) sees it first, as UAM_EXC_TRAP with the cause UAM_PPC_CAUSE_SC
  *   and LEV in tval: one that answers calls to a hypervisor stops the run, and whoever
  *   started it sets the result registers and the pc past the sc and runs on.
+ *
+ *   The user instruction set is that of Version 2.01 of the architecture: popcntb and what
+ *   else later versions added are illegal, but for the extras (uam_ppc_config.extras).
  *
  *   Results the architecture leaves undefined: mulhw, mulhwu, divw and divwu clear the
  *   high half of rD; a division by zero gives all ones in the quotient's width, the most
@@ -216,6 +220,13 @@ typedef struct uam_ppc_config {
     uint8_t       large_pages[4]; /* log2 of the page size (13..28) of a segment with L = 1, by
                                  * bits 58:59 of slbmte's RS (0 where the processor has one
                                  * large size: [0] is it); 0: there is none */
+    uint8_t       large_pte_lp[4]; /* how a page table entry with L = 1 says each of those sizes:
+                                 * the value of the low bits of its LP field (bits 44:51 of the
+                                 * second doubleword), as many of them as the size has above 4 KiB
+                                 * (8 at most); the bits above them are of the real page number.
+                                 * An entry with another value maps no page of the segment. The
+                                 * sizes' values must differ in the bits both have. 0 for the only
+                                 * size of a processor that has one */
     /* Book E */
     uam_ppc_booke_config booke;
 } uam_ppc_config;
