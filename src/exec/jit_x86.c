@@ -46,6 +46,7 @@
 #include <string.h>
 #include "uam/fp.h"
 #include "uam/hot.h"
+#include "vop.h"
 
 /* ---- the compiler ------------------------------------------------------ */
 
@@ -1803,6 +1804,29 @@ static __attribute__((noinline, cold)) void emit_fop(uam_jit *j, const uam_block
         mov_rr(j, rd, RAX);
 }
 
+/*
+ * A V op (docs/uam-isa.md section 7.9): a call of its function in vop.c on the addresses of
+ * its slots, fn(d, a, b, c, imm), and its summary, if it has one, into rd. No bridge, as an F
+ * op's call is none: nothing but the slots is touched and nothing fails. The arguments are
+ * no temps, so nothing is moved before they are written. The arguments the operation does
+ * not read are left as they are.
+ */
+static __attribute__((noinline, cold)) void emit_vop(uam_jit *j, const uam_insn *in, int rd)
+{
+    static const int arg[4] = { RDI, RSI, RDX, RCX };
+    const uam_vopinfo *vi = &uam_vopinfo_table[uam_vop_kind(in)];
+    const uam_vop_entry *e = uam_vop_entry_of(in);
+    jit_ra_save(j, false);
+    for (unsigned k = 0; k <= vi->n_src; k++)
+        lea_disp(j, 64, arg[k], R15, (int32_t)uam_vop_slot(in, k));
+    if (vi->imm != UAM_VI_NONE)
+        mov_imm(j, R8, uam_vop_imm(in));
+    call_bridge_(j, (const void *)e->fn, e->name);
+    jit_ra_save(j, true);
+    if (!uam_ref_is_none(in->dst))
+        mov_rr32(j, rd, RAX);
+}
+
 /* Store a block result into jc and jump to the epilogue. */
 static void set_res_pc(uam_jit *j, uint32_t kind, const uam_block *blk, uam_ref target, unsigned aw)
 {
@@ -1955,6 +1979,8 @@ static bool op_supported(const uam_jit *j, uam_opcode op)
     case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
     case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS: case UAM_OP_FENV:
         return true;   /* the F profile: calls of the core (emit_fop) */
+    case UAM_OP_VOP:
+        return true;   /* the V profile: calls of vop.c (emit_vop) */
     default:
         break;
     }
@@ -2892,6 +2918,9 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
         case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
         case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS:
             emit_fop(j, blk, i, rd);
+            break;
+        case UAM_OP_VOP:
+            emit_vop(j, in, rd);
             break;
         case UAM_OP_FENV:   /* nothing: its FMA, right after it, reads its operand */
             break;

@@ -113,6 +113,18 @@ void uam_print_insn(FILE *out, const uam_block *blk, const uam_insn *in, const u
         fprintf(out, ".%s", amo_names[in->aux]);
     fprintf(out, ".%u ", in->width);
 
+    if (in->op == UAM_OP_VOP) {   /* OP v[d] = v[a], ...: the slots by their offsets */
+        const unsigned op = uam_vop_kind(in);
+        const uam_vopinfo *vi = op < UAM_V__COUNT ? &uam_vopinfo_table[op] : NULL;
+        fprintf(out, "%s v[%u] =", vi ? vi->name : "?", uam_vop_slot(in, 0));
+        for (unsigned k = 1; vi && k <= vi->n_src; k++)
+            fprintf(out, "%s v[%u]", k > 1 ? "," : "", uam_vop_slot(in, k));
+        if (uam_vop_imm(in))
+            fprintf(out, " {imm=%u}", uam_vop_imm(in));
+        fputc('\n', out);
+        return;
+    }
+
     const uam_ref srcs[3] = { in->a, in->b, in->c };
     unsigned n = oi->n_src;
     if (in->op == UAM_OP_HELPER || (oi->props & UAM_P_PROF_F)) {

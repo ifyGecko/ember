@@ -237,10 +237,10 @@ static void check_ir(void)
     char err[256];
 
     /* the profile bit and the opcodes' place: after COST, in the base set's order */
-    CHECK(UAM_OP_FADD == UAM_OP_COST + 1 && UAM_OP_FENV == UAM_OP__COUNT - 1,
+    CHECK(UAM_OP_FADD == UAM_OP_COST + 1 && UAM_OP_FENV == UAM_OP_FADD + 11,
           "F ops appended after COST");
     for (int op = 0; op < UAM_OP__COUNT; op++) {
-        const bool f = op >= UAM_OP_FADD;
+        const bool f = op >= UAM_OP_FADD && op <= UAM_OP_FENV;
         CHECK(!!(uam_opinfo_table[op].props & UAM_P_PROF_F) == f, "%s: profile bit",
               uam_opinfo_table[op].mnemonic);
         if (f)

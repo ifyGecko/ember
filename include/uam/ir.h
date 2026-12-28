@@ -44,6 +44,7 @@ enum uam_op_prop {
     UAM_P_TERM   = 1u << 3, /* terminates the block (EXIT only when unguarded) */
     UAM_P_PROF_F = 1u << 4, /* belongs to the F profile (section 7.8): only in blocks of an
                              * ISA that declares UAM_PROFILE_F */
+    UAM_P_PROF_V = 1u << 5, /* belongs to the V profile (section 7.9): UAM_PROFILE_V */
 };
 
 /*
@@ -53,6 +54,7 @@ enum uam_op_prop {
  * not declare (uam_verify_ctx.profiles).
  */
 #define UAM_PROFILE_F (1u << 0)   /* scalar binary32 and binary64 floating point */
+#define UAM_PROFILE_V (1u << 1)   /* integer vectors in 128-bit slots of the register file */
 
 /*
  * X(name, mnemonic, n_src, result_kind, props)
@@ -139,7 +141,9 @@ enum uam_op_prop {
     X(FFROMI,  "ffromi",  3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
     X(FCMP,    "fcmp",    3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
     X(FCLASS,  "fclass",  1, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
-    X(FENV,    "fenv",    1, UAM_RK_NONE,    UAM_P_EFFECT | UAM_P_PROF_F)
+    X(FENV,    "fenv",    1, UAM_RK_NONE,    UAM_P_EFFECT | UAM_P_PROF_F)       \
+    /* V profile: lanes of 128-bit register file slots (section 7.9) */         \
+    X(VOP,     "vop",     0, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_V)
 
 typedef enum uam_opcode {
 #define UAM_X_ENUM(name, mn, nsrc, rk, props) UAM_OP_##name,
@@ -349,6 +353,134 @@ static inline int uam_f_scale(uint32_t aux) { return (int8_t)(uint8_t)(aux >> UA
 /* The width of an F op's result (0: none) from its opcode, width W and aux. */
 unsigned uam_fop_dst_width(uam_opcode op, unsigned w, uint32_t aux);
 
+/*
+ * The V profile (docs/uam-isa.md section 7.9): one opcode, VOP, whose operands and result are
+ * 128-bit slots of the register file, not temporaries. A slot is 16 bytes at a multiple of 16,
+ * a little-endian 128-bit integer; it holds 128 / W lanes of W bits, W the op's width.
+ *
+ *   flags   the operation (uam_vop_op) in bits 0..7, its immediate in bits 8..15
+ *   aux     four slot numbers (offset / 16), a byte each: d in bits 0..7, then a, b, c; the
+ *           slots an operation does not read are 0
+ *   dst     empty, or a 32-bit summary of the result, where the operation has one
+ *
+ * It reads its sources whole before it writes d, which may be one of them, and touches
+ * nothing else of the register file. It is an effect in the block's order, as a PUT is (so
+ * nothing that may fault follows it in an instruction); it takes no guard and never faults.
+ * There is no 128-bit access: uam_vld and uam_vst emit two 64-bit ones.
+ *
+ * X(name, mnemonic, sources, lane widths, immediate, summary), of which
+ *   lane widths   the sum of W / 8 over those it has
+ *   immediate     UAM_VI_*: what it may be (0 where there is none)
+ *   summary       1: UAM_V_SATURATED if a lane was limited; 2: UAM_V_ALL if every bit of the
+ *                 result is 1, UAM_V_NONE if none is
+ *
+ * x, y, z are the same lane of a, b, c. Lanes and bytes are numbered from the most significant
+ * end, 0 first. Every sum, difference and product is cut to its lane unless it says
+ * otherwise; "limited" is replaced by the nearest value the lane can hold, as an unsigned or
+ * a signed number.
+ */
+#define UAM_VOPS(X)                                                                             \
+    X(AND,     "and",     2, 8,  NONE,    0)  /* x & y */                                       \
+    X(ANDC,    "andc",    2, 8,  NONE,    0)  /* x & ~y */                                      \
+    X(OR,      "or",      2, 8,  NONE,    0)  /* x | y */                                       \
+    X(XOR,     "xor",     2, 8,  NONE,    0)  /* x ^ y */                                       \
+    X(NOR,     "nor",     2, 8,  NONE,    0)  /* ~(x | y) */                                    \
+    X(SEL,     "sel",     3, 8,  NONE,    0)  /* y's bit where z's is 1, else x's */            \
+    X(ADD,     "add",     2, 15, NONE,    0)  /* x + y */                                       \
+    X(SUB,     "sub",     2, 15, NONE,    0)  /* x - y */                                       \
+    X(ADDUS,   "addus",   2, 15, NONE,    1)  /* x + y, limited, unsigned */                    \
+    X(ADDSS,   "addss",   2, 15, NONE,    1)  /* ... signed */                                  \
+    X(SUBUS,   "subus",   2, 15, NONE,    1)  /* x - y, limited, unsigned */                    \
+    X(SUBSS,   "subss",   2, 15, NONE,    1)  /* ... signed */                                  \
+    X(ADDC,    "addc",    2, 15, NONE,    0)  /* the carry out of x + y: 1 or 0 */              \
+    X(SUBC,    "subc",    2, 15, NONE,    0)  /* that of x + ~y + 1: 1 if x >= y, unsigned */   \
+    X(AVGU,    "avgu",    2, 15, NONE,    0)  /* (x + y + 1) >> 1, the sum whole, unsigned */   \
+    X(AVGS,    "avgs",    2, 15, NONE,    0)  /* ... signed */                                  \
+    X(MINU,    "minu",    2, 15, NONE,    0)  /* the lesser, unsigned */                        \
+    X(MINS,    "mins",    2, 15, NONE,    0)  /* ... signed */                                  \
+    X(MAXU,    "maxu",    2, 15, NONE,    0)  /* the greater, unsigned */                       \
+    X(MAXS,    "maxs",    2, 15, NONE,    0)  /* ... signed */                                  \
+    X(CMPEQ,   "cmpeq",   2, 15, NONE,    2)  /* all ones if x == y, else 0 */                  \
+    X(CMPGTU,  "cmpgtu",  2, 15, NONE,    2)  /* ... x > y, unsigned */                         \
+    X(CMPGTS,  "cmpgts",  2, 15, NONE,    2)  /* ... signed */                                  \
+    /* by the count y: as SHL, LSHR and ASHR take one (W or more shifts every bit out, SAR     \
+     * leaving the sign), or with the immediate UAM_V_MODULO by y mod W */                      \
+    X(SHL,     "shl",     2, 15, MODULO,  0)  /* x << y */                                      \
+    X(SHR,     "shr",     2, 15, MODULO,  0)  /* x >> y, zeros in */                            \
+    X(SAR,     "sar",     2, 15, MODULO,  0)  /* x >> y, the sign in */                         \
+    X(ROTL,    "rotl",    2, 15, NONE,    0)  /* x rotated left by y mod W */                   \
+    X(SHLI,    "shli",    1, 15, SHIFT,   0)  /* the same by the immediate, below W */          \
+    X(SHRI,    "shri",    1, 15, SHIFT,   0)                                                    \
+    X(SARI,    "sari",    1, 15, SHIFT,   0)                                                    \
+    X(ROTLI,   "rotli",   1, 15, SHIFT,   0)                                                    \
+    X(BSHL,    "bshl",    1, 1,  BYTES,   0)  /* a << 8 * imm, as one integer */                \
+    X(BSHR,    "bshr",    1, 1,  BYTES,   0)  /* a >> 8 * imm, zeros in */                      \
+    X(CONCAT,  "concat",  2, 1,  BYTES,   0)  /* the 16 bytes from byte imm of a, b on */       \
+    X(SPLAT,   "splat",   1, 15, LANE,    0)  /* lane imm of a in every lane */                 \
+    /* byte by byte: of the 32 bytes of a, then b, the one z's low five bits number */          \
+    X(PERM,    "perm",    3, 1,  NONE,    0)                                                    \
+    X(MERGEH,  "mergeh",  2, 15, NONE,    0)  /* a's lane 0, b's 0, a's 1, b's 1, ... */        \
+    X(MERGEL,  "mergel",  2, 15, NONE,    0)  /* the same of the lanes of the lower halves */   \
+    /* a's lanes, then b's, each in W / 2 bits */                                               \
+    X(PACK,    "pack",    2, 14, NONE,    0)  /* the low half of the lane */                    \
+    X(PACKUU,  "packuu",  2, 14, NONE,    1)  /* unsigned, limited to unsigned */               \
+    X(PACKSU,  "packsu",  2, 14, NONE,    1)  /* signed, limited to unsigned */                 \
+    X(PACKSS,  "packss",  2, 14, NONE,    1)  /* signed, limited to signed */                   \
+    X(UNPACKH, "unpackh", 1, 7,  NONE,    0)  /* a's upper half's lanes, signed, in 2 * W bits */ \
+    X(UNPACKL, "unpackl", 1, 7,  NONE,    0)  /* ... its lower half's */                        \
+    X(MUL,     "mul",     2, 15, NONE,    0)  /* x * y */                                       \
+    X(MULADD,  "muladd",  3, 15, NONE,    0)  /* x * y + z */                                   \
+    /* whole products, in 2 * W bits, of every second lane */                                   \
+    X(MULEU,   "muleu",   2, 7,  NONE,    0)  /* the lanes 0, 2, ..., unsigned */               \
+    X(MULES,   "mules",   2, 7,  NONE,    0)  /* ... signed */                                  \
+    X(MULOU,   "mulou",   2, 7,  NONE,    0)  /* the lanes 1, 3, ..., unsigned */               \
+    X(MULOS,   "mulos",   2, 7,  NONE,    0)  /* ... signed */                                  \
+    /* in each 32 bits: c's and the products of a's and b's lanes there, the sum exact before  \
+     * it is cut, or limited with UAM_V_SATURATE, as signed as a's lanes */                     \
+    X(MSUM,    "msum",    3, 3,  MSUM,    1)
+
+typedef enum uam_vop_op {
+#define UAM_X_ENUM(name, mn, nsrc, widths, imm, sum) UAM_V_##name,
+    UAM_VOPS(UAM_X_ENUM)
+#undef UAM_X_ENUM
+    UAM_V__COUNT
+} uam_vop_op;
+
+/* What an operation's immediate may be. */
+enum uam_vop_imm {
+    UAM_VI_NONE,     /* 0 */
+    UAM_VI_MODULO,   /* 0 or UAM_V_MODULO */
+    UAM_VI_SHIFT,    /* a count below the lane width */
+    UAM_VI_BYTES,    /* a number of bytes, 0 to 15 */
+    UAM_VI_LANE,     /* the number of a lane */
+    UAM_VI_MSUM,     /* any of UAM_V_A_SIGNED, _B_SIGNED and _SATURATE */
+};
+#define UAM_V_MODULO    1u   /* SHL, SHR, SAR: the counts modulo the lane width */
+#define UAM_V_A_SIGNED  1u   /* MSUM: a's lanes and c's are signed */
+#define UAM_V_B_SIGNED  2u   /* MSUM: b's lanes are signed */
+#define UAM_V_SATURATE  4u   /* MSUM: the sums are limited */
+
+/* The summary. UAM_V_SATURATED is made to be ORed into a sticky flag. */
+#define UAM_V_SATURATED 1u
+#define UAM_V_ALL       1u
+#define UAM_V_NONE      2u
+
+/* Static description of an operation, indexed by uam_vop_op. */
+typedef struct uam_vopinfo {
+    const char *name;
+    uint8_t n_src;     /* the slots it reads: a, a and b, or all three */
+    uint8_t widths;    /* W / 8 of each lane width it has, ORed */
+    uint8_t imm;       /* enum uam_vop_imm */
+    uint8_t summary;   /* 0: none; 1, 2: above */
+} uam_vopinfo;
+
+extern const uam_vopinfo uam_vopinfo_table[UAM_V__COUNT];
+
+#define UAM_VOP_SLOT_BYTES 16u
+
+/* May operation op at lane width w have the immediate imm? */
+bool uam_vop_imm_ok(uam_vop_op op, unsigned w, unsigned imm);
+
 /* TRAP classes (section 7.3). */
 typedef enum uam_trap_class {
     UAM_TRAP_EXCEPTION, /* guest exception: isa->take_exception(cause, tval) */
@@ -386,6 +518,14 @@ static inline unsigned uam_insn_offset(const uam_insn *in)
 {
     return (in->op == UAM_OP_LD || (in->op == UAM_OP_ST && !(in->flags & UAM_ACC_X)))
          ? in->aux : 0;
+}
+
+/* A VOP's operation, immediate, and the register file offset of a slot: 0 d, 1 a, 2 b, 3 c. */
+static inline uam_vop_op uam_vop_kind(const uam_insn *in) { return (uam_vop_op)(in->flags & 0xFFu); }
+static inline unsigned uam_vop_imm(const uam_insn *in) { return in->flags >> 8; }
+static inline uint32_t uam_vop_slot(const uam_insn *in, unsigned k)
+{
+    return (in->aux >> 8 * k & 0xFFu) * UAM_VOP_SLOT_BYTES;
 }
 
 typedef struct uam_block {
@@ -556,6 +696,19 @@ uam_ref uam_fop(uam_builder *b, uam_opcode op, unsigned w, uint32_t aux, uam_ref
                 uam_ref bb, uam_ref env);
 uam_ref uam_fma(uam_builder *b, unsigned w, uint32_t aux, uam_ref a, uam_ref bb, uam_ref c,
                 uam_ref env);
+
+/* V profile (section 7.9). uam_vop: d, a, bb and c are offsets of slots in the register file
+ * (multiples of 16 below 4096: others make a block the verifier refuses), 0 for those the
+ * operation does not read; its summary if asked for, else NONE. */
+uam_ref uam_vop(uam_builder *b, uam_vop_op op, unsigned w, unsigned imm, uint32_t d, uint32_t a,
+                uint32_t bb, uint32_t c, bool summary);
+/* 16 bytes at addr to slot `off` or from it: two 64-bit accesses with `flags` (big-endian with
+ * UAM_ACC_BE: the first byte in memory is the slot's most significant), the one at addr
+ * first, each with every rule of an LD or ST. A load writes the slot after both. addr is of
+ * the block's address width; the caller sees to it that addr + 8 does not wrap where its
+ * architecture says something else. */
+void    uam_vld(uam_builder *b, unsigned flags, uint32_t off, uam_ref addr);
+void    uam_vst(uam_builder *b, unsigned flags, uam_ref addr, uint32_t off);
 
 /*
  * Costs (a hart on a cycle clock). uam_lift_cycles: does this block charge costs (a hart

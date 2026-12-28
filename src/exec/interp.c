@@ -29,6 +29,7 @@
 
 #include "../ir/ir_eval.h"
 #include "execops.h"
+#include "vop.h"
 
 /* Value of an operand at width w. */
 static inline uint64_t opnd(const uam_block *blk, const uint64_t *t, uam_ref r, unsigned w)
@@ -46,6 +47,18 @@ static uint64_t eval_pure(const uam_insn *in, uint64_t x, uint64_t y, uint64_t z
         return r;
     fprintf(stderr, "uam interp: opcode %u is not pure\n", in->op);
     abort();
+}
+
+/* A V op (docs/uam-isa.md section 7.9): its function in vop.c, on the slots; its summary, if
+ * it has one. Out of line as an F op is. */
+static __attribute__((noinline)) void exec_vop(uam_cpu *cpu, const uam_insn *in, uint64_t *t)
+{
+    uint8_t *rf = cpu->regfile;
+    const uint32_t s = uam_vop_entry_of(in)->fn(rf + uam_vop_slot(in, 0), rf + uam_vop_slot(in, 1),
+                                                rf + uam_vop_slot(in, 2), rf + uam_vop_slot(in, 3),
+                                                uam_vop_imm(in));
+    if (!uam_ref_is_none(in->dst))
+        t[in->dst] = s;
 }
 
 /* An F op (docs/uam-isa.md section 7.8), insn i of the block: a call of the core's entry
@@ -413,6 +426,9 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
         case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
         case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS:
             t[in->dst] = exec_fop(cpu, blk, t, i);
+            break;
+        case UAM_OP_VOP:
+            exec_vop(cpu, in, t);
             break;
         case UAM_OP_FENV:   /* its FMA, right after it, reads its operand */
             break;

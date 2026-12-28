@@ -300,7 +300,7 @@ typedef struct uam_isa {
     const uam_isa_reg_space *reg_spaces;
     unsigned                 n_reg_spaces;
 
-    /* IR profiles this module's lifter may emit (UAM_PROFILE_F, ir.h); 0: base ops only.
+    /* IR profiles this module's lifter may emit (UAM_PROFILE_*, ir.h); 0: base ops only.
      * Every hart of the ISA gets them; sealing refuses a pass placed on such a hart that
      * does not know them (uam_pass.profiles). */
     uint32_t                 profiles;

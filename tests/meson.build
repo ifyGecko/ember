@@ -489,6 +489,11 @@ test('fprofile', executable('test_fprofile', 'unit/test_fprofile.c', dependencie
 test('fprofile-portable', executable('test_fprofile_portable', 'unit/test_fprofile.c',
     c_args: ['-DUAM_FP_PORTABLE'], link_whole: fp_portable, dependencies: core_dep),
   args: [fp_vectors], suite: 'unit', kwargs: std)
+# The V profile (section 7.9): every V op at every lane width against an independent model,
+# on the interpreter and the JIT, as built and optimized; V ops among reads and writes of the
+# slots they name; the IR's rules for them and the fit rule (tests/unit/test_vprofile.c).
+test('vprofile', executable('test_vprofile', 'unit/test_vprofile.c', dependencies: core_dep),
+  suite: 'unit', kwargs: std)
 # The x86-64 JIT's native F ops (REDESIGN 20.4, 20.8) against the core: every op the native
 # path may take over aimed operands, every rule set and environment, and the cold path's
 # count where the rules send an op to the core (tests/unit/test_fp_host.c). Longer:

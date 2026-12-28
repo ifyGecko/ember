@@ -17,6 +17,13 @@ const uam_opinfo uam_opinfo_table[UAM_OP__COUNT] = {
 #undef UAM_X_INFO
 };
 
+const uam_vopinfo uam_vopinfo_table[UAM_V__COUNT] = {
+#define UAM_X_INFO(name, mn, nsrc, widths, imm, sum) \
+    [UAM_V_##name] = { mn, nsrc, widths, UAM_VI_##imm, sum },
+    UAM_VOPS(UAM_X_INFO)
+#undef UAM_X_INFO
+};
+
 /* ---- growth helpers ---------------------------------------------------- */
 
 static bool grow(void **ptr, uint32_t *cap, uint32_t need, size_t elem)
@@ -322,6 +329,56 @@ uam_ref uam_fma(uam_builder *b, unsigned w, uint32_t aux, uam_ref a, uam_ref bb,
     uam_emit(b, UAM_OP_FENV, 32, 0, 0, NONE, env, NONE, NONE, 0);
     return uam_emit(b, UAM_OP_FMA, w, 0, aux, NONE, a, bb, c,
                     uam_fop_dst_width(UAM_OP_FMA, w, aux));
+}
+
+/* ---- the V profile ---------------------------------------------------------- */
+
+bool uam_vop_imm_ok(uam_vop_op op, unsigned w, unsigned imm)
+{
+    switch ((enum uam_vop_imm)uam_vopinfo_table[op].imm) {
+    case UAM_VI_NONE:   return imm == 0;
+    case UAM_VI_MODULO: return imm <= UAM_V_MODULO;
+    case UAM_VI_SHIFT:  return imm < w;
+    case UAM_VI_BYTES:  return imm < 16;
+    case UAM_VI_LANE:   return imm < 128 / w;
+    case UAM_VI_MSUM:   return imm <= (UAM_V_A_SIGNED | UAM_V_B_SIGNED | UAM_V_SATURATE);
+    }
+    return false;
+}
+
+uam_ref uam_vop(uam_builder *b, uam_vop_op op, unsigned w, unsigned imm, uint32_t d, uint32_t a,
+                uint32_t bb, uint32_t c, bool summary)
+{
+    /* What the fields cannot hold makes an operation that does not exist. */
+    const uint32_t any = d | a | bb | c;
+    const bool fits = any < 256 * UAM_VOP_SLOT_BYTES && any % UAM_VOP_SLOT_BYTES == 0 && imm < 256;
+    const uint32_t s = UAM_VOP_SLOT_BYTES;
+    return uam_emit(b, UAM_OP_VOP, w, fits ? (unsigned)op | imm << 8 : 0xFFu,
+                    fits ? d / s | a / s << 8 | bb / s << 16 | c / s << 24 : 0, NONE, NONE, NONE, NONE,
+                    summary ? 32 : 0);
+}
+
+/* The address of the second half. */
+static uam_ref v_second(uam_builder *b, uam_ref addr)
+{
+    return uam_binop(b, UAM_OP_ADD, b->addr_width, addr, uam_imm(b, 8));
+}
+
+void uam_vld(uam_builder *b, unsigned flags, uint32_t off, uam_ref addr)
+{
+    const uint32_t first = flags & UAM_ACC_BE ? 8 : 0;   /* the first bytes' half */
+    uam_ref x = uam_ld(b, 64, flags, addr, NONE);
+    uam_ref y = uam_ld(b, 64, flags, v_second(b, addr), NONE);
+    uam_put(b, 64, off + first, x, NONE);
+    uam_put(b, 64, off + 8 - first, y, NONE);
+}
+
+void uam_vst(uam_builder *b, unsigned flags, uam_ref addr, uint32_t off)
+{
+    const uint32_t first = flags & UAM_ACC_BE ? 8 : 0;
+    uam_ref x = uam_get(b, 64, off + first), y = uam_get(b, 64, off + 8 - first);
+    uam_st(b, 64, flags, addr, x, NONE);
+    uam_st(b, 64, flags, v_second(b, addr), y, NONE);
 }
 
 /* ---- costs (a hart on a cycle clock) ------------------------------------- */

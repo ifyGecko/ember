@@ -200,6 +200,33 @@ static bool check_fop(vstate *v, const uam_insn *in)
     return ok && define(v, in->dst, uam_fop_dst_width(op, W, aux));
 }
 
+/* A V op (section 7.9). */
+static bool check_vop(vstate *v, const uam_insn *in)
+{
+    if (!v->ctx || !(v->ctx->profiles & UAM_PROFILE_V))
+        return fail(v, "a V op in a block of an ISA that declares no V profile");
+    const uam_vop_op op = uam_vop_kind(in);
+    if ((unsigned)op >= UAM_V__COUNT)
+        return fail(v, "no such V operation (%u), or a slot that is none", (unsigned)op);
+    const uam_vopinfo *vi = &uam_vopinfo_table[op];
+    const unsigned W = in->width;
+    if (W < 8 || !(vi->widths & W / 8))
+        return fail(v, "%s has no %u-bit lanes", vi->name, W);
+    if (!uam_vop_imm_ok(op, W, uam_vop_imm(in)))
+        return fail(v, "%s: immediate %u out of range", vi->name, uam_vop_imm(in));
+    for (unsigned k = 0; k < 4; k++) {
+        if (k > vi->n_src && uam_vop_slot(in, k))
+            return fail(v, "%s: a slot the operation does not read is not 0", vi->name);
+        if (uam_vop_slot(in, k) + UAM_VOP_SLOT_BYTES > v->ctx->regfile_size)
+            return fail(v, "%s: slot at %u out of range", vi->name, uam_vop_slot(in, k));
+    }
+    const bool summary = !uam_ref_is_none(in->dst);
+    if (summary && !vi->summary)
+        return fail(v, "%s has no summary", vi->name);
+    return none(v, in->a, "a") && none(v, in->b, "b") && none(v, in->c, "c")
+        && define(v, in->dst, summary ? 32 : 0);
+}
+
 static bool check_insn(vstate *v, const uam_insn *in, unsigned aw)
 {
     const unsigned W = in->width;
@@ -418,6 +445,9 @@ static bool check_insn(vstate *v, const uam_insn *in, unsigned aw)
     case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS: case UAM_OP_FENV:
         return check_fop(v, in);
 
+    case UAM_OP_VOP:
+        return check_vop(v, in);
+
     case UAM_OP__COUNT:
         break;
     }
@@ -518,7 +548,7 @@ bool uam_verify(const uam_block *blk, const uam_verify_ctx *ctx, char *err, size
             ok = fail(&v, "commit rule: may-fault op after a register write in the same instruction");
             break;
         }
-        if (in->op == UAM_OP_PUT)
+        if (in->op == UAM_OP_PUT || in->op == UAM_OP_VOP)
             put_seen = true;
         bool term = is_terminator(in);
         bool last = v.idx + 1 == blk->n_insn;

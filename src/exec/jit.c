@@ -920,10 +920,11 @@ bool jit_hf_wanted(const uam_jit *j, const uam_block *blk, uint32_t i)
  * The inline data-TLB path cannot observe the register file, so it skips them. At a hard
  * point (an exit, a C call that may read the register file, a breakpoint) nothing is
  * pending. Only ISA helpers write the register file behind the block's back, and they
- * are hard points, so a replay never undoes a write made since. The interpreter does
+ * are hard points, so a replay never undoes a write made since. A V op names the slots it
+ * touches: it is a read of its sources, then a write of its destination done in place. The interpreter does
  * every write in place; where the difference could be seen, the two agree. */
 
-enum { OK_NONE, OK_PUT, OK_GET, OK_SOFT, OK_HARD };
+enum { OK_NONE, OK_PUT, OK_GET, OK_VOP, OK_SOFT, OK_HARD };
 
 static bool guard_false(const uam_block *blk, const uam_insn *in)
 {
@@ -955,6 +956,8 @@ static uint8_t obs_kind(const uam_block *blk, const uam_insn *in, bool *first)
         return in->width >= 8 ? OK_PUT : OK_HARD;
     case UAM_OP_GET:
         return OK_GET;
+    case UAM_OP_VOP:
+        return OK_VOP;
     case UAM_OP_IMARK: {
         bool f = *first;
         *first = false;
@@ -1147,6 +1150,10 @@ bool jit_defer_analyze(uam_jit *j, const uam_block *blk)
         j->okind[i] = obs_kind(blk, in, &first);
         if ((j->okind[i] == OK_PUT || j->okind[i] == OK_GET) && in->aux + in->width / 8u > nb)
             nb = in->aux + in->width / 8u;
+        if (j->okind[i] == OK_VOP)
+            for (unsigned s = 0; s < 4; s++)
+                if (uam_vop_slot(in, s) + UAM_VOP_SLOT_BYTES > nb)
+                    nb = uam_vop_slot(in, s) + UAM_VOP_SLOT_BYTES;
     }
     if (!jit_grow(j, &j->kbytes, &j->cap_kb, nb + 1, 1))
         return false;
@@ -1169,6 +1176,11 @@ bool jit_defer_analyze(uam_jit *j, const uam_block *blk)
         case OK_GET:
             memset(j->kbytes + in->aux, 0, len);
             break;
+        case OK_VOP:
+            memset(j->kbytes + uam_vop_slot(in, 0), 1, UAM_VOP_SLOT_BYTES);
+            for (unsigned s = 1; s <= uam_vopinfo_table[uam_vop_kind(in)].n_src; s++)
+                memset(j->kbytes + uam_vop_slot(in, s), 0, UAM_VOP_SLOT_BYTES);
+            break;
         case OK_HARD:
             memset(j->kbytes, 0, nb);
             break;
@@ -1187,13 +1199,14 @@ bool jit_defer_analyze(uam_jit *j, const uam_block *blk)
             j->obs_start[i] = no;
             const uint8_t k = i < n ? j->okind[i] : OK_HARD;   /* the block's end */
             const uam_insn *in = i < n ? &blk->insn[i] : NULL;
-            if (k == OK_PUT) {
-                const unsigned len = in->width / 8u;
+            if (k == OK_PUT || k == OK_VOP) {
+                const uint32_t off = k == OK_VOP ? uam_vop_slot(in, 0) : in->aux;
+                const unsigned len = k == OK_VOP ? UAM_VOP_SLOT_BYTES : in->width / 8u;
                 const bool g = jit_guard_temp(in);
                 uint32_t keep = 0;
                 for (uint32_t p = 0; p < np; p++) {
                     const uam_insn *d = &blk->insn[j->pend[p]];
-                    const uint8_t m = cover(d->aux, d->width / 8u, in->aux, len);
+                    const uint8_t m = cover(d->aux, d->width / 8u, off, len);
                     if (m && j->dfr[i]) {
                         if (!g)
                             j->pend_live[p] &= (uint8_t)~m;   /* replayed after: it wins */
