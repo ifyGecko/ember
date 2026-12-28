@@ -1166,6 +1166,10 @@ if have_ppc64
      ['900', '60000', '150000', '195000', '500000', '832000', '880000', '930000', '970000', '1000000',
       '1060000', '1130000', '--'] + vec],
   ]
+  # gdb itself on the board (skipped without a gdb that knows 64-bit PowerPC).
+  test('gdb-ppc64', python,
+    args: [files('gdb/ppc64-gdb-check.py'), uam_run, fw_ppc64['selftest'], fw_ppc64['vectest']],
+    suite: 'gdb', kwargs: std)
   test('insn-limit-ppc64', sh,
     args: [files('runner/insn-limit-check.sh'), uam_run, 'ppc64-ref', fw_ppc64['smptest'], '0'],
     suite: 'runner', kwargs: std)

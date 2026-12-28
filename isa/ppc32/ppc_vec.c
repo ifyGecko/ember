@@ -593,7 +593,9 @@ void ppc_vec_dump(uam_cpu *cpu, FILE *out)
 /* gdb: the 71 registers of the view without the facility (ppc_system.c), then feature
  * power.altivec: vr0-vr31 (71-102), vscr (103), vrsave (104). A register without a number
  * follows the one before it. The 64-bit descriptor's view has them whether its model has the
- * facility or not, as its register file does. */
+ * facility or not, as its register file does: a view is the descriptor's (uam_isa.gdb), one for
+ * all the harts a stub serves, whose models may differ, and MIPS shows its FPU registers in the
+ * same way. Without the facility they are plain storage no instruction reaches. */
 #define NVR0   PPC_GDB_NREGS
 #define NVSCR  (NVR0 + 32)
 #define NVSAVE (NVR0 + 33)
