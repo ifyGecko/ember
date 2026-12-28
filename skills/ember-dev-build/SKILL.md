@@ -66,8 +66,9 @@ of working around it**:
   F/D, 64-bit), ARMv7-A ARM/Thumb-2 LE and BE8 (no VFP/NEON, security/virtualization
   extensions, LPAE, BE32, no ARMv7-M: a Cortex-M image is out of scope; no AArch64), x86-64
   (real, protected, virtual-8086, long mode, SMM, x87/MMX/SSE/SSE2; no AVX, no VMX/SVM, no
-  TXT/SGX), 32-bit PowerPC with the FPU, classic (BATs, hashed page table) or Book E (no
-  AltiVec, SPE, 40x/8xx), 8-bit AVR (AVRe, AVRe+, AVRxm, AVRxt, AVRrc), AVR32A/B, 8-bit PIC
+  TXT/SGX), 32-bit PowerPC with the FPU, classic (BATs, hashed page table; AltiVec as an
+  option) or Book E (no SPE, 40x/8xx), 64-bit PowerPC (SLB, hashed page table, AltiVec as an
+  option; big-endian, no hypervisor state, no VSX), 8-bit AVR (AVRe, AVRe+, AVRxm, AVRxt, AVRrc), AVR32A/B, 8-bit PIC
   (baseline, mid-range, enhanced, PIC18; no PIC24/dsPIC), 8051 (8051, 8052, CIP-51-style), 6502
   (NMOS, 2A03, 65C02; no 65816), Z80 (NMOS, CMOS) and Xtensa LX106/LX6/LX7 LE and BE (no
   TIE instructions, one privilege ring). Check `include/uam/isa/` of the pinned checkout, in
@@ -90,9 +91,9 @@ scripts/new-emulation.sh <board> --dir <project-dir> --recon RECON.md \
 ```
 - `--dir .` scaffolds into the current session directory (next to `RECON.md`). Existing files
   are never overwritten.
-- `--isa`: `mips32be mips32le rv32 arm armeb x86_64 ppc avr avr32 pic pic32 mcs51 m6502 z80
+- `--isa`: `mips32be mips32le rv32 arm armeb x86_64 ppc ppc64 avr avr32 pic pic32 mcs51 m6502 z80
   xtensa xtensaeb`; `--model` picks the reference CPU model of a family (`ppc`: classic,
-  booke; `avr`: eplus, e, xm, xt, rc; `avr32`: a, b; `pic`: pic18, baseline, mid, enhanced;
+  booke, altivec; `ppc64`: base, altivec; `avr`: eplus, e, xm, xt, rc; `avr32`: a, b; `pic`: pic18, baseline, mid, enhanced;
   `pic32`: mx, mm, mz; `mcs51`: 8052, 8051, cip51; `m6502`: nmos, 2a03, 65c02, r65c02; `z80`:
   nmos, cmos; `xtensa*`: lx6, lx106, lx7). The memory map, reset vector, CPU model call and
   interrupt example follow ember's reference board of that ISA (the table in

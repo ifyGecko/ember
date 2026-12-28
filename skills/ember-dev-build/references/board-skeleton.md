@@ -75,7 +75,8 @@ bus (physical) addresses; RECON's numbers replace them.
 | `rv32` | `uam_isa_rv32` | RAM at 0x80000000 | 0x80000000 | inputs `msi`, `mti`, `mei` (mip bits 3, 7, 11) |
 | `arm`, `armeb` | `uam_isa_arm`, `uam_hart_set_big_endian` (true for `armeb`, BE8); `uam_arm_configure` (`uam_arm_ref`) | RAM at 0 | 0 | inputs `irq`, `fiq`; the generic timer's outputs `cntp`, `cntv` |
 | `x86_64` | the PC template (`pc-platform.md`) | RAM below the hole and above 4 GiB, flash ending at 4 GiB | 0xFFFFFFF0 | inputs `intr` (from the local APIC), `nmi`, `smi`, `init`, `a20m`; ports `inta` (to the local APIC's `inta`), `cpuid`, `smm` needed, `sipi` and `tsc` offered (the local APIC's `startup` and `tsc`) |
-| `ppc` (classic, booke) | `uam_isa_ppc32`; `uam_ppc_configure` (`uam_ppc_ref`, `uam_ppc_booke_ref`; the watchdog's ports `reset-core`, `reset-chip`, `reset-system` joined to `reset:cpu`/`reset:system`) | RAM at 0 (64 MiB), boot ROM 0xFFF00000 (1 MiB) | 0xFFF00100; Book E 0xFFFFFFFC | inputs `int0`..`int7` (wired-OR external pin), `mcp`, `sreset`, `cint` (Book E critical) |
+| `ppc` (classic, booke, altivec) | `uam_isa_ppc32` (altivec: `uam_isa_ppc32v`, `uam_ppc_vec_ref`); `uam_ppc_configure` (`uam_ppc_ref`, `uam_ppc_booke_ref`; the watchdog's ports `reset-core`, `reset-chip`, `reset-system` joined to `reset:cpu`/`reset:system`) | RAM at 0 (64 MiB), boot ROM 0xFFF00000 (1 MiB) | 0xFFF00100; Book E 0xFFFFFFFC | inputs `int0`..`int7` (wired-OR external pin), `mcp`, `sreset`, `cint` (Book E critical) |
+| `ppc64` (base, altivec) | `uam_isa_ppc64`; `uam_ppc_configure` (`uam_ppc64_ref`, `altivec` set for the second) | RAM at 0 (64 MiB; the vectors are in it), boot ROM 0xFFF00000 (1 MiB) | 0xFFF00100 | inputs `int0`..`int7` (wired-OR external pin), `mcp`, `sreset` |
 | `avr` (eplus, e, xm, xt, rc) | `uam_isa_avr`; `uam_avr_configure` (`uam_avr_<m>_ref`) | flash (ROM) at 0; SRAM at `UAM_AVR_DATA_BASE` (0x800000) + its data address; an `io` catch-all over the I/O space; xt/rc: flash also at data 0x4000 | 0 | input `irq<n>` = interrupt vector n; AVRxm/xt levels: `uam_avr_set_irq_level`; flag-clearing acknowledge: port `ack<n>` (notify, joined to the peripheral); SPM: port `spm` |
 | `avr32` (a, b) | `uam_isa_avr32`; `uam_avr32_configure` (`uam_avr32a_ref`, `uam_avr32b_ref`) | A: RAM at 0, code memory 0x80000000; B: code memory at 0, RAM 0x10000000; the stock `uam_avr32_intc` at 0xFFFF0800 | A 0x80000000, B 0xA0000000 | inputs `int0`..`int3` (from the interrupt controller), `nmi`; COUNT/COMPARE is the output `compare` |
 | `pic` (pic18, baseline, mid, enhanced) | `uam_isa_pic`; `uam_pic_configure` (`uam_pic18_ref`, `uam_pic_<m>_ref`) + the hart's port `reset` joined to `reset:system` | flash at 0; data RAM at `UAM_PIC_DATA_BASE` (0x800000) mapped under everything (SFRs sit among the general-purpose bytes); PIC18: an `sfr` catch-all over 0xF60-0xFFF | 0; baseline the last word | inputs `periph`, `low` (PIC18 IPEN); INTCON's own flags: `uam_pic_intcon_set` |
@@ -95,7 +96,7 @@ Where each `--isa` lives in ember, and the name RECON.md gives the architecture
 | `rv32` | `rv32` | `boards/rv32_ref.c` | `riscv.h` |
 | `arm`, `armeb` | `arm`, `armeb` | `boards/arm_ref.c` | `arm.h` |
 | `x86_64` | `x86_64` (also `x86_16`, `x86_32` stages of the same PC) | `boards/x86_64_ref.c` | `x86.h` |
-| `ppc` | `ppc32` | `boards/ppc_ref.c` | `ppc.h` |
+| `ppc`, `ppc64` | `ppc32`, `ppc64` | `boards/ppc_ref.c`, `ppc64_ref.c` | `ppc.h` |
 | `avr`, `avr32` | `avr`, `avr32` | `boards/avr_ref.c`, `avr32_ref.c` | `avr.h`, `avr32.h` |
 | `pic` (`baseline`, `mid`, `enhanced`, `pic18`) | `pic-baseline`, `pic-mid`, `pic-enhanced`, `pic18` | `boards/pic_ref.c` | `pic.h` |
 | `mcs51` | `mcs51` | `boards/mcs51_ref.c` | `mcs51.h` |

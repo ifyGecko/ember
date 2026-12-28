@@ -1,7 +1,8 @@
 # UAM Firmware Emulator — Architecture
 
 Status (the phases are the plan of section 7): phases 1 and 2 implemented, plus more ISAs (MIPS32 with a TLB, ARMv7-A with an
-MMU, x86-64, 32-bit PowerPC with the classic and the Book E MMU, 8-bit AVR in every core family, AVR32A
+MMU, x86-64, 32-bit PowerPC with the classic and the Book E MMU, 64-bit PowerPC with the segment
+lookaside buffer and the hashed page table, 8-bit AVR in every core family, AVR32A
 and AVR32B, 8-bit PIC in four core families, the 8051 in three core models, the 6502 in
 three core models, the Z80, Xtensa in three core models and both byte orders),
 phase 3 (snapshots, coverage, compare logging, the fuzz harness, guards, site
@@ -9,7 +10,8 @@ lists, boundary files and the fuzz brain) and the JIT from phase 4. IR, interpre
 JIT with block chaining for x86-64 and AArch64 hosts, bus (priorities, device byte order, ROM devices, aliases,
 watchpoints, dirty-page tracking), RV32IMAC (`rv32-ref` board), MIPS32 big/little-endian
 (`mips-ref` / `mipsel-ref` boards), ARMv7-A, ARM and Thumb-2, little-endian and BE8
-(`arm-ref` / `armeb-ref` boards), x86-64 (`x86_64-ref`), 32-bit PowerPC (`ppc-ref`), 8-bit AVR
+(`arm-ref` / `armeb-ref` boards), x86-64 (`x86_64-ref`), 32-bit PowerPC (`ppc-ref`), 64-bit PowerPC (`ppc64-ref`),
+both with the vector facility as an option, 8-bit AVR
 (`avr-ref`), AVR32 (`avr32-ref`), 8-bit PIC (`pic-ref`), PIC32 (`pic32-ref`, on the MIPS32
 module), the 8051 (`mcs51-ref`), the 6502
 (`6502-ref`), the Z80 (`z80-ref`), Xtensa (`xtensa-ref` / `xtensaeb-ref`), host
@@ -338,7 +340,7 @@ devices/          clint.c plic.c gic.c uart16550.c test_finisher.c unknown_mmio.
                   ipi.c i8237.c fdc.c vga.c vga_present.c (the VGA presenter) lpt.c gptimer.c
                   avr32_intc.c mcs51_timer.c
                   mcs51_serial.c mcs51_port.c z80_ctc.c pic32_intc.c ata_core.h (private)
-boards/           rv32_ref.c mips_ref.c arm_ref.c x86_64_ref.c ppc_ref.c avr_ref.c avr32_ref.c
+boards/           rv32_ref.c mips_ref.c arm_ref.c x86_64_ref.c ppc_ref.c ppc64_ref.c avr_ref.c avr32_ref.c
                   pic_ref.c pic32_ref.c mcs51_ref.c m6502_ref.c z80_ref.c xtensa_ref.c stock.c mmio_rules.c (uam_board_add_mmio_rules,
                   any board)
 fuzz/             harness.c frontend_replay.c (the harness and the replay frontend),
@@ -427,7 +429,8 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   core: what they keep, what they send to it, the host's MXCSR)
                   and one per ISA:
                   test_riscv.c
-                  test_mips.c test_arm.c test_x86.c test_ppc.c test_ppc_vec.c test_avr.c test_avr32.c
+                  test_mips.c test_arm.c test_x86.c test_ppc.c test_ppc_vec.c test_ppc64.c
+                  test_ppc64_mmu.c test_avr.c test_avr32.c
                   test_pic.c test_mcs51.c test_m6502.c test_z80.c test_xtensa.c
 tests/cov/        cov-check.sh  (block-coverage maps across backends)
 tests/fuzz/       fuzz-check.sh fuzztarget.h  (the harness on planted-bug firmware, all ISAs)
@@ -477,6 +480,7 @@ tests/runner/     runner-check.sh  (uam-run's debugging options: --log-pc, --dum
                   stop, count, delay and snapshots, with fuzzing; interpreter and JIT alike)
                   names-check.sh  (hart= and space= on the options, on rv32-mips-test)
 tests/gdb/        gdb-check.py  (the gdb stub over the remote protocol, four processors)
+                  ppc64-gdb-check.py  (gdb itself on ppc64-ref)
                   mixed-gdb-check.py  (a stub per ISA on rv32-mips-test)
 tests/monitor/    monitor-check.py  (the monitor over its ways in, uam-mon)
                   monitor-names-check.py  (hart= and space= in its commands, on rv32-mips-test)
@@ -493,15 +497,15 @@ tests/mixed/      rv.c mips.c mixed.h rv-start.S mips-start.S rv.ld mips.ld  (an
 tests/smp/        smp_test.h  (one multiprocessor self-test for RISC-V, MIPS, ARM, PowerPC)
 tests/bench/      bench.c meson.build meson_options.txt x86-start.S x86.ld pic32.ld  (one C
                   benchmark for every guest ISA but the 8-bit PIC, a meson project of its own;
-                  os.c os-{mips,ppc,x86}.S os-{mips,ppc,x86}.ld: an operating-system workload
+                  os.c os-{mips,ppc,ppc64,x86}.S os-{mips,ppc,ppc64,x86}.ld: an operating-system workload
                   and its variants, tools/xbench.sh --os (os-h4 and os-h4p, built from it in
-                  tests/firmware-{x86,ppc,mips}, are firmware tests); `meson test --suite bench`
+                  tests/firmware-{x86,ppc,ppc64,mips}, are firmware tests); `meson test --suite bench`
                   checks it, tools/xbench.sh times it); recbench.c (what a recorder and a
                   replayer cost an entry; built with the tests, run by hand); fpbench.c (what an operation of
                   the software floating-point core costs; built with the tests, run by hand);
                   fbench.c (float kernels for x86 SSE, the x87, PowerPC and PIC32MZ: the
-                  x86-fbench, x87-fbench, ppc-fbench and pic32-fbench rows, tools/xbench.sh
-                  --float)
+                  x86-fbench, x87-fbench, ppc-fbench, pic32-fbench, ppc64-fbench and (with
+                  the vector facility) ppc64-fbench-vec rows, tools/xbench.sh --float)
 tests/firmware/       start.S selftest.c nettest.c smpstart.S smptest.c fuzztarget.c irqtarget.c
                       heaptarget.c consoletest.c consoletest.script linktest.c domaintest.c
                       echotest.c kbdtest.c link.ld  (RISC-V; the console test: scripted input;
@@ -515,8 +519,10 @@ tests/firmware-arm/   start.S selftest.c smpstart.S smptest.c fuzztarget.c link.
                       Thumb-2 builds)
 tests/firmware-ppc/   start.S selftest.c smpstart.S smptest.c fuzztarget.c vectest.c link.ld start-booke.S
                       link-booke.ld  (32-bit PowerPC; Book E: the self-test for that model)
-tests/firmware-ppc64/ start.S selftest.c mmutest.c mmu.h smpstart.S smptest.c link.ld  (64-bit
-                      PowerPC; mmutest: translation; ../firmware-ppc/vectest.c is built here too)
+tests/firmware-ppc64/ start.S selftest.c mmutest.c mmu.h smpstart.S smptest.c link.ld
+                      link-high.ld  (64-bit PowerPC; mmutest: translation; vectest.c and
+                      fuzztarget.c of ../firmware-ppc are built here too, the second also above
+                      4 GiB with link-high.ld)
 tests/firmware-avr/   selftest.c gen_vectors.py fuzztarget.c  (8-bit AVR, one build per core
                       family, with avr-libc's start-up code)
 tests/firmware-avr32/ start.S selftest.c fuzztarget.c link-a.ld link-b.ld  (AVR32A and AVR32B)
@@ -607,7 +613,7 @@ devices.
   | MIPS32 | `hw0` .. `hw5` (Cause.IP2 .. IP7) | `timer`, `swint0`, `swint1` |
   | ARM | `irq`, `fiq` | `cntp`, `cntv` (the generic timers) |
   | x86-64 | `intr`, `nmi`, `smi`, `init`, `a20m` | |
-  | PowerPC | `int0` .. `int7`, `sreset`, `mcp`, `cint` | |
+  | PowerPC | `int0` .. `int7`, `sreset`, `mcp`, `cint` (32-bit) | |
   | AVR | `irq1` .. `irq63` (the vector numbers) | |
   | AVR32 | `int0` .. `int3`, `nmi` | `compare` |
   | 8-bit PIC | `periph`, `low` | |
@@ -704,7 +710,8 @@ devices.
   the NS16550A UART, a test finisher, RAM at 0 under the vectors), and `ppc-ref` (32-bit
   PowerPC, classic or with `-o model=booke` Book E: RAM at 0 under the vectors, a boot ROM under
   the reset vector (0xfff00100; Book E 0xfffffffc, in the boot page it maps at reset), a NS16550A
-  UART and a test finisher), and `x86_64-ref` (the PC/AT core devices, the APICs, HPET, PCI
+  UART and a test finisher) and `ppc64-ref` (64-bit PowerPC: RAM at 0 and at 4 GiB, the same
+  devices), both with `-o altivec=1` for the vector facility, and `x86_64-ref` (the PC/AT core devices, the APICs, HPET, PCI
   configuration, boot flash or a BIOS ROM; no chipset, storage or display; options in its file header
   and the README), and `avr-ref`
   (8-bit AVR, `-o model=` one of the five core families with the memory layout of a common part
@@ -734,7 +741,7 @@ devices.
   and the boards of two machines `pair-test` and `rv32-mips-pair-test` (docs/world.md). What
   goes in `boards/` and what in `tests/boards/`: the README, "What belongs where".
 - **Multiprocessor machines** (`-o cpus=N` on `rv32-ref`, `mips-ref`/`mipsel-ref`,
-  `arm-ref`/`armeb-ref`, `ppc-ref`, `x86_64-ref` and `xtensa-ref`/`xtensaeb-ref`): processors share the
+  `arm-ref`/`armeb-ref`, `ppc-ref`, `ppc64-ref`, `x86_64-ref` and `xtensa-ref`/`xtensaeb-ref`): processors share the
   bus and the clock and run in deterministic instruction slices (`--quantum`). A reservation
   ends with its processor's slice, so with `--quantum 1` or `2` a load-reserved /
   store-conditional loop never succeeds and the guest livelocks (at 3 or 4 it still may,
@@ -750,7 +757,7 @@ devices.
   IPI doorbells on the external interrupt input on PowerPC (whose `tlbie` reaches every
   processor of the machine), and on Xtensa each processor's own CCOMPARE timers (the board's
   devices interrupt the first processor; no multiprocessor test covers Xtensa yet).
-  `tests/smp/smp_test.h` is one self-test for RISC-V, MIPS, ARM and PowerPC
+  `tests/smp/smp_test.h` is one self-test for RISC-V, MIPS, ARM and PowerPC (32- and 64-bit)
   (x86: `tests/firmware-x86/smp.asm`): per-processor timer and IPI interrupts
   and a shared log written with atomics, whose hash depends on the interleaving. With
   `-o clock=unit` the processors keep time apart in rounds of time instead (below).
@@ -828,8 +835,10 @@ devices.
   `UAM_X86_SMRR_SINK`. Code-fetch checks: Intel's SMM_Code_Chk_En (`UAM_X86_FEAT_SMM_CODE_CHK`)
   and `uam_x86_set_smm_confine`, a machine check on an SMM fetch outside SMRAM.
   MSR_SMM_BLOCKED: `UAM_X86_FEAT_SMM_BLOCKED` with `uam_x86_set_package`.
-- **PowerPC** (`isa/ppc32`, `uam/isa/ppc.h`): one 32-bit user instruction set with the FPU,
-  big-endian, and two privileged architectures the CPU model selects per hart. The classic one
+- **PowerPC** (`isa/ppc32`, `uam/isa/ppc.h`): the user instruction set with the FPU, big-endian,
+  at 32 bits (`uam_isa_ppc32`) and at 64 (`uam_isa_ppc64`: the 64-bit instructions, 64-bit
+  addresses, and MSR[SF] to leave 64-bit mode). At 32 bits there are two privileged
+  architectures, which the CPU model selects per hart; at 64 there is one, below. The classic one
   (6xx/7xx/74xx, e300/e600): MSR with IR/DR, vectors at 0 or 0xfff00000, the decrementer, BATs,
   segment registers and the hashed page table. Book E (Power ISA III-E: e500/e200/440 class):
   IVPR/IVORs, the base, critical, machine-check and debug save/restore pairs (MCSRR and DSRR as
@@ -866,8 +875,16 @@ devices.
   On `uam_isa_ppc64` (`isa/ppc32/ppc64_mmu.c`) an address goes through the segment lookaside
   buffer, 32 or 64 entries as the model says and the guest's to fill, and the 64-bit hashed page
   table, with 4 KiB pages and the model's `large_pages`. A miss of the SLB is a segment interrupt
-  (0x380, 0x480), a miss of the table a storage interrupt. An entry replaced or invalidated drops
-  the hart's translations; `tlbie` drops every hart's. The hypervisor state is not modelled.
+  (0x380, 0x480), a miss of the table a storage interrupt. A page table entry says its page's size
+  with the values of `large_pte_lp`; one that says another size than its segment's is no match.
+  An SLB entry replaced or invalidated drops the hart's translations; `tlbie` drops its page's on
+  every hart, in each segment that maps it. Its caches cannot be kept (`hart.h`). The level is
+  Version 2.01 of the architecture, so `popcntb`, new in 2.02, is illegal. The hypervisor state
+  is not modelled. The debugger's view has the vector registers whether the model has the facility
+  or not, as a stub serves one description for harts whose models may differ; without it they are
+  plain storage. In an ELF for the ELFv2 ABI a symbol names the function's local entry point,
+  where every call arrives, and in one with descriptors (`.opd`) the code its descriptor names
+  (`loader.h`).
   Not modelled: Book E little-endian pages (E), debug address compares, the 40x and 8xx
   privileged architectures, AltiVec with Book E, and SPE.
 - **8-bit AVR** (`isa/avr8`, `uam/isa/avr.h`): one descriptor for every core family of the AVR
@@ -1433,7 +1450,7 @@ devices.
 
 Done outside the plan: MIPS32 (CP0, TLB, both byte orders), ARMv7-A (ARM and Thumb-2, CP15,
 short-descriptor MMU, generic timer, a GIC, little-endian and BE8), x86-64, 32-bit PowerPC (FPU,
-OEA MMU, decrementer; and Book E), 8-bit AVR, AVR32, 8-bit PIC, PIC32, the 8051, the 6502,
+OEA MMU, decrementer; and Book E), 64-bit PowerPC, PowerPC's vector facility, 8-bit AVR, AVR32, 8-bit PIC, PIC32, the 8051, the 6502,
 the Z80, Xtensa, host networking, links between emulations (a hub, three ways of keeping
 time, in one process or several), a gdb stub, the library build with
 an ABI handshake. ARMv7-M (the M-profile NVIC exception model) is still planned.
@@ -1464,7 +1481,7 @@ Implemented (`meson test -C build`):
   PIC32 with its FPU and DSP vectors, `test_xtensa_fpu`, the console-script test and the MIPS
   decoder checks. `meson compile -C build net-check` is separate.
 - Firmware self-tests: bare-metal RV32, MIPS32 (both byte orders), ARMv7 (built as ARM and
-  as Thumb-2 code, little-endian and BE8) and 32-bit PowerPC (integer, CR, branches, every
+  as Thumb-2 code, little-endian and BE8) and PowerPC, 32-bit and 64-bit (integer, CR, branches, every
   load/store form, exceptions, problem state, decrementer, the MMU, the FPU and its FPSCR,
   trace) programs that check themselves and report through the test finisher, run
   on the interpreter and on the JIT; the 8-bit AVR self-test on each core family (every flag
@@ -1561,7 +1578,7 @@ Implemented (`meson test -C build`):
   output, hart state at exit and `--state-digest` (one number for the component state and
   memory a snapshot would hold). The `identity` test checks that each row repeats and that
   both backends give one digest. The rows include the operating-system images os-h4 and
-  os-h4p on x86_64-ref, ppc-ref and mips-ref (self-checking: the host build's results are
+  os-h4p on x86_64-ref, ppc-ref, ppc64-ref and mips-ref (self-checking: the host build's results are
   compiled in). `tools/identity.sh code REF` compares the native code the JIT emits
   (`--jit-code`) on every row and every operating-system variant of tests/bench.
 - Snapshot determinism: `tests/snapshot/snapshot-check.sh` splits a run with `--save-snapshot`
@@ -1591,7 +1608,7 @@ Implemented (`meson test -C build`):
 - Coverage: `test_cov` covers `UAM_OP_COV` (verifier, printer, optimizer, saturation, prev
   chaining), passes (no-op and counting passes change nothing; failing or invalid ones stop
   the run), expected hit counts and edge buckets for a known loop on RV32, MIPS32 BE/LE and
-  ARMv7 (ARM and Thumb-2), 32-bit PowerPC, 8-bit AVR, AVR32, PIC18, the 8051, the 6502, the
+  ARMv7 (ARM and Thumb-2), 32-bit PowerPC, 64-bit PowerPC above 4 GiB, 8-bit AVR, AVR32, PIC18, the 8051, the 6502, the
   Z80 and Xtensa under the interpreter and the JIT with and without chaining, block mode, rejected sites,
   coverage off, and the exception observer on an illegal instruction on each ISA that has
   exceptions.
@@ -1643,6 +1660,9 @@ Implemented (`meson test -C build`):
   segments in on demand, runs problem-state code and switches between two processes;
   `smptest-mmu` is the multiprocessor self-test with every hart translated through one table;
   `switch` (built, not run by the suite) is the process switches alone, for timing.
+- gdb on `ppc64-ref` (`tests/gdb/ppc64-gdb-check.py`, where a gdb that knows the architecture is
+  installed): the target description, breakpoints, a watchpoint, registers and memory, single
+  steps into 32-bit mode and back, the vector registers.
 - PowerPC vector facility (`test_ppc_vec`, on the interpreter and the JIT, on `uam_isa_ppc32v`
   and on `uam_isa_ppc64` in both computation modes): availability,
   every form at every offset of a quadword, faults, the integer arithmetic over every pair
@@ -1652,14 +1672,14 @@ Implemented (`meson test -C build`):
   the unaligned loads and stores, random programs against a model that works on bytes and
   numbers, snapshots, the debugger view and what `uam_ppc_configure` refuses; the firmware
   `vectest` does the same with a compiler's code on `ppc-ref` and `ppc64-ref`, `-o altivec=1`.
-- Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC
+- Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC (32- and 64-bit)
   under every backend: each verdict and its detail, identical maps and results across
   backends and across restores, paired and begin-only modes, the exception-class policy,
   routes, resets, the frontend protocol, abort, and the replay frontend.
   `tests/fuzz/fuzz-check.sh` does the same through `uam-run --fuzz-replay` on C firmware
   (`fuzztarget.h`) on every stock board but `x86_64-ref` and `xtensaeb-ref` (Thumb-2 code on
   `arm-ref`), including replaying a
-  crash file on its own. `test_fuzz` targets RV32, MIPS, ARMv7 and PowerPC. `fuzz-check.sh`
+  crash file on its own; on `ppc64-ref` also with code, data and stacks above 4 GiB. `test_fuzz` targets RV32, MIPS, ARMv7 and PowerPC. `fuzz-check.sh`
   covers the rest but `x86_64-ref` and `xtensaeb-ref`: the cores without exceptions (8-bit AVR
   and PIC, 8051, 6502, Z80) skip the exception-policy step (`FUZZ_CHECK_NO_TRAPS`), and AVR32A
   needs an AVR32 toolchain.
@@ -1674,7 +1694,7 @@ Implemented (`meson test -C build`):
   splice, growth toward max_size), and `fuzz_dict.py --selftest` and `status_tui.py --selftest`
   run. `tests/fuzz/formats-check.sh`
   runs `--cov-sites`/`--cov-boundary` end to end on RV32, MIPS32 BE/LE, ARM (Thumb-2, LE and
-  BE8) and PowerPC, including N=3 and N=8 with rotation, and the coverage region read back by
+  BE8) and PowerPC (32- and 64-bit), including N=3 and N=8 with rotation, and the coverage region read back by
   `cov_region.py` and an independent reader; `gen-check.sh` does it with `fuzz/tools`'
   generators (rizin, and the Ghidra route when it finds headless Ghidra: `GHIDRA_HEADLESS`,
   `GHIDRA_HOME`, `PATH`, `~/ghidra*`, `/opt/ghidra*`);
@@ -1723,7 +1743,7 @@ Implemented (`meson test -C build`):
   suite and its long mode in `--suite threads-long`.
 - The external-board example is built and run against the library.
 - Cross-ISA benchmark: `meson test -C build --suite bench` builds `tests/bench/bench.c` for every reference
-  board but `pic-ref` (RV32, MIPS32 BE/LE, ARM, Thumb-2 LE and BE8, PowerPC, x86-64, AVR, AVR32A
+  board but `pic-ref` (RV32, MIPS32 BE/LE, ARM, Thumb-2 LE and BE8, PowerPC, 64-bit PowerPC, x86-64, AVR, AVR32A
   and AVR32B with an AVR32 toolchain, PIC32 MX/MM/MZ, Xtensa LX106/LX6/LX7 with their
   toolchains, the 8051, the 6502 and 65C02, and the Z80) and natively, and
   requires each guest's checksums, under the interpreter and the JIT, to equal the host

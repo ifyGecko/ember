@@ -11,7 +11,7 @@ architecture's pattern kinds appear: the right one shows all of them, far ahead)
 | MIPS32 | `03E00008` (`jr ra`), `27BDxxxx` with negative imm (`addiu sp,sp,-N`), `3C1Cxxxx` (`lui gp,...`), `8FBFxxxx`/`AFBFxxxx` (`lw`/`sw ra`) | embedded MIPS is mostly big-endian; PIC32 is little-endian, with MIPS16e or microMIPS functions at odd addresses |
 | ARM (A32) | `E12FFF1E` (`bx lr`), `E92D4xxx` (`push {...,lr}`), `E8BD8xxx` (`pop {...,pc}`); vectors at 0 as `E59FF0xx` (`ldr pc,[pc,#x]`) or `EAxxxxxx` (`b`) | usually little-endian; instruction words little-endian while `basefind.py` picks big-endian pointers = BE8 (`armeb`) |
 | Thumb | halfwords `B5xx` (`push {...,lr}`), `4770` (`bx lr`), `BDxx` (`pop {...,pc}`) | Cortex-M images are Thumb only, with a vector table at the base: SP (`0x2000xxxx`), then odd handler addresses |
-| PowerPC | `4E800020` (`blr`), `7C0802A6` (`mflr r0`), `9421xxxx` (`stwu r1,-N(r1)`) | big-endian; Book E code writes IVORs (`mtspr` 400-415) and MAS registers (624-627), classic code BATs (528-543) and SDR1 (25) |
+| PowerPC | `4E800020` (`blr`), `7C0802A6` (`mflr r0`), `9421xxxx` (`stwu r1,-N(r1)`) | big-endian; Book E code writes IVORs (`mtspr` 400-415) and MAS registers (624-627), classic code BATs (528-543) and SDR1 (25); 64-bit code has `F821xxx1` (`stdu r1,-N(r1)`) in place of `9421xxxx`, `4C000024` (`rfid`) and `slbmte` |
 | RISC-V RV32 | `00008067` (`ret`), `ff010113`-style `addi sp,sp,-N` (low 7 bits `0x13`, rd=rs1=2); compressed halfwords `8082` (`c.ret`), `1141` (`c.addi sp,-16`) | always little-endian; mixed 16/32-bit with the C extension |
 | x86 | bytes `55 48 89 E5` / `55 89 E5` (`push rbp/ebp; mov`), `C3` (`ret`), `48 83 EC xx` (`sub rsp,N`); `E9`/`EA` in the last 16 bytes (reset vector); `_FVH` at +0x28 of a volume, `MZ`/`VZ` (PE/TE) modules | little-endian, variable length: count byte patterns, not aligned words; a PC image goes to `uefi_scan.py` |
 | Xtensa LE | bytes `0d f0` (`ret.n`), `1d f0` (`retw.n`), `36 41 00` (`entry a1,32`), `12 c1 f0` (`addi a1,a1,-16`) | 24- and 16-bit instructions at any byte offset; windowed ABI (`entry`/`retw`: ESP32, ESP32-S3) or CALL0 (`addi a1`/`ret`: ESP8266); `l32r` literal pools of 32-bit words just below the code |
@@ -37,7 +37,8 @@ one has almost none.
 | 8 / 10 (`EM_MIPS`, `EM_MIPS_RS3_LE`) | `mips32` | e_flags bits 31:28 the revision (7 = MIPS32r2, 9 = r6: not ember), `0x04000000` MIPS16e, `0x02000000` microMIPS; an odd entry starts in the compressed ISA |
 | 40 (`EM_ARM`) | `arm` / `armeb` | big-endian ELF with e_flags `0x00800000` = BE8 (`armeb`), without it BE32 (not ember); `0x400` hard-float (VFP: not ember); an odd entry is Thumb; a `.isr_vector` section or Cortex-M vector table: ARMv7-M (not ember) |
 | 243 (`EM_RISCV`) | `rv32` | ELFCLASS64 = RV64 (not ember); e_flags `0x1` C extension, `0x6` float ABI (any = F/D: not ember) |
-| 20 (`EM_PPC`) | `ppc32` | big-endian only for ember; 21 (`EM_PPC64`): not ember |
+| 20 (`EM_PPC`) | `ppc32` | big-endian only for ember |
+| 21 (`EM_PPC64`) | `ppc64` | big-endian only for ember; e_flags & 3 = the ABI: 1 function symbols name descriptors in `.opd`, 2 (ELFv2) a function has a local entry point, mostly 8 bytes on, where calls arrive |
 | 3 / 62 (`EM_386`, `EM_X86_64`) | `x86_32` / `x86_64` | a PC's firmware usually comes as a flash image, not an ELF |
 | 83 (`EM_AVR`) | `avr` | e_flags & 0x7F = the GNU `-mmcu` architecture: 2-5, 25, 31, 35, 51 AVRe (`model=e`; avr2/25/3/31/35 lack MUL), 6 AVRe+ (`eplus`), 100 avrtiny = AVRrc (`rc`), 102-107 avrxmega2-7 = AVRxm (XMEGA, `xm`) or AVRxt (tinyAVR 0/1/2, megaAVR 0, AVR Dx: `xt`, mostly avrxmega3/4); data-space sections sit at 0x800000 + address |
 | 185 (`EM_AVR32`; old 0x18AD) | `avr32` | big-endian; the entry says A (0x80000000) or B (0xA0000000) |
@@ -66,6 +67,7 @@ one has almost none.
 | AArch64 | `AARCH64:LE:64:v8A` |
 | PPC32 classic | `PowerPC:BE:32:default` |
 | PPC32 Book E | `PowerPC:BE:32:e500` (e500), `PowerPC:BE:32:4xx` (440 class) |
+| PPC64 | `PowerPC:BE:64:default`; with AltiVec `PowerPC:BE:64:A2ALT` |
 | RV32IMAC | `RISCV:LE:32:default` (current Ghidra, checked on 12.x; older releases had per-extension variants such as `RV32IMC`) |
 | x86 real mode (reset code, legacy BIOS) | `x86:LE:16:Real Mode` |
 | x86 32-bit (IA32 PEIMs) / 64-bit (X64 modules) | `x86:LE:32:default` / `x86:LE:64:default` (PE modules: the loader picks from the header) |
@@ -90,6 +92,8 @@ one has almost none.
 | ARMv7-A, ARM + Thumb-2, LE / BE8 | yes: `uam_isa_arm`, reset big-endian (BE8) or not (`uam_hart_set_big_endian`) | CPU model (`uam_arm_config`: MIDR, CTR, MPIDR, ID registers, CNTFRQ); IRQ/FIQ inputs (the hart's ends `irq`/`fiq`); generic timer outputs `cntp`/`cntv` to GIC PPIs 30/27; Thumb entry = bit 0 set |
 | x86-64 (PC) | yes: `uam_isa_x86_64` | CPUID identity (`uam_x86_cpuid_info`: vendor, signature, brand), and for AMD firmware the AMD64 SMRAM save state (`uam_x86_set_smm_map`; the PC template follows `BOARD_CPU_VENDOR`); platform MSRs; I/O ports at `UAM_X86_PIO_BASE + port`; chipset devices (`uefi-recon.md`) |
 | PowerPC 32-bit | yes: `uam_isa_ppc32` (`ppc-ref`, `-o model=booke`) | CPU model (`uam_ppc_config`: classic or Book E, PVR, FPU, isel, dcbz block size, time-base divider; classic: 4 or 8 BAT pairs, reset prefix (MSR[IP]); Book E: TLB0/TLB1 geometry and page sizes, PIDs, MAS TSIZE encoding, MCSRR/DSRR, FIT/watchdog bits, the boot TLB entry); implementation SPRs and DCRs the code touches (devices in each hart's `spr` and `dcr` register spaces, `uam_hart_reg_space`); a Book E TLB interface other than MAS (the hart's port `tlb`); the interrupt controller (OpenPIC, the SoC's) on the eight wired-OR external inputs |
+| PowerPC 32-bit with AltiVec | yes: `uam_isa_ppc32v` (`ppc-ref -o altivec=1`) | as the classic 32-bit one, from `uam_ppc_vec_ref`; whether the code uses `lvlx`/`stvlx` and their like (`UAM_PPC_EXTRA_VLX`) |
+| PowerPC 64-bit | yes: `uam_isa_ppc64` (`ppc64-ref`, `-o altivec=1`) | CPU model (`uam_ppc_config`, from `uam_ppc64_ref`: PVR, SLB entries, the large page sizes and how a page table entry says them, AltiVec, `ldbrx`/`stdbrx`, cache block size, time-base divider); implementation SPRs (the `spr` register space); the interrupt controller on the external inputs |
 | AVR (8-bit) | yes: `uam_isa_avr` (`avr-ref -o model=e\|eplus\|xm\|xt\|rc`) | CPU model (`uam_avr_config`: core family, optional instructions MUL/JMP/ELPM/SPM/BREAK, flash size, SP at reset = end of SRAM, vector size 2 or 4, boot section base); SRAM range and the I/O registers used (data space at bus 0x800000); vectors used and, on AVRxm/AVRxt, each vector's level (`uam_avr_set_irq_level`); peripherals that clear their flag when the vector is taken (the hart's ports `ack<v>`); SPM writes (its port `spm`); EEPROM and fuses read |
 | AVR32 | yes: `uam_isa_avr32` (`avr32-ref -o model=a\|b`) | A or B, MPU regions or TLB entries, INT3 shadow, SIMD (`uam_avr32_config`); the interrupt controller's groups and autovectors (the hart's port `autovector` joined to `uam/dev/avr32_intc.h`'s); where COUNT/COMPARE goes (the hart's output `compare`); peripherals (UC3: 0xFFFF0000+; AP7: P4) |
 | PIC (8-bit) | yes: `uam_isa_pic` (`pic-ref -o model=baseline\|mid\|enhanced\|pic18`, `-o xinst=1`) | CPU model (`uam_pic_config`: family, program words, baseline banks, XINST, STVREN); the part's SFRs used (data addresses as in the data sheet, data space at bus 0x800000); which peripheral flags drive `UAM_PIC_IRQ_PERIPH`/`UAM_PIC_IRQ_LOW` and INTCON's own sources (`uam_pic_intcon_set`); TBLWT flash writes (the hart's port `tblwt`); the configuration words |
@@ -97,7 +101,7 @@ one has almost none.
 | 6502 | yes: `uam_isa_m6502` (`6502-ref -o model=nmos\|2a03\|65c02`) | CPU model (`uam_m6502_config`: NMOS or CMOS, decimal mode, Rockwell/WDC bit operations, WAI/STP, the NMOS XAA/LXA constant; a Rockwell part is `uam_m6502_r65c02`, which `6502-ref` does not offer); the memory map (RAM, ROM, I/O pages, bank switching registers); which devices drive IRQ (lines 0-29, wired-OR), NMI (30) and SO (31) |
 | Z80 | yes: `uam_isa_z80` (`z80-ref -o model=nmos\|cmos`) | CPU model (`uam_z80_config`: NMOS or CMOS); the port map (ports at bus 0x10000 + port) and whether the hardware decodes 8 or 16 port bits (`uam_z80_set_io_decode`); interrupt mode (IM 0/1/2), the I register and the IM 2 vector table; who answers the acknowledge (the device joined to the hart's port `inta`: a CTC/PIO/SIO vector) and watches RETI (joined to its port `reti`); memory banking |
 | Xtensa | yes: `uam_isa_xtensa`, the hart big-endian or not (`uam_hart_set_big_endian`) (`xtensa-ref`/`xtensaeb-ref -o model=lx106\|lx6\|lx7`) | CPU model (`uam_xtensa_config`: options, interrupt table - type and level per interrupt -, levels, EXCMLEVEL, CCOMPARE count and interrupts, vectors and VECBASE, region rights, PRID); which interrupt each device raises; the ERI registers (a device in each hart's `eri` register space, `uam_hart_reg_space`); per-processor PRID (`uam_xtensa_set_prid`); the flash-cache mapping of IROM/DROM (the board maps flash there); TIE instructions in the code (stop or work around) |
-| AArch64, ARMv7-M/v8-M (Cortex-M), BE32 ARM, VFP/NEON-dependent code, MIPS64 / release 6, RV64, RISC-V S-mode or F/D, PowerPC64 / AltiVec / SPE / 40x / 8xx / VLE, PIC24/dsPIC, PIC17, 65C816, Z180, 80251/80390 modes, MSP430, 68k, SuperH, x86 AVX/SSE3+/VMX | no | stop and report: needs new ember ISA work |
+| AArch64, ARMv7-M/v8-M (Cortex-M), BE32 ARM, VFP/NEON-dependent code, MIPS64 / release 6, RV64, RISC-V S-mode or F/D, little-endian PowerPC / VSX / SPE / 40x / 8xx / VLE, PIC24/dsPIC, PIC17, 65C816, Z180, 80251/80390 modes, MSP430, 68k, SuperH, x86 AVX/SSE3+/VMX | no | stop and report: needs new ember ISA work |
 
 ## Address spaces of the Harvard and port-I/O processors (ember bus)
 
@@ -133,7 +137,8 @@ one has almost none.
   also appear below 1 MiB (`0xE0000-0xFFFFF`).
 - **PowerPC**: classic resets at `0xFFF00100` (MSR[IP] = 1; vectors at `0xFFF00000 + n`) or
   `0x00000100`, so boot ROMs sit at `0xFFF00000`; Book E resets at `0xFFFFFFFC` inside a boot
-  page (4 KiB at `0xFFFFF000` on e500) and moves the vectors with IVPR. Kernels: `0x00000000`.
+  page (4 KiB at `0xFFFFF000` on e500) and moves the vectors with IVPR. Kernels: `0x00000000`. The
+  64-bit descriptor has its vectors at `0 + n` always.
 - **AVR, PIC, 8051**: program memory at 0, reset vector at 0 (baseline PIC: the last program
   word, then the pc wraps to 0). Interrupt vectors: AVR vector n at n x 2 or n x 4 bytes;
   mid-range PIC word 4; PIC18 0x08 (high) and 0x18 (low); 8051 0x03 + 8n. A bootloader

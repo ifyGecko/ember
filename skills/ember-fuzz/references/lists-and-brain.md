@@ -111,7 +111,7 @@ IMAGE=fw.bin ./fuzz-lists.sh --fuzz-replay corpus/
   N=2, no rotation, `--cov-mode leapfrog`.
 
 **Which ISAs.** The site-list path is tested end to end on RV32, MIPS32 BE/LE, ARM (Thumb-2,
-LE and BE8) and 32-bit PowerPC. The generators also write correct lists (every site's bytes
+LE and BE8) and PowerPC (32- and 64-bit). The generators also write correct lists (every site's bytes
 check out) for 8-bit AVR, Xtensa, 6502, Z80, 8051 (raw, with `--symbols`) and PIC32, though
 ember does not test those end to end; rizin and Ghidra disagree on AVR, so make both files
 with one route there. Where a list is not worth it (the usual case), keep the default block

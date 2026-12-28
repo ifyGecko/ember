@@ -103,7 +103,7 @@ has() { grep "$@" > /dev/null; }
 "$SK/scripts/new-emulation.sh" armeb-test --dir "$T/armeb" --isa armeb --ember-upstream "$UP" >/dev/null
 "$SK/scripts/new-emulation.sh" pcbrd --dir "$T/pc" --isa x86_64 --ember-upstream "$UP" >/dev/null
 # the other ISAs: name isa model [scaffold options]
-NEW_ISAS=("ppc ppc classic" "ppcbe ppc booke" "avr avr eplus" "avr32 avr32 a" "avr32b avr32 b"
+NEW_ISAS=("ppc ppc classic" "ppcbe ppc booke" "ppc64 ppc64 base" "avr avr eplus" "avr32 avr32 a" "avr32b avr32 b"
           "pic pic pic18" "pic32 pic32 mx" "mcs51 mcs51 8052" "m6502 m6502 nmos --ram-size 0x7f00"
           "z80 z80 nmos" "xtensa xtensa lx6" "xtensaeb xtensaeb lx6")
 for v in "${NEW_ISAS[@]}"; do
@@ -114,7 +114,7 @@ done
 # one hash, even from a local clone (ls-remote HEAD also lists refs/remotes/origin/HEAD)
 [[ "$(pin_of "$T/pc")" =~ ^[0-9a-f]{40}$ ]] && ok "new-emulation.sh: the pin is one hash" \
     || { bad "new-emulation.sh: the pin is one hash"; cat "$T/pc/subprojects/ember.wrap"; }
-for p in mips rv arm armeb pc ppc ppcbe avr avr32 avr32b pic pic32 mcs51 m6502 z80 xtensa xtensaeb; do
+for p in mips rv arm armeb pc ppc ppcbe ppc64 avr avr32 avr32b pic pic32 mcs51 m6502 z80 xtensa xtensaeb; do
     out="$("$T/$p/scripts/build-ember.sh" 2>&1)" && ok "$p: template builds" || { bad "$p: template builds"; echo "$out" | tail -20; }
     grep -q "warning:" <<< "$out" && bad "$p: template has warnings" || ok "$p: no warnings"
     grep -q "registered" <<< "$out" && ok "$p: board registered" || bad "$p: board registered"
@@ -123,7 +123,7 @@ done
 out="$(meson test -C "$T/rv/build" 2>&1)" && grep -q "registered  *OK" <<< "$out" \
     && ok "rv: meson test runs the scaffold's registered check" || { bad "rv: meson test"; echo "$out" | tail -8; }
 # every other CPU model: the generated board compiles warning-free, with ember's include/ alone
-for v in "ppc booke" "avr e" "avr xm" "avr xt" "avr rc" "pic baseline" "pic mid" "pic enhanced" \
+for v in "ppc booke" "ppc altivec" "ppc64 altivec" "avr e" "avr xm" "avr xt" "avr rc" "pic baseline" "pic mid" "pic enhanced" \
          "pic32 mm" "pic32 mz" "mcs51 8051" "mcs51 cip51" "m6502 2a03" "m6502 65c02" "m6502 r65c02" \
          "z80 cmos" "xtensa lx106" "xtensa lx7" "xtensaeb lx106" "xtensaeb lx7"; do
     read -r isa model <<< "$v"; d="$T/models/$isa-$model"
@@ -150,6 +150,7 @@ run_bare arm "$FW/firmware-arm/selftest-arm.elf" "0x1c000005"
 run_bare armeb "$FW/firmware-arm/selftest-arm-be.elf" "0x1c000005"
 run_bare ppc "$FW/firmware-ppc/selftest.elf" "0xf0000005"
 run_bare ppcbe "$FW/firmware-ppc/selftest-booke.elf" "0xf0000005"
+run_bare ppc64 "$FW/firmware-ppc64/selftest.elf" "0xf0000005"
 run_bare avr "$FW/firmware-avr/selftest-eplus.elf" "phys 0x8000e5"
 run_bare avr32 "$FW/firmware-avr32/selftest-a.elf" "0xffff1405"
 run_bare avr32b "$FW/firmware-avr32/selftest-b.elf" "0xffff1405"

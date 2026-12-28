@@ -1,6 +1,6 @@
 ---
 name: ember-dev-recon
-description: "Firmware reconnaissance and triage for emulation on ember (UAM). Use when the user has an unknown firmware image (router, IoT, microcontroller or bootloader dump; raw, ELF, Intel HEX, Espressif) and needs its architecture and endianness, base address, entry, memory map, RTOS (VxWorks, Linux, eCos, FreeRTOS, ESP-IDF), boot chain, flash layout and MMIO registers. Also PC firmware (UEFI, coreboot, legacy BIOS): flash descriptor, volumes, modules, I/O ports, PCI config, MSRs. Decides early whether ember can run it (RV32IMAC; MIPS32r2 BE/LE incl. MIPS16e, microMIPS, FPU, DSP, PIC32; ARMv7-A LE/BE8; x86-64 PCs; 32-bit PowerPC; AVR; AVR32; 8-bit PIC; 8051; 6502; Z80; Xtensa ESP8266/ESP32/ESP32-S3). Python tools + Ghidra (headless or MCP); emits RECON.md for ember-dev-build. Triggers: 'what arch is this firmware', 'find the base address', 'load firmware into Ghidra', 'map the MMIO', 'what is in this BIOS/UEFI image', 'can ember run this', 'prep this image for ember', firmware triage/recon."
+description: "Firmware reconnaissance and triage for emulation on ember (UAM). Use when the user has an unknown firmware image (router, IoT, microcontroller or bootloader dump; raw, ELF, Intel HEX, Espressif) and needs its architecture and endianness, base address, entry, memory map, RTOS (VxWorks, Linux, eCos, FreeRTOS, ESP-IDF), boot chain, flash layout and MMIO registers. Also PC firmware (UEFI, coreboot, legacy BIOS): flash descriptor, volumes, modules, I/O ports, PCI config, MSRs. Decides early whether ember can run it (RV32IMAC; MIPS32r2 BE/LE incl. MIPS16e, microMIPS, FPU, DSP, PIC32; ARMv7-A LE/BE8; x86-64 PCs; 32/64-bit PowerPC; AVR; AVR32; 8-bit PIC; 8051; 6502; Z80; Xtensa ESP8266/ESP32/ESP32-S3). Python tools + Ghidra (headless or MCP); emits RECON.md for ember-dev-build. Triggers: 'what arch is this firmware', 'find the base address', 'load firmware into Ghidra', 'map the MMIO', 'what is in this BIOS/UEFI image', 'can ember run this', 'prep this image for ember', firmware triage/recon."
 ---
 
 # ember-dev-recon: firmware reconnaissance for emulation
@@ -80,7 +80,9 @@ column is what the board selects; `references/arch-cheatsheet.md` has what to re
 | `uam_isa_rv32` (`rv32-ref`) | RV32IMAC + Zicsr + Zifencei, M-mode (PMP CSRs read as zero) | S/U-mode, MMU, F/D, 64-bit |
 | `uam_isa_arm`, resetting little-endian or BE8 (`uam_hart_set_big_endian`) (`arm-ref`, `armeb-ref`) | ARMv7-A: ARM (A32) and Thumb/Thumb-2 with interworking and IT blocks, processor modes and banked registers, vectors at 0/0xFFFF0000/VBAR, CP15 with the short-descriptor MMU, generic timer. `armeb` is BE8 (data big-endian, code little-endian) | VFP/NEON, Jazelle, security and virtualization extensions (all take Undefined Instruction), LPAE, BE32 (big-endian code), ARMv7-M (Cortex-M), AArch64 |
 | `uam_isa_x86_64` (`x86_64-ref`) | x86-64 from the reset vector (0xFFFFFFF0, real mode) through protected, virtual-8086 and long mode; SMM (Intel 64 and AMD64 save states, SMBASE relocation, I/O restart, SMRR, AMD TSeg/ASeg/SMMLOCK, SMRAM decoded per access through the SMM view; optional SMM code-fetch check); x87, MMX, SSE/SSE2; CPUID identity set by the board; I/O ports as bus accesses at `UAM_X86_PIO_BASE + port` | SSE3 and later (the 0F38/0F3A maps raise #UD), AVX (VEX not decoded), VMX/SVM |
-| `uam_isa_ppc32` (`ppc-ref`, `-o model=booke`) | 32-bit PowerPC, big-endian: the user ISA with the FPU and either privileged architecture per CPU model (`uam_ppc_config`): classic OEA (6xx/7xx/74xx, e300/e600: BATs, segments, hashed page table, decrementer) or Book E (e500/e200/440 class: IVPR/IVORs, critical/machine-check/debug classes, TCR/TSR timers and watchdog, TLB arrays through MAS); the board supplies implementation SPRs, DCRs and a non-MAS TLB interface | 64-bit, little-endian, AltiVec, SPE, the 40x and 8xx privileged architectures (PPC405, MPC8xx), VLE, Book E little-endian pages, debug address compares |
+| `uam_isa_ppc32` (`ppc-ref`, `-o model=booke`) | 32-bit PowerPC, big-endian: the user ISA with the FPU and either privileged architecture per CPU model (`uam_ppc_config`): classic OEA (6xx/7xx/74xx, e300/e600: BATs, segments, hashed page table, decrementer) or Book E (e500/e200/440 class: IVPR/IVORs, critical/machine-check/debug classes, TCR/TSR timers and watchdog, TLB arrays through MAS); the board supplies implementation SPRs, DCRs and a non-MAS TLB interface | little-endian, SPE, AltiVec with Book E, the 40x and 8xx privileged architectures (PPC405, MPC8xx), VLE, Book E little-endian pages, debug address compares |
+| `uam_isa_ppc32v` (`ppc-ref -o altivec=1`) | the classic 32-bit PowerPC with AltiVec (74xx, e600): the vector registers, VSCR, VRSAVE, all its instructions; optionally the unaligned vector loads and stores of some implementations | as above |
+| `uam_isa_ppc64` (`ppc64-ref`, `-o altivec=1`, `-o dbrx=1`) | 64-bit PowerPC, big-endian (Version 2.01 of the architecture): the 64-bit user ISA with the FPU, 32-bit mode by MSR[SF], the software-filled segment lookaside buffer and the 64-bit hashed page table with 4 KiB and large pages, AltiVec as an option of the model; implementation SPRs are the board's | little-endian, the hypervisor state, instructions newer than 2.01 (`popcntb`, VSX, prefixed), radix tables, pages of mixed size in a segment |
 | `uam_isa_avr` (`avr-ref -o model=e\|eplus\|xm\|xt\|rc`) | 8-bit AVR, every core family: AVRe, AVRe+ (22-bit PC, EIND/RAMPZ), AVRxm (XMEGA: PMIC, DES, XCH/LAS/LAC/LAT), AVRxt (CPUINT), AVRrc (reduced core); optional MUL/JMP/ELPM/SPM/BREAK; program memory at bus 0 (pc = byte address), data space at 0x800000; SREG, SP, RAMPx, EIND, CCP and the PMIC/CPUINT belong to the hart | every peripheral (the board's), the watchdog, fuses, configuration change protection; instruction timing only on `-o clock=cycle` (one tick per instruction by default) |
 | `uam_isa_avr32` (`avr32-ref -o model=a\|b`) | AVR32A (UC3 class: events on the system stack, MPU) and AVR32B (AP7 class: RSR/RAR per context, INT3 shadow registers, P0-P4 segments, ITLB/DTLB, SIMD); DSP instructions on both; COUNT/COMPARE as an output line; autovectored interrupts | caches (`cache` does nothing), the Java and secure states, coprocessors, on-chip debug registers |
 | `uam_isa_pic` (`pic-ref -o model=baseline\|mid\|enhanced\|pic18`, `-o xinst=1`) | 8-bit PIC: baseline (12-bit), mid-range and enhanced mid-range (14-bit), PIC18 (16-bit, XINST as an option); the core's registers, hardware stack, banks and pages, GIE/PEIE and INTCON's three sources; program memory at bus 0 (two bytes per 12/14-bit word), data space at 0x800000 | peripherals (the board's), the watchdog (CLRWDT/SLEEP set TO/PD only), PIC18 INTCON2 priorities, the vectored interrupt controller and 14-bit data addresses of the newest PIC18 parts, the enhanced baseline (PIC12F529 class), debug-executive opcodes; PIC17 and the 16-bit PIC24/dsPIC not at all |
@@ -89,7 +91,7 @@ column is what the board selects; `references/arch-cheatsheet.md` has what to re
 | `uam_isa_z80` (`z80-ref -o model=nmos\|cmos`) | the whole Z80, documented and undocumented; memory at bus 0, I/O ports at 0x10000 + port (16-bit port address, the board masks its decoding); IM 0/1/2 through the board's acknowledge hook, NMI, RETI reported to the board | Z180/HD64180 (MMU, on-chip I/O), 8080/8085 models, instruction timing unless `-o clock=cycle`, R while HALT waits, IM 0 with other than RST/CALL on the bus |
 | `uam_isa_xtensa`, either byte order (`uam_hart_set_big_endian`) (`xtensa-ref`, `xtensaeb-ref -o model=lx106\|lx6\|lx7`) | Xtensa as the ESP8266 (LX106: CALL0, no windows), ESP32 (LX6) and ESP32-S3 (LX7) configure it: windows, loops, booleans, MUL/DIV, MAC16, the single-precision FPU, S32C1I, XEA2 exceptions with up to 7 levels and NMI, CCOUNT/CCOMPARE, Region Protection; little- and big-endian | designer TIE instructions (IllegalInstruction: the ESP32-S3's AI/vector extension, the ESP32's double-precision helpers), MMU-option rings (one ring), cache and OCD instructions, IBREAK/DBREAK/ICOUNT debug exceptions, timing; no Espressif peripheral |
 
-Processors: `rv32-ref`, `mips-ref`/`mipsel-ref`, `arm-ref`/`armeb-ref`, `ppc-ref`,
+Processors: `rv32-ref`, `mips-ref`/`mipsel-ref`, `arm-ref`/`armeb-ref`, `ppc-ref`, `ppc64-ref`,
 `x86_64-ref` and `xtensa-ref`/`xtensaeb-ref` take `-o cpus=N`; firmware tells the processors
 apart by `mhartid`, EBase.CPUNum, MPIDR.Aff0, PIR, PRID or the x86 initial APIC ID (x86 APs
 wait for INIT/SIPI). The microcontroller boards (`avr-ref`, `avr32-ref`, `pic-ref`,
@@ -97,7 +99,7 @@ wait for INIT/SIPI). The microcontroller boards (`avr-ref`, `avr32-ref`, `pic-re
 
 Decide this as soon as the architecture is known (step 3), before the expensive passes. If
 the target needs an ISA, mode or extension ember lacks (AArch64, a Cortex-M or BE32 ARM image,
-MIPS64 or release 6, RV64, RISC-V S-mode or F/D, PowerPC64, AltiVec/SPE, a PPC405/MPC8xx or
+MIPS64 or release 6, RV64, RISC-V S-mode or F/D, little-endian PowerPC, VSX or SPE, a PPC405/MPC8xx or
 VLE core, PIC24/dsPIC, 65C816, Z180-specific code, an FPU or NEON the OS actually uses on ARM,
 x86 code that needs AVX/SSE3+ or VMX, MSP430, 68k, SuperH), **stop and tell the user**:
 bringing it up means extending ember itself (an ISA module), which is a different project
@@ -190,7 +192,7 @@ reset vector there (a baseline PIC resets at its last program word); a Z80 reset
 6502 takes its reset vector from 0xFFFC, so a ROM that holds the vectors ends at 0xFFFF
 (`fwinfo.py` checks the vectors; a banked ROM: the bank's window). AVR32A resets at
 0x80000000, AVR32B at 0xA0000000, PIC32 at 0xBFC00000 (boot flash; program flash at
-0x9D000000), classic PowerPC at 0xFFF00100 (MSR[IP]) or 0x100, Book E at 0xFFFFFFFC. Those
+0x9D000000), classic PowerPC at 0xFFF00100 (MSR[IP]) or 0x100, 64-bit PowerPC mostly at 0x100, Book E at 0xFFFFFFFC. Those
 are priors for the reset stage only; anything a loader copies elsewhere needs the search:
 ```bash
 python3 scripts/basefind.py <stage.bin>            # --endian auto, align 0x1000
@@ -215,7 +217,8 @@ model the board must select, from what the code checks and uses:
   (MIPS16e/microMIPS code, FPU, DSP, shadow sets, EIC): a `uam_mips_config`.
 - ARM: the MIDR/MPIDR/CTR reads and the CNTFRQ value (`uam_arm_config`), and whether the entry
   is Thumb (bit 0 set; BE8 images: `--arch armeb`).
-- PowerPC: classic or Book E (mtspr to IVORn/MAS registers vs SDR1/BATs), PVR compares, the
+- PowerPC: 64-bit (`std`/`ld`, `slbmte`, `rfid`), or 32-bit classic or Book E (mtspr to
+  IVORn/MAS registers vs SDR1/BATs), AltiVec code, PVR compares, the
   implementation SPRs (HID0, L2CR, ...) and DCRs the code touches: `uam_ppc_config` plus SPR/DCR
   handlers.
 - AVR, PIC, 8051, 6502, Z80: the core family or part (ELF flags, HEX configuration words,
@@ -238,7 +241,7 @@ in `./.recon/`). **Every run writes its draft over the report file** (the last c
 kept as `RECON.md.prev`) and reuses `./.recon`: for a second stage, or a later run once
 RECON.md is filled in and annotated, give `--report RECON-<stage>.md --out .recon-<stage>`
 and merge what it found into RECON.md by hand. ARCH is `mips32`, `pic32`, `rv32`, `arm`, `armeb`, `x86_16`, `x86_32`,
-`x86_64`, `ppc32`, `avr`, `avr32`, `pic-baseline`, `pic-mid`, `pic-enhanced`, `pic18`,
+`x86_64`, `ppc32`, `ppc64`, `avr`, `avr32`, `pic-baseline`, `pic-mid`, `pic-enhanced`, `pic18`,
 `mcs51`, `6502`, `65c02`, `z80`, `xtensa` or `xtensaeb`; without `--arch` it takes what
 `fwinfo.py` reads from an ELF or Espressif header, or a clear fingerprint/vector-table lead of
 a raw image, and stops if there is none. An ELF (or a converted Espressif image) is imported

@@ -19,7 +19,7 @@ emulation works:
 
 They cover every ISA ember has: RV32IMAC, MIPS32r2 (big and little endian, and the PIC32
 cores: MIPS16e, microMIPS, FPU, DSP), ARMv7-A (ARM and Thumb-2, LE and BE8), x86-64 PCs from
-the reset vector, 32-bit PowerPC (classic and Book E), 8-bit AVR, AVR32 A/B, 8-bit PIC, the
+the reset vector, PowerPC (32-bit classic and Book E, 64-bit, AltiVec), 8-bit AVR, AVR32 A/B, 8-bit PIC, the
 8051, the 6502, the Z80 and Xtensa (LX106, LX6, LX7; LE and BE). `ember-dev-build` scaffolds a
 project for each (`new-emulation.sh --isa ... [--model ...]`, defaults from the matching
 `boards/*_ref.c`).

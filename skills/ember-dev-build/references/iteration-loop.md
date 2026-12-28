@@ -264,7 +264,7 @@ lines: the default is the Microsoft x64 one (UEFI DXE and later), `trace-abi i38
 
 - The stub sends a target description, so gdb picks the architecture; a big-endian guest
   (MIPS BE, ARM BE8, PowerPC, AVR32, Xtensa BE) still needs `set endian big` (`run.sh` records
-  `GDB_ENDIAN`). gdb-multiarch works with MIPS, RISC-V, ARM, x86, PowerPC and AVR; its
+  `GDB_ENDIAN`). gdb-multiarch works with MIPS, RISC-V, ARM, x86, PowerPC (32- and 64-bit) and AVR; its
   generic Xtensa rejects ember's register set (a gdb built for that core may not), AVR32
   needs an avr32 gdb, and the 6502, 8051, PIC and Z80 descriptions name no gdb architecture.
   There, use ember's own probes (`--log-pc`, `--break -d`, `--dump-mem`, `--watch`).

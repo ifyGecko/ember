@@ -298,8 +298,8 @@ watchdog's warning interrupt, say. Lines are numbered as the ISA reports them: o
 `mcause` interrupt code (7 machine timer, 11 machine external), on MIPS32 the Cause.IP bit
 (0..7) that was pending and enabled, on ARMv7 0 for IRQ and 1 for FIQ (on `arm-ref` every
 device interrupt arrives as IRQ, through the GIC), on PowerPC the external interrupt sources
-0..7 that were high (on `ppc-ref`: 0 the UART, 1 the IPI doorbell), 8 soft reset, 9 machine
-check and 10 the Book E critical input; the timers have no line. On x86-64 they are the
+0..7 that were high (on `ppc-ref` and `ppc64-ref`: 0 the UART, 1 the IPI doorbell), 8 soft reset, 9 machine
+check and, at 32 bits, 10 the Book E critical input; the timers have no line. On x86-64 they are the
 processor's pins that were high (`UAM_X86_IRQ_*`: 0 INTR, 1 NMI, 2 SMI, 3 INIT, 4 A20M#). On
 8-bit AVR a line is an interrupt vector (1..63; on `avr-ref`: 1 the UART, 2 the timer); on
 AVR32 0..3 are INT0..INT3 and 4 NMI (on `avr32-ref` COUNT/COMPARE and the UART reach the
@@ -855,6 +855,13 @@ ISA runs at its address with bit 0 set, so `--fuzz-begin` and the other pcs take
 is even (readelf marks it `[MIPS16]` or `[MICROMIPS]`): set bit 0 yourself, as
 `tests/fuzz/fuzz-check.sh` does. In a site list they are `ALT_STATE` (the Ghidra route
 writes them; rizin gives such functions no sites).
+
+**64-bit PowerPC** (`ppc64-ref`). An ELFv2 function has two entry points, and nearly every call
+arrives at the second (readelf shows `[<localentry>: 8]`): that is the pc a function's name
+means in `--fuzz-begin` and the other options, and where the generators start it. Take it, not
+the symbol's value, when you give numbers. In an ELFv1 image, whose symbols name descriptors,
+a name means the code its descriptor names; the generators do not read such an image's symbols,
+so name its functions with `--symbols`.
 
 A site on an instruction ember runs as part of the one before it (a branch delay slot, an
 instruction inside a Thumb IT block) cannot be instrumented. The run stops with an error

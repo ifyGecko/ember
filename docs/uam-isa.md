@@ -888,7 +888,7 @@ all are ISA-neutral and unused by ISAs that do not need them.
   whose translation stopped at a fetch that failed (MIPS `TLBWI`/`TLBWR`). Such an
   ISA reports in `uam_xlate.page_shift` the size of every mapping larger than a page, so
   that a large page goes whole (x86-64 `INVLPG`; MIPS `TLBWI`/`TLBWR` of 4 KiB pages, larger ones use
-  the full call; PowerPC `tlbie`; ARM's TLB maintenance by MVA). An answer that came from
+  the full call; PowerPC `tlbie`, at 64 bits for each segment that maps the page; ARM's TLB maintenance by MVA). An answer that came from
   the processor's registers alone (a TLB or protection unit held in registers, translation
   switched off) is also marked `regs_only`; one that read a table in guest memory is not.
   A snapshot restore puts memory back without the guest having said that a mapping
@@ -928,7 +928,7 @@ all are ISA-neutral and unused by ISAs that do not need them.
   or one with translation off of scope 17; a segment register written with a new value
   changes its scope alone (its software-TLB entries that did not come from a BAT go too),
   one written with the value it holds changes nothing; BAT and SDR1 writes, `tlbia`,
-  reset and restore stay full changes. Book E keeps nothing.
+  reset and restore stay full changes. Book E keeps nothing, nor does 64-bit PowerPC.
   x86 keeps global pages: an answer whose leaf has G, with CR4.PGE set, is of its
   region's scope (the 1 GiB of `va >> 30` under 4-level and PAE paging, the 4 MiB of
   `va >> 22` under 32-bit paging; the first 64 regions seen get scopes 1..64), every other
@@ -1028,7 +1028,7 @@ ARM needed no new IR; these are conventions of its lifter (`isa/arm`).
   taken at such a boundary (the IT state goes to SPSR, as on the hardware). A pc set from
   outside the guest (`isa->pc_moved`) ends it.
 
-## 10c. Condition register fields and lift-time privilege (32-bit PowerPC)
+## 10c. Condition register fields and lift-time privilege (PowerPC, 32- and 64-bit)
 
 PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32`).
 

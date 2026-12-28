@@ -373,7 +373,7 @@ reference boards' wiring):
 | RV32 | the `mcause` interrupt code (7 machine timer, 11 machine external) |
 | MIPS32 | the Cause.IP bit (0..7) that was pending and enabled |
 | ARMv7 | 0 IRQ, 1 FIQ (on `arm-ref` every device interrupt is IRQ, through the GIC) |
-| PowerPC | 0..7 external sources, 8 soft reset, 9 machine check, 10 Book E critical input; the timers have none |
+| PowerPC | 0..7 external sources, 8 soft reset, 9 machine check, 10 critical input (32-bit Book E); the timers have none |
 | x86-64 | the processor's pins: 0 INTR, 1 NMI, 2 SMI, 3 INIT, 4 A20M# |
 | 8-bit AVR | the interrupt vector (1..63) |
 | AVR32 | 0..3 INT0..INT3, 4 NMI |

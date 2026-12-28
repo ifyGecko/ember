@@ -15,7 +15,8 @@
 #                      mips32be | mips32le   MIPS32r2, big-/little-endian (uam_isa_mips32)
 #                      rv32                  RV32IMAC M-mode (uam_isa_rv32)
 #                      arm | armeb           ARMv7-A, little-endian / BE8 at reset (uam_isa_arm)
-#                      ppc                   32-bit PowerPC: classic | booke
+#                      ppc                   32-bit PowerPC: classic | booke | altivec
+#                      ppc64                 64-bit PowerPC: base | altivec
 #                      avr                   8-bit AVR: eplus | e | xm | xt | rc
 #                      avr32                 AVR32: a (AVR32A, MPU) | b (AVR32B, MMU)
 #                      pic                   8-bit PIC: pic18 | baseline | mid | enhanced
@@ -178,7 +179,7 @@ case "$ISA" in
             return st;
 ";;
     ppc|ppc32)
-        ISA=ppc; model_of classic classic booke
+        ISA=ppc; model_of classic classic booke altivec
         ISA_HEADER="uam/isa/ppc.h"; ISA_DESC="uam_isa_ppc32"; GDB_ENDIAN=big
         RAM_BASE="${RAM_BASE:-0x0}"; RAM_SIZE="${RAM_SIZE:-0x4000000}"; IMAGE_BASE="${IMAGE_BASE:-0x0}"
         irq_cpu int0 "a source of the external interrupt pin"
@@ -215,22 +216,55 @@ case "$ISA" in
     }
 "
         else
-            RESET_VEC="${RESET_VEC:-0xfff00100}"
+            RESET_VEC="${RESET_VEC:-0xfff00100}"; PPC_REF=uam_ppc_ref; PPC_HAS="FPU"
+            [[ $MODEL == altivec ]] && { ISA_DESC=uam_isa_ppc32v; PPC_REF=uam_ppc_vec_ref; PPC_HAS="FPU, AltiVec"; }
             CPU_MODEL="    /* CPU identity the firmware checks (RECON: PVR compares, HID0 and the other
      * implementation SPRs): a board-local copy of ember's classic reference identity
-     * (uam_ppc_ref: FPU, 4 BAT pairs, 32-byte cache blocks). It resets with MSR[IP] = 1:
+     * ($PPC_REF: $PPC_HAS, 4 BAT pairs, 32-byte cache blocks). It resets with MSR[IP] = 1:
      * exception vectors at 0xFFF00000 until the firmware clears it (reset_ip = false starts
      * with them at 0). Implementation SPRs: a device mapped in each processor's \"spr\"
      * register space (uam_hart_reg_space, SPR n at 4 * n; an SPR nobody claims reads back
      * what was written). Each processor reads its number in PIR. The decrementer
      * and the time base are inside the processor. */
-    uam_ppc_config cpu_model = uam_ppc_ref;
+    uam_ppc_config cpu_model = $PPC_REF;
     cpu_model.name = \"@BOARD@-cpu\";
     for (unsigned i = 0; i < ncpu; i++)
         if ((st = uam_ppc_configure(uam_machine_hart(m, i), &cpu_model)) != UAM_OK)
             return st;
 "
         fi
+        DEVICE_NOTE="
+     * Several processors interrupt each other through a doorbell block: uam/dev/ipi.h.";;
+    ppc64)
+        model_of base base altivec
+        ISA_HEADER="uam/isa/ppc.h"; ISA_DESC="uam_isa_ppc64"; GDB_ENDIAN=big
+        RAM_BASE="${RAM_BASE:-0x0}"; RAM_SIZE="${RAM_SIZE:-0x4000000}"; IMAGE_BASE="${IMAGE_BASE:-0x0}"
+        RESET_VEC="${RESET_VEC:-0xfff00100}"
+        irq_cpu int0 "a source of the external interrupt pin"
+        MEM_DEFINES='#define BOARD_ROM_BASE   UINT64_C(0xfff00000)  /* boot ROM under the reset vector */
+#define BOARD_ROM_SIZE   UINT64_C(0x100000)
+'
+        HELPERS="$FLASH_HELPER"
+        MEMORY='    if ((st = map_flash(m, "boot-rom", BOARD_ROM_BASE, BOARD_ROM_SIZE)) != UAM_OK)
+        return st;
+'
+        CPU_MODEL="    /* CPU identity the firmware checks (RECON: PVR compares, HID and the other
+     * implementation SPRs, the page sizes it uses): a board-local copy of ember's 64-bit
+     * reference identity (uam_ppc64_ref: FPU, the segment lookaside buffer, the large page
+     * sizes and how a page table entry says them). The exception vectors are at 0.
+     * Implementation SPRs: a device mapped in each processor's \"spr\" register space
+     * (uam_hart_reg_space, SPR n at 8 * n; an SPR nobody claims reads back what was
+     * written). Each processor reads its number in PIR. The decrementer and the time base
+     * are inside the processor. */
+    uam_ppc_config cpu_model = uam_ppc64_ref;
+    cpu_model.name = \"@BOARD@-cpu\";
+"
+        [[ $MODEL == altivec ]] && CPU_MODEL+="    cpu_model.altivec = true;
+"
+        CPU_MODEL+="    for (unsigned i = 0; i < ncpu; i++)
+        if ((st = uam_ppc_configure(uam_machine_hart(m, i), &cpu_model)) != UAM_OK)
+            return st;
+"
         DEVICE_NOTE="
      * Several processors interrupt each other through a doorbell block: uam/dev/ipi.h.";;
     avr)

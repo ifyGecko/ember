@@ -166,13 +166,13 @@ fi
 [[ -z "$PROC" && -n "$SUGG_PROC" && "$ARCH" == "$SUGG_ARCH" ]] && PROC="$SUGG_PROC"
 
 case "$ARCH" in
-    mips32|rv32|arm|armeb|x86_16|x86_32|x86_64|ppc32|avr|avr32|pic-baseline|pic-mid|pic-enhanced|pic18|mcs51|6502|65c02|z80|xtensa|xtensaeb) ;;
+    mips32|rv32|arm|armeb|x86_16|x86_32|x86_64|ppc32|ppc64|avr|avr32|pic-baseline|pic-mid|pic-enhanced|pic18|mcs51|6502|65c02|z80|xtensa|xtensaeb) ;;
     *) echo "WARNING: ember has no ISA module for '$ARCH' (see the gate in SKILL.md). Recon can"
        echo "         continue, but an ember board cannot run this target without new ISA work.";;
 esac
 # fixed byte orders (mcs51: Ghidra's 8051 language is big-endian for its 16-bit values)
 case "$ARCH" in
-    armeb|avr32|ppc32|xtensaeb|mcs51) [[ "$ENDIAN" == auto ]] && ENDIAN=be;;
+    armeb|avr32|ppc32|ppc64|xtensaeb|mcs51) [[ "$ENDIAN" == auto ]] && ENDIAN=be;;
     x86_*|arm|rv32|avr|pic-*|pic18|6502|65c02|z80|xtensa) [[ "$ENDIAN" == auto ]] && ENDIAN=le;;
 esac
 [[ "$ARCH" == armeb ]] && ENDIAN=be
@@ -209,6 +209,7 @@ ghidra_lang() {
         x86_64/*)  echo "x86:LE:64:default";;
         ppc32/be)  echo "PowerPC:BE:32:default";;   # Book E (e500): PowerPC:BE:32:e500
         ppc32/le)  echo "PowerPC:LE:32:default";;
+        ppc64/be)  echo "PowerPC:BE:64:default";;   # with AltiVec: PowerPC:BE:64:A2ALT
         avr/*)     if [[ $(stat -c%s "$BLOB") -gt 131072 && $IS_ELF == 0 ]]; then
                        echo "avr8:LE:16:atmega256"; else echo "avr8:LE:16:default"; fi;;
         avr32/*)   echo "avr32:BE:32:default";;

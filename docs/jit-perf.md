@@ -216,15 +216,16 @@ A change to the JIT is checked before it is timed:
   (every F op on the core's call) and `UAM_JIT_BASELINE=1` leaves `FMA` on the call.
 
 `tools/xbench.sh --os` times the operating-system workload (`tests/bench/os.c`): a small
-kernel and user processes on mips-ref, x86_64-ref and ppc-ref. The default (`os-mips`,
-`os-x86`, `os-ppc`) has two processes, as below. Each process touches a
+kernel and user processes on mips-ref, x86_64-ref, ppc-ref and ppc64-ref. The default
+(`os-mips`, `os-x86`, `os-ppc`, `os-ppc64`) has two processes, as below. Each process touches a
 word in each of 192 data pages in user mode, then makes a system call in which the kernel
 touches 128 pages of its own; every 8th round the kernel moves one of the process's pages
 to another frame and invalidates that one page, every 64th round it switches address
 space, and a timer interrupts throughout. On MIPS the TLB is refilled in software (16
 entries for 98 page pairs: a refill every few accesses), x86 uses 4-level page tables with
 SYSCALL/SYSRET, INVLPG and CR3 reloads, PowerPC BATs and a hashed page table with MSR[IR],
-[DR] and [PR] switched on every exception entry and `rfi`; the x86 kernel maps itself
+[DR] and [PR] switched on every exception entry and `rfi` (at 64 bits an SLB entry per
+segment in place of the BATs, and a switch replaces the process's); the x86 kernel maps itself
 with global pages (CR4.PGE), as a kernel without page-table isolation does. The bare-metal
 bench never changes privilege; this one does it some 20 000 times per run, so it shows what
 those changes cost.
@@ -243,17 +244,20 @@ variant's):
 | `-h4p`, `-h8p` | as `-h4`, `-h8` | | | each process its own copy at the same address |
 | `-kpti` (x86-64) | 4 | 8 rounds | 192 / 128 | shared; CR3 reloaded at every kernel entry and exit, the kernel not global |
 
-`os-h4` and `os-h4p` at 200 rounds are also firmware tests on all three boards and rows
+`os-h4` and `os-h4p` at 200 rounds are also firmware tests on all four boards and rows
 of the identity table (`tests/meson.build`, `os_fw`).
 
 `tools/xbench.sh --float` times the kernels of `tests/bench/fbench.c` (dot products and
 matrix products in int32, binary32 and binary64, a square-root and division loop,
 conversions, 128-bit copies, packed integer and packed binary32 arithmetic, a DSP loop),
-each on its own: x86 SSE (`x86`), the x87 (`x87`), PowerPC (`ppc`) and PIC32MZ (`pic32mz`), at
+each on its own: x86 SSE (`x86`), the x87 (`x87`), PowerPC (`ppc`), PIC32MZ (`pic32mz`), and 64-bit
+PowerPC without and with the vector facility (`ppc64`, `ppc64v`), at
 fbench.c's full rounds unless `--rounds` says otherwise, `--interp` on the interpreter. With
 `--ref UAM_RUN` it runs a second runner's copies interleaved and prints each kernel's ratio
 to it; the bars of REDESIGN 20.11 are set on that ratio. The same kernels at 16 rounds are
-the firmware rows `x86-fbench`, `x87-fbench`, `ppc-fbench` and `pic32-fbench`.
+the firmware rows `x86-fbench`, `x87-fbench`, `ppc-fbench`, `pic32-fbench`, `ppc64-fbench` and
+`ppc64-fbench-vec`. `ppc64v` differs from `ppc64` in `sdot`: its products are rounded before
+they are added, where the scalar code fuses the two.
 
 ## External workloads used for the log below
 
@@ -814,6 +818,22 @@ How to read them for a guest of your own:
   falling is links between kept blocks that survived.
 - `remaps-failed` and `replaced` high on a default hart mean blocks of several spaces at
   one pc; `dropped-key` is always 0 now.
+
+**64-bit PowerPC** (`os-ppc64*`; one run of best times, a lightly loaded host). `tlbie` drops one
+page on every hart, by the size of each valid segment that maps it. Before, it dropped every
+translation, and the default variant took 0.118 s.
+
+| variant | ppc | ppc64 | ratio |
+|---|---|---|---|
+| (default) | 0.053 s | 0.058 s | 1.09 |
+| `-m4` | 0.110 s | 0.129 s | 1.17 |
+| `-h4` | 0.518 s | 0.624 s | 1.20 |
+| `-h8` | 0.317 s | 0.379 s | 1.20 |
+
+A switch still costs all of a hart's translations: it replaces SLB entries, and the loss of
+a valid one drops everything (`keeps_scopes` is not offered). `tests/firmware-ppc64/switch.elf`,
+400 001 exceptions and switches and nothing else, takes 5.67 s interpreted and 1.06 s on
+the JIT, the same as before.
 
 ## Not done yet
 
