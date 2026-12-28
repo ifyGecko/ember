@@ -1,0 +1,205 @@
+/*
+ * uam/gfx.h - 3D drawing for device models: surfaces in the memory a device reaches, clears,
+ * and triangles rasterised by a deterministic software rasteriser, the reference
+ * (docs/gfx.md).
+ *
+ * A device model of a 3D accelerator decodes its guest's commands and calls this library to
+ * draw. The library knows no device, no machine and no host graphics interface: it reads and
+ * writes surfaces through two callbacks the device gives it (its DMA; in a test, an array),
+ * and when a call returns, memory holds everything it did.
+ *
+ *     uam_gfx *g = uam_gfx_create(&(uam_gfx_mem){ my_read, my_write, dev });
+ *     uam_gfx_clear(g, &state, UAM_GFX_CLEAR_COLOR(0) | UAM_GFX_CLEAR_DEPTH, rgba, ~0u);
+ *     uam_gfx_draw(g, &state, NULL, NULL, NULL, &(uam_gfx_draw_info){
+ *         .prim = UAM_GFX_TRIANGLES, .count = 3, .ninputs = 2, .inputs = verts }, &counts);
+ *
+ * State. All of it is given with every call (uam_gfx_state) and none is kept: a context
+ * holds working memory only, so a device saves its own registers and nothing of the
+ * library's. In every structure here zero means off or the default, so that a caller that
+ * clears a structure and sets what it knows gets the same drawing from a later version with
+ * more members.
+ *
+ * Determinism. One call sequence over one memory gives the same bytes and the same counts on
+ * every host (docs/gfx.md, "Determinism"). That holds while the calling thread's
+ * floating-point environment is the default one: round to nearest, subnormals kept.
+ *
+ * Threads. A context is used by one thread at a time; contexts are independent.
+ *
+ * The library is its own (libuam-gfx.a, inside libuam.a): a program that does not call it
+ * links none of it.
+ *
+ * Dependencies: common.h, access.h.
+ */
+#ifndef UAM_GFX_H
+#define UAM_GFX_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "uam/access.h"
+#include "uam/common.h"
+
+typedef struct uam_gfx uam_gfx;
+
+/* ---- limits ------------------------------------------------------------------------- */
+
+#define UAM_GFX_MAX_DIM     16384u   /* a surface's largest width and height */
+#define UAM_GFX_MAX_COLOR   4u       /* colour targets in the state (one can be used yet) */
+#define UAM_GFX_MAX_INPUTS  16u      /* four-component inputs of a vertex */
+#define UAM_GFX_VIEWPORT_MAX 32768.0f  /* no edge of a viewport lies further from 0 */
+
+/* ---- memory and surfaces ------------------------------------------------------------- */
+
+/* How the library reaches memory: n bytes in memory order; false: the access failed. */
+typedef struct uam_gfx_mem {
+    bool (*read)(void *ctx, uint64_t addr, void *buf, size_t n);
+    bool (*write)(void *ctx, uint64_t addr, const void *buf, size_t n);
+    void *ctx;
+} uam_gfx_mem;
+
+/* Pixel formats, named from the most significant bits of the pixel's word down. */
+typedef enum uam_gfx_format {
+    UAM_GFX_NONE = 0,       /* no surface */
+    UAM_GFX_A8R8G8B8,       /* colour: a 32-bit word, each component 0..255 for 0..1 */
+    UAM_GFX_RGBA32F,        /* colour: four binary32 words, R at the lowest address */
+    UAM_GFX_D16,            /* depth: a 16-bit word, 0..65535 for 0..1 */
+    UAM_GFX_D24S8,          /* depth in bits 31:8 of a 32-bit word; 7:0 are the stencil's */
+} uam_gfx_format;
+
+typedef enum uam_gfx_layout {
+    UAM_GFX_LINEAR = 0,     /* pixel (x, y) at addr + y * pitch + x * the pixel's size */
+} uam_gfx_layout;
+
+typedef struct uam_gfx_surface {
+    uint64_t addr;          /* of pixel (0, 0): the top left one */
+    uint32_t pitch;         /* bytes from a row to the next, at least a row's bytes */
+    uint16_t w, h;          /* pixels, 1 .. UAM_GFX_MAX_DIM */
+    uint8_t  format;        /* enum uam_gfx_format */
+    uint8_t  layout;        /* enum uam_gfx_layout */
+    uint8_t  endian;        /* byte order of each word: UAM_ACC_LE or UAM_ACC_BE */
+} uam_gfx_surface;
+
+typedef struct uam_gfx_rect { uint16_t x, y, w, h; } uam_gfx_rect;
+
+/* Bytes a pixel of the format; 0: not a format. */
+size_t uam_gfx_format_size(unsigned format);
+
+/* ---- state ----------------------------------------------------------------------------- */
+
+/* When a value passes: value OP the stored one. */
+enum uam_gfx_func {
+    UAM_GFX_NEVER, UAM_GFX_LESS, UAM_GFX_EQUAL, UAM_GFX_LEQUAL,
+    UAM_GFX_GREATER, UAM_GFX_NOTEQUAL, UAM_GFX_GEQUAL, UAM_GFX_ALWAYS,
+};
+
+/* Which triangles are dropped: a set. */
+enum uam_gfx_cull { UAM_GFX_CULL_NONE = 0, UAM_GFX_CULL_FRONT = 1, UAM_GFX_CULL_BACK = 2 };
+
+/* Which triangles face front: those whose vertices run counter-clockwise, or clockwise, on
+ * the surface seen with row 0 at the top. */
+enum uam_gfx_front { UAM_GFX_FRONT_CCW, UAM_GFX_FRONT_CW };
+
+/* The clip volume's z: -w <= z <= w, or 0 <= z <= w. */
+enum uam_gfx_clip_z { UAM_GFX_CLIP_Z_SYMMETRIC, UAM_GFX_CLIP_Z_ZERO };
+
+/* The vertex of a triangle that gives its flat attributes. */
+enum uam_gfx_provoking { UAM_GFX_PROVOKING_LAST, UAM_GFX_PROVOKING_FIRST };
+
+/* Where the clip volume lands on the surface, in pixels: clip x/w from -1 to 1 goes from x
+ * to x + w, y/w from y to y + h, and z from its near to its far limit from zmin to zmax.
+ * w and h may be negative: a volume whose y points up is drawn upright on a surface whose
+ * row 0 is its top with y = the height and h = minus the height. */
+typedef struct uam_gfx_viewport { float x, y, w, h, zmin, zmax; } uam_gfx_viewport;
+
+/* The depth test. Off (or with no depth surface): every pixel passes, none is written. */
+typedef struct uam_gfx_depth {
+    uint8_t test;           /* 1: compare each pixel's depth with the surface's */
+    uint8_t write;          /* 1: a pixel that passes stores its depth */
+    uint8_t func;           /* enum uam_gfx_func */
+} uam_gfx_depth;
+
+/* Plain data. */
+typedef struct uam_gfx_state {
+    uam_gfx_surface  color[UAM_GFX_MAX_COLOR];
+    uam_gfx_surface  depth;         /* format UAM_GFX_NONE: no depth surface */
+    uint8_t          ncolor;        /* colour targets used: 0 or 1 */
+    uint8_t          scissor_on;    /* 1: only pixels inside `scissor` are touched */
+    uint8_t          cull;          /* enum uam_gfx_cull, a set */
+    uint8_t          front;         /* enum uam_gfx_front */
+    uint8_t          clip_z;        /* enum uam_gfx_clip_z */
+    uint8_t          provoking;     /* enum uam_gfx_provoking */
+    uint32_t         flat;          /* bit i: attribute i is flat, not interpolated */
+    uam_gfx_rect     scissor;
+    uam_gfx_viewport viewport;
+    uam_gfx_depth    depth_test;
+} uam_gfx_state;
+
+/* ---- drawing ----------------------------------------------------------------------------- */
+
+/* Shader programs and their constants: not there yet (docs/gfx.md, "Later stages"). A NULL
+ * program is a fixed stage and stays one:
+ *   vertex    input 0 is the position in clip space, input i + 1 is attribute i
+ *   fragment  colour 0 is attribute 0, or 1, 1, 1, 1 where a vertex has no attribute */
+typedef struct uam_gfx_program uam_gfx_program;
+typedef struct uam_gfx_consts  uam_gfx_consts;
+
+enum uam_gfx_prim {
+    UAM_GFX_TRIANGLES,          /* (0 1 2) (3 4 5) ... */
+    UAM_GFX_TRIANGLE_STRIP,     /* (0 1 2) (2 1 3) (2 3 4) ...: every one turns as the first */
+    UAM_GFX_TRIANGLE_FAN,       /* (0 1 2) (0 2 3) ... */
+};
+
+/* The vertices of a draw. Triangle i's first vertex, for flat attributes, is vertex 3i, i or
+ * i + 1 of a list, a strip or a fan, and its last 3i + 2, i + 2 or i + 2. Vertices that
+ * complete no triangle are ignored. */
+typedef struct uam_gfx_draw_info {
+    uint8_t      prim;          /* enum uam_gfx_prim */
+    uint8_t      ninputs;       /* inputs a vertex, 1 .. UAM_GFX_MAX_INPUTS */
+    uint32_t     count;         /* vertices */
+    const float *inputs;        /* count * ninputs * 4 values: vertex after vertex, input
+                                 * after input, x y z w */
+} uam_gfx_draw_info;
+
+/* What a call did. */
+typedef struct uam_gfx_counts {
+    uint64_t samples;           /* pixels that passed the depth test */
+    uint64_t faults;            /* memory accesses that failed */
+    uint64_t fault_addr;        /* the first one's address */
+} uam_gfx_counts;
+
+/* A context over `mem` (copied). NULL: out of memory, or a callback is missing. */
+uam_gfx   *uam_gfx_create(const uam_gfx_mem *mem);
+void       uam_gfx_destroy(uam_gfx *g);     /* NULL: nothing */
+
+/* What uam_gfx_clear clears: a set. */
+#define UAM_GFX_CLEAR_COLOR(i)  (1u << (i))     /* colour target i */
+#define UAM_GFX_CLEAR_DEPTH     (1u << 8)
+
+/* Fill the named surfaces of `s`, inside its scissor. Colour targets take rgba (converted as
+ * a drawn colour is); a depth surface takes the depth bits of zs, a word of its format (the
+ * low 16 bits for D16, bits 31:8 for D24S8), and its other bits stay. Of the state only the
+ * surfaces and the scissor are read. `rgba` may be NULL when no colour is named. */
+uam_status uam_gfx_clear(uam_gfx *g, const uam_gfx_state *s, unsigned what,
+                         const float rgba[4], uint32_t zs);
+
+/* Draw. vp, fp and k are NULL (above). `out`, if not NULL, is what the draw did.
+ *
+ * Both calls return UAM_ERR_INVALID, with nothing done, for a state, a set or a draw outside
+ * what this header describes, and UAM_ERR_FAULT when a memory access failed: a failed read
+ * gave zeros and what would have been written there was dropped, and the rest was done. */
+uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_program *vp,
+                        const uam_gfx_program *fp, const uam_gfx_consts *k,
+                        const uam_gfx_draw_info *d, uam_gfx_counts *out);
+
+/* ---- reading a surface back ---------------------------------------------------------------- */
+
+/* The pixels of `r` (NULL: the whole surface) into out, `stride` bytes from a row to the
+ * next (at least 4 * the width, a multiple of 4), rows top to bottom. A colour surface gives
+ * 0xAARRGGBB, which is a frame for uam_video_frame (video.h, UAM_PIXEL_XRGB8888); a depth
+ * surface gives its words. UAM_ERR_INVALID, nothing written: the surface or the rectangle is
+ * not one, or the stride is too small. UAM_ERR_FAULT: pixels that could not be read are 0. */
+uam_status uam_gfx_read(uam_gfx *g, const uam_gfx_surface *s, const uam_gfx_rect *r,
+                        uint32_t *out, size_t stride);
+
+#endif /* UAM_GFX_H */

@@ -25,6 +25,7 @@
 #   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module (its FPU
 #                     computes on libuam-fp.a)
 #   libuam-fp.a       the software float core (uam/fp.h; integer arithmetic only)
+#   libuam-gfx.a      3D drawing for device models (uam/gfx.h, docs/gfx.md)
 #   libuam-devices.a  stock device models        libuam-boards.a stock boards (rv32-ref, mips-ref, ...)
 #   libuam-fuzz.a     the fuzz harness and its frontends (fuzz/)
 #   libuam-host.a     host backends, links to hubs in other processes, gdb stub, the stock
@@ -111,6 +112,17 @@ fp_src = files('src/fp/fp_core.c', 'src/fp/fp_conv.c', 'src/fp/fp_arch.c', 'src/
 # floating-point type in it then does not compile (tests/fp/no-host-float.sh checks the
 # objects as well, for a compiler that accepts the flag and calls a library instead).
 fp_args = cc.get_supported_arguments('-mgeneral-regs-only')
+# 3D drawing (uam/gfx.h): surfaces, clipping and the reference rasteriser, in the host's
+# binary32 under rules that give the same bits on every host (src/gfx/gfx_int.h). These flags
+# are two of the rules, so a compiler without them is refused; they come after a builder's
+# c_args, in this order (clang's -fno-fast-math puts the contraction default back).
+gfx_src = files('src/gfx/surface.c', 'src/gfx/draw.c', 'src/gfx/raster.c')
+gfx_args = ['-fno-fast-math', '-ffp-contract=off']
+foreach a : gfx_args
+  if not cc.has_argument(a)
+    error('src/gfx needs a compiler that takes ' + a)
+  endif
+endforeach
 
 modules = {
   'core': ir_src + core_src + exec_src + analysis_src + loader_src + machine_src,
@@ -136,6 +148,7 @@ modules = {
   'xtensa': files('isa/xtensa/xtensa_decode.c', 'isa/xtensa/xtensa_lift.c',
     'isa/xtensa/xtensa_system.c', 'isa/xtensa/xtensa_fpu.c'),
   'fp': fp_src,
+  'gfx': gfx_src,
   'devices': files('devices/clint.c', 'devices/plic.c', 'devices/uart16550.c',
     'devices/test_finisher.c', 'devices/unknown_mmio.c', 'devices/unimp.c', 'devices/virtio_net.c',
     'devices/gic.c', 'devices/i8259.c', 'devices/i8254.c',
@@ -164,9 +177,9 @@ modules = {
 }
 
 # The modules outside the core: built with include/ alone, as an outside board would be.
-outside_modules = ['devices', 'boards', 'fuzz', 'host', 'fp']
+outside_modules = ['devices', 'boards', 'fuzz', 'host', 'fp', 'gfx']
 # Compiler arguments of one module's own sources.
-module_args = {'fp': fp_args}
+module_args = {'fp': fp_args, 'gfx': gfx_args}
 # The core's part of an outside module (the host loop is the core's side of the host
 # bridge): compiled with the core's headers, archived into that module's library.
 core_parts = {
