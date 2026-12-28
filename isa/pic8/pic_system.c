@@ -7,11 +7,14 @@
  * register stack; the enhanced core's shadow registers), the address translation that
  * puts the data space on the bus (uam/isa/pic.h), the debugger view and snapshots.
  *
+ * Instruction timing is modelled on a cycle clock (instruction cycles from the family's
+ * instruction set table, pic_lift.c); on the instruction clock every instruction is one tick.
+ *
  * Not modelled: the watchdog (CLRWDT and SLEEP only set TO and PD), the priorities of
  * INTCON's own three sources on PIC18 (INTCON2's TMR0IP and RBIP: they are high priority
- * here), the vectored interrupt controllers of the newest parts, instruction timing (every
- * instruction is one tick of virtual time), and the enhanced core's STKOVF/STKUNF flags
- * without a reset (PCON is the board's).
+ * here), the vectored interrupt controllers of the newest parts, the cycles of taking an
+ * interrupt, and the enhanced core's STKOVF/STKUNF flags without a reset (PCON is the
+ * board's).
  */
 #include <stdio.h>
 #include <stdlib.h>

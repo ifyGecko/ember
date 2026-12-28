@@ -1,9 +1,13 @@
 /*
  * uam/clock.h - A machine's clock, as boards and devices see it.
  *
- * Virtual time is measured in ticks:
+ * Virtual time is measured in ticks. On the machine's default clock, the instruction clock:
  *
  *     now = instructions issued + ticks skipped while every hart waits
+ *
+ * On a machine whose harts count on cycle clocks (below) now follows the harts' own times
+ * instead: the tick at which a hart's clock reaches the cycles of what it ran and what it
+ * skipped waiting, on several harts the latest a hart has shown.
  *
  * No host time is ever consulted, so a run is fully deterministic. A clock has a rate,
  * the ticks that make an emulated second: the board states it once, on its clock, before

@@ -6,6 +6,8 @@
  *   - every RAM, ROM and ROMD backing store of every address space of the
  *     machine (and each ROMD region's mode); a store two regions map
  *     (uam_space_map_shared) once,
+ *   - the place and enable bit of every region away from where sealing left it (space.h,
+ *     uam_space_region_move and _enable), as the record "places", only when there is one,
  *   - every hart (pc, registers, instruction count, WAIT, privilege,
  *     reservation) and the ISA module's private state (isa->save); with
  *     several processors (uam_machine_add_harts), also where their
@@ -76,14 +78,14 @@
  * naming the brick on both sides), the altering instruments (one the machine
  * lacks or one the snapshot was taken without is refused, naming it), the backed
  * regions (each by its space and name,
- * then base, size, kind and which earlier region's store it shares, if any;
- * a difference names the region on both sides), the
+ * then base as sealed or as the snapshot says it was moved, size, kind and which earlier
+ * region's store it shares, if any; a difference names the region on both sides), the
  * register file size, and that the device and extra-state records match one
  * to one. Devices are matched by name, in the order placed.
  *
- * Restore brings memory back first, then calls the restore callbacks, so a
- * device or extra-state callback sees the restored memory (e.g. to rewrite a
- * flash image file from the restored flash contents).
+ * Restore puts every region back in its place, brings memory back, then calls the restore
+ * callbacks, so a device or extra-state callback sees the restored memory (e.g. to
+ * rewrite a flash image file from the restored flash contents).
  *
  * Take and restore are called between uam_machine_run calls or from a PC hook
  * (a hook that restores a snapshot returns UAM_HOOK_CONTINUE; the run goes on
@@ -179,9 +181,10 @@ uam_status uam_machine_load_snapshot(uam_machine *m, const char *path);
 /*
  * A world's snapshot: every machine's snapshot, in the order created, and the world's own
  * state, the turns of its runner (uam_world_run: whether each machine stopped and why,
- * whether it waits, and what reached it since). What is in flight between machines is the
- * receiving machine's own (a link message in its node's record, a cross-wire change in its
- * record "state/cross-wires"); a remote window holds nothing.
+ * whether it waits, and what reached it since) and, on an arbitrated bus, the messages its
+ * hub holds until they settle. What else is in flight between machines is the receiving
+ * machine's own (a link message in its node's record, a cross-wire change in its record
+ * "state/cross-wires"); a remote window holds nothing.
  *
  * Taken and restored between two runs of the world: a world of several machines refuses
  * both inside uam_world_run (a turn, or an access through a remote window whose owner is

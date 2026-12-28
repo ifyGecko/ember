@@ -124,7 +124,8 @@ uam_world   *uam_world_new_abi(const uam_abi_layout *abi);
 #define uam_world_new() uam_world_new_abi(UAM_ABI_LAYOUT)
 /* Free the world: its machines in the reverse order they were created, each with every
  * brick it holds, the last placed first; then its backends, the last opened first; then its
- * runner. NULL: nothing. */
+ * runner. A host loop still attached (uam/host.h) lets go of the world first; it may be
+ * destroyed before the world or after. NULL: nothing. */
 void         uam_world_free(uam_world *w);
 
 /*

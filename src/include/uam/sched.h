@@ -10,7 +10,9 @@
  * stands still while none runs. Switching keeps `now`: `idle` takes up the difference, so
  * it holds the instructions every other hart has issued as well as the ticks skipped
  * while every hart waited. With one hart, now is its instruction count plus the ticks
- * skipped while it waited.
+ * skipped while it waited. That is the instruction clock; where the harts count on cycle
+ * clocks `icount` points at the running hart's cycles, or at the tick they come to, and now
+ * follows that hart's time ("A cycle clock", below).
  *
  * No host time is ever consulted, so a run is fully deterministic. Devices
  * arm timers for an absolute tick; the executor fires due timers between

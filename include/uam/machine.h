@@ -471,8 +471,8 @@ const uam_machine_input *uam_machine_input_at(const uam_machine *m, uint32_t i);
  * Say that m's state changed from outside a run of its world, other than through ember's
  * own calls (which say it themselves: a memory or register write, a line driven, host
  * input, a message sent, a reset, a run): a board's host code that sets a device's fields
- * itself, an input's fn before it does (the monitor's `send` calls it). A partial restore
- * of the world (uam_world_snapshot_restore_changed, snapshot.h) then restores m. A flag
+ * itself, an input's fn before it does (the monitor's `input` calls it for the fn). A
+ * partial restore of the world (uam_world_snapshot_restore_changed, snapshot.h) then restores m. A flag
  * store; any time, from m's own thread or between runs.
  */
 void                     uam_machine_note_changed(uam_machine *m);
