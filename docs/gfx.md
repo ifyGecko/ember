@@ -653,8 +653,10 @@ the same frames: memory, state, programs, clears, draws and the surfaces shown
 ```sh
 uam-run -b BOARD --gfx file:run.gfx guest.elf
 uam-gfx-replay --ppm frame- run.gfx         # the reference rasteriser: the run's frames, to the bit
-mkfifo calls; viewer calls & uam-run -b BOARD --gfx pipe:calls guest.elf
+mkfifo calls; uam-gfx-view calls & uam-run -b BOARD --gfx pipe:calls guest.elf      # live, on the host's GPU
 ```
+
+[`gfx-view.md`](gfx-view.md) is about `uam-gfx-view`, the program that draws a stream with OpenGL.
 
 **Output only.** Nothing returns from the stream. By default the reference rasteriser draws as ever
 and the guest's memory, counts, faults and time are those of a run without a stream, whatever
@@ -763,8 +765,8 @@ the interpreter and the JIT.
 ### A reader
 
 `uam_gfx_reader` takes the bytes in pieces of any size and calls a player: `memory`, `program`,
-`clear`, `draw`, `present`, `reset`. `tools/uam-gfx-replay.c` is one over the library itself.
-For one that draws with something else:
+`clear`, `draw`, `present`, `reset`. `tools/uam-gfx-replay.c` is one over the library itself,
+`tools/gfx-view` ([`gfx-view.md`](gfx-view.md)) one over OpenGL. For one that draws with something else:
 
 - `uam_gfx_program_code` and `uam_gfx_program_ins` give a program to translate. The pointer names it from
   `made` until it is dropped; a slot used again is another program.

@@ -369,6 +369,7 @@ fuzz/tools/       gen_sites.py gen_boundaries.py image_resolve.py (site lists an
                   status_tui.py (its status screen) cov_region.py (reads a coverage region)
 tools/            uam-run.c uam-link-hub.c (a link hub as a process) uam-mon.c (a monitor client)
                   uam-gfx-replay.c (draws a stream of 3D calls)
+                  gfx-view/ (uam-gfx-view: draws one with the host's OpenGL, where there is one)
                   xbench.sh (timing; --os, --float) jitbench.sh jitprof.py (native-code profiles,
                   docs/jit-perf.md) identity.sh (the identity gate: runs of two commits compared)
 examples/         external-board/ (an out-of-tree board project in the prescribed layout, built
