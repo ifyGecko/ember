@@ -661,7 +661,7 @@ static lift_result lift_vec(pl *L, uint32_t i)
         trap(L, NONE, PPC_TRAP_VEC, imm(L, 0));
         return LIFT_DONE;
     }
-    ppc_vec_lift(L->b, L->lay, i, f == PPC_VEC_EA ? ea_x(L, i) : NONE);
+    ppc_vec_lift(L->b, L->lay, &L->lc->cpu->isa->helpers, i, f == PPC_VEC_EA ? ea_x(L, i) : NONE);
     return LIFT_SEQ;
 }
 

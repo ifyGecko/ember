@@ -13,6 +13,12 @@
  *   - lvsl and lvsr for the sixteen shifts, vspltis* for the 32 immediates
  *   - the logical instructions and vsel, every bit combination
  *   - the VSCR's image and its reserved bits; VRSAVE in problem state with MSR[VEC] = 0
+ *   - the integer arithmetic (PEM 4.2.1, 4.2.5 and 6), against a model on numbers: every
+ *     pair of bytes, edges and random values of the wider elements; SAT of each element
+ *     alone, and sticky; CR6; shift counts beyond the element; the whole-register shifts,
+ *     also where the architecture leaves them undefined; results that overwrite an operand
+ *   - what the vector helper reads and writes, among ops of the same block that touch the
+ *     same registers
  *   - random programs of all of these with registers and memory that overlap
  *   - snapshots, the debugger view, uam_ppc_configure's refusals, and a hart without the
  *     facility (both descriptors)
@@ -185,6 +191,133 @@ static uint32_t rnd(void)
     return (uint32_t)(rng >> 16);
 }
 
+/* ---- the integer arithmetic: its instructions and a model ------------------------- */
+
+/* Each instruction as the GNU assembler encodes "name 2,1,3"; its element width in bits and
+ * whether its elements are signed. O_WSL, O_WSR: the whole register, by the bits (width 0)
+ * or the bytes (width 1) that vB's last byte names. */
+enum op_kind { O_ADD, O_SUB, O_ADDS, O_SUBS, O_ADDC, O_SUBC, O_AVG, O_MAX, O_MIN, O_EQ, O_GT, O_SL, O_SR,
+               O_RL, O_WSL, O_WSR };
+static const struct op { const char *name; uint32_t insn; enum op_kind kind; unsigned w; bool sgn; } ops[] = {
+    { "vaddubm", 0x10411800u, O_ADD, 8, false }, { "vadduhm", 0x10411840u, O_ADD, 16, false },
+    { "vadduwm", 0x10411880u, O_ADD, 32, false }, { "vaddubs", 0x10411A00u, O_ADDS, 8, false },
+    { "vadduhs", 0x10411A40u, O_ADDS, 16, false }, { "vadduws", 0x10411A80u, O_ADDS, 32, false },
+    { "vaddsbs", 0x10411B00u, O_ADDS, 8, true }, { "vaddshs", 0x10411B40u, O_ADDS, 16, true },
+    { "vaddsws", 0x10411B80u, O_ADDS, 32, true }, { "vsububm", 0x10411C00u, O_SUB, 8, false },
+    { "vsubuhm", 0x10411C40u, O_SUB, 16, false }, { "vsubuwm", 0x10411C80u, O_SUB, 32, false },
+    { "vsububs", 0x10411E00u, O_SUBS, 8, false }, { "vsubuhs", 0x10411E40u, O_SUBS, 16, false },
+    { "vsubuws", 0x10411E80u, O_SUBS, 32, false }, { "vsubsbs", 0x10411F00u, O_SUBS, 8, true },
+    { "vsubshs", 0x10411F40u, O_SUBS, 16, true }, { "vsubsws", 0x10411F80u, O_SUBS, 32, true },
+    { "vaddcuw", 0x10411980u, O_ADDC, 32, false }, { "vsubcuw", 0x10411D80u, O_SUBC, 32, false },
+    { "vavgub", 0x10411C02u, O_AVG, 8, false }, { "vavguh", 0x10411C42u, O_AVG, 16, false },
+    { "vavguw", 0x10411C82u, O_AVG, 32, false }, { "vavgsb", 0x10411D02u, O_AVG, 8, true },
+    { "vavgsh", 0x10411D42u, O_AVG, 16, true }, { "vavgsw", 0x10411D82u, O_AVG, 32, true },
+    { "vmaxub", 0x10411802u, O_MAX, 8, false }, { "vmaxuh", 0x10411842u, O_MAX, 16, false },
+    { "vmaxuw", 0x10411882u, O_MAX, 32, false }, { "vmaxsb", 0x10411902u, O_MAX, 8, true },
+    { "vmaxsh", 0x10411942u, O_MAX, 16, true }, { "vmaxsw", 0x10411982u, O_MAX, 32, true },
+    { "vminub", 0x10411A02u, O_MIN, 8, false }, { "vminuh", 0x10411A42u, O_MIN, 16, false },
+    { "vminuw", 0x10411A82u, O_MIN, 32, false }, { "vminsb", 0x10411B02u, O_MIN, 8, true },
+    { "vminsh", 0x10411B42u, O_MIN, 16, true }, { "vminsw", 0x10411B82u, O_MIN, 32, true },
+    { "vcmpequb", 0x10411806u, O_EQ, 8, false }, { "vcmpequh", 0x10411846u, O_EQ, 16, false },
+    { "vcmpequw", 0x10411886u, O_EQ, 32, false }, { "vcmpgtub", 0x10411A06u, O_GT, 8, false },
+    { "vcmpgtuh", 0x10411A46u, O_GT, 16, false }, { "vcmpgtuw", 0x10411A86u, O_GT, 32, false },
+    { "vcmpgtsb", 0x10411B06u, O_GT, 8, true }, { "vcmpgtsh", 0x10411B46u, O_GT, 16, true },
+    { "vcmpgtsw", 0x10411B86u, O_GT, 32, true }, { "vcmpequb.", 0x10411C06u, O_EQ, 8, false },
+    { "vcmpequh.", 0x10411C46u, O_EQ, 16, false }, { "vcmpequw.", 0x10411C86u, O_EQ, 32, false },
+    { "vcmpgtub.", 0x10411E06u, O_GT, 8, false }, { "vcmpgtuh.", 0x10411E46u, O_GT, 16, false },
+    { "vcmpgtuw.", 0x10411E86u, O_GT, 32, false }, { "vcmpgtsb.", 0x10411F06u, O_GT, 8, true },
+    { "vcmpgtsh.", 0x10411F46u, O_GT, 16, true }, { "vcmpgtsw.", 0x10411F86u, O_GT, 32, true },
+    { "vslb", 0x10411904u, O_SL, 8, false }, { "vslh", 0x10411944u, O_SL, 16, false },
+    { "vslw", 0x10411984u, O_SL, 32, false }, { "vsrb", 0x10411A04u, O_SR, 8, false },
+    { "vsrh", 0x10411A44u, O_SR, 16, false }, { "vsrw", 0x10411A84u, O_SR, 32, false },
+    { "vsrab", 0x10411B04u, O_SR, 8, true }, { "vsrah", 0x10411B44u, O_SR, 16, true },
+    { "vsraw", 0x10411B84u, O_SR, 32, true }, { "vrlb", 0x10411804u, O_RL, 8, false },
+    { "vrlh", 0x10411844u, O_RL, 16, false }, { "vrlw", 0x10411884u, O_RL, 32, false },
+    { "vsl", 0x104119C4u, O_WSL, 0, false }, { "vsr", 0x10411AC4u, O_WSR, 0, false },
+    { "vslo", 0x10411C0Cu, O_WSL, 1, false }, { "vsro", 0x10411C4Cu, O_WSR, 1, false },
+};
+#define N_OPS UAM_ARRAY_LEN(ops)
+#define VXR_RC 0x400u
+
+static bool op_compares(const struct op *o) { return o->kind == O_EQ || o->kind == O_GT; }
+static bool op_records(const struct op *o) { return op_compares(o) && (o->insn & VXR_RC); }
+static bool op_saturates(const struct op *o) { return o->kind == O_ADDS || o->kind == O_SUBS; }
+static uint32_t enc(const struct op *o, unsigned d, unsigned a, unsigned b)
+{
+    return (o->insn & 0xFC0007FFu) | d << 21 | a << 16 | b << 11;
+}
+
+/* Element k (0 first) of w bits, as the number it stands for; and put back. */
+static int64_t elem(const vec *v, unsigned k, unsigned w, bool sgn)
+{
+    int64_t x = 0;
+    for (unsigned i = 0; i < w / 8; i++)
+        x = x * 256 + v->b[k * w / 8 + i];
+    return sgn && x >= INT64_C(1) << (w - 1) ? x - (INT64_C(1) << w) : x;
+}
+static void set_elem(vec *v, unsigned k, unsigned w, int64_t x)
+{
+    for (unsigned i = w / 8; i-- > 0; x >>= 8)
+        v->b[k * w / 8 + i] = (uint8_t)x;
+}
+
+/* One element, on numbers rather than bit patterns: shifts multiply and divide. */
+static int64_t op_elem(const struct op *o, int64_t x, int64_t y, bool *sat)
+{
+    const int64_t mod = INT64_C(1) << o->w, max = o->sgn ? mod / 2 - 1 : mod - 1, min = o->sgn ? -(mod / 2) : 0;
+    const int64_t pow = INT64_C(1) << ((y % o->w + o->w) % o->w);
+    int64_t r;
+    switch (o->kind) {
+    case O_ADD: return x + y;
+    case O_SUB: return x - y;
+    case O_ADDS: case O_SUBS:
+        r = o->kind == O_ADDS ? x + y : x - y;
+        *sat = *sat || r > max || r < min;
+        return r > max ? max : r < min ? min : r;
+    case O_ADDC: return x + y >= mod;
+    case O_SUBC: return x - y >= 0;
+    case O_AVG:  /* rounded up: the floor of (x + y + 1) / 2 */
+        r = x + y + 1;
+        return (r - ((r % 2 + 2) % 2)) / 2;
+    case O_MAX: return x > y ? x : y;
+    case O_MIN: return x < y ? x : y;
+    case O_EQ:  return x == y ? -1 : 0;
+    case O_GT:  return x > y ? -1 : 0;
+    case O_SL:  return x * pow;
+    case O_SR:  return (x - (x % pow + pow) % pow) / pow;
+    default:    return x * pow + x * pow / mod;   /* O_RL: what leaves on the left enters on the right */
+    }
+}
+
+static unsigned bit(const vec *v, unsigned n) { return v->b[n / 8] >> (7 - n % 8) & 1u; }
+
+/* The result; *vscr gets SAT, *cr6 a record form's field (LT GT EQ SO). */
+static vec op_model(const struct op *o, vec a, vec b, uint32_t *vscr, unsigned *cr6)
+{
+    vec r = { { 0 } };
+    if (o->kind == O_WSL || o->kind == O_WSR) {
+        const unsigned n = o->w ? 8 * (b.b[15] >> 3 & 15u) : b.b[15] & 7u;
+        for (unsigned i = 0; i < 128; i++) {
+            const unsigned from = o->kind == O_WSL ? i + n : i - n;   /* none when it is off either end */
+            if (from < 128)
+                r.b[i / 8] |= (uint8_t)(bit(&a, from) << (7 - i % 8));
+        }
+        return r;
+    }
+    bool sat = false;
+    unsigned n_true = 0, n = 128 / o->w;
+    for (unsigned k = 0; k < n; k++) {
+        const int64_t e = op_elem(o, elem(&a, k, o->w, o->sgn), elem(&b, k, o->w, o->sgn), &sat);
+        n_true += e != 0;
+        set_elem(&r, k, o->w, e);
+    }
+    if (sat)
+        *vscr |= 1u;
+    if (op_records(o))
+        *cr6 = n_true == n ? 8u : n_true == 0 ? 2u : 0u;
+    return r;
+}
+
 /* ---- availability --------------------------------------------------------------- */
 
 static const struct { const char *name; uint32_t insn; } all_insns[] = {
@@ -209,18 +342,21 @@ static void test_unavailable(bool jit)
     set_gpr(m, 3, 0x40);
     const vec v2 = words(1, 2, 3, 4);
     const uint32_t st = MSR_ME | MSR_EE | MSR_FP | MSR_PR;
-    for (unsigned k = 0; k < UAM_ARRAY_LEN(all_insns); k++) {
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(all_insns) + N_OPS; k++) {
+        const struct op *o = k < UAM_ARRAY_LEN(all_insns) ? NULL : &ops[k - UAM_ARRAY_LEN(all_insns)];
+        const char *name = o ? o->name : all_insns[k].name;
+        const uint32_t insn = o ? o->insn : all_insns[k].insn;
         set_vr(m, 2, v2);
         sysw(m, SR_MSR, st);
-        uint32_t at = exec1(m, all_insns[k].insn);
-        EQ64(cpu0(m)->pc, 0xF20, all_insns[k].name);
+        uint32_t at = exec1(m, insn);
+        EQ64(cpu0(m)->pc, 0xF20, name);
         EQ64(sysr(m, SPR_SRR0), at, "SRR0: the instruction");
         EQ64(sysr(m, SPR_SRR1), st, "SRR1: the MSR");
         EQ64(sysr(m, SR_MSR), MSR_ME, "the MSR after it");
-        eqv(m, 2, v2, all_insns[k].name, 0);
+        eqv(m, 2, v2, name, 0);
         sysw(m, SR_MSR, MSR_ME | MSR_VEC);
-        at = exec1(m, all_insns[k].insn);
-        EQ64(cpu0(m)->pc, at + 4, all_insns[k].name);
+        at = exec1(m, insn);
+        EQ64(cpu0(m)->pc, at + 4, name);
     }
     for (unsigned k = 0; k < UAM_ARRAY_LEN(streams); k++) {   /* never unavailable, no access */
         set_gpr(m, 1, 0x7FFFFF00u);
@@ -466,12 +602,345 @@ static void test_status(bool jit)
     tm_free(m);
 }
 
+/* ---- the integer arithmetic ---------------------------------------------------------- */
+
+#define OFF_CR(f) (144u + (f))
+static uint32_t MFCR(unsigned rd) { return 0x7C000026u | rd << 21; }
+static uint32_t MTCRF(unsigned mask, unsigned rs) { return 0x7C000120u | rs << 21 | mask << 12; }
+
+/* The program exec() put at `at`, once more. */
+static void again(uam_machine *m, uint32_t at, unsigned n)
+{
+    cpu0(m)->pc = at;
+    uam_machine_run(m, n + 2);
+}
+
+static vec rnd_vec(void) { return words(rnd(), rnd(), rnd(), rnd()); }
+
+/* What an element meets the edges of its range, of a signed one's and of a shift with. */
+static unsigned edges(unsigned w, int64_t *e)
+{
+    const int64_t mod = INT64_C(1) << w, half = mod / 2;
+    const int64_t all[] = { 0, 1, 2, 3, w / 2, w - 1, w, w + 1, 2 * w - 1, 2 * w, half - 2, half - 1, half, half + 1,
+                            half + 2, mod - w, mod - 3, mod - 2, mod - 1, 0x55555555 % mod };
+    memcpy(e, all, sizeof all);
+    return UAM_ARRAY_LEN(all);
+}
+
+/* Every element-wise instruction of width w in one program, on vr0 and vr1. */
+static void test_elements(bool jit, unsigned w)
+{
+    uam_machine *m = vec_machine(jit);
+    const struct op *sel[30];
+    uint32_t code[30];
+    unsigned n = 0;
+    for (unsigned k = 0; k < N_OPS; k++)
+        if (ops[k].w == w && !op_records(&ops[k])) {
+            CHECK(n < 30, "registers for the results");
+            sel[n] = &ops[k];
+            code[n] = enc(&ops[k], 2 + n, 0, 1);
+            n++;
+        }
+    int64_t e[32];
+    const unsigned ne = edges(w, e), lanes = 128 / w;
+    /* bytes: every pair of values; the others: every pair of edges, then random ones */
+    const unsigned pairs = w == 8 ? 65536 : ne * ne, rounds = (pairs + lanes - 1) / lanes;
+    uint32_t at = 0;
+    for (unsigned round = 0; round < rounds + (w == 8 ? 0 : 400) && n_failed <= 20; round++) {
+        vec a = rnd_vec(), b = rnd_vec();
+        for (unsigned k = 0; k < lanes && round < rounds; k++) {
+            const unsigned p = (round * lanes + k) % pairs;
+            set_elem(&a, k, w, w == 8 ? p >> 8 : e[p / ne]);
+            set_elem(&b, k, w, w == 8 ? p & 255 : e[p % ne]);
+        }
+        set_vr(m, 0, a);
+        set_vr(m, 1, b);
+        uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, 0);
+        uam_cpu_reg_write(cpu0(m), OFF_CR(6), 8, 5);
+        if (round == 0)
+            at = exec(m, code, n);
+        else
+            again(m, at, n);
+        EQ64(cpu0(m)->pc, at + 4 * n, "the program ran");
+        uint32_t vscr = 0;
+        unsigned cr6 = 5;
+        for (unsigned k = 0; k < n; k++)
+            eqv(m, 2 + k, op_model(sel[k], a, b, &vscr, &cr6), sel[k]->name, round);
+        EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), vscr, "VSCR");
+        EQ64(uam_cpu_reg_read(cpu0(m), OFF_CR(6), 8), 5, "CR6: no record form");
+    }
+    tm_free(m);
+}
+
+/* Some results written out, independent of any model (the figures of the PEM's text: carry
+ * is the complement of the borrow, averages round up, saturation ends at the type's range). */
+static void test_written_out(bool jit)
+{
+    static const struct { const char *name; uint32_t a, b, r; bool sat; } t[] = {
+        { "vaddubm", 0xFF7F8001u, 0x01018001u, 0x00800002u, false },
+        { "vaddubs", 0xFF7F8001u, 0x01018001u, 0xFF80FF02u, true },
+        { "vaddsbs", 0xFF7F8001u, 0x01018001u, 0x007F8002u, true },
+        { "vsububs", 0x00108001u, 0x01107F02u, 0x00000100u, true },
+        { "vsubsbs", 0x007F8000u, 0x80FF0180u, 0x7F7F807Fu, true },
+        { "vsubshs", 0x80007FFFu, 0x00018000u, 0x80007FFFu, true },
+        { "vaddshs", 0x7FFE8001u, 0x0001FFFFu, 0x7FFF8000u, false },
+        { "vaddsws", 0x7FFFFFFFu, 0x00000001u, 0x7FFFFFFFu, true },
+        { "vsubsws", 0x80000000u, 0x00000001u, 0x80000000u, true },
+        { "vsubuws", 0x00000000u, 0x00000001u, 0x00000000u, true },
+        { "vadduws", 0xFFFFFFFEu, 0x00000001u, 0xFFFFFFFFu, false },
+        { "vsubuhm", 0x00000001u, 0x00010002u, 0xFFFFFFFFu, false },
+        { "vaddcuw", 0xFFFFFFFFu, 0x00000001u, 0x00000001u, false },
+        { "vaddcuw", 0xFFFFFFFEu, 0x00000001u, 0x00000000u, false },
+        { "vsubcuw", 0x00000005u, 0x00000005u, 0x00000001u, false },
+        { "vsubcuw", 0x00000004u, 0x00000005u, 0x00000000u, false },
+        { "vavgub", 0x00FF01FFu, 0x01FF02FEu, 0x01FF02FFu, false },
+        { "vavgsb", 0x00FFFF80u, 0x01FE007Fu, 0x01FF0000u, false },
+        { "vavgsw", 0x80000000u, 0x80000001u, 0x80000001u, false },
+        { "vmaxsb", 0x80FF7F00u, 0x7F000001u, 0x7F007F01u, false },
+        { "vmaxub", 0x80FF7F00u, 0x7F000001u, 0x80FF7F01u, false },
+        { "vminsh", 0x8000FFFFu, 0x7FFF0000u, 0x8000FFFFu, false },
+        { "vminuh", 0x8000FFFFu, 0x7FFF0000u, 0x7FFF0000u, false },
+        { "vcmpgtsw", 0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFFu, false },
+        { "vcmpgtuw", 0x00000000u, 0xFFFFFFFFu, 0x00000000u, false },
+        { "vcmpequb", 0x00010100u, 0x00000101u, 0xFF00FF00u, false },
+        { "vslb", 0xFFFFFF81u, 0x00070809u, 0xFF80FF02u, false },   /* 8 is 0, 9 is 1 */
+        { "vsrab", 0x80808040u, 0x01070F0Eu, 0xC0FFFF01u, false },
+        { "vsrh", 0x8000FFFFu, 0x000F0014u, 0x00010FFFu, false },
+        { "vslw", 0x00000001u, 0x0000003Fu, 0x80000000u, false },
+        { "vsraw", 0x80000000u, 0xFFFFFFFFu, 0xFFFFFFFFu, false },
+        { "vrlw", 0x80000001u, 0x00000021u, 0x00000003u, false },
+        { "vrlh", 0x12348001u, 0x00040011u, 0x23410003u, false },
+    };
+    uam_machine *m = vec_machine(jit);
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(t); k++) {
+        const struct op *o = ops;
+        while (o < ops + N_OPS && strcmp(o->name, t[k].name))
+            o++;
+        CHECK(o < ops + N_OPS, "%s is in the table", t[k].name);
+        if (o == ops + N_OPS)
+            continue;
+        set_vr(m, 1, words(t[k].a, t[k].a, t[k].a, t[k].a));
+        set_vr(m, 3, words(t[k].b, t[k].b, t[k].b, t[k].b));
+        uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, 0);
+        exec1(m, o->insn);
+        eqv(m, 2, words(t[k].r, t[k].r, t[k].r, t[k].r), t[k].name, k);
+        EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), t[k].sat, t[k].name);
+    }
+    tm_free(m);
+}
+
+/* One element at the edges, the others at 0: SAT is that element's; it stays set, and NJ
+ * stays as it is. */
+static void test_saturation(bool jit)
+{
+    uam_machine *m = vec_machine(jit);
+    for (unsigned k = 0; k < N_OPS && n_failed <= 20; k++) {
+        const struct op *o = &ops[k];
+        if (!op_saturates(o))
+            continue;
+        int64_t e[32];
+        const unsigned ne = edges(o->w, e);
+        const uint32_t at = exec1(m, o->insn);
+        for (unsigned p = 0; p < ne * ne; p++) {
+            vec a = { { 0 } }, b = { { 0 } };
+            const unsigned lane = p % (128 / o->w);
+            set_elem(&a, lane, o->w, e[p / ne]);
+            set_elem(&b, lane, o->w, e[p % ne]);
+            const uint32_t nj = p & 1 ? 0x10000u : 0;
+            uint32_t vscr = nj;
+            unsigned cr6 = 0;
+            set_vr(m, 1, a);
+            set_vr(m, 3, b);
+            uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, nj);
+            again(m, at, 1);
+            eqv(m, 2, op_model(o, a, b, &vscr, &cr6), o->name, p);
+            EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), vscr, o->name);
+        }
+        set_vr(m, 1, words(0, 0, 0, 0));   /* sticky */
+        set_vr(m, 3, words(0, 0, 0, 0));
+        uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, 1);
+        again(m, at, 1);
+        EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), 1, "SAT is sticky");
+    }
+    tm_free(m);
+}
+
+/* The compares: all true, none, every single element true or false; CR6 and only CR6, from
+ * the record forms alone. */
+static void test_compares(bool jit)
+{
+    uam_machine *m = vec_machine(jit);
+    for (unsigned k = 0; k < N_OPS && n_failed <= 20; k++) {
+        const struct op *o = &ops[k];
+        if (!op_compares(o))
+            continue;
+        const uint32_t at = exec1(m, o->insn);
+        const unsigned n = 128 / o->w;
+        for (unsigned c = 0; c < 2 * n + 2; c++) {
+            /* bit i of `yes`: element i true. 5 > 3 and 3 > 5, 5 = 5 and 5 = 3 */
+            const uint32_t all = (UINT32_C(1) << n) - 1;
+            const uint32_t yes = c < n ? UINT32_C(1) << c : c < 2 * n ? all ^ UINT32_C(1) << (c - n) : c & 1 ? all : 0;
+            vec a, b, want;
+            for (unsigned i = 0; i < n; i++) {
+                const bool y = yes >> i & 1u;
+                set_elem(&a, i, o->w, o->kind == O_EQ || y ? 5 : 3);
+                set_elem(&b, i, o->w, (o->kind == O_EQ) == y ? 5 : 3);
+                set_elem(&want, i, o->w, y ? -1 : 0);
+            }
+            set_vr(m, 1, a);
+            set_vr(m, 3, b);
+            for (unsigned f = 0; f < 8; f++)
+                uam_cpu_reg_write(cpu0(m), OFF_CR(f), 8, 0xF - f);
+            again(m, at, 1);
+            eqv(m, 2, want, o->name, yes);
+            for (unsigned f = 0; f < 8; f++)
+                EQ64(uam_cpu_reg_read(cpu0(m), OFF_CR(f), 8),
+                     f == 6 && op_records(o) ? (yes == all ? 8u : yes == 0 ? 2u : 0u) : 0xF - f, o->name);
+        }
+    }
+    tm_free(m);
+}
+
+/* vsl, vsr, vslo, vsro: every count; then what the architecture leaves undefined, three low
+ * bits that are not the same in every byte of vB: the last byte's count. */
+static void test_whole_shifts(bool jit)
+{
+    uam_machine *m = vec_machine(jit);
+    const vec a = words(0x80112233u, 0x44556677u, 0x8899AABBu, 0xCCDDEE01u);
+    set_vr(m, 1, a);
+    vec b = words(0x03030303u, 0x03030303u, 0x03030303u, 0x03030303u);
+    set_vr(m, 3, b);
+    exec1(m, VX(452, 2, 1, 3));
+    eqv(m, 2, words(0x0089119Au, 0x22AB33BCu, 0x44CD55DEu, 0x66EF7008u), "vsl by 3", 0);
+    exec1(m, VX(708, 2, 1, 3));
+    eqv(m, 2, words(0x10022446u, 0x688AACCEu, 0xF1133557u, 0x799BBDC0u), "vsr by 3", 0);
+    b.b[15] = 9 << 3;
+    set_vr(m, 3, b);
+    exec1(m, VX(1036, 2, 1, 3));
+    eqv(m, 2, words(0x99AABBCCu, 0xDDEE0100u, 0, 0), "vslo by 9", 0);
+    exec1(m, VX(1100, 2, 1, 3));
+    eqv(m, 2, words(0, 0, 0x00801122u, 0x33445566u), "vsro by 9", 0);
+
+    for (unsigned k = 0; k < N_OPS; k++) {
+        const struct op *o = &ops[k];
+        if (o->kind != O_WSL && o->kind != O_WSR)
+            continue;
+        const uint32_t at = exec1(m, o->insn);
+        for (unsigned c = 0; c < 1024; c++) {
+            const vec x = c < 256 ? a : rnd_vec();
+            vec y = rnd_vec();   /* the counts apart: c = 256.. */
+            for (unsigned i = 0; i < 16 && c < 256; i++)
+                y.b[i] = (uint8_t)c;
+            uint32_t vscr = 0;
+            unsigned cr6 = 0;
+            set_vr(m, 1, x);
+            set_vr(m, 3, y);
+            again(m, at, 1);
+            eqv(m, 2, op_model(o, x, y, &vscr, &cr6), o->name, c);
+        }
+    }
+
+    /* the pair shifts by 0 to 127 bits */
+    const uint32_t left[] = { VX(1036, 2, 1, 3), VX(452, 2, 2, 3) }, right[] = { VX(1100, 4, 1, 3), VX(708, 4, 4, 3) };
+    const uint32_t l = exec(m, left, 2), r = exec(m, right, 2);
+    set_vr(m, 1, a);
+    for (unsigned n = 0; n < 128; n++) {
+        vec y, wl = { { 0 } }, wr = { { 0 } };
+        memset(&y, (int)n, sizeof y);
+        set_vr(m, 3, y);
+        for (unsigned i = 0; i < 128; i++) {
+            if (i + n < 128)
+                wl.b[i / 8] |= (uint8_t)(bit(&a, i + n) << (7 - i % 8));
+            if (i >= n)
+                wr.b[i / 8] |= (uint8_t)(bit(&a, i - n) << (7 - i % 8));
+        }
+        again(m, l, 2);
+        again(m, r, 2);
+        eqv(m, 2, wl, "vslo, vsl", n);
+        eqv(m, 4, wr, "vsro, vsr", n);
+    }
+    tm_free(m);
+}
+
+/* vD the same register as vA, as vB, as both. */
+static void test_aliases(bool jit)
+{
+    uam_machine *m = vec_machine(jit);
+    for (unsigned k = 0; k < N_OPS; k++)
+        for (unsigned c = 0; c < 4; c++) {
+            const unsigned ra = c == 3 ? 2 : 1, rb = c == 1 ? 1 : 2, rd = c == 0 ? ra : rb;
+            const vec v1 = rnd_vec(), v2 = rnd_vec();
+            uint32_t vscr = 0;
+            unsigned cr6 = 0;
+            set_vr(m, 1, v1);
+            set_vr(m, 2, v2);
+            exec1(m, enc(&ops[k], rd, ra, rb));
+            eqv(m, rd, op_model(&ops[k], ra == 1 ? v1 : v2, rb == 1 ? v1 : v2, &vscr, &cr6), ops[k].name, c);
+        }
+    tm_free(m);
+}
+
+/*
+ * A helper reads and writes the register file behind the IR's back. In one block with it:
+ * a register written before it is what it reads though the block writes the register again
+ * after it, and what the block knew of a register, of the VSCR or of CR6 is forgotten.
+ */
+static void test_helper_state(bool jit)
+{
+    uam_machine *m = vec_machine(jit);
+    const vec s5 = words(0x05050505u, 0x05050505u, 0x05050505u, 0x05050505u);
+    const vec s7 = words(0x07070707u, 0x07070707u, 0x07070707u, 0x07070707u);
+    const vec s10 = words(0x0A0A0A0Au, 0x0A0A0A0Au, 0x0A0A0A0Au, 0x0A0A0A0Au);
+    const vec full = words(~0u, ~0u, ~0u, ~0u);
+    set_vr(m, 1, full);
+    set_vr(m, 3, full);
+    uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, 0);
+    const uint32_t regs[] = {
+        VX(VSPLTISB, 1, 5, 0),     /* read by the helper alone, then overwritten */
+        VX(VSPLTISB, 3, 1, 0),     /* overwritten by the helper */
+        VX(VOR, 5, 1, 1),
+        VX(MFVSCR, 6, 0, 0),
+        VX(512, 3, 1, 1),          /* vaddubs vr3,vr1,vr1: 10 */
+        VX(VSPLTISB, 1, 7, 0),
+        VX(VOR, 4, 3, 3),          /* the helper's vr3, not the splat's */
+        VX(VSPLTISB, 7, 31, 0),
+        VX(512, 7, 7, 7),          /* vaddubs of -1 and -1: SAT */
+        VX(MFVSCR, 8, 0, 0),
+        VX(VSPLTISB, 3, 7, 0),
+    };
+    exec(m, regs, UAM_ARRAY_LEN(regs));
+    eqv(m, 5, s5, "written before", 0);
+    eqv(m, 4, s10, "the helper's result, from what was written before it", 0);
+    eqv(m, 1, s7, "written after", 0);
+    eqv(m, 3, s7, "written after the helper", 0);
+    eqv(m, 6, words(0, 0, 0, 0), "VSCR before", 0);
+    eqv(m, 7, full, "saturated", 0);
+    eqv(m, 8, words(0, 0, 0, 1), "VSCR after", 0);
+
+    set_gpr(m, 5, 0x50);
+    set_gpr(m, 6, 0x60);
+    const uint32_t cr[] = {
+        MTCRF(0x02, 5), MFCR(20), VX(518 | VXR_RC, 9, 1, 4),   /* vcmpgtub. 7 > 10: none */
+        MFCR(21), VX(518 | VXR_RC, 9, 4, 1), MFCR(22),         /* 10 > 7: all */
+        MTCRF(0x02, 6), MFCR(23), VX(6 | VXR_RC, 9, 1, 1), MFCR(24),   /* vcmpequb. */
+    };
+    for (unsigned f = 0; f < 8; f++)
+        uam_cpu_reg_write(cpu0(m), OFF_CR(f), 8, 0);
+    exec(m, cr, UAM_ARRAY_LEN(cr));
+    EQ64(gpr(m, 20), 0x50, "CR before");
+    EQ64(gpr(m, 21), 0x20, "CR6: none");
+    EQ64(gpr(m, 22), 0x80, "CR6: all");
+    EQ64(gpr(m, 23), 0x60, "CR6: mtcrf");
+    EQ64(gpr(m, 24), 0x80, "CR6: vcmpequb.");
+    tm_free(m);
+}
+
 /* ---- random programs ---------------------------------------------------------------- */
 
 /* The state the programs work on: few registers and little memory, so that they overlap. */
 #define NR 6u
 #define MEM 0x30000u
-typedef struct model { vec v[NR]; uint8_t mem[64]; uint32_t vscr; } model;
+typedef struct model { vec v[NR]; uint8_t mem[64]; uint32_t vscr, r17; unsigned cr6; } model;
 
 /* One random instruction, done to the model. Its address is r8 (MEM) + r<9 + k>, r9.. r16
  * holding offs[]. */
@@ -483,7 +952,7 @@ static uint32_t step(model *s, const uint32_t *offs)
     static const struct { unsigned ld, st, size; } f[] = {
         { LVEBX, STVEBX, 1 }, { LVEHX, STVEHX, 2 }, { LVEWX, STVEWX, 4 }, { LVX, STVX, 16 },
     };
-    const unsigned what = rnd() % 14;
+    const unsigned what = rnd() % 28;
     if (what < 8) {
         const unsigned size = f[what / 2].size;
         const uint32_t al = o & ~(size - 1);
@@ -524,6 +993,15 @@ static uint32_t step(model *s, const uint32_t *offs)
         s->v[d] = r;
         return VSEL(d, a, b, c);
     }
+    if (what > 14) {
+        const struct op *p = &ops[rnd() % N_OPS];
+        s->v[d] = op_model(p, s->v[a], s->v[b], &s->vscr, &s->cr6);
+        return enc(p, d, a, b);
+    }
+    if (what == 14) {
+        s->r17 = s->cr6 << 4;   /* the other fields are 0 */
+        return MFCR(17);
+    }
     const bool nor = rnd() & 1;
     for (unsigned i = 0; i < 16; i++)
         r.b[i] = (uint8_t)(nor ? ~(s->v[a].b[i] | s->v[b].b[i]) : s->v[a].b[i] ^ s->v[b].b[i]);
@@ -535,7 +1013,7 @@ static void test_random(bool jit)
 {
     uam_machine *m = vec_machine(jit);
     rng = 0x123456789ABCDEFull;
-    for (unsigned round = 0; round < 1500; round++) {
+    for (unsigned round = 0; round < 4000; round++) {
         model s;
         uint32_t offs[8], code[24];
         for (unsigned n = 0; n < NR; n++) {
@@ -545,7 +1023,10 @@ static void test_random(bool jit)
         for (unsigned k = 0; k < 64; k++)
             s.mem[k] = (uint8_t)rnd();
         CHECK(uam_bus_load_bytes(uam_machine_bus(m), MEM, s.mem, 64) == UAM_OK, "memory");
-        s.vscr = 0;
+        s.vscr = s.cr6 = s.r17 = 0;
+        for (unsigned f = 0; f < 8; f++)
+            uam_cpu_reg_write(cpu0(m), OFF_CR(f), 8, 0);
+        set_gpr(m, 17, 0);
         uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, 0);
         set_gpr(m, 8, MEM);
         for (unsigned k = 0; k < 8; k++)
@@ -562,6 +1043,8 @@ static void test_random(bool jit)
             same = same && mem8(m, MEM + k) == s.mem[k];
         CHECK(same, "random program %u: memory", round);
         EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), s.vscr, "VSCR");
+        EQ64(uam_cpu_reg_read(cpu0(m), OFF_CR(6), 8), s.cr6, "CR6");
+        EQ64(gpr(m, 17), s.r17, "mfcr");
         if (n_failed > 20)
             break;
     }
@@ -666,7 +1149,8 @@ static void test_config(bool jit)
     for (unsigned k = 0; k < 2; k++) {
         m = machine_of(k ? &uam_isa_ppc32v : &uam_isa_ppc32, &uam_ppc_ref, jit);
         EQ64(sysr(m, SR_MSR), MSR_ME, "no MSR[VEC]");
-        const uint32_t insns[] = { VX(VOR, 1, 1, 1), X(LVX, 1, 0, 5), X(DSS, 0, 0, 0), VX(MFVSCR, 1, 0, 0) };
+        const uint32_t insns[] = { VX(VOR, 1, 1, 1), X(LVX, 1, 0, 5), X(DSS, 0, 0, 0), VX(MFVSCR, 1, 0, 0),
+                                   ops[0].insn, ops[3].insn };
         for (unsigned i = 0; i < UAM_ARRAY_LEN(insns); i++) {
             exec1(m, insns[i]);
             EQ64(cpu0(m)->pc, 0x700, "illegal");
@@ -692,6 +1176,14 @@ int main(void)
         test_shift_controls(jit);
         test_logical(jit);
         test_status(jit);
+        for (unsigned w = 8; w <= 32; w *= 2)
+            test_elements(jit, w);
+        test_written_out(jit);
+        test_saturation(jit);
+        test_compares(jit);
+        test_whole_shifts(jit);
+        test_aliases(jit);
+        test_helper_state(jit);
         test_random(jit);
         test_snapshot(jit);
         test_config(jit);

@@ -210,6 +210,7 @@ enum {
     PPC_HELPER_TLBIVAX,     /* (EA) */
     PPC_HELPER_MFDCR,       /* (dcrn) -> value */
     PPC_HELPER_MTDCR,       /* (dcrn, value) */
+    PPC_HELPER_VEC,         /* (insn): a vector instruction (ppc_vec.h) */
     PPC_HELPER__COUNT
 };
 
@@ -328,8 +329,10 @@ typedef enum ppc_vec_form {
 } ppc_vec_form;
 /* What instruction i, of primary opcode 4 or 31, is. */
 ppc_vec_form ppc_vec_decode(uint32_t i);
-/* Emit i, whose form is not PPC_VEC_NONE; ea: its address, a register wide (PPC_VEC_EA). */
-void         ppc_vec_lift(uam_builder *b, const ppc_layout *lay, uint32_t i, uam_ref ea);
+/* Emit i, whose form is not PPC_VEC_NONE; helpers: the descriptor's; ea: its address, a
+ * register wide (PPC_VEC_EA). */
+void         ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table *helpers,
+                          uint32_t i, uam_ref ea);
 void         ppc_vec_dump(uam_cpu *cpu, FILE *out);
 extern const uam_gdb_arch ppc_vec_gdb;   /* the 32-bit view and the vector registers */
 

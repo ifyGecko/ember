@@ -6,26 +6,27 @@
  *
  * A vector register lies in the register file as a 128-bit little-endian integer, like
  * every other register: the architecture's element 0, the most significant, is at the
- * highest address (ppc.h, ppc_vr_off and ppc_vr_byte). Every form here is plain IR on its
- * two doublewords: no helper, and no op the optimiser or the JIT do not know as an access
- * of the register file.
+ * highest address (ppc.h, ppc_vr_off and ppc_vr_byte).
  *
- * What exists: the loads and stores (whole registers, elements), lvsl and lvsr, the
- * data-stream touches (no-ops: memory is always coherent and nothing is prefetched),
- * mfvscr and mtvscr, the logical instructions, vsel and vspltis*. The other vector
- * instructions are illegal.
+ * What exists as plain IR on a register's two doublewords: the loads and stores (whole
+ * registers, elements), lvsl and lvsr, the data-stream touches (no-ops: memory is always
+ * coherent and nothing is prefetched), mfvscr and mtvscr, the logical instructions, vsel,
+ * vspltis*; and of the integer arithmetic what a few ops a doubleword give with every
+ * element in its place: the modulo sums and differences, the averages, the compares for
+ * equality, and the shifts of the whole register. The rest of the integer arithmetic is
+ * PPC_HELPER_VEC's (ppc_vec.h, ppc_vec_ops.c). The other vector instructions are illegal.
  *
  * The caller (ppc_lift.c) computes the effective address, so its width is the hart's, and
  * takes the vector-unavailable interrupt.
  */
-#include "ppc.h"
+#include "ppc_vec.h"
 
 #define NONE UAM_REF_NONE
 
-#define VD(i) (((i) >> 21) & 31u)   /* also vS */
-#define VA(i) (((i) >> 16) & 31u)
-#define VB(i) (((i) >> 11) & 31u)
-#define VC(i) (((i) >> 6) & 31u)
+#define VD PPC_VD
+#define VA PPC_VA
+#define VB PPC_VB
+#define VC PPC_VC
 
 /* Extended opcodes: of the VX forms (primary opcode 4, 11 bits), of the VA forms
  * (opcode 4, 6 bits), of the X forms (opcode 31, 10 bits). */
@@ -33,12 +34,18 @@ enum {
     VX_VSPLTISB = 780, VX_VSPLTISH = 844, VX_VSPLTISW = 908,
     VX_VAND = 1028, VX_VANDC = 1092, VX_VOR = 1156, VX_VXOR = 1220, VX_VNOR = 1284,
     VX_MFVSCR = 1540, VX_MTVSCR = 1604,
+    VX_VADDUBM = 0, VX_VADDUHM = 64, VX_VADDUWM = 128,
+    VX_VSUBUBM = 1024, VX_VSUBUHM = 1088, VX_VSUBUWM = 1152,
+    VX_VAVGUB = 1026, VX_VAVGUH = 1090, VX_VAVGUW = 1154,
+    VX_VAVGSB = 1282, VX_VAVGSH = 1346, VX_VAVGSW = 1410,
+    VX_VCMPEQUB = 6, VX_VCMPEQUH = 70, VX_VCMPEQUW = 134,   /* and with PPC_VXR_RC */
+    VX_VSL = 452, VX_VSR = 708, VX_VSLO = 1036, VX_VSRO = 1100,
     VA_VSEL = 42,
     X_LVSL = 6, X_LVEBX = 7, X_LVSR = 38, X_LVEHX = 39, X_LVEWX = 71, X_LVX = 103,
     X_STVEBX = 135, X_STVEHX = 167, X_STVEWX = 199, X_STVX = 231, X_DST = 342, X_LVXL = 359,
     X_DSTST = 374, X_STVXL = 487, X_DSS = 822,
 };
-#define XO_VX(i) ((i) & 0x7FFu)
+#define XO_VX    PPC_XO_VX
 #define XO_VA(i) ((i) & 0x3Fu)
 #define XO_X(i)  (((i) >> 1) & 0x3FFu)
 
@@ -61,6 +68,19 @@ ppc_vec_form ppc_vec_decode(uint32_t i)
     case VX_VSPLTISB: case VX_VSPLTISH: case VX_VSPLTISW:
     case VX_VAND: case VX_VANDC: case VX_VOR: case VX_VXOR: case VX_VNOR:
     case VX_MFVSCR: case VX_MTVSCR:
+    case VX_VADDUBM: case VX_VADDUHM: case VX_VADDUWM:
+    case VX_VSUBUBM: case VX_VSUBUHM: case VX_VSUBUWM:
+    case VX_VAVGUB: case VX_VAVGUH: case VX_VAVGUW: case VX_VAVGSB: case VX_VAVGSH: case VX_VAVGSW:
+    case VX_VCMPEQUB: case VX_VCMPEQUH: case VX_VCMPEQUW:
+    case VX_VCMPEQUB | PPC_VXR_RC: case VX_VCMPEQUH | PPC_VXR_RC: case VX_VCMPEQUW | PPC_VXR_RC:
+    case VX_VSL: case VX_VSR: case VX_VSLO: case VX_VSRO:
+#define CASE(xo, w, f) case xo:
+    PPC_VEC_LANE_OPS(CASE)
+    PPC_VEC_COMPARE_OPS(CASE)
+#undef CASE
+#define CASE(xo, w, f) case (xo) | PPC_VXR_RC:
+    PPC_VEC_COMPARE_OPS(CASE)
+#undef CASE
         return PPC_VEC_REG;
     default:
         return PPC_VEC_NONE;
@@ -186,17 +206,118 @@ static void vsel(vl *V, uint32_t i)
     vr_w(V, VD(i), r);
 }
 
-/* vspltisb, vspltish, vspltisw: the 5-bit signed field in every element of w bits. */
-static void vsplti(vl *V, uint32_t i, unsigned w)
+static uint64_t each(unsigned w, uint64_t e)   /* e in every element */
 {
-    const uint64_t e = (uint64_t)uam_sext(VA(i), 5) & uam_mask(w);
     uint64_t v = 0;
     for (unsigned k = 0; k < 64; k += w)
         v |= e << k;
+    return v;
+}
+
+/* vspltisb, vspltish, vspltisw: the 5-bit signed field in every element of w bits. */
+static void vsplti(vl *V, uint32_t i, unsigned w)
+{
+    const uint64_t v = each(w, (uint64_t)uam_sext(VA(i), 5) & uam_mask(w));
     vr_w(V, VD(i), (v2){ imm(V, v), imm(V, v) });
 }
 
-void ppc_vec_lift(uam_builder *b, const ppc_layout *lay, uint32_t i, uam_ref ea)
+/*
+ * Elements of w bits side by side in a doubleword. With the top bit of every element taken
+ * out of an operand (or, in a minuend, set), no sum carries and no difference borrows into
+ * the next element; the top bit, a sum without carry out, is put back with XORs.
+ */
+static uint64_t tops(unsigned w) { return each(w, UINT64_C(1) << (w - 1)); }
+
+/* vaddu*m: ((a & ~T) + (b & ~T)) ^ ((a ^ b) & T), T the top bits */
+static uam_ref add_half(vl *V, unsigned w, uam_ref a, uam_ref b)
+{
+    uam_ref t = imm(V, tops(w)), nt = imm(V, ~tops(w));
+    uam_ref s = op64(V, UAM_OP_ADD, op64(V, UAM_OP_AND, a, nt), op64(V, UAM_OP_AND, b, nt));
+    return op64(V, UAM_OP_XOR, s, op64(V, UAM_OP_AND, op64(V, UAM_OP_XOR, a, b), t));
+}
+
+/* vsubu*m: ((a | T) - (b & ~T)) ^ (~(a ^ b) & T) */
+static uam_ref sub_half(vl *V, unsigned w, uam_ref a, uam_ref b)
+{
+    uam_ref t = imm(V, tops(w)), nt = imm(V, ~tops(w));
+    uam_ref s = op64(V, UAM_OP_SUB, op64(V, UAM_OP_OR, a, t), op64(V, UAM_OP_AND, b, nt));
+    return op64(V, UAM_OP_XOR, s, op64(V, UAM_OP_AND, not64(V, op64(V, UAM_OP_XOR, a, b)), t));
+}
+
+/* vavgu*: (a + b + 1) >> 1 = (a | b) - ((a ^ b) >> 1), which borrows from no element, since
+ * a | b is at least a ^ b in each; the bit shifted out of the element above is cleared. */
+static uam_ref avgu_half(vl *V, unsigned w, uam_ref a, uam_ref b)
+{
+    uam_ref h = op64(V, UAM_OP_AND, op64(V, UAM_OP_LSHR, op64(V, UAM_OP_XOR, a, b), imm(V, 1)), imm(V, ~tops(w)));
+    return op64(V, UAM_OP_SUB, op64(V, UAM_OP_OR, a, b), h);
+}
+
+/* vavgs*: with the top bits inverted, signed elements are unsigned ones 2^(w-1) higher, and
+ * so is their average. */
+static uam_ref avgs_half(vl *V, unsigned w, uam_ref a, uam_ref b)
+{
+    uam_ref t = imm(V, tops(w));
+    return op64(V, UAM_OP_XOR, avgu_half(V, w, op64(V, UAM_OP_XOR, a, t), op64(V, UAM_OP_XOR, b, t)), t);
+}
+
+/* vcmpequ*: x = a ^ b is 0 in the elements that are equal. ((x & ~T) + ~T) | x has an
+ * element's top bit set when x is not 0 there; its complement's top bits t give the mask
+ * (t - (t >> (w - 1))) | t. */
+static uam_ref cmpeq_half(vl *V, unsigned w, uam_ref a, uam_ref b)
+{
+    uam_ref nt = imm(V, ~tops(w)), x = op64(V, UAM_OP_XOR, a, b);
+    uam_ref n = op64(V, UAM_OP_OR, op64(V, UAM_OP_ADD, op64(V, UAM_OP_AND, x, nt), nt), x);
+    uam_ref t = not64(V, op64(V, UAM_OP_OR, n, nt));
+    return op64(V, UAM_OP_OR, op64(V, UAM_OP_SUB, t, op64(V, UAM_OP_LSHR, t, imm(V, w - 1))), t);
+}
+
+typedef uam_ref half_fn(vl *V, unsigned w, uam_ref a, uam_ref b);
+
+static v2 vx_halves(vl *V, uint32_t i, half_fn *f, unsigned w)
+{
+    v2 a = vr(V, VA(i)), b = vr(V, VB(i));
+    v2 r = { .hi = f(V, w, a.hi, b.hi), .lo = f(V, w, a.lo, b.lo) };
+    vr_w(V, VD(i), r);
+    return r;
+}
+
+static void vcmpequ(vl *V, uint32_t i, unsigned w)
+{
+    v2 r = vx_halves(V, i, cmpeq_half, w);
+    if (!(XO_VX(i) & PPC_VXR_RC))
+        return;
+    /* CR6: all elements equal, 0, none equal, 0 */
+    uam_ref all = uam_binop(V->b, UAM_OP_EQ, 64, op64(V, UAM_OP_AND, r.hi, r.lo), imm(V, ~UINT64_C(0)));
+    uam_ref none = uam_binop(V->b, UAM_OP_EQ, 64, op64(V, UAM_OP_OR, r.hi, r.lo), imm(V, 0));
+    uam_ref cr = uam_select(V->b, 8, all, imm(V, CR_LT), uam_select(V->b, 8, none, imm(V, CR_EQ), imm(V, 0)));
+    uam_put(V->b, 8, ppc_cr_off(V->lay, 6), cr, NONE);
+}
+
+/*
+ * vsl, vsr (by 0 to 7 bits) and vslo, vsro (by 0 to 15 bytes): vA as one 128-bit integer,
+ * by n = `count` bits of vB's last byte. For vsl and vsr the architecture wants the same
+ * three low bits in every byte of vB and leaves vD undefined otherwise (PEM 6, vsl); here
+ * the last byte's always count. A shift of 64 or more, a negative count among them, gives
+ * 0 in the IR, so what crosses into the other doubleword is the OR of a shift by 64 - n one
+ * way and one by n - 64 the other, and nothing is tested.
+ */
+static void vshift(vl *V, uint32_t i, bool left, unsigned count)
+{
+    v2 a = vr(V, VA(i)), r;
+    uam_ref n = op64(V, UAM_OP_AND, uam_get(V->b, 64, ppc_vr_off(V->lay, VB(i))), imm(V, count));
+    const uam_opcode with = left ? UAM_OP_SHL : UAM_OP_LSHR, against = left ? UAM_OP_LSHR : UAM_OP_SHL;
+    uam_ref from = left ? a.lo : a.hi, to = left ? a.hi : a.lo;
+    uam_ref far = op64(V, UAM_OP_OR, op64(V, with, to, n),
+                       op64(V, against, from, op64(V, UAM_OP_SUB, imm(V, 64), n)));
+    if (count >= 64)
+        far = op64(V, UAM_OP_OR, far, op64(V, with, from, op64(V, UAM_OP_SUB, n, imm(V, 64))));
+    uam_ref near = op64(V, with, from, n);
+    r = left ? (v2){ .hi = far, .lo = near } : (v2){ .hi = near, .lo = far };
+    vr_w(V, VD(i), r);
+}
+
+void ppc_vec_lift(uam_builder *b, const ppc_layout *lay, const uam_helper_table *helpers, uint32_t i,
+                  uam_ref ea)
 {
     vl L = { b, lay }, *V = &L;
     if ((i >> 26) == 31) {
@@ -235,7 +356,27 @@ void ppc_vec_lift(uam_builder *b, const ppc_layout *lay, uint32_t i, uam_ref ea)
         uam_put(b, 32, lay->vscr, uam_binop(b, UAM_OP_AND, 32, uam_get(b, 32, ppc_vr_off(lay, VB(i))),
                                             imm(V, PPC_VSCR_MASK)), NONE);
         break;
-    default:
+    case VX_VADDUBM: vx_halves(V, i, add_half, 8); break;
+    case VX_VADDUHM: vx_halves(V, i, add_half, 16); break;
+    case VX_VADDUWM: vx_halves(V, i, add_half, 32); break;
+    case VX_VSUBUBM: vx_halves(V, i, sub_half, 8); break;
+    case VX_VSUBUHM: vx_halves(V, i, sub_half, 16); break;
+    case VX_VSUBUWM: vx_halves(V, i, sub_half, 32); break;
+    case VX_VAVGUB: vx_halves(V, i, avgu_half, 8); break;
+    case VX_VAVGUH: vx_halves(V, i, avgu_half, 16); break;
+    case VX_VAVGUW: vx_halves(V, i, avgu_half, 32); break;
+    case VX_VAVGSB: vx_halves(V, i, avgs_half, 8); break;
+    case VX_VAVGSH: vx_halves(V, i, avgs_half, 16); break;
+    case VX_VAVGSW: vx_halves(V, i, avgs_half, 32); break;
+    case VX_VCMPEQUB: case VX_VCMPEQUB | PPC_VXR_RC: vcmpequ(V, i, 8); break;
+    case VX_VCMPEQUH: case VX_VCMPEQUH | PPC_VXR_RC: vcmpequ(V, i, 16); break;
+    case VX_VCMPEQUW: case VX_VCMPEQUW | PPC_VXR_RC: vcmpequ(V, i, 32); break;
+    case VX_VSL:  vshift(V, i, true, 7); break;
+    case VX_VSR:  vshift(V, i, false, 7); break;
+    case VX_VSLO: vshift(V, i, true, 0x78); break;
+    case VX_VSRO: vshift(V, i, false, 0x78); break;
+    default:   /* ppc_vec_decode lets nothing else through */
+        uam_helper(b, helpers, PPC_HELPER_VEC, imm(V, i), NONE, NONE, NONE);
         break;
     }
 }

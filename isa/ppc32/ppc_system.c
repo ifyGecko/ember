@@ -28,7 +28,7 @@
 #include "uam/clock.h"
 #include "uam/fp.h"
 
-#include "ppc.h"
+#include "ppc_vec.h"
 #include "uam/bus.h"
 #include "uam/wire.h"
 
@@ -853,6 +853,8 @@ const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT] = {
                             .effect = RW | UAM_HELPER_MAY_FAULT, .fn = ppc_helper_mfdcr, .accesses = 1 },
     [PPC_HELPER_MTDCR]  = { .name = "ppc_mtdcr", .n_args = 2, .arg_width = { 32, 32 }, .result_width = 0,
                             .effect = RW | UAM_HELPER_MAY_FAULT, .fn = ppc_helper_mtdcr, .accesses = 1 },
+    [PPC_HELPER_VEC]    = { .name = "ppc_vec", .n_args = 1, .arg_width = { 32 }, .result_width = 0,
+                            .effect = RW, .fn = ppc_helper_vec },
 };
 
 /* ------------------------------------------------------------------------ */
