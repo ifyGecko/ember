@@ -318,7 +318,7 @@ isa/mips32/       mips_lift.c mips_system.c mips16.c (MIPS16e) mips_umips.c (mic
                   mips_fpu.c mips_dsp.c (the DSP ASE) umips_dsp.h mips.h (private)
 isa/arm/          arm_lift.c (A32 and the shared emitters) arm_thumb.c (T16/T32) arm_system.c
                   arm.h (private)
-isa/ppc32/        ppc_lift.c ppc_fpu.c ppc_vec.c ppc_vec_ops.c ppc_vec_fp.c ppc_mmu.c ppc_booke.c
+isa/ppc32/        ppc_lift.c ppc_fpu.c ppc_vec.c ppc_vec_ops.c ppc_vec_fp.c ppc_mmu.c ppc64_mmu.c ppc_booke.c
                   ppc_system.c ppc.h ppc_vec.h (private)
 isa/avr8/         avr_lift.c avr_system.c avr_des.c avr.h (private)
 isa/avr32/        avr32_dec.c avr32_op.h avr32_lift.c avr32_dsp.c avr32_system.c avr32.h (private)
@@ -515,6 +515,8 @@ tests/firmware-arm/   start.S selftest.c smpstart.S smptest.c fuzztarget.c link.
                       Thumb-2 builds)
 tests/firmware-ppc/   start.S selftest.c smpstart.S smptest.c fuzztarget.c vectest.c link.ld start-booke.S
                       link-booke.ld  (32-bit PowerPC; Book E: the self-test for that model)
+tests/firmware-ppc64/ start.S selftest.c mmutest.c mmu.h smpstart.S smptest.c link.ld  (64-bit
+                      PowerPC; mmutest: translation; ../firmware-ppc/vectest.c is built here too)
 tests/firmware-avr/   selftest.c gen_vectors.py fuzztarget.c  (8-bit AVR, one build per core
                       family, with avr-libc's start-up code)
 tests/firmware-avr32/ start.S selftest.c fuzztarget.c link-a.ld link-b.ld  (AVR32A and AVR32B)
@@ -861,6 +863,11 @@ devices.
   caches are kept, a segment register written with a new value drops only that segment's
   translations, and one written with the value it holds drops nothing. MSR[POW] (Book E: MSR[WE]) sleeps until an interrupt the processor can
   take. A Book E timer has a scheduler event only while its interrupt or reset could happen.
+  On `uam_isa_ppc64` (`isa/ppc32/ppc64_mmu.c`) an address goes through the segment lookaside
+  buffer, 32 or 64 entries as the model says and the guest's to fill, and the 64-bit hashed page
+  table, with 4 KiB pages and the model's `large_pages`. A miss of the SLB is a segment interrupt
+  (0x380, 0x480), a miss of the table a storage interrupt. An entry replaced or invalidated drops
+  the hart's translations; `tlbie` drops every hart's. The hypervisor state is not modelled.
   Not modelled: Book E little-endian pages (E), debug address compares, the 40x and 8xx
   privileged architectures, AltiVec with Book E, and SPE.
 - **8-bit AVR** (`isa/avr8`, `uam/isa/avr.h`): one descriptor for every core family of the AVR
@@ -1629,6 +1636,13 @@ Implemented (`meson test -C build`):
   either pair, the DCRs (the `dcr` space), the TLB handlers and the TLB entry API. The self-test is also built for Book E
   (`-o model=booke`: the boot page, IVORs, ESR/DEAR, the timers and watchdog, TLB0/TLB1 through
   MAS with a software TLB reload, PIDs and address spaces, IPROT, debug events).
+- 64-bit PowerPC translation (`test_ppc64_mmu`, on the interpreter and the JIT): the SLB
+  instructions, both hashes at several table sizes, protection by PP and key in both privilege
+  states, no-execute, referenced and changed bits, large pages, what each invalidation drops, on
+  the hart and on another one, and a snapshot with translation on. The firmware `mmutest` pages
+  segments in on demand, runs problem-state code and switches between two processes;
+  `smptest-mmu` is the multiprocessor self-test with every hart translated through one table;
+  `switch` (built, not run by the suite) is the process switches alone, for timing.
 - PowerPC vector facility (`test_ppc_vec`, on the interpreter and the JIT, on `uam_isa_ppc32v`
   and on `uam_isa_ppc64` in both computation modes): availability,
   every form at every offset of a quadword, faults, the integer arithmetic over every pair
