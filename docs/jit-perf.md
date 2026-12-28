@@ -857,32 +857,31 @@ four elements (`vflt`, `smat`). In this table the integer kernels run a multiple
 time: `vperm`, the multiplies and multiply-sums and the element shifts were each a helper call.
 
 Those are V ops now ([`uam-isa.md`](uam-isa.md) 7.9), which both JITs run by calling the
-operation's function (`src/exec/vop.c`). Before and after, best of 11 interleaved runs at 1500
-rounds, on a loaded host (load average 30 on 12 processors, so read the ratios and not the times):
+operation's function (`src/exec/vop.c`). Before and after, best of 9 interleaved runs at 1500
+rounds (load average 2):
 
 | kernel | helper | V ops | ratio | `ppc64`, scalar |
 |---|---|---|---|---|
-| idot | 0.540 s | 0.122 s | 0.23 | 0.026 s |
-| imat | 2.358 s | 0.609 s | 0.26 | 0.115 s |
-| vint | 0.028 s | 0.009 s | 0.32 | 0.005 s |
-| vflt (float: the helper still) | 0.027 s | 0.028 s | 1.0 | 0.054 s |
+| idot | 0.452 s | 0.112 s | 0.25 | 0.024 s |
+| imat | 1.855 s | 0.551 s | 0.30 | 0.106 s |
+| vint | 0.026 s | 0.008 s | 0.31 | 0.004 s |
+| vflt (float: the helper still) | 0.025 s | 0.025 s | 1.00 | 0.048 s |
 
-One instruction in a chain in which each takes the result of the one before, ns, best of 3 at
-load 25, the empty part of the loop included:
+One instruction in a chain in which each takes the result of the one before, in ns (best of 3):
 
 | | helper | V op | | helper | V op |
 |---|---|---|---|---|---|
-| `vrlw` | 25.6 | 7.8 | `vperm` | 41.2 | 11.3 |
-| `vslw` | 35.5 | 8.6 | `vpkshss` | 57.1 | 17.3 |
-| `vsrah` | 35.4 | 10.3 | `vmulouh` | 28.8 | 8.9 |
-| `vaddubs` | 46.7 | 4.6 | `vmladduhm` | 75.9 | 6.3 |
-| `vmaxsw` | 29.0 | 2.4 | `vmsumuhm` | 45.7 | 10.4 |
-| `vcmpgtuw` | 26.4 | 2.3 | `vmsumshs` | 45.4 | 17.4 |
+| `vrlw` | 24.8 | 7.4 | `vperm` | 37.3 | 8.8 |
+| `vslw` | 23.8 | 7.4 | `vpkshss` | 49.3 | 15.6 |
+| `vsrah` | 26.6 | 8.8 | `vmulouh` | 24.8 | 7.9 |
+| `vaddubs` | 35.9 | 3.1 | `vmladduhm` | 35.4 | 2.4 |
+| `vmaxsw` | 24.4 | 2.2 | `vmsumuhm` | 35.1 | 8.9 |
+| `vcmpgtuw` | 23.6 | 2.1 | `vmsumshs` | 36.8 | 12.9 |
 
 What the lifter does with a few 64-bit ops on the halves it still does so: as V ops through the
-call each was slower or no faster (best of 9: `vand` 0.25 against 2.0 ns, `vadduwm` 1.1 against
-2.1, `vspltw` 0.8 against 3.8, `vmrghb` 1.8 against 2.2, `vpkuhum` 1.9 against 10.8, `vcmpequw.` 2.1
-against 2.1). The integer kernels stay behind the scalar code until a code generator runs V ops as
+call each was slower (`vand` 0.19 against 1.9 ns, `vadduwm` 0.75 against 1.9, `vspltw` 0.75 against
+3.5, `vmrghb` 1.7 against 2.1, `vpkuhum` 1.7 against 8.5, `vcmpequb` 1.75 against 1.9).
+The integer kernels stay behind the scalar code until a code generator runs V ops as
 host vector instructions; that is open, on x86-64 and AArch64.
 
 ## Not done yet
