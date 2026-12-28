@@ -212,6 +212,7 @@ enum {
 #define PPC_XF_PROT   0x08000000u
 #define PPC_XF_DS     0x04000000u
 #define PPC_XF_TLBMISS 0x00000001u   /* Book E: no TLB entry (TLB error interrupt) */
+#define PPC_XF_SEGMENT 0x00000002u   /* 64-bit: no SLB entry (segment interrupts) */
 
 /* Helper ids. */
 enum {
@@ -237,6 +238,10 @@ enum {
     PPC_HELPER_MFDCR,       /* (dcrn) -> value */
     PPC_HELPER_MTDCR,       /* (dcrn, value) */
     PPC_HELPER_VEC,         /* (insn): a vector instruction (ppc_vec.h) */
+    /* 64-bit (ppc64_mmu.c) */
+    PPC_HELPER_SLBMTE,      /* (RS, RB) */
+    PPC_HELPER_SLBMF,       /* (RB, 0: slbmfev, 1: slbmfee) -> value */
+    PPC_HELPER_SLBIE,       /* (RB, PPC64_SLBIE, _SLBIA or _TLBIEL) */
     PPC_HELPER__COUNT
 };
 
@@ -308,6 +313,8 @@ typedef struct ppc_booke {
  * each; on the 64-bit descriptor SPRs alone, 8 bytes each. */
 enum { PPC_REG_SPACE_SPR, PPC_REG_SPACE_DCR };
 
+typedef struct ppc64_mmu ppc64_mmu;   /* ppc64_mmu.c: the SLB and the 64-bit software TLB */
+
 typedef struct ppc_state {
     const ppc_layout      *lay;       /* the descriptor's; set by init */
     uam_ppc_config         cfg;       /* chosen by the board; survives reset */
@@ -334,6 +341,7 @@ typedef struct ppc_state {
     uam_ppc_tlb_ref        tlb_port;     /* ports "tlb" and the watchdog's resets */
     uam_port_notify_ref    wdt_reset[3]; /* WRC 1, 2, 3 (uam/isa/ppc.h) */
     uam_cpu               *cpu;
+    ppc64_mmu             *m64;          /* the 64-bit descriptor's, else NULL */
 } ppc_state;
 
 static inline ppc_state *ppc_st(uam_cpu *cpu) { return (ppc_state *)cpu->isa_state; }
@@ -398,6 +406,22 @@ void       ppc_tlb_flush_page(ppc_state *s, uint64_t ea);
 void       ppc_tlb_flush_segment(ppc_state *s, unsigned n);
 uam_status ppc_mem_rw(uam_cpu *cpu, uint64_t ea, unsigned size, bool store, uint64_t *val);
 bool       ppc_peek_insn(uam_cpu *cpu, uint64_t pc, uint32_t *insn);
+
+/* ppc64_mmu.c: the 64-bit descriptor's SLB and hashed page table */
+typedef struct ppc64_slbe { uint64_t esid, vsid; } ppc64_slbe;   /* as slbmfee and slbmfev give them */
+enum { PPC64_SLBIE, PPC64_SLBIA, PPC64_TLBIEL };   /* tlbia is tlbiel here */
+ppc64_mmu  *ppc64_mmu_new(void);   /* NULL: no memory; free() ends it */
+bool        ppc64_config_ok(const uam_ppc_config *c);
+uam_status  ppc64_translate(uam_cpu *cpu, uint64_t ea, bool fetch, bool store, bool debug,
+                            uam_xlate *out);
+void        ppc64_tlb_flush(ppc64_mmu *m);
+void        ppc64_slb_clear(ppc64_mmu *m);
+void        ppc64_mmu_save(const ppc_state *s, uam_state_writer *w);
+void        ppc64_mmu_restore(ppc_state *s, uam_state_reader *r);
+void        ppc64_mmu_dump(const ppc_state *s, FILE *out);
+uint64_t    ppc64_helper_slbmte(void *env, uint64_t rs, uint64_t rb, uint64_t c, uam_status *st);
+uint64_t    ppc64_helper_slbmf(void *env, uint64_t rb, uint64_t esid, uint64_t c, uam_status *st);
+uint64_t    ppc64_helper_slbie(void *env, uint64_t rb, uint64_t what, uint64_t c, uam_status *st);
 
 /* ppc_system.c */
 extern const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT], ppc64_helpers[PPC_HELPER__COUNT];

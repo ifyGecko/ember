@@ -188,6 +188,8 @@ const uam_ppc_config uam_ppc64_ref = {
     .isel        = true,
     .cache_block = 128,
     .tb_div      = 1,
+    .slb_entries = 64,
+    .large_pages = { 24 },
 };
 
 /* A model of the descriptor whose layout is `lay`. */
@@ -203,7 +205,9 @@ static bool valid_config(const ppc_layout *lay, const uam_ppc_config *c)
         || c->tb_div < 1)
         return false;
     if (lay->reg_bits == 64)
-        return c->model == UAM_PPC_MODEL_OEA64 && c->bat_pairs == 0 && !c->reset_ip;
+        return c->model == UAM_PPC_MODEL_OEA64 && c->bat_pairs == 0 && !c->reset_ip && ppc64_config_ok(c);
+    if (c->slb_entries || c->large_pages[0] || c->large_pages[1] || c->large_pages[2] || c->large_pages[3])
+        return false;
     if (c->model == UAM_PPC_MODEL_BOOKE)
         return !lay->vr && ppc_booke_config_ok(c);
     return c->model == UAM_PPC_MODEL_OEA && (c->bat_pairs == 4 || c->bat_pairs == 8);
@@ -247,7 +251,7 @@ static unsigned ppc_xlate_class(unsigned priv)
 
 /* The classic models keep across a segment register write (sr_write); Book E keeps
  * nothing (its TLB writes and PID changes stay full changes), nor does the 64-bit
- * descriptor (it has no translations yet). */
+ * descriptor (the same of its SLB writes and tlbie). */
 static bool ppc_keeps_scopes(const uam_cpu *cpu)
 {
     const ppc_state *s = cpu->isa_state;
@@ -364,6 +368,7 @@ enum {
     VEC_SRESET = 0x100, VEC_MCHECK = 0x200, VEC_DSI = 0x300, VEC_ISI = 0x400, VEC_EXT = 0x500,
     VEC_ALIGN = 0x600, VEC_PROGRAM = 0x700, VEC_FPU = 0x800, VEC_DEC = 0x900, VEC_SC = 0xC00,
     VEC_TRACE = 0xD00, VEC_VECTOR = 0xF20,
+    VEC_DSEG = 0x380, VEC_ISEG = 0x480,   /* the 64-bit descriptor's */
 };
 
 /* Enter the interrupt at `vec`: SRR0 = srr0, SRR1 = the MSR's saved bits | extra. A
@@ -424,6 +429,10 @@ static void data_exception(uam_cpu *cpu, uint64_t pc, uint64_t ea, uint32_t dsis
 {
     ppc_state *s = ppc_st(cpu);
     s->s.dar = ea;
+    if (dsisr & PPC_XF_SEGMENT) {   /* leaves DSISR as it was */
+        enter(cpu, VEC_DSEG, pc, 0);
+        return;
+    }
     s->s.dsisr = dsisr;
     enter(cpu, VEC_DSI, pc, 0);
 }
@@ -456,7 +465,7 @@ static void ppc_take_exception(uam_cpu *cpu, const uam_exception *e)
         }
         break;
     case UAM_EXC_FETCH_XLATE:
-        enter(cpu, VEC_ISI, pc, (uint32_t)e->cause & (SRR1_ISI_NOPTE | SRR1_ISI_NOEXEC | SRR1_ISI_PROT));
+        enter(cpu, e->cause & PPC_XF_SEGMENT ? VEC_ISEG : VEC_ISI, pc, (uint32_t)e->cause & (SRR1_ISI_NOPTE | SRR1_ISI_NOEXEC | SRR1_ISI_PROT));
         break;
     case UAM_EXC_LOAD_XLATE:  data_exception(cpu, pc, va, (uint32_t)e->cause); break;
     case UAM_EXC_STORE_XLATE: data_exception(cpu, pc, va, (uint32_t)e->cause | DSISR_STORE); break;
@@ -820,7 +829,8 @@ static uint64_t helper_mtsrin(void *env, uint64_t rs, uint64_t rb, uint64_t c, u
     return 0;
 }
 
-/* tlbie / tlbia: on every hart of this machine. */
+/* tlbie / tlbia: on every hart of this machine. The 64-bit tlbie names a virtual page, which
+ * any segment may map: all of a hart's translations (its tlbia is ppc64_mmu.c's). */
 static void tlb_invalidate(uam_cpu *cpu, bool all, uint64_t ea)
 {
     uam_cpu *c = cpu;
@@ -840,7 +850,7 @@ static void tlb_invalidate(uam_cpu *cpu, bool all, uint64_t ea)
 static uint64_t helper_tlbie(void *env, uint64_t rb, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)b; (void)c; (void)st;
-    tlb_invalidate(env, false, ppc_ea_val(ppc_st(env), rb));
+    tlb_invalidate(env, ppc_is64(ppc_st(env)), rb);
     return 0;
 }
 
@@ -969,8 +979,12 @@ const uam_helper_desc ppc64_helpers[PPC_HELPER__COUNT] = {
                             .effect = UAM_HELPER_PURE, .fn = ppc_helper_dp2sp },
     [PPC_HELPER_TLBIE]  = { .name = "ppc_tlbie", .n_args = 1, .arg_width = { 64 }, .result_width = 0,
                             .effect = RW, .fn = helper_tlbie },
-    [PPC_HELPER_TLBIA]  = { .name = "ppc_tlbia", .n_args = 0, .result_width = 0, .effect = RW,
-                            .fn = helper_tlbia },
+    [PPC_HELPER_SLBMTE] = { .name = "ppc_slbmte", .n_args = 2, .arg_width = { 64, 64 }, .result_width = 0,
+                            .effect = RW, .fn = ppc64_helper_slbmte },
+    [PPC_HELPER_SLBMF]  = { .name = "ppc_slbmf", .n_args = 2, .arg_width = { 64, 8 }, .result_width = 64,
+                            .effect = RW, .fn = ppc64_helper_slbmf },
+    [PPC_HELPER_SLBIE]  = { .name = "ppc_slbie", .n_args = 2, .arg_width = { 64, 8 }, .result_width = 0,
+                            .effect = RW, .fn = ppc64_helper_slbie },
     [PPC_HELPER_LSWX]   = { .name = "ppc_lswx", .n_args = 2, .arg_width = { 64, 32 }, .result_width = 0,
                             .effect = RW | UAM_HELPER_MAY_FAULT, .fn = helper_lswx, .accesses = 127 },
     [PPC_HELPER_STSWX]  = { .name = "ppc_stswx", .n_args = 2, .arg_width = { 64, 32 }, .result_width = 0,
@@ -997,6 +1011,11 @@ static uam_status init_hart(uam_cpu *cpu, const ppc_layout *lay, const uam_ppc_c
     s->cfg = *cfg;
     ppc_xmode_update(cpu);
     s->cpu = cpu;
+    if (lay->reg_bits == 64 && !(s->m64 = ppc64_mmu_new())) {
+        free(s);
+        cpu->isa_state = NULL;
+        return UAM_ERR_NOMEM;
+    }
     uam_timer_init(&s->dec_timer, dec_fire, cpu);
     uam_timer_init(&s->fit_timer, ppc_booke_timer_fire, cpu);
     uam_timer_init(&s->wdt_timer, ppc_booke_timer_fire, cpu);
@@ -1030,6 +1049,7 @@ static void ppc_fini(uam_cpu *cpu)
         uam_clock_cancel(cpu->clock, &s->fit_timer);
         uam_clock_cancel(cpu->clock, &s->wdt_timer);
     }
+    free(s->m64);
     free(s);
     cpu->isa_state = NULL;
 }
@@ -1068,6 +1088,8 @@ static void ppc_reset(uam_cpu *cpu, uint64_t entry)
     memset(s->impl_spr, 0, sizeof(s->impl_spr));
     s->hfault = PPC_HF_NONE;
     ppc_xmode_update(cpu);
+    if (s->m64)
+        ppc64_slb_clear(s->m64);
     ppc_tlb_flush(s);
     for (size_t i = 0; i < cpu->regfile_size; i++)
         cpu->regfile[i] = 0;
@@ -1137,6 +1159,8 @@ static void ppc_dump_state(uam_cpu *cpu, FILE *out)
             d, (unsigned long long)s->s.srr0, d, (unsigned long long)s->s.srr1,
             d, (unsigned long long)s->s.dar, s->s.dsisr, dec_now(cpu),
             (unsigned long long)tb_now(cpu), d, (unsigned long long)s->s.sdr1);
+    if (s->m64)
+        ppc64_mmu_dump(s, out);
     if (s->cfg.altivec)
         ppc_vec_dump(cpu, out);
 }
@@ -1160,8 +1184,14 @@ static uint64_t get_reg(uam_state_reader *r, const ppc_state *s)
     return s->lay->reg_bits == 32 ? uam_state_get_u32(r) : uam_state_get_u64(r);
 }
 
-/* The 64-bit descriptor's record has the model's extras and vector facility, and neither BATs,
- * segment registers nor the Book E part. */
+static uint32_t large_pages(const uam_ppc_config *c)
+{
+    return (uint32_t)c->large_pages[0] << 24 | (uint32_t)c->large_pages[1] << 16
+         | (uint32_t)c->large_pages[2] << 8 | c->large_pages[3];
+}
+
+/* The 64-bit descriptor's record has the model's extras, vector facility and page sizes and
+ * the SLB, and neither BATs, segment registers nor the Book E part. */
 static void ppc_save(uam_cpu *cpu, uam_state_writer *w)
 {
     const ppc_state *s = ppc_st(cpu);
@@ -1169,8 +1199,12 @@ static void ppc_save(uam_cpu *cpu, uam_state_writer *w)
     uam_state_put_u32(w, s->cfg.pvr);
     uam_state_put_u32(w, s->cfg.model);
     uam_state_put_u32(w, ppc_is64(s) ? s->cfg.extras : s->cfg.bat_pairs);
-    if (ppc_is64(s))
+    if (ppc_is64(s)) {
         uam_state_put_u32(w, s->cfg.altivec);
+        uam_state_put_u32(w, s->cfg.slb_entries);
+        uam_state_put_u32(w, large_pages(&s->cfg));
+        ppc64_mmu_save(s, w);
+    }
     uam_state_put_u8(w, s->intlines);
     uam_state_put_bool(w, s->sreset_level);
     uam_state_put_bool(w, s->mcp_level);
@@ -1217,6 +1251,9 @@ static void ppc_restore(uam_cpu *cpu, uam_state_reader *r)
     if (ppc_is64(s)) {
         uam_state_expect_u32(r, s->cfg.extras, "PowerPC extra instructions");
         uam_state_expect_u32(r, s->cfg.altivec, "PowerPC vector facility");
+        uam_state_expect_u32(r, s->cfg.slb_entries, "PowerPC SLB entries");
+        uam_state_expect_u32(r, large_pages(&s->cfg), "PowerPC large page sizes");
+        ppc64_mmu_restore(s, r);
     } else
         uam_state_expect_u32(r, s->cfg.bat_pairs, "PowerPC BAT pairs");
     s->intlines = uam_state_get_u8(r);

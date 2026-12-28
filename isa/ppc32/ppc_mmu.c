@@ -13,8 +13,7 @@
  * translation sets the PTE's referenced bit, and its changed bit on a store,
  * in memory.
  *
- * (Book E translation is in ppc_booke.c. The 64-bit descriptor's harts have only
- * translation off so far: xlate64, below.)
+ * (Book E translation is in ppc_booke.c, the 64-bit descriptor's in ppc64_mmu.c.)
  *
  * Like a hardware TLB, successful translations are kept (the software TLB below)
  * until tlbie, tlbia, or a change of the segment registers, SDR1 or a BAT, each under
@@ -39,6 +38,8 @@ void ppc_tlb_flush(ppc_state *s)
 {
     for (unsigned i = 0; i < PPC_TLB_SETS; i++)
         s->itlb[i].vpage = s->dtlb[i].vpage = PPC_TLB_NONE;
+    if (s->m64)
+        ppc64_tlb_flush(s->m64);
 }
 
 void ppc_tlb_flush_segment(ppc_state *s, unsigned n)
@@ -228,27 +229,6 @@ static __attribute__((noinline)) uam_status xlate_scoped(uam_cpu *cpu, uint32_t 
     return st;
 }
 
-/*
- * The 64-bit descriptor's: with translation off the real address is the effective address
- * without its two high bits (bit 0 only says whether the hypervisor's offset, which is
- * zero here, applies; bit 1 is ignored). With it on there is no translation to find. In
- * 32-bit mode an effective address has 32 bits: the second half of an access that crosses
- * 4 GiB, which the executor asks for at 2^32, is at 0.
- */
-static uam_status xlate64(uam_cpu *cpu, uint64_t ea, bool fetch, uam_xlate *out)
-{
-    out->fixed = false;
-    out->regs_only = false;
-    ea = ppc_ea_val(ppc_st(cpu), ea);
-    if (ppc_st(cpu)->s.msr & (fetch ? MSR_IR : MSR_DR)) {
-        out->fault = PPC_XF_NOPTE;
-        return UAM_ERR_XLATE;
-    }
-    out->paddr = ea & uam_mask(62);
-    out->regs_only = true;
-    return UAM_OK;
-}
-
 void ppc_xmode_update(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
@@ -265,7 +245,8 @@ uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_
             return ppc_booke_translate(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH,
                                        kind == UAM_XLATE_STORE, kind == UAM_XLATE_DEBUG, out);
         if (s->xmode == PPC_XMODE_OEA64)
-            return xlate64(cpu, vaddr, kind == UAM_XLATE_FETCH, out);
+            return ppc64_translate(cpu, vaddr, kind == UAM_XLATE_FETCH, kind == UAM_XLATE_STORE,
+                                   kind == UAM_XLATE_DEBUG, out);
         return xlate_scoped(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH,
                             kind == UAM_XLATE_STORE, kind == UAM_XLATE_DEBUG, out);
     }
@@ -277,7 +258,7 @@ bool ppc_peek_insn(uam_cpu *cpu, uint64_t pc, uint32_t *insn)
 {
     uam_xlate xl = { 0 };
     const uint32_t ea = (uint32_t)pc;   /* the 32-bit descriptor's MMUs */
-    uam_status st = ppc_is64(ppc_st(cpu)) ? xlate64(cpu, pc, true, &xl)
+    uam_status st = ppc_is64(ppc_st(cpu)) ? ppc64_translate(cpu, pc, true, false, true, &xl)
                   : ppc_booke(ppc_st(cpu)) ? ppc_booke_translate(cpu, ea, true, false, true, &xl)
                                            : xlate(cpu, ea, true, false, true, &xl);
     return st == UAM_OK && pa_read32(cpu, xl.paddr, insn);

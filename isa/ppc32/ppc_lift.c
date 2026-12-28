@@ -20,12 +20,12 @@
  * the cache and synchronisation instructions, the time base, and the
  * floating-point loads and stores (arithmetic is F ops while the FPSCR enables no
  * exception, else ppc_fpu.c's helper, as are the forms left on it). Supervisor instructions (mfmsr/mtmsr, rfi, supervisor SPRs, segment
- * registers, tlbie/tlbia/tlbsync, dcbi) take the privileged-instruction program
+ * registers, the segment lookaside buffer, tlbie/tlbiel/tlbia/tlbsync, dcbi) take the privileged-instruction program
  * exception in problem state; cpu->priv carries MSR[PR] and MSR[FP] so that this
  * is decided when the block is lifted. The vector facility's instructions, on a hart that
  * has it, are ppc_vec.c's. Anything else (64-bit instructions on a 32-bit processor,
  * Book E) is an illegal instruction; so are, on a 64-bit processor, rfi and the segment
- * register instructions, and for now the segment lookaside buffer's.
+ * register instructions.
  *
  * The CPU model decides the rest: the classic MMU instructions (mfsr, mtsr,
  * mfsrin, mtsrin, tlbie, tlbia) exist only in the classic model, and the Book E
@@ -1311,11 +1311,32 @@ static lift_result lift_op31(pl *L, uint32_t i)
         helper(L, PPC_HELPER_MTSRIN, gpr(L, RD(i)), gpr(L, RB(i)));
         uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
         return LIFT_DONE;
+    case 851: case 915: /* slbmfev, slbmfee */
+        if (!is64(L))
+            return illegal(L);
+        if (privileged(L))
+            return LIFT_DONE;
+        gpr_w(L, RD(i), helper(L, PPC_HELPER_SLBMF, gpr(L, RB(i)), imm(L, xo == 915)));
+        return LIFT_SEQ;
+    case 402: case 434: case 498: case 274: /* slbmte, slbie, slbia, tlbiel */
+        if (!is64(L))
+            return illegal(L);
+        if (privileged(L))
+            return LIFT_DONE;
+        if (xo == 402)
+            helper(L, PPC_HELPER_SLBMTE, gpr(L, RD(i)), gpr(L, RB(i)));
+        else
+            helper(L, PPC_HELPER_SLBIE, gpr(L, RB(i)),
+                   imm(L, xo == 434 ? PPC64_SLBIE : xo == 498 ? PPC64_SLBIA : PPC64_TLBIEL));
+        uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
+        return LIFT_DONE;
     case 306: case 370: /* tlbie, tlbia */
         if (privileged(L))
             return LIFT_DONE;
         if (xo == 306)
             helper(L, PPC_HELPER_TLBIE, gpr(L, RB(i)), NONE);
+        else if (is64(L))
+            helper(L, PPC_HELPER_SLBIE, gpr(L, RB(i)), imm(L, PPC64_TLBIEL));
         else
             helper(L, PPC_HELPER_TLBIA, NONE, NONE);
         uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);

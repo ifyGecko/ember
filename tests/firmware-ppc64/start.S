@@ -17,7 +17,9 @@
     VEC 0x100   /* system reset */
     VEC 0x200   /* machine check */
     VEC 0x300   /* data storage */
+    VEC 0x380   /* data segment */
     VEC 0x400   /* instruction storage */
+    VEC 0x480   /* instruction segment */
     VEC 0x500   /* external */
     VEC 0x600   /* alignment */
     VEC 0x700   /* program */

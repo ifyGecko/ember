@@ -119,7 +119,7 @@ uint64_t trap_handler(frame *f, uint64_t vec)
     f->srr1 &= ~(MSR_IR | MSR_DR);
     if (vec == 0xC00)
         return f->srr0;             /* already past the sc */
-    if (vec == 0x400) {
+    if (vec == 0x400 || vec == 0x480) {
         f->srr1 = (f->srr1 & MSR_PR) ? f->srr1 & ~(MSR_PR | MSR_EE) : f->srr1;
         return resume;
     }
@@ -363,13 +363,14 @@ static void t_traps(void)
     uint64_t v;
     __asm__ volatile("ldarx %0,0,%1" : "=r"(v) : "r"(HIGH_DATA + 4) : "memory");
     eq(trap_n, 5, "ldarx misaligned"); eq(last_vec, 0x600, "alignment"); eq(last_dar, HIGH_DATA + 4, "alignment: DAR");
-    /* translation asked for: there is none yet */
+    /* translation asked for: the SLB is empty (mmutest.c has it filled) */
+    mtspr(18, 0x2222);
     __asm__ volatile("mtmsr %1; ld %0,0(%2)" : "=&r"(v) : "r"(msr | MSR_DR), "b"(HIGH_DATA) : "memory");
-    eq(last_vec, 0x300, "MSR[DR]"); eq(last_dar, HIGH_DATA, "DAR"); eq(last_dsisr, 0x40000000, "DSISR");
+    eq(last_vec, 0x380, "MSR[DR]"); eq(last_dar, HIGH_DATA, "DAR"); eq(last_dsisr, 0x2222, "DSISR");
     eq(mfmsr(), msr, "and off again");
     __asm__ volatile("bl 1f; 1: mflr %0; addi %0,%0,20; std %0,0(%2); mtmsr %1; nop"
                      : "=&b"(pc) : "r"(msr | MSR_IR), "b"(&resume) : "lr", "memory");
-    eq(last_vec, 0x400, "MSR[IR]"); eq(last_srr0, pc - 4, "ISI: SRR0"); eq(last_srr1, msr | MSR_IR | 0x40000000, "ISI: SRR1");
+    eq(last_vec, 0x480, "MSR[IR]"); eq(last_srr0, pc - 4, "its SRR0"); eq(last_srr1, msr | MSR_IR, "its SRR1");
     /* nothing answers there */
     __asm__ volatile("ld %0,0(%1)" : "=r"(v) : "b"(0x100000000000ul) : "memory");
     eq(last_vec, 0x200, "machine check"); eq(last_srr1, msr, "machine check: SRR1"); eq(mfmsr(), msr, "ME on again");
@@ -400,11 +401,11 @@ static void t_rfid(void)
     eq(in, narrow, "rfid to 32-bit mode"); eq(trap_n, 1, "sc there"); eq(last_srr1, narrow, "its SRR1");
     eq(last_srr0 >> 32, 0, "its SRR0"); eq(back, narrow, "and back into it"); eq(cr >> 28, 2, "CR0 of the low word");
     eq(v, 0x100000000, "add.");
-    /* MSR[PR] brings EE, IR and DR: there is no translation yet, and no further */
+    /* MSR[PR] brings EE, IR and DR: without a segment, no further */
     __asm__ volatile("bl 1f; 1: mflr 9; addi 9,9,2f-1b; mtsrr0 9; mtsrr1 %1; addi 9,9,3f-2f; std 9,0(%2); rfid; 2: nop; 3: mfmsr %0"
                      : "=&r"(in) : "r"(msr | MSR_PR), "b"(&resume) : "r9", "lr", "memory");
-    eq(last_vec, 0x400, "problem state"); eq(last_srr0, resume - 4, "its SRR0");
-    eq(last_srr1, msr | MSR_PR | MSR_EE | MSR_IR | MSR_DR | 0x40000000, "its SRR1"); eq(in, msr, "and back");
+    eq(last_vec, 0x480, "problem state"); eq(last_srr0, resume - 4, "its SRR0");
+    eq(last_srr1, msr | MSR_PR | MSR_EE | MSR_IR | MSR_DR, "its SRR1"); eq(in, msr, "and back");
     /* a reservation is not the interrupt's to take */
     volatile uint64_t *p = (volatile uint64_t *)(HIGH_DATA + 0x140);
     *p = 5;

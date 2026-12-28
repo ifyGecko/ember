@@ -48,13 +48,17 @@
  *   those of the low word, and branches test the low word of CTR. Interrupts are taken in
  *   64-bit mode, and rfid returns to either.
  *
- *   So far the processor is always in hypervisor state (MSR[HV] reads 1, and gives no
- *   resource of its own), and addresses are real ones: the low 62 bits of the effective
- *   address, HRMOR being zero. An access made with MSR[IR] or MSR[DR] set takes the
- *   instruction or data storage interrupt for "no translation", and since MSR[PR] set by
- *   an instruction brings EE, IR and DR with it, a guest's problem-state code stops there.
- *   The segment lookaside buffer's instructions are illegal; so are rfi and the segment
- *   register instructions, which a 64-bit processor does not have.
+ *   With MSR[IR] or MSR[DR] set, addresses are translated by the segment lookaside buffer,
+ *   which software fills (slbmte, slbmfee, slbmfev, slbie, slbia; a miss is the instruction
+ *   segment interrupt 0x480 or the data segment interrupt 0x380), and the hashed page table
+ *   at SDR1, with its referenced and changed bits, 4 KiB pages and the model's large ones
+ *   (uam_ppc_config.large_pages). tlbie reaches every hart of the machine, tlbiel and tlbia
+ *   their own; each drops all translations. With translation off the real address is the
+ *   low 62 bits of the effective address, HRMOR being zero. MSR[PR] set by an instruction
+ *   brings EE, IR and DR with it. rfi and the segment register instructions are illegal.
+ *
+ *   The processor is always in hypervisor state: MSR[HV] reads 1, and gives no resource of
+ *   its own (no logical partitions, no real mode offset or limit).
  *
  *   MSR[ME] is changed by rfid alone. A reservation survives an interrupt and rfid. A write
  *   that sets the sign of a decrementer that was not negative requests its interrupt. ASR
@@ -190,6 +194,8 @@ typedef struct uam_ppc_booke_config {
     uam_ppc_tlbe     boot;       /* written to TLB1 entry 0 at reset when valid */
 } uam_ppc_booke_config;
 
+#define UAM_PPC_SLB_MAX 64u
+
 /* CPU model. */
 typedef struct uam_ppc_config {
     const char   *name;
@@ -205,6 +211,11 @@ typedef struct uam_ppc_config {
     /* classic (OEA); 0 and false in the 64-bit model, which has neither BATs nor MSR[IP] */
     unsigned      bat_pairs;    /* 4, or 8 with the second set at SPRs 560-575 */
     bool          reset_ip;     /* MSR[IP] at reset: exception vectors at 0xFFF00000 */
+    /* 64-bit; 0 in the others */
+    unsigned      slb_entries;  /* 32 or 64 */
+    uint8_t       large_pages[4]; /* log2 of the page size (13..28) of a segment with L = 1, by
+                                 * bits 58:59 of slbmte's RS (0 where the processor has one
+                                 * large size: [0] is it); 0: there is none */
     /* Book E */
     uam_ppc_booke_config booke;
 } uam_ppc_config;
@@ -225,7 +236,8 @@ extern const uam_ppc_config uam_ppc_vec_ref;
 extern const uam_ppc_config uam_ppc_booke_ref;
 
 /* 64-bit reference identity (what a uam_isa_ppc64 hart is until configured): FPU, isel,
- * 128-byte cache blocks, no vector facility, no extras, the time base advancing once per virtual tick. */
+ * 128-byte cache blocks, 64 SLB entries, 16 MiB large pages, no vector facility, no extras,
+ * the time base advancing once per virtual tick. */
 extern const uam_ppc_config uam_ppc64_ref;
 
 /* Select the CPU model of a PowerPC hart. Takes effect at the next reset; set before

@@ -77,14 +77,15 @@ static int n_checks, n_failed;
 #define MSR_PR  0x4000u
 #define MSR_FP  0x2000u
 #define MSR_ME  0x1000u
+#define MSR_IR  0x0020u
 #define MSR_DR  0x0010u
 
 #define MSR_SF  (UINT64_C(1) << 63)
 
 /* What the tests run on: ppc32v, or ppc64 in 64-bit or (narrow) 32-bit mode. */
 static bool wide, narrow;
-/* MSR[PR]. Problem state on ppc64 has translation on, which needs a page table. */
-static uint32_t user_pr(void) { return wide ? 0 : MSR_PR; }
+/* Problem state, which on ppc64 has interrupts and translation on (map64). */
+static uint32_t user_pr(void) { return wide ? MSR_PR | MSR_EE | MSR_IR | MSR_DR : MSR_PR; }
 static const uam_isa *the_isa(void) { return wide ? &uam_isa_ppc64 : &uam_isa_ppc32v; }
 
 /* The register files of ppc32v and ppc64 (isa/ppc32/ppc.h): byte element k of VR n. */
@@ -186,7 +187,27 @@ static void eqv(uam_machine *m, unsigned n, vec want, const char *what, unsigned
 
 #define HIGH UINT64_C(0x100000000)
 
-/* RAM at 0 (1 MiB; on ppc64 also at HIGH), a spin at every vector; MSR = ME | VEC. */
+/* ppc64: n pages from ea on mapped to pa on with the protection bits PP, in segment 0 (VSID
+ * 0, with which a page's group in the table at HIGH is its number). */
+static void map64(uam_machine *m, uint32_t ea, unsigned n, uint32_t pa, unsigned pp)
+{
+    for (unsigned k = 0; k < n; k++) {
+        const uint64_t pte = HIGH + ((ea >> 12) + k) * 128u;
+        put32(m, pte, 0);
+        put32(m, pte + 4, 1);                          /* V */
+        put32(m, pte + 8, 0);
+        put32(m, pte + 12, (pa + k * 0x1000u) | pp);
+    }
+}
+static void unmap64(uam_machine *m)
+{
+    for (unsigned k = 0; k < 256; k++)
+        put32(m, HIGH + k * 128u + 4, 0);
+    uam_hart_flush(uam_machine_hart(m, 0));
+    cpu0(m)->isa->sysreg_write(cpu0(m), 25, HIGH);     /* SDR1: every translation goes */
+}
+
+/* RAM at 0 (1 MiB; on ppc64 also at HIGH, with a page table that maps the other to itself), a spin at every vector; MSR = ME | VEC. */
 static uam_machine *machine_of(const uam_isa *isa, const uam_ppc_config *cfg, bool jit)
 {
     uam_machine *m = tm_new(isa);
@@ -204,6 +225,15 @@ static uam_machine *machine_of(const uam_isa *isa, const uam_ppc_config *cfg, bo
         put32(m, v, B_SELF);
     put32(m, 0xF20, B_SELF);
     tm_seal_at(m, 0x1000);
+    if (isa == &uam_isa_ppc64) {
+        put32(m, 0x1000, 0x7C602B24u);                 /* slbmte r3,r5 */
+        put32(m, 0x1004, B_SELF);
+        uam_cpu_reg_write(cpu0(m), 5 * 8, 64, 0x08000000u);   /* segment 0, valid, entry 0 */
+        uam_machine_run(m, 2);
+        cpu0(m)->isa->sysreg_write(cpu0(m), 25, HIGH);
+        map64(m, 0, 256, 0, 2);
+        uam_cpu_reg_write(cpu0(m), 5 * 8, 64, 0);
+    }
     sysw(m, SR_MSR, MSR_ME | MSR_VEC);
     return m;
 }
@@ -798,17 +828,26 @@ static void test_memory(bool jit)
     tm_free(m);
 }
 
-/* Data translation on: 0x40000-0x5FFFF through a BAT to 0x80000, read/write, and
- * 0xA0000-0xBFFFF read only; nothing maps 0x60000. */
-static void test_faults(bool jit)
+/* Data translation on: 0x40000-0x5FFFF through a BAT (ppc64: the page table) to 0x80000,
+ * read/write, and 0xA0000-0xBFFFF read only; nothing maps 0x60000. */
+static void map_for_faults(uam_machine *m)
 {
-    if (wide)   /* no BATs */
+    if (wide) {
+        unmap64(m);
+        map64(m, 0x40000, 32, 0x80000, 2);
+        map64(m, 0xA0000, 32, 0xA0000, 3);
         return;
-    uam_machine *m = vec_machine(jit);
+    }
     sysw(m, 536, 0x00040000u | 0x3u);
     sysw(m, 537, 0x00080000u | 0x2u);
     sysw(m, 538, 0x000A0000u | 0x3u);
     sysw(m, 539, 0x000A0000u | 0x1u);
+}
+
+static void test_faults(bool jit)
+{
+    uam_machine *m = vec_machine(jit);
+    map_for_faults(m);
     fill(m, 0x9FFE0, 32);
     const vec s = words(1, 2, 3, 4);
     vec want;
@@ -1734,11 +1773,8 @@ static void test_unaligned(bool jit)
     }
 
     /* 0x40000-0x5FFFF mapped to 0x80000; nothing at 0x60000 */
-    if (!wide) {
-        sysw(m, 536, 0x00040000u | 0x3u);
-        sysw(m, 537, 0x00080000u | 0x2u);
-    }
-    for (unsigned k = 0; !wide && k < UAM_ARRAY_LEN(f); k++)
+    map_for_faults(m);
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(f); k++)
         for (unsigned st = 0; st < 2; st++)
             for (unsigned eb = 0; eb < 2; eb++) {
                 const bool none = f[k].right && eb == 0;   /* no byte before an aligned address */
@@ -2112,8 +2148,8 @@ static void test_config(bool jit)
         exec(m, spr, 2);
         EQ64(gpr(m, 7), 0x1357, "supervisor: storage");
         sysw(m, SR_MSR, MSR_ME | user_pr());
-        const uint32_t at = exec1(m, MFSPR(7, 256));
-        EQ64(cpu0(m)->pc, wide ? at + 4 : 0x700, "problem state: illegal");
+        exec1(m, MFSPR(7, 256));
+        EQ64(cpu0(m)->pc, 0x700, "problem state: illegal");
         tm_free(m);
     }
     wide = false;

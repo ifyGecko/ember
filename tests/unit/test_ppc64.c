@@ -1,5 +1,6 @@
 /*
- * test_ppc64.c - The 64-bit PowerPC descriptor (uam_isa_ppc64) in real mode.
+ * test_ppc64.c - The 64-bit PowerPC descriptor (uam_isa_ppc64) in real mode (with
+ * translation on: test_ppc64_mmu.c).
  *
  * Every integer instruction that is new at 64 bits, and every one whose word form leaves
  * something in a GPR's high half, hand-encoded and run through lifted code on the
@@ -124,6 +125,8 @@ static uam_machine *machine(const uam_ppc_config *cfg, int jit)
     }
     for (uint32_t v = 0x100; v <= 0xD00; v += 0x100)
         put(m, v, 4, 0x48000000u);   /* b . */
+    put(m, 0x380, 4, 0x48000000u);
+    put(m, 0x480, 4, 0x48000000u);
     put(m, 0x1000, 4, 0x48000000u);
     return tm_seal_at(m, 0x1000);
 }
@@ -681,7 +684,7 @@ static void test_illegal(void)
     static const struct { const char *n; uint32_t w; } T[] = {
         { "rfi", 0x4C000064u },
         { "mfsr", 0x7C6004A6u }, { "mtsr", 0x7C6001A4u }, { "mfsrin", 0x7C602D26u }, { "mtsrin", 0x7C6029E4u },
-        { "slbia", 0x7C0003E4u }, { "ldu r3,8(0)", 0xE8600009u }, { "stdux r3,0,r5", 0x7C60296Au },
+        { "ldu r3,8(0)", 0xE8600009u }, { "stdux r3,0,r5", 0x7C60296Au },
         { "58 with 3", 0xE8640003u }, { "62 with 2", 0xF8640002u }, { "30 with 5", 0x78830014u },
         { "vector", 0x10000000u }, { "lvx", 0x7C6428CEu },
     };
@@ -1091,16 +1094,15 @@ static void test_interrupts(void)
         c->pc = HIGH + 0x40;
         uam_machine_run(m, 3);
         EQ64(c->pc, 0x200, "machine check"); EQ64(sysr(m, SR_MSR), base, "ME cleared");
-        /* translation on: there is none */
+        /* translation on: the SLB is empty */
         set(m, R_MSR, MSR_SF | MSR_DR | MSR_ME);
         c->pc = HIGH + 0x40;
         uam_machine_run(m, 3);
-        EQ64(c->pc, 0x300, "DSI with MSR[DR]"); EQ64(sysr(m, 19), UINT64_C(0x3000000000000000), "DSI: DAR");
-        EQ64(sysr(m, 18), 0x40000000u, "DSI: DSISR");
+        EQ64(c->pc, 0x380, "MSR[DR]: a data segment interrupt"); EQ64(sysr(m, 19), UINT64_C(0x3000000000000000), "its DAR");
         set(m, R_MSR, MSR_SF | MSR_IR | MSR_ME);
         c->pc = HIGH + 0x40;
         uam_machine_run(m, 3);
-        EQ64(c->pc, 0x400, "ISI with MSR[IR]"); EQ64(sysr(m, 27), base | MSR_IR | MSR_ME | 0x40000000u, "ISI: SRR1");
+        EQ64(c->pc, 0x480, "MSR[IR]: an instruction segment interrupt"); EQ64(sysr(m, 27), base | MSR_IR | MSR_ME, "its SRR1");
         /* from 32-bit mode: a high half of 0 in SRR0 and DAR, SF saved and set */
         put(m, 0x9300, 4, 0x44000002u);
         set(m, R_MSR, MSR_ME);
@@ -1170,7 +1172,9 @@ static void test_vectors(void)
         { "sc", 0x44000002u, 0, SU, 0xC00, 4, 0, 0, 0, 0 },
         { "sc 1", 0x44000022u, 0, SU, 0xC00, 4, 0, 0, 0, 0 },
         { "illegal", 0, 0, SU, 0x700, 0, 0x80000, 0, 0, 0 },
-        { "slbia", 0x7C0003E4u, 0, S, 0x700, 0, 0x80000, 0, 0, 0 },
+        { "slbia", 0x7C0003E4u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
+        { "slbmte", 0x7C602B24u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
+        { "tlbiel", 0x7C002A24u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
         { "tw 31", TRAP_WORD, 0, SU, 0x700, 0, 0x20000, 0, 0, 0 },
         { "tdi 31", 0x0BE00000u, 0, SU, 0x700, 0, 0x20000, 0, 0, 0 },
         { "mfmsr", 0x7C6000A6u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
@@ -1183,10 +1187,10 @@ static void test_vectors(void)
         { "ldarx", 0x7C6020A8u, 0, SU, 0x600, 0, 0, 0x460, 1, 0 },
         { "stdcx.", 0x7CC021ADu, 0, SU, 0x600, 0, 0, 0x10CC0, 1, 0 },
         { "lmw", 0xBBC40000u, 0, SU, 0x600, 0, 0, 0x1FC4, 1, 0 },
-        { "ld, MSR[DR]", 0xE8640000u, MSR_DR, SU, 0x300, 0, 0, 0x40000000u, 1, 0 },
-        { "std, MSR[DR]", 0xF8640000u, MSR_DR, SU, 0x300, 0, 0, 0x42000000u, 1, 0 },
-        { "lswx, MSR[DR]", 0x7C642C2Au, MSR_DR, SU, 0x300, 0, 0, 0x40000000u, 1, 5 },
-        { "a fetch, MSR[IR]", NOP, MSR_IR, SU, 0x400, 0, 0x40000000u, 0, 0, 0 },
+        { "ld, MSR[DR]", 0xE8640000u, MSR_DR, SU, 0x380, 0, 0, 0x2222, 1, 0 },
+        { "std, MSR[DR]", 0xF8640000u, MSR_DR, SU, 0x380, 0, 0, 0x2222, 1, 0 },
+        { "lswx, MSR[DR]", 0x7C642C2Au, MSR_DR, SU, 0x380, 0, 0, 0x2222, 1, 5 },
+        { "a fetch, MSR[IR]", NOP, MSR_IR, SU, 0x480, 0, 0, 0, 0, 0 },
         { "fmr without FP", 0xFC200890u, 0, SU, 0x800, 0, 0, 0, 0, 0 },
         { "fctid of a NaN, VE", 0xFC400E5Cu, MSR_FP | MSR_FE0, SU, 0x700, 0, 0x100000, 0, 0, 0 },
         { "ld from nothing", 0xE8640000u, 0, SU, 0x200, 0, 0, 0, 0, 6 },

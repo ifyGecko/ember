@@ -203,7 +203,7 @@ uam_test_run = executable('uam-test-run',
 m_dep = cc.find_library('m', required: false)
 core_dep = declare_dependency(include_directories: core_inc, dependencies: [uam_dep, m_dep])
 foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'fuzz',
-             'mutate', 'oracles', 'smp', 'ppc', 'ppc64', 'ppc_vec', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
+             'mutate', 'oracles', 'smp', 'ppc', 'ppc64', 'ppc64_mmu', 'ppc_vec', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
              'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link', 'xlate', 'bricks',
              'world', 'seal', 'clock', 'space', 'wire', 'cross_wire', 'world_snapshot', 'port',
              'instrument',
@@ -1662,7 +1662,7 @@ cut_pins = {
   'arm-smptest-thumb-be-unit': '7fca701bcb5952df',
   'x86-smp-unit': 'f35cdc337f9ac128',
   'ppc-smptest-unit': '82b3e42c85d99b79',
-  'ppc64-smptest-unit': 'a70ed281bf1252ba',
+  'ppc64-smptest-unit': '715e128dd8330fb3',
   'rv32-mips-unit': 'ec4370478b26163b',
   'rv32-mips-div2': '48af617a577fe2bc',
 }
