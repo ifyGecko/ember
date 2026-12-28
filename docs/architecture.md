@@ -318,7 +318,7 @@ isa/mips32/       mips_lift.c mips_system.c mips16.c (MIPS16e) mips_umips.c (mic
                   mips_fpu.c mips_dsp.c (the DSP ASE) umips_dsp.h mips.h (private)
 isa/arm/          arm_lift.c (A32 and the shared emitters) arm_thumb.c (T16/T32) arm_system.c
                   arm.h (private)
-isa/ppc32/        ppc_lift.c ppc_fpu.c ppc_mmu.c ppc_booke.c ppc_system.c ppc.h (private)
+isa/ppc32/        ppc_lift.c ppc_fpu.c ppc_vec.c ppc_mmu.c ppc_booke.c ppc_system.c ppc.h (private)
 isa/avr8/         avr_lift.c avr_system.c avr_des.c avr.h (private)
 isa/avr32/        avr32_dec.c avr32_op.h avr32_lift.c avr32_dsp.c avr32_system.c avr32.h (private)
 isa/pic8/         pic_lift.c pic_system.c pic.h (private)
@@ -426,7 +426,7 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   core: what they keep, what they send to it, the host's MXCSR)
                   and one per ISA:
                   test_riscv.c
-                  test_mips.c test_arm.c test_x86.c test_ppc.c test_avr.c test_avr32.c
+                  test_mips.c test_arm.c test_x86.c test_ppc.c test_ppc_vec.c test_avr.c test_avr32.c
                   test_pic.c test_mcs51.c test_m6502.c test_z80.c test_xtensa.c
 tests/cov/        cov-check.sh  (block-coverage maps across backends)
 tests/fuzz/       fuzz-check.sh fuzztarget.h  (the harness on planted-bug firmware, all ISAs)
@@ -512,7 +512,7 @@ tests/net/            net-check.sh utun-launch.py  (nettest.elf against real tap
 tests/firmware-mips/  start.S selftest.c smpstart.S smptest.c fuzztarget.c link.ld  (MIPS32)
 tests/firmware-arm/   start.S selftest.c smpstart.S smptest.c fuzztarget.c link.ld  (ARMv7: ARM and
                       Thumb-2 builds)
-tests/firmware-ppc/   start.S selftest.c smpstart.S smptest.c fuzztarget.c link.ld start-booke.S
+tests/firmware-ppc/   start.S selftest.c smpstart.S smptest.c fuzztarget.c vectest.c link.ld start-booke.S
                       link-booke.ld  (32-bit PowerPC; Book E: the self-test for that model)
 tests/firmware-avr/   selftest.c gen_vectors.py fuzztarget.c  (8-bit AVR, one build per core
                       family, with avr-libc's start-up code)
@@ -844,6 +844,10 @@ devices.
   440-style tlbwe), and what the watchdog's reset does (its ports `reset-core`, `reset-chip`,
   `reset-system`, by WRC). The external interrupt pin has
   eight wired-OR inputs; an interrupt controller (OpenPIC, a SoC's own) is the board's.
+  The vector facility (AltiVec) is a descriptor of its own, `uam_isa_ppc32v` (`ppc-ref -o
+  altivec=1`): the classic processor with the vector registers, the VSCR, VRSAVE, MSR[VEC]
+  and the vector-unavailable interrupt; so far its loads and stores, logical instructions
+  and splats of immediates, its other instructions being illegal.
   `cpu->priv` carries MSR[PR], MSR[FP] and the trace (Book E: debug event) enables, so
   privileged and FP-unavailable checks are made when a block is lifted, and MSR[IR] and
   MSR[DR] (Book E: IS and DS), so that a change of them or of PR alone (every exception and
@@ -1621,6 +1625,10 @@ Implemented (`meson test -C build`):
   either pair, the DCRs (the `dcr` space), the TLB handlers and the TLB entry API. The self-test is also built for Book E
   (`-o model=booke`: the boot page, IVORs, ESR/DEAR, the timers and watchdog, TLB0/TLB1 through
   MAS with a software TLB reload, PIDs and address spaces, IPROT, debug events).
+- PowerPC vector facility (`test_ppc_vec`, on the interpreter and the JIT): availability,
+  every form at every offset of a quadword, faults, random programs against a model that
+  works on bytes, snapshots, the debugger view and what `uam_ppc_configure` refuses; the
+  firmware `vectest` does the same with a compiler's code on `ppc-ref -o altivec=1`.
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC
   under every backend: each verdict and its detail, identical maps and results across
   backends and across restores, paired and begin-only modes, the exception-class policy,

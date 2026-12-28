@@ -1053,6 +1053,14 @@ PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32
   helper).
 - **No delay slots, no IT state**: every branch ends its block with guarded `EXIT`s;
   `bc` decrements CTR with a `PUT` before them.
+- **Vector registers as pairs of doublewords** (`uam_isa_ppc32v`, `isa/ppc32/ppc_vec.c`). A
+  vector register is a 128-bit little-endian integer in the register file, as an x86 XMM
+  register is, so the architecture's byte element k lies at offset 15 - k. The loads and
+  stores, the logical instructions, `vsel`, the splats of immediates, `lvsl`/`lvsr` and the
+  VSCR moves are 64-bit `GET`/`PUT`/`LD`/`ST` and pure ops on the two halves. An element
+  load or store shifts by the address's place in its quadword: a shift of 64 or more gives
+  0, so each half takes one shift and nothing is tested. MSR[VEC] is in `cpu->priv`, as
+  MSR[FP] is.
 
 ## 10d. Two address spaces and registers in memory (8-bit AVR)
 
