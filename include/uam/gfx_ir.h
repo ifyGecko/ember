@@ -37,7 +37,6 @@
 #define UAM_GFX_MAX_CONSTS    1024u  /* constants a stage can name */
 #define UAM_GFX_MAX_ADDRS     2u     /* address registers */
 #define UAM_GFX_MAX_CONDS     2u     /* condition registers */
-#define UAM_GFX_MAX_UNITS     16u    /* texture units */
 #define UAM_GFX_MAX_NEST      16u    /* blocks (IF, LOOP) inside each other */
 #define UAM_GFX_MAX_CALLS     8u     /* calls inside each other; one more ends the program */
 #define UAM_GFX_MAX_STEPS     65536u /* instructions a run executes before it is stopped */
@@ -122,7 +121,7 @@ enum uam_gfx_op {
     /* fragment stage: the difference to the pixel beside (right - left) or below
      * (lower - upper) in the 2 x 2 block */
     UAM_GFX_OP_DDX, UAM_GFX_OP_DDY,
-    /* texture `unit` of shape `target` at a.xyz */
+    /* texture `unit` at a.xyz; it is of shape `target`, or 0, 0, 0, 1 (gfx.h) */
     UAM_GFX_OP_TEX,         /* the level from the block's differences (vertex stage: 0) */
     UAM_GFX_OP_TXB,         /* fragment stage: that level + a.w */
     UAM_GFX_OP_TXL,         /* level a.w */
@@ -159,9 +158,6 @@ enum uam_gfx_cc {
     UAM_GFX_CC_TRUE = 0, UAM_GFX_CC_LT, UAM_GFX_CC_EQ, UAM_GFX_CC_LE, UAM_GFX_CC_GT,
     UAM_GFX_CC_NE, UAM_GFX_CC_GE, UAM_GFX_CC_FALSE,
 };
-
-/* The shape of a texture. */
-enum uam_gfx_target { UAM_GFX_TEX_1D, UAM_GFX_TEX_2D, UAM_GFX_TEX_3D, UAM_GFX_TEX_CUBE };
 
 /* One instruction. What its operation does not use is zero, or the program is refused. */
 typedef struct uam_gfx_ins {
@@ -214,8 +210,8 @@ void             uam_gfx_program_destroy(uam_gfx_program *p);   /* NULL: nothing
 /* Run a program once without a draw: for tests, and for a device that needs a value and no
  * picture. `inputs` holds ninputs vectors; the others are 0, 0, 0, 1. outputs[0 ..
  * UAM_GFX_MAX_OUTPUTS - 1] are all written. A fragment program runs on a block of four equal
- * pixels, so its differences are 0; its depth starts as z of input UAM_GFX_IN_WINDOW. k may
- * be NULL. Returns a set of the flags. */
+ * pixels, so its differences are 0; its depth starts as z of input UAM_GFX_IN_WINDOW. There is
+ * no memory here, so no unit has a texture. k may be NULL. Returns a set of the flags. */
 #define UAM_GFX_RUN_KILLED  1u      /* KIL took the pixel */
 #define UAM_GFX_RUN_STOPPED 2u      /* stopped after UAM_GFX_MAX_STEPS instructions */
 unsigned uam_gfx_program_run(const uam_gfx_program *p, const uam_gfx_consts *k,

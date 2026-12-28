@@ -188,6 +188,9 @@ static bool state_ok(const uam_gfx_state *s)
     for (unsigned i = 0; i < UAM_GFX_MAX_INPUTS; i++)
         if (!uam_gfxi_stream_ok(&s->stream[i]))
             return false;
+    for (unsigned i = 0; i < UAM_GFX_MAX_UNITS; i++)
+        if (!uam_gfxi_texture_ok(&s->tex[i]))
+            return false;
     return s->scissor_on <= 1 && s->cull <= (UAM_GFX_CULL_FRONT | UAM_GFX_CULL_BACK) &&
            s->front <= UAM_GFX_FRONT_CW && s->clip_z <= UAM_GFX_CLIP_Z_ZERO &&
            s->provoking <= UAM_GFX_PROVOKING_FIRST && s->depth_test.test <= 1 &&
@@ -232,6 +235,7 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
     g->k = k;
     for (unsigned i = 0; i < UAM_GFXI_CACHE; i++)
         g->cache[i].valid = false;
+    uam_gfxi_tex_begin(g);
     g->npolys = g->nverts = g->npieces = 0;
     g->nattr = attributes(g);
     unsigned w = UAM_GFX_MAX_DIM, h = UAM_GFX_MAX_DIM;

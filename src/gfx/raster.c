@@ -272,7 +272,7 @@ static void shade_block(uam_gfx *g, const uam_gfxi_poly *p, const uam_gfxi_area 
             for (unsigned c = 0; c < 4; c++)
                 vm->in[UAM_GFX_IN_FACE][c][i] = p->front ? 1.0f : -1.0f;
         }
-        uam_gfxi_exec(vm, fp, g->k, 15, in);
+        uam_gfxi_exec(vm, fp, g->k, g, 15, in);
         g->counts.stopped += vm->stopped;
         in &= ~vm->killed;
     }

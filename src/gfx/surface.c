@@ -11,11 +11,20 @@
 size_t uam_gfx_format_size(unsigned format)
 {
     switch (format) {
-    case UAM_GFX_A8R8G8B8: return 4;
-    case UAM_GFX_RGBA32F:  return 16;
-    case UAM_GFX_D16:      return 2;
-    case UAM_GFX_D24S8:    return 4;
-    default:               return 0;
+    case UAM_GFX_L8: case UAM_GFX_A8: case UAM_GFX_R8:
+        return 1;
+    case UAM_GFX_D16: case UAM_GFX_R5G6B5: case UAM_GFX_A1R5G5B5: case UAM_GFX_R5G5B5A1:
+    case UAM_GFX_A4R4G4B4: case UAM_GFX_A8L8: case UAM_GFX_L16: case UAM_GFX_G8R8: case UAM_GFX_R16F:
+        return 2;
+    case UAM_GFX_A8R8G8B8: case UAM_GFX_D24S8: case UAM_GFX_A8B8G8R8: case UAM_GFX_R8G8B8A8:
+    case UAM_GFX_B8G8R8A8: case UAM_GFX_G16R16: case UAM_GFX_RG16F: case UAM_GFX_R32F:
+        return 4;
+    case UAM_GFX_RGBA16F:
+        return 8;
+    case UAM_GFX_RGBA32F:
+        return 16;
+    default:
+        return 0;
     }
 }
 
@@ -195,7 +204,8 @@ uam_status uam_gfx_clear(uam_gfx *g, const uam_gfx_state *s, unsigned what,
 uam_status uam_gfx_read(uam_gfx *g, const uam_gfx_surface *s, const uam_gfx_rect *r,
                         uint32_t *out, size_t stride)
 {
-    if (!g || !s || !out || !uam_gfxi_surface_ok(s))
+    if (!g || !s || !out || !uam_gfxi_surface_ok(s) ||
+        !(uam_gfxi_is_color(s->format) || uam_gfxi_is_depth(s->format)))
         return UAM_ERR_INVALID;
     const uam_gfx_rect all = { 0, 0, s->w, s->h };
     if (!r)

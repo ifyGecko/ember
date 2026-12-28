@@ -115,7 +115,7 @@ void uam_gfxi_vertex(uam_gfx *g, uint32_t n, uam_gfxi_corner *v)
             for (unsigned p = 0; p < 4; p++)
                 memcpy(&vm->in[i][c][p], &in[c], sizeof(float));
     }
-    uam_gfxi_exec(vm, g->vp, g->k, 1, 1);
+    uam_gfxi_exec(vm, g->vp, g->k, NULL, 1, 1);       /* no textures in this stage yet */
     g->counts.stopped += vm->stopped;
     for (unsigned c = 0; c < 4; c++) {
         memcpy(&v->p[c], &vm->out[UAM_GFX_OUT_POSITION][c][0], sizeof(float));

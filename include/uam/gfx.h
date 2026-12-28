@@ -1,6 +1,6 @@
 /*
  * uam/gfx.h - 3D drawing for device models: surfaces in the memory a device reaches, clears,
- * and triangles rasterised by a deterministic software rasteriser, the reference
+ * and textured triangles rasterised by a deterministic software rasteriser, the reference
  * (docs/gfx.md).
  *
  * A device model of a 3D accelerator decodes its guest's commands and calls this library to
@@ -48,6 +48,7 @@ typedef struct uam_gfx uam_gfx;
 #define UAM_GFX_MAX_COLOR   4u       /* colour targets in the state (one can be used yet) */
 #define UAM_GFX_MAX_INPUTS  16u      /* four-component inputs of a vertex */
 #define UAM_GFX_MAX_ATTRS   16u      /* four-component attributes of a triangle */
+#define UAM_GFX_MAX_UNITS   16u      /* texture units */
 #define UAM_GFX_VIEWPORT_MAX 32768.0f  /* no edge of a viewport lies further from 0 */
 
 /* ---- memory and surfaces ------------------------------------------------------------- */
@@ -59,13 +60,34 @@ typedef struct uam_gfx_mem {
     void *ctx;
 } uam_gfx_mem;
 
-/* Pixel formats, named from the most significant bits of the pixel's word down. */
+/* Pixel formats, named from the most significant bits of the pixel's word down. The first four
+ * are a target's; all but the depth formats are a texture's. */
 typedef enum uam_gfx_format {
     UAM_GFX_NONE = 0,       /* no surface */
     UAM_GFX_A8R8G8B8,       /* colour: a 32-bit word, each component 0..255 for 0..1 */
     UAM_GFX_RGBA32F,        /* colour: four binary32 words, R at the lowest address */
     UAM_GFX_D16,            /* depth: a 16-bit word, 0..65535 for 0..1 */
     UAM_GFX_D24S8,          /* depth in bits 31:8 of a 32-bit word; 7:0 are the stencil's */
+    /* textures only. An integer of n bits is 0 .. 2^n - 1 for 0..1; L is R, G and B at once; a
+     * component that is not there is 0, and A is 1 */
+    UAM_GFX_A8B8G8R8,       /* 32-bit words */
+    UAM_GFX_R8G8B8A8,
+    UAM_GFX_B8G8R8A8,
+    UAM_GFX_R5G6B5,         /* 16-bit words */
+    UAM_GFX_A1R5G5B5,
+    UAM_GFX_R5G5B5A1,
+    UAM_GFX_A4R4G4B4,
+    UAM_GFX_L8,             /* a byte */
+    UAM_GFX_A8,             /* a byte */
+    UAM_GFX_A8L8,           /* a 16-bit word */
+    UAM_GFX_L16,            /* a 16-bit word */
+    UAM_GFX_R8,             /* a byte */
+    UAM_GFX_G8R8,           /* a 16-bit word */
+    UAM_GFX_G16R16,         /* a 32-bit word */
+    UAM_GFX_R16F,           /* binary16 words, R at the lowest address */
+    UAM_GFX_RG16F,
+    UAM_GFX_RGBA16F,
+    UAM_GFX_R32F,           /* a binary32 word */
 } uam_gfx_format;
 
 typedef enum uam_gfx_layout {
@@ -145,6 +167,58 @@ typedef struct uam_gfx_stream {
     uint8_t  endian;        /* byte order of each word: UAM_ACC_LE or UAM_ACC_BE */
 } uam_gfx_stream;
 
+/* The shape of a texture. (3D: a program can name it; no texture has it yet.) */
+enum uam_gfx_target { UAM_GFX_TEX_1D, UAM_GFX_TEX_2D, UAM_GFX_TEX_3D, UAM_GFX_TEX_CUBE };
+
+/* What lies past an edge of a texture. */
+enum uam_gfx_wrap {
+    UAM_GFX_WRAP_REPEAT = 0,    /* the image again */
+    UAM_GFX_WRAP_MIRROR,        /* the image turned round, then again */
+    UAM_GFX_WRAP_CLAMP,         /* the texel at the edge */
+    UAM_GFX_WRAP_BORDER,        /* the border's colour */
+};
+
+/* Texels a sample takes from a level: the one it lies in, or the 2 x 2 around it, weighted. */
+enum uam_gfx_filter { UAM_GFX_FILTER_NEAREST = 0, UAM_GFX_FILTER_LINEAR };
+
+/* Levels a sample takes: the first; the nearest one; the two around it, weighted. */
+enum uam_gfx_mip { UAM_GFX_MIP_NONE = 0, UAM_GFX_MIP_NEAREST, UAM_GFX_MIP_LINEAR };
+
+/* What a component of a sample is: the one of its place, a named one of the texel, 0 or 1. */
+enum uam_gfx_remap {
+    UAM_GFX_REMAP_SAME = 0, UAM_GFX_REMAP_R, UAM_GFX_REMAP_G, UAM_GFX_REMAP_B, UAM_GFX_REMAP_A,
+    UAM_GFX_REMAP_ZERO, UAM_GFX_REMAP_ONE,
+};
+
+/* A texture unit of the fragment stage: an image in the memory the device reaches, and how it is
+ * sampled (docs/gfx.md, "Textures", to the bit).
+ *
+ * Level n is max(w >> n, 1) x max(h >> n, 1) texels. Level 0 begins at addr; each other one a
+ * row after the last row of the one before; `pitch` is from a row to the next in all of
+ * them. A cube is six such images, +x -x +y -y +z -z, face_pitch bytes from one to the next. */
+typedef struct uam_gfx_texture {
+    uint64_t addr;
+    uint32_t pitch;         /* bytes, at least those of level 0's row */
+    uint32_t face_pitch;    /* cube: bytes */
+    uint16_t w, h;          /* texels of level 0, 1 .. UAM_GFX_MAX_DIM; 1D: h is 1; cube: w is h */
+    uint8_t  format;        /* enum uam_gfx_format; UAM_GFX_NONE: the unit has no texture, and all
+                             * of its samples are 0, 0, 0, 1 */
+    uint8_t  layout;        /* enum uam_gfx_layout */
+    uint8_t  endian;        /* byte order of each word: UAM_ACC_LE or UAM_ACC_BE */
+    uint8_t  shape;         /* enum uam_gfx_target, but 3D */
+    uint8_t  levels;        /* how many there are; 0: one. None comes after that of one texel,
+                             * whatever this says */
+    uint8_t  wrap_s, wrap_t;    /* enum uam_gfx_wrap, for x and y; a cube's faces end at their
+                             * edges and do not look at these */
+    uint8_t  mag, min;      /* enum uam_gfx_filter, for a level of detail up to 0, and above */
+    uint8_t  mip;           /* enum uam_gfx_mip */
+    uint8_t  lod_clamp;     /* 1: the level of detail stays within lod_min .. lod_max */
+    uint8_t  remap[4];      /* enum uam_gfx_remap, for x, y, z, w of a sample */
+    float    lod_bias;      /* added to the level of detail, before the limits */
+    float    lod_min, lod_max;
+    float    border[4];     /* R G B A */
+} uam_gfx_texture;
+
 /* Plain data. */
 typedef struct uam_gfx_state {
     uam_gfx_surface  color[UAM_GFX_MAX_COLOR];
@@ -160,6 +234,7 @@ typedef struct uam_gfx_state {
     uam_gfx_viewport viewport;
     uam_gfx_depth    depth_test;
     uam_gfx_stream   stream[UAM_GFX_MAX_INPUTS];    /* vertex input i from memory */
+    uam_gfx_texture  tex[UAM_GFX_MAX_UNITS];        /* what fragment programs sample */
 } uam_gfx_state;
 
 /* ---- drawing ----------------------------------------------------------------------------- */
@@ -234,7 +309,8 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
  * next (at least 4 * the width, a multiple of 4), rows top to bottom. A colour surface gives
  * 0xAARRGGBB, which is a frame for uam_video_frame (video.h, UAM_PIXEL_XRGB8888); a depth
  * surface gives its words. UAM_ERR_INVALID, nothing written: the surface or the rectangle is
- * not one, or the stride is too small. UAM_ERR_FAULT: pixels that could not be read are 0. */
+ * not one, the format is a texture's only, or the stride is too small. UAM_ERR_FAULT: pixels
+ * that could not be read are 0. */
 uam_status uam_gfx_read(uam_gfx *g, const uam_gfx_surface *s, const uam_gfx_rect *r,
                         uint32_t *out, size_t stride);
 

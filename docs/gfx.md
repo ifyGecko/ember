@@ -11,7 +11,8 @@ none of it, and no board, option or snapshot changes because it is there.
 
 Contents: [status](#status) · [quick start](#quick-start) · [memory](#memory-and-surfaces) ·
 [a draw](#what-a-draw-does) · [vertices](#vertices) ·
-[shader programs](#shader-programs) · [operations](#operations) · [functions](#functions) · [coverage](#coverage) · [values](#interpolation-and-depth) ·
+[shader programs](#shader-programs) · [operations](#operations) · [functions](#functions) ·
+[textures](#textures) · [coverage](#coverage) · [values](#interpolation-and-depth) ·
 [clears and reading back](#clears-and-reading-back) · [errors](#errors) ·
 [determinism](#determinism) · [snapshots](#snapshots-and-replay) · [limits](#limits) ·
 [later stages](#later-stages) · [tests](#tests)
@@ -21,9 +22,9 @@ Contents: [status](#status) · [quick start](#quick-start) · [memory](#memory-a
 There now: linear colour and depth surfaces, clears, triangle lists, strips and fans, vertex
 streams in memory, vertex and fragment programs in a neutral instruction set, clipping,
 viewport, scissor, culling, flat and perspective-correct attributes, the depth test, one
-colour target, reading a surface back. No textures, stencil or blending yet: see
-[later stages](#later-stages). The texture operations of the instruction set are there and
-give `0, 0, 0, 1`, as a unit without a texture always will.
+colour target, textures for fragment programs (1D, 2D and cubes, with mip levels), reading a
+surface back. No stencil or blending yet, no 3D textures and no index buffers: see
+[later stages](#later-stages).
 
 ## Quick start
 
@@ -67,6 +68,8 @@ its words:
 | `UAM_GFX_RGBA32F` | four 32-bit words, R first | binary32, not clamped |
 | `UAM_GFX_D16` | one 16-bit word | 0 to 65535 for 0 to 1 |
 | `UAM_GFX_D24S8` | one 32-bit word, depth in bits 31:8 | 0 to 2^24 - 1 for 0 to 1; bits 7:0 are kept |
+
+The other formats of `uam_gfx_format` are for [textures](#textures) only.
 
 A value becomes an integer by clamping to 0..1 and rounding `v * (2^n - 1)` exactly, to
 nearest, a tie up; a NaN becomes 0.
@@ -232,7 +235,7 @@ Infinities and subnormals are IEEE 754's: `0 * inf` is a NaN. **A NaN that an op
 | `SEL` | b where a is not 0 (a NaN is not), else c |
 | `DDX` | the right pixel's a minus the left one's, of the pixel's row of the block |
 | `DDY` | the lower pixel's a minus the upper one's (y grows downwards), of its column |
-| `TEX` `TXB` `TXL` `TXP` `TXD` | `0, 0, 0, 1`: no unit has a texture yet |
+| `TEX` `TXB` `TXL` `TXP` `TXD` | a sample of a [texture](#textures); `0, 0, 0, 1` where the unit has none |
 | `PK2H` `UP2H` | x in bits 15:0 and y in 31:16 as binary16, to nearest, a tie to even, a NaN `0x7E00`; back as x, y, x, y |
 | `PK2US` `UP2US` | the same with 0 to 65535 for 0 to 1 |
 | `PK4UB` `UP4UB` | x in bits 7:0 up to w in 31:24, 0 to 255 for 0 to 1 |
@@ -240,11 +243,6 @@ Infinities and subnormals are IEEE 754's: `0 * inf` is a NaN. **A NaN that an op
 
 `PK` gives its 32 bits to every component as they are, so `scale`, `sat` and `prec` are
 refused. `UP` takes the bits of ax. Values for 0 to 1 are converted as a surface's are.
-
-What the texture operations will mean is fixed already: unit `unit` of shape `target` at a.xyz;
-the level of detail from the block's differences (`TEX`, `TXP`, which divides by a.w first;
-in the vertex stage level 0), that plus a.w (`TXB`), a.w itself (`TXL`), or from the
-differences b and c (`TXD`).
 
 ## Functions
 
@@ -261,6 +259,118 @@ not correctly rounded, and are no real part's bits. `src/gfx/elem.c` is the defi
 
 The coefficients are the power series' own, rounded to binary32. The errors are the worst of
 300,000 arguments and more for each, which `test_gfx_ir` measures and holds.
+
+## Textures
+
+`tex[i]` of the state is texture unit i of the fragment stage: an image in the memory the device
+reaches and the way it is sampled, in one structure.
+
+```c
+s.tex[0] = (uam_gfx_texture){ .addr = image, .pitch = 256 * 2, .w = 256, .h = 256,
+    .format = UAM_GFX_R5G6B5, .endian = UAM_ACC_BE, .shape = UAM_GFX_TEX_2D, .levels = 9,
+    .mag = UAM_GFX_FILTER_LINEAR, .min = UAM_GFX_FILTER_LINEAR, .mip = UAM_GFX_MIP_LINEAR };
+const uam_gfx_ins ins[] = {                             /* colour = the texture at attribute 0 */
+    { .op = UAM_GFX_OP_TEX, .unit = 0, .target = UAM_GFX_TEX_2D, .file = UAM_GFX_FILE_OUTPUT,
+      .dst = UAM_GFX_OUT_COLOR(0), .mask = 15,
+      .src = { { .file = UAM_GFX_FILE_INPUT, .index = 0, .swz = UAM_GFX_XYZW } } },
+};
+```
+
+A sample is `0, 0, 0, 1` where the unit has no texture (format 0), where the texture is not of
+the shape the instruction names, in the vertex stage, which has no units yet, and in
+`uam_gfx_program_run`, which has no memory.
+
+**In memory.** Level n has `max(w >> n, 1)` by `max(h >> n, 1)` texels; the last is the one of a
+single texel, or number `levels - 1` if that comes first. Level 0 begins at `addr`. Every row of
+every level is `pitch` bytes after the one before, and a level's first row follows the last
+row of the level above it. A cube is six such images, +x, -x, +y, -y, +z, -z, `face_pitch` bytes
+apart. Nothing is kept from one draw to the next, so a guest that changes a texture between two
+draws sees that. Drawing into a texture while sampling it is repeatable but not described here.
+
+**Formats.** A word of 8, 16 or 32 bits, or words of binary16 or binary32, each in the texture's
+byte order, named from the top bits down. A target's colour formats can be sampled too; the
+depth formats cannot.
+
+| Format | Texel |
+|---|---|
+| `A8R8G8B8` `A8B8G8R8` `R8G8B8A8` `B8G8R8A8` | 32 bits |
+| `R5G6B5` `A1R5G5B5` `R5G5B5A1` `A4R4G4B4` | 16 bits |
+| `L8` `A8` `R8` | 8 bits |
+| `A8L8` `G8R8` `L16` | 16 bits |
+| `G16R16` | 32 bits |
+| `R16F` `RG16F` `RGBA16F` | 1, 2, 4 words of binary16, R first |
+| `R32F` `RGBA32F` | 1, 4 words of binary32, R first |
+
+An integer v of n bits is `v / (2^n - 1)`, in one binary32 division. L is R, G and B at once. A
+component a format does not have is 0, or 1 for A. Last of all, after the filter, `remap` picks for
+each of x, y, z, w one of R, G, B, A, 0 or 1; its zero is the component as it is. sRGB is not
+decoded: there is no format for it.
+
+**One sample**, in order. Every step is binary32's or an integer's, as everywhere here; FLR is
+the operation above.
+
+1. **Place.** (s, t) is a.xy; `TXP` divides a.xyz by a.w first. A 1D texture looks at s only. For
+   a cube a is a direction (rx, ry, rz): the component of the largest size, x before y before z
+   where sizes are equal, gives the face and the length m, and
+
+   | Face | sc | tc |
+   |---|---|---|
+   | +x, -x | -rz, rz | -ry, -ry |
+   | +y, -y | rx, rx | rz, -rz |
+   | +z, -z | rx, -rx | -ry, -ry |
+
+   with `q = sc / m`, `s = (q + 1) * 0.5`, and t from tc the same way.
+2. **Differences**, of s and t to the pixel beside and to the one below. `TXD` has them in b and c;
+   the others take them from their own (divided) coordinates as `DDX` and `DDY` do. For a cube
+   these are differences of the direction, and that of s follows by the rule for a quotient,
+   `(dsc - q * dm) / m * 0.5`, on the pixel's own face: the step stays small where
+   the pixel beside falls on another face.
+3. **Level of detail**, an integer in 1/256 of a level. With w and h of level 0,
+
+   ```
+   X = (ds/dx * w)^2 + (dt/dx * h)^2       Y = the same for the pixel below
+   F = LG2(MAX(X, Y)) * 0.5
+   LOD(v) = FLR(v * 256 + 0.5) with v held within -64 .. 64; a NaN is 0
+   ```
+
+   and the level is `LOD(F)`, for `TXB` `+ LOD(a.w)`, or for `TXL` `LOD(a.w)` alone; `+
+   LOD(lod_bias)` for all; then with `lod_clamp` first not below `LOD(lod_min)`, then not above
+   `LOD(lod_max)`. LG2 is this library's [function](#functions), exact at powers of 2: a step of
+   exactly 1, 2 or 4 texels is level 0, 1 or 2. This is ember's own rule. Parts use
+   approximations of their own that are not public.
+4. **Filter.** Up to and including 0, `mag` and level 0. Above 0, `min` and by `mip`: level 0
+   (`NONE`); the nearest level, a tie to the smaller image (`NEAREST`); or (`LINEAR`) the level's
+   whole part with weight 256 - f and the next with f, f its low 8 bits. From the last level on
+   it is the last one alone.
+5. **Texels**, on each axis of n texels at that level:
+   - `REPEAT` first takes `s - FLR(s)`, and `0x3F7FFFFF` where that rounds to 1; `MIRROR`
+     `s - 2 * FLR(s * 0.5)`. So a coordinate far from 0 is as exact as its bits allow.
+   - `u = s * n`, held within -65536 .. 65536; a NaN is 0.
+   - `NEAREST` takes texel FLR(u).
+   - `LINEAR` takes `U = FLR(u * 256 + 0.5) - 128`: texel `U >> 8` with weight 256 - f and the next
+     with f, the low 8 bits of U.
+   - A texel off the image is found by `wrap_s`, `wrap_t`: the image again, the image turned round
+     (0 1 2 2 1 0 0 1 ...), the texel at the edge, or the border's colour. A cube's face
+     ends at its edges as with `CLAMP`, whatever they say: a filter does not reach over to the
+     next face.
+6. **Mix.** A texel's weight is the product of the level's, the row's and the column's; all of a
+   sample's add up to 2^24. For integer formats `sum(v * weight)` is an exact integer, rounded once
+   to binary32 and divided by `(2^n - 1) * 2^24`: so equal texels give exactly their own value. For
+   floats it is `v * (weight / 2^24)`, summed from the left: the larger level first, the upper row
+   first, the left texel first. A texel of weight 0 is not in the sum, so an infinity next to a
+   place does not reach it.
+
+The border's colour takes the place of a texel: it is first rounded to the format as a drawn colour
+is, and has the format's components only.
+
+**Any description is safe.** One that breaks a rule of `gfx.h` (a size of 0 or above the limit, a
+pitch below a row, a value no enum has, an image that runs past 2^64) is refused with
+`UAM_ERR_INVALID` and nothing is drawn, whether a program samples the unit or not. `levels` is
+the exception: a number beyond the last possible level means that one. A well-formed image
+may still lie where there is no memory. Then each texel that cannot be read is zeros of its
+format, those beside it are right, and the draw goes on and returns `UAM_ERR_FAULT`. Only a texel
+that a sample takes counts as a fault, and its address is the one reported. The library
+reads no byte outside the rows of the image.
 
 ## Coverage
 
@@ -300,7 +410,7 @@ presenters. A guest reads its memory.
 
 | Status | Meaning |
 |---|---|
-| `UAM_ERR_INVALID` | The state or the draw is not one `gfx.h` describes, or a program is the other stage's. Memory was not touched. |
+| `UAM_ERR_INVALID` | The state, a texture in it or the draw is not one `gfx.h` describes, or a program is the other stage's. Memory was not touched. |
 | `UAM_ERR_FAULT` | An access failed. What could not be read counted as zeros and was not written; the rest was done. `uam_gfx_counts` has the number and the first address. |
 
 Values never make an error: any bits as vertices draw something, or nothing, inside the
@@ -344,6 +454,7 @@ restored or replayed run draws the same pixels.
 |---|---|
 | Surface side | 16384 pixels |
 | Colour targets in use | 1 (the state has room for 4) |
+| Texture side, units | 16384 texels; 16 units, of the fragment stage |
 | Inputs a vertex, attributes a triangle | 16 and 16, of four components |
 | A program | 4096 instructions, 4096 literals, 64 temporaries, 1024 constants, blocks 16 deep, calls 8 deep, 65536 instructions a run |
 | Viewport | no edge further than 32768 pixels from 0; depth range within 0 to 1 |
@@ -359,9 +470,10 @@ stage raises `UAM_ABI_VERSION`.
 
 | Stage | Adds | Where it goes |
 |---|---|---|
-| Textures | formats, wrapping, filters, mip levels | an array of textures in the state; what the texture operations give (`texture()` in `src/gfx/exec.c`) |
 | Output | stencil, blending, colour masks, several targets, polygon offset | the state; `ncolor` up to 4; more bits for `uam_gfx_clear`. A mask is stored so that zero means "written" |
-| Layouts | swizzled surfaces, compressed and packed formats | `uam_gfx_layout`, `uam_gfx_format` |
+| Layouts | swizzled surfaces, compressed formats | `uam_gfx_layout`, `uam_gfx_format`; `address()` and `load()` in `src/gfx/tex.c` for textures |
+| Index buffers | vertices named by numbers in memory | `uam_gfx_draw_info` |
+| More textures | 3D, the vertex stage's own units, depth textures with a comparison, anisotropy | `uam_gfx_texture`, the state; `src/gfx/tex.c` |
 | Presenting | a presenter of a scan-out surface to `uam/video.h` | outside the library |
 | Host graphics | a stream of the calls for a separate program that draws with a GPU | output only, outside libuam: nothing of it returns to a guest |
 
@@ -376,8 +488,12 @@ stage raises `UAM_ABI_VERSION`.
   worked out by hand, the functions against binary64, flow, streams, random programs in a
   block against each pixel alone, hostile code, and golden hashes
   (`tests/unit/gfx_ir_golden.txt`).
+- `gfx-tex` (`tests/unit/test_gfx_tex.c`): every format, wrap, filter and cube face against
+  values worked out by hand, the level of detail read off a texture whose level n is n, a second
+  sampler written another way, texels that cannot be read, hostile descriptions, and golden
+  hashes (`tests/unit/gfx_tex_golden.txt`).
 - `gfx-arith` (`tests/gfx/arith-check.sh`): the library needs no libm name and has no fused
   instruction.
 
-`build/tests/test_gfx --ppm DIR` writes the frames as pictures, and `test_gfx_ir --ppm DIR` its
-own.
+`build/tests/test_gfx --ppm DIR` writes the frames as pictures, and `test_gfx_ir --ppm DIR` and
+`test_gfx_tex --ppm DIR` their own.

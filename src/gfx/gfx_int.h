@@ -153,9 +153,10 @@ typedef struct uam_gfxi_vm {
 } uam_gfxi_vm;
 
 /* Run p for the set `run` of places, of which those in `real` are wanted (the others are
- * there for differences). k may be NULL. */
+ * there for differences). k may be NULL. Texture operations read the units of tex's draw; NULL:
+ * there are none. */
 void uam_gfxi_exec(uam_gfxi_vm *vm, const uam_gfx_program *p, const uam_gfx_consts *k,
-                   unsigned run, unsigned real);
+                   uam_gfx *tex, unsigned run, unsigned real);
 
 /* ---- surfaces (surface.c) ------------------------------------------------------------------ */
 
@@ -207,6 +208,27 @@ static inline void uam_gfxi_tile_dirty(uam_gfxi_tile *t, unsigned x, unsigned y)
     if (x >= t->hi[y])
         t->hi[y] = (uint8_t)(x + 1);
 }
+
+/* ---- textures (tex.c) ------------------------------------------------------------------------ */
+
+/* Up to LINE texels of a row of a level, decoded: a draw keeps the last ones it read. */
+#define UAM_GFXI_LINE   16u
+#define UAM_GFXI_LINES  512u
+typedef struct uam_gfxi_line {
+    bool     valid;
+    uint8_t  unit, face, level;
+    uint16_t x, y;                      /* the row, and which part of it, in LINEs */
+    uint32_t bad;                       /* texels that could not be read and that no sample has
+                                         * taken yet, a set */
+    uint32_t c[UAM_GFXI_LINE][4];       /* R G B A: integers of the format, or a float's bits */
+} uam_gfxi_line;
+
+bool uam_gfxi_texture_ok(const uam_gfx_texture *t);     /* none, or a well-formed one */
+void uam_gfxi_tex_begin(uam_gfx *g);                    /* a draw begins: forget the lines */
+/* What texture operation `in` gives the places `run` at the coordinates a, with TXD's
+ * differences (NULL: those of a). Where nothing is written, r stays as it is. Changes a. */
+void uam_gfxi_texture(uam_gfx *g, const uam_gfx_ins *in, float a[4][4], float dx[4][4],
+                      float dy[4][4], unsigned run, float r[4][4]);
 
 /* ---- a draw (draw.c, vertex.c, raster.c) ----------------------------------------------------- */
 
@@ -271,6 +293,7 @@ struct uam_gfx {
     uam_gfxi_piece pieces[UAM_GFXI_PIECES];
     uam_gfxi_vert  verts[UAM_GFXI_VERTS];
     uam_gfxi_tile  color, depth;
+    uam_gfxi_line  lines[UAM_GFXI_LINES];
 };
 
 /* Vertex n of the draw, run through the vertex stage (vertex.c). */

@@ -48,6 +48,7 @@ typedef struct call {
 typedef struct walk {
     uam_gfxi_vm *vm;
     const uam_gfx_program *p;
+    uam_gfx     *tex;           /* the draw whose texture units are read; NULL: none */
     const float *consts;
     uint32_t     nconsts;
     unsigned     run, broke, returned, ended;
@@ -277,14 +278,15 @@ static void unpack(unsigned op, uint32_t v, float r[4][4], unsigned p)
         }
 }
 
-/* What a texture unit gives. No unit has a texture yet: 0, 0, 0, 1 whatever is asked. */
-static void texture(const uam_gfx_ins *in, float a[4][4], float dx[4][4], float dy[4][4],
-                    float r[4][4])
+/* What a texture unit gives; one without a texture: 0, 0, 0, 1 whatever is asked. */
+static void texture(const walk *w, const uam_gfx_ins *in, float a[4][4], float dx[4][4],
+                    float dy[4][4], float r[4][4])
 {
-    (void)in, (void)a, (void)dx, (void)dy;
     for (unsigned c = 0; c < 4; c++)
         for (unsigned p = 0; p < 4; p++)
             r[c][p] = c == 3 ? 1.0f : 0.0f;
+    if (w->tex)
+        uam_gfxi_texture(w->tex, in, a, dx, dy, w->run, r);
 }
 
 #define EACH(expr) do {                                         \
@@ -372,9 +374,9 @@ static void compute(walk *w, const uam_gfx_ins *in)
                 r[c][p] = uam_gfxi_canon(a[c][p | 2] - a[c][p & 1]);
         break;
     case UAM_GFX_OP_TEX: case UAM_GFX_OP_TXB: case UAM_GFX_OP_TXL: case UAM_GFX_OP_TXP:
-        texture(in, a, NULL, NULL, r);
+        texture(w, in, a, NULL, NULL, r);
         break;
-    case UAM_GFX_OP_TXD: texture(in, a, b, q, r); break;
+    case UAM_GFX_OP_TXD: texture(w, in, a, b, q, r); break;
     case UAM_GFX_OP_PK2H: case UAM_GFX_OP_PK2US: case UAM_GFX_OP_PK4B: case UAM_GFX_OP_PK4UB:
         TO_ALL(uam_gfxi_float(pack(op, a, p)));
         break;
@@ -483,12 +485,13 @@ static uint32_t flow(walk *w, uint32_t pc)
 }
 
 void uam_gfxi_exec(uam_gfxi_vm *vm, const uam_gfx_program *p, const uam_gfx_consts *k,
-                   unsigned run, unsigned real)
+                   uam_gfx *tex, unsigned run, unsigned real)
 {
     const bool vertex = p->stage == UAM_GFX_STAGE_VERTEX;
     walk w;
     w.vm = vm;
     w.p = p;
+    w.tex = tex;
     w.consts = k ? vertex ? k->vertex : k->fragment : NULL;
     w.nconsts = !w.consts ? 0 : vertex ? k->nvertex : k->nfragment;
     if (w.nconsts > UAM_GFX_MAX_CONSTS)
@@ -551,9 +554,9 @@ unsigned uam_gfx_program_run(const uam_gfx_program *p, const uam_gfx_consts *k,
                     memcpy(&vm.in[i][c][q], &inputs[i * 4 + c], sizeof(float));
             }
     if (p->stage == UAM_GFX_STAGE_VERTEX)
-        uam_gfxi_exec(&vm, p, k, 1, 1);
+        uam_gfxi_exec(&vm, p, k, NULL, 1, 1);
     else
-        uam_gfxi_exec(&vm, p, k, ALL, 1);
+        uam_gfxi_exec(&vm, p, k, NULL, ALL, 1);
     for (unsigned i = 0; i < UAM_GFX_MAX_OUTPUTS; i++)
         for (unsigned c = 0; c < 4; c++)
             memcpy(&outputs[i][c], &vm.out[i][c][0], sizeof(float));
