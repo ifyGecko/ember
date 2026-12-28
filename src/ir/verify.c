@@ -369,8 +369,9 @@ static bool check_insn(vstate *v, const uam_insn *in, unsigned aw)
         }
         if (!uam_ref_is_imm(in->a) || !uam_ref_is_imm(in->b))
             return fail(v, "cov operands must be immediates");
-        return use(v, in->a, 32, "a") && use(v, in->b, 32, "b") && none(v, in->c, "c")
-            && define(v, in->dst, 0);
+        /* a split cov's a is the next instruction's pc, not a hash */
+        return use(v, in->a, in->flags & UAM_COV_SPLIT ? v->blk->addr_width : 32, "a")
+            && use(v, in->b, 32, "b") && none(v, in->c, "c") && define(v, in->dst, 0);
     }
 
     case UAM_OP_CMPLOG:

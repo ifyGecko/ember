@@ -496,7 +496,8 @@ hist[depth-1..1] = hist[depth-2..0]; hist[0] = B
 rotl(v, r) = ((v << r) | (v >> (bits - r))) & mask      // 32-bit arithmetic
 ```
 
-`A` and `B` are 32-bit immediates chosen when the block is translated. The history shape
+`A` and `B` are 32-bit immediates chosen when the block is translated (the `A` of a split
+`COV`, below, is a pc of the block's address width). The history shape
 (`depth`, `rot`, `bits`, set with `uam_cov_state_init` and checked by
 `uam_exec_set_coverage`) and `mask` are fixed while coverage is on: the JIT compiles the
 shape in (the default shape costs exactly what the one-predecessor op always did), and

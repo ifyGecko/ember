@@ -412,6 +412,23 @@ static prog ppc_prog(int n)
     return p;
 }
 
+/* The same words on 64-bit PowerPC, whose registers are eight bytes, above 4 GiB: no pc of
+ * it fits 32 bits. */
+static prog ppc64_prog(int n)
+{
+    prog p = ppc_prog(n);
+    const uint64_t up = UINT64_C(1) << 32;
+    p.base += up;
+    p.phys += up;
+    p.done += up;
+    for (unsigned i = 0; i < 4; i++)
+        p.site[i] += up;
+    p.name = "ppc64";
+    p.isa = &uam_isa_ppc64;
+    p.xreg *= 2;
+    return p;
+}
+
 /* 8-bit AVR (the default model, AVRe+): two instructions per little-endian word; x is
  * r25:r24 (with r27:r26 zero, so a 32-bit read of it is x), n is r23:r22. */
 static prog avr_prog(int n)
@@ -646,7 +663,8 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
     CHECK(m, "%s: machine init", p->name);
     if (p->mips_cfg)
         CHECK(uam_mips_configure(uam_machine_hart(m, 0), p->mips_cfg) == UAM_OK, "%s: configure", p->name);
-    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", p->phys & ~UINT64_C(0xFFFFF), 1 << 20) == UAM_OK,
+          "map ram");
     for (unsigned i = 0; i < p->n; i++)
         put_word(m, p, p->phys + 4 * i, p->w[i]);
     if (cfg->illegal_at_s3)
@@ -1498,12 +1516,12 @@ int main(void)
 
     const prog progs3[] = { rv_prog(3), mips_prog(3, true), mips_prog(3, false),
                             arm_prog(3, false, false), arm_prog(3, true, false),
-                            arm_prog(3, true, true), ppc_prog(3), avr_prog(3), avr32_prog(3),
+                            arm_prog(3, true, true), ppc_prog(3), ppc64_prog(3), avr_prog(3), avr32_prog(3),
                             pic_prog(3), mcs51_prog(3), mips16_prog(3), umips_prog(3),
                             m6502_prog(3), z80_prog(3), xtensa_prog(3) };
     const prog progs300[] = { rv_prog(300), mips_prog(300, true), mips_prog(300, false),
                               arm_prog(300, false, false), arm_prog(300, true, false),
-                              arm_prog(300, true, true), ppc_prog(300), avr_prog(300), avr32_prog(300),
+                              arm_prog(300, true, true), ppc_prog(300), ppc64_prog(300), avr_prog(300), avr32_prog(300),
                               pic_prog(300), mcs51_prog(300), mips16_prog(300), umips_prog(300),
                               m6502_prog(300), z80_prog(300), xtensa_prog(300) };
     for (size_t i = 0; i < UAM_ARRAY_LEN(progs3); i++) {
