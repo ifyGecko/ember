@@ -559,6 +559,12 @@ static lift_result halt_if(sl *L, uam_ref c)
     return LIFT_SEQ;
 }
 
+static lift_result invalid(sl *L, uint32_t word)
+{
+    uam_trap(L->b, NONE, UAM_TRAP_EXCEPTION, imm(L, UAM_SPU_EXC_INVALID), imm(L, word));
+    return LIFT_DONE;
+}
+
 /* ---- the instructions ------------------------------------------------------------- */
 
 static lift_result lift_insn(sl *L, uint32_t word)
@@ -745,12 +751,19 @@ static lift_result lift_insn(sl *L, uint32_t word)
     case SPU_OP_clgt:   RT(sv_greater_u(L, 32, RA, RB));
     case SPU_OP_clgti:  RT(sv_greater_u(L, 32, RA, sv_splat(L, 32, uimm)));
 
-    /* floating point (9): single precision, and the FPSCR, whose write has a false target */
+    /* floating point (9), and the FPSCR, whose write has a false target */
     case SPU_OP_fa: case SPU_OP_fs: case SPU_OP_fm: case SPU_OP_fma: case SPU_OP_fnms: case SPU_OP_fms:
     case SPU_OP_frest: case SPU_OP_frsqest: case SPU_OP_fi:
     case SPU_OP_csflt: case SPU_OP_cflts: case SPU_OP_cuflt: case SPU_OP_cfltu:
     case SPU_OP_fceq: case SPU_OP_fcmeq: case SPU_OP_fcgt: case SPU_OP_fcmgt:
         return helper(L, SPU_HELPER_FP, i);
+    case SPU_OP_dfceq: case SPU_OP_dfcmeq: case SPU_OP_dfcgt: case SPU_OP_dfcmgt: case SPU_OP_dftsv:
+        if (!(L->s->cfg.options & UAM_SPU_OPT_DFCMP))
+            return invalid(L, word);
+        /* fall through */
+    case SPU_OP_dfa: case SPU_OP_dfs: case SPU_OP_dfm: case SPU_OP_dfma: case SPU_OP_dfms: case SPU_OP_dfnms:
+    case SPU_OP_dfnma: case SPU_OP_frds: case SPU_OP_fesd:
+        return helper(L, SPU_HELPER_FP64, i);
     case SPU_OP_fscrrd: case SPU_OP_fscrwr: {
         const bool read = i.op == SPU_OP_fscrrd;
         const sv bits = { imm(L, SPU_FPSCR_HI_BITS), imm(L, SPU_FPSCR_LO_BITS) };
@@ -819,8 +832,7 @@ static lift_result lift_insn(sl *L, uint32_t word)
         return LIFT_SEQ;
 
     default:           /* no instruction, or one of those uam/isa/spu.h lists as missing */
-        uam_trap(L->b, NONE, UAM_TRAP_EXCEPTION, imm(L, UAM_SPU_EXC_INVALID), imm(L, word));
-        return LIFT_DONE;
+        return invalid(L, word);
     }
 #undef RA
 #undef RB

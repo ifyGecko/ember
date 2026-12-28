@@ -61,7 +61,7 @@ uam_status spu_lift(uam_lift_ctx *lc);
 
 /* ---- helpers ---- */
 
-enum { SPU_HELPER_DATA, SPU_HELPER_FP, SPU_HELPER__COUNT };
+enum { SPU_HELPER_DATA, SPU_HELPER_FP, SPU_HELPER_FP64, SPU_HELPER__COUNT };
 extern const uam_helper_table spu_helpers;   /* spu_system.c */
 
 /* A helper's argument: the instruction, decoded. */
@@ -91,7 +91,9 @@ static inline void spu_quad_put(uam_cpu *cpu, unsigned n, spu_quad v)
 
 /* spu_ops.c: the integer instructions the lifter has no IR for */
 uint64_t spu_helper_data(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
-/* spu_fp.c: the single-precision instructions, with their flags in the FPSCR */
+/* spu_fp.c: the single-precision instructions, and the double-precision ones with the
+ * conversions between the two, with their flags in the FPSCR */
 uint64_t spu_helper_fp(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
+uint64_t spu_helper_fp64(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
 
 #endif /* UAM_SPU_INTERNAL_H */

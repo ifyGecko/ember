@@ -25,14 +25,16 @@
  * nothing else to do ends its run as a deadlock (UAM_STOP_DEADLOCK).
  *
  * Implemented so far: every load and store, constant formation, integer, logical, shift,
- * rotate and compare instruction (ISA 3 to 7), single-precision floating point (ISA 9.1) and
- * the moves to and from the FPSCR, the branches but bisled (with their D and E bits) and
- * hints, the halts, stop, nop, sync and dsync, iret, and the moves to and from special-purpose
- * registers, of which there are none. Any other instruction stops the hart as an invalid one
- * does: double-precision floating point, its conversions from and to single precision,
- * channels and bisled.
+ * rotate and compare instruction (ISA 3 to 7), floating point (ISA 9) and the moves to and
+ * from the FPSCR, the branches but bisled (with their D and E bits) and hints, the halts,
+ * stop, nop, sync and dsync, iret, and the moves to and from special-purpose registers, of
+ * which there are none. Any other instruction stops the hart as an invalid one does: channels
+ * and bisled. So do the instructions that the ISA calls optional, the double-precision
+ * compares and dftsv, unless the model has them (UAM_SPU_OPT_DFCMP).
  *
- * Floating point is computed in integers: the same bits on every host. The ISA defines the
+ * Floating point is computed in integers: the same bits on every host. Double precision is
+ * IEEE 754's with the choices the ISA offers (9.2) taken so: denormal operands read as zeros,
+ * and every NaN result the default one, each with its flag in the FPSCR. The ISA defines the
  * single-precision results exactly but for the estimates frest and frsqest, of which it gives
  * the format and the accuracy that a sequence of instructions reaches with them. Their values
  * here are ember's own, within all that the ISA says of them, and not those of any processor
@@ -48,14 +50,19 @@
 
 extern const uam_isa uam_isa_spu;
 
+/* uam_spu_config.options */
+#define UAM_SPU_OPT_DFCMP 1u   /* dfceq, dfcgt, dfcmeq, dfcmgt and dftsv, which the ISA makes
+                                * optional; without it they are invalid instructions */
+
 typedef struct uam_spu_config {
     const char *name;
     uint32_t    ls_size;         /* the local store's size in bytes: a power of two from 4 KiB
                                   * to 2 GiB. LSLR is ls_size - 1 */
+    uint32_t    options;         /* UAM_SPU_OPT_* */
     bool        start_stopped;   /* a reset leaves the hart stopped, for uam_spu_run */
 } uam_spu_config;
 
-/* 256 KiB of local store, running from reset. */
+/* 256 KiB of local store, no optional instruction, running from reset. */
 extern const uam_spu_config uam_spu_base;
 
 /* Select the model of an SPU hart (uam_spu_base without this call), before sealing.

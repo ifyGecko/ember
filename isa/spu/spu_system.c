@@ -32,7 +32,7 @@ uam_status uam_spu_configure(uam_hart *hart, const uam_spu_config *cfg)
 {
     uam_cpu *cpu = spu_cpu(hart);
     if (!cpu || !cfg || cfg->ls_size < UINT32_C(4) << 10 || cfg->ls_size > UINT32_C(2) << 30
-        || (cfg->ls_size & (cfg->ls_size - 1)))
+        || (cfg->ls_size & (cfg->ls_size - 1)) || (cfg->options & ~UAM_SPU_OPT_DFCMP))
         return UAM_ERR_INVALID;
     uam_status model = uam_cpu_model_check(cpu, "uam_spu_configure");
     if (model != UAM_OK)
@@ -326,6 +326,7 @@ static void spu_save(uam_cpu *cpu, uam_state_writer *w)
 {
     const spu_state *s = spu_st(cpu);
     uam_state_put_u32(w, s->cfg.ls_size);
+    uam_state_put_u32(w, s->cfg.options);
     uam_state_put_bool(w, s->running);
     uam_state_put_u32(w, s->why);
     uam_state_put_u32(w, s->srr0);
@@ -336,6 +337,7 @@ static void spu_restore(uam_cpu *cpu, uam_state_reader *r)
 {
     spu_state *s = spu_st(cpu);
     uam_state_expect_u32(r, s->cfg.ls_size, "SPU local store size");
+    uam_state_expect_u32(r, s->cfg.options, "SPU options");
     s->running = uam_state_get_bool(r);
     s->why = uam_state_get_u32(r);
     s->srr0 = uam_state_get_u32(r);
@@ -347,6 +349,8 @@ static const uam_helper_desc helper_descs[SPU_HELPER__COUNT] = {
                           .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_data },
     [SPU_HELPER_FP]   = { .name = "spu.fp", .n_args = 1, .arg_width = { 64 },
                           .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_fp },
+    [SPU_HELPER_FP64] = { .name = "spu.fp64", .n_args = 1, .arg_width = { 64 },
+                          .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_fp64 },
 };
 const uam_helper_table spu_helpers = { helper_descs, SPU_HELPER__COUNT };
 

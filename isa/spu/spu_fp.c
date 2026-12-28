@@ -1,12 +1,13 @@
 /*
- * spu_fp.c - The SPU's single-precision instructions, run by one helper, and the exception
+ * spu_fp.c - The SPU's floating-point instructions, run by two helpers, and the exception
  * flags they leave in the FPSCR.
  *
  * References are to the SPU ISA, Version 1.2, section 9. The arithmetic is the core's
- * extended-range binary32 (uam/fp.h, uam_fpxr_*), in integers like all of it; here are the
- * estimates, and what goes where.
+ * (uam/fp.h), in integers: of single precision its extended-range binary32 (uam_fpxr_*), of
+ * the other its IEEE 754 binary64, with the rounding mode of each slice; here are the
+ * estimates, the rules that the SPU adds to IEEE 754, and what goes where.
  *
- * What the ISA leaves open, as it is here:
+ * What the ISA leaves open, as it is here. Of single precision:
  *   - The estimates frest and frsqest. The ISA fixes the form of their result, a base of 13
  *     fraction bits and a step of 10, what fi makes of it, and how far off the number is after
  *     fi and one step of Newton-Raphson, in the sequences on their pages: not the base and the
@@ -23,6 +24,14 @@
  *     too small for the format, an underflow.
  *   - The scales outside 0 to 127 that a conversion's immediate can hold: the same 155 or 173
  *     less the immediate, negative or not.
+ * Of binary64 (ISA 9.2 lets an implementation choose, and has flags that tell of the choice):
+ *   - A denormal operand of the arithmetic and of a conversion is read as a zero with its
+ *     sign, with DENORM set, for the other flags too. A denormal result is delivered.
+ *   - A NaN result is the default quiet NaN, never an operand's, with NaN set wherever an
+ *     operand is one, the default NaN itself too.
+ *   - A product of an infinity and a zero is invalid, whatever is added to it.
+ *   - The compares take a denormal operand for the number it is, and set nothing but INV, for
+ *     any NaN: their pages speak of no other flag. dftsv sets none.
  */
 #include "spu.h"
 #include "uam/fp.h"
@@ -145,5 +154,101 @@ uint64_t spu_helper_fp(void *env, uint64_t insn, uint64_t b_, uint64_t c_, uam_s
         const spu_quad f = spu_quad_get(cpu, SPU_FPSCR);
         spu_quad_put(cpu, SPU_FPSCR, (spu_quad){ { f.d[0] | raised.d[0], f.d[1] | raised.d[1] } });
     }
+    return 0;
+}
+
+/* ---- binary64, slices of a doubleword ---- */
+
+/* ISA 9.2: tininess is detected before rounding. */
+static const uam_fp_arch arch = {
+    "spu", UAM_FP_NAN_DEFAULT, UAM_FP_SNAN_IEEE, UAM_FP_TINY_BEFORE, 1,
+    { { UINT64_C(0x7FC00000), 0 }, { UINT64_C(0x7FF8000000000000), 0 },
+      { UINT64_C(0xC000000000000000), 0x7FFF } },
+    UAM_FP_DEN_ANY,
+};
+
+/* A slice's flags: bits 50 to 55 of the FPSCR for slice 0, 82 to 87 for slice 1, each time
+ * bits 13 to 8 or 45 to 40 of a doubleword as an integer. */
+enum { DENORM = 1, NOT_PROPAGATED = 2, INV = 4, INX = 8, UNF = 16, OVF = 32 };
+#define FLAGS_AT(k) ((k) ? 40 : 8)
+/* A slice's rounding mode, bits 20 and 21, or 22 and 23, numbered as the core's are. */
+#define MODE_AT(k)  ((k) ? 40 : 42)
+_Static_assert(UAM_FP_RNE == 0 && UAM_FP_RTZ == 1 && UAM_FP_RUP == 2 && UAM_FP_RDN == 3, "RN0 and RN1");
+
+#define INFINITE UINT64_C(0x7FF0000000000000)
+#define MAGNITUDE(v) ((v) & INT64_MAX)
+static bool nan64(uint64_t v) { return MAGNITUDE(v) > INFINITE; }
+
+/* dftsv's I7: a bit for each kind of value. */
+static bool special(uint32_t kinds, uint64_t v)
+{
+    const uint64_t m = MAGNITUDE(v);
+    const bool neg = v >> 63;
+    return m > INFINITE ? kinds & 0x40 : m == INFINITE ? kinds & (neg ? 0x10 : 0x20)
+         : m == 0 ? kinds & (neg ? 0x04 : 0x08) : m >> 52 == 0 && kinds & (neg ? 0x01 : 0x02);
+}
+
+/* One slice; t is RT's value before. */
+static uint64_t slice64(spu_insn i, unsigned mode, uint64_t a, uint64_t b, uint64_t t, uint32_t *flags)
+{
+    uam_fp_ctx c = uam_fp_ctx_make(&arch, mode);
+    c.daz = 1;
+    const uam_fpv x = uam_fp_b64(a), y = uam_fp_b64(b), z = uam_fp_b64(t);
+    bool nan = nan64(a);
+    unsigned neg = 0;
+    uam_fpv r;
+    switch (i.op) {
+    case SPU_OP_dftsv:
+        return special((uint32_t)i.imm, a) ? UINT64_MAX : 0;
+    case SPU_OP_dfcmeq: case SPU_OP_dfcmgt:
+        a = MAGNITUDE(a);
+        b = MAGNITUDE(b);
+        /* fall through */
+    case SPU_OP_dfceq: case SPU_OP_dfcgt: {
+        c.daz = 0;
+        const int is = uam_fp_compare(&c, UAM_FP_B64, uam_fp_b64(a), uam_fp_b64(b), true);
+        *flags = c.flags & UAM_FP_INVALID ? INV : 0;
+        return is == (i.op == SPU_OP_dfceq || i.op == SPU_OP_dfcmeq ? UAM_FP_EQ : UAM_FP_GT) ? UINT64_MAX : 0;
+    }
+    case SPU_OP_dfa: r = uam_fp_add(&c, UAM_FP_B64, UAM_FP_B64, x, y); nan |= nan64(b); break;
+    case SPU_OP_dfs: r = uam_fp_sub(&c, UAM_FP_B64, UAM_FP_B64, x, y); nan |= nan64(b); break;
+    case SPU_OP_dfm: r = uam_fp_mul(&c, UAM_FP_B64, UAM_FP_B64, x, y); nan |= nan64(b); break;
+    case SPU_OP_frds:   /* into the left word */
+        r = uam_fp_convert(&c, UAM_FP_B32, UAM_FP_B64, x);
+        r.m <<= 32;
+        break;
+    case SPU_OP_fesd:   /* of the left word */
+        r = uam_fp_convert(&c, UAM_FP_B64, UAM_FP_B32, uam_fp_b32((uint32_t)(a >> 32)));
+        nan = (a >> 32 & SMAX) > 0x7F800000;
+        break;
+    default:            /* the fused ones, which negate what they have rounded */
+        neg = i.op == SPU_OP_dfma ? 0 : i.op == SPU_OP_dfms ? UAM_FP_NEG_ADDEND
+            : i.op == SPU_OP_dfnma ? UAM_FP_NEG_RESULT : UAM_FP_NEG_ADDEND | UAM_FP_NEG_RESULT;
+        r = uam_fp_fma(&c, UAM_FP_B64, UAM_FP_B64, x, y, z, neg);
+        nan |= nan64(b) || nan64(t);
+        break;
+    }
+    *flags = (c.flags & UAM_FP_OVERFLOW ? OVF : 0) | (c.flags & UAM_FP_UNDERFLOW ? UNF : 0)
+           | (c.flags & UAM_FP_INEXACT ? INX : 0) | (c.flags & UAM_FP_INVALID ? INV : 0)
+           | (nan ? NOT_PROPAGATED : 0) | (c.flags & UAM_FP_DENORMAL ? DENORM : 0);
+    return r.m;
+}
+
+uint64_t spu_helper_fp64(void *env, uint64_t insn, uint64_t b_, uint64_t c_, uam_status *st)
+{
+    (void)b_; (void)c_; (void)st;
+    uam_cpu *cpu = env;
+    const spu_insn i = spu_unpack(insn);
+    const spu_quad a = spu_quad_get(cpu, i.ra), b = spu_quad_get(cpu, i.rb), t = spu_quad_get(cpu, i.rt);
+    const spu_quad f = spu_quad_get(cpu, SPU_FPSCR);
+    spu_quad r, now = f;
+    for (unsigned k = 0; k < 2; k++) {
+        uint32_t flags = 0;
+        r.d[k] = slice64(i, (unsigned)(f.d[0] >> MODE_AT(k)) & 3, a.d[k], b.d[k], t.d[k], &flags);
+        now.d[k] |= (uint64_t)flags << FLAGS_AT(k);
+    }
+    spu_quad_put(cpu, i.rt, r);
+    if ((now.d[0] ^ f.d[0]) | (now.d[1] ^ f.d[1]))
+        spu_quad_put(cpu, SPU_FPSCR, now);
     return 0;
 }

@@ -1428,6 +1428,10 @@ are to the SPU ISA document, Version 1.2.
   helper computes the four elements on `uam_fpxr_*` (`src/fp/fp_xr.c`, integers only) and ORs
   their flags into the FPSCR itself; `fscrrd` and `fscrwr` are IR, with a mask for the bits that
   exist. The compares and conversions, though they raise nothing, are the helper's too.
+- **Double precision is a third** (`spu.fp64`), on the shared core's binary64 (`uam/fp.h`) with
+  a rounding mode of each doubleword's own. It is IEEE 754's but for denormal operands, which
+  read as zeros with a flag, and NaN results, always the default NaN with one. The compares and
+  `dftsv`, optional in the ISA, are in models with `UAM_SPU_OPT_DFCMP` and invalid without.
 - **The estimates are ember's own definition** where the document leaves them open. It fixes
   the form of the result of `frest` and `frsqest` (a base of 13 bits, a step of 10), what `fi`
   computes from it, and the accuracy after one step of Newton-Raphson; it prints no table.
