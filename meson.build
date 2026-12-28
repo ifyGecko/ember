@@ -24,6 +24,7 @@
 #   libuam-z80.a      Z80 ISA module
 #   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module (its FPU
 #                     computes on libuam-fp.a)
+#   libuam-spu.a      SPU (Synergistic Processor Unit) ISA module
 #   libuam-fp.a       the software float core (uam/fp.h; integer arithmetic only)
 #   libuam-devices.a  stock device models        libuam-boards.a stock boards (rv32-ref, mips-ref, ...)
 #   libuam-fuzz.a     the fuzz harness and its frontends (fuzz/)
@@ -136,6 +137,7 @@ modules = {
   'z80': files('isa/z80/z80_lift.c', 'isa/z80/z80_system.c'),
   'xtensa': files('isa/xtensa/xtensa_decode.c', 'isa/xtensa/xtensa_lift.c',
     'isa/xtensa/xtensa_system.c', 'isa/xtensa/xtensa_fpu.c'),
+  'spu': files('isa/spu/spu_decode.c'),
   'fp': fp_src,
   'devices': files('devices/clint.c', 'devices/plic.c', 'devices/uart16550.c',
     'devices/test_finisher.c', 'devices/unknown_mmio.c', 'devices/unimp.c', 'devices/virtio_net.c',

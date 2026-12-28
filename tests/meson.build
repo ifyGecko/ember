@@ -213,6 +213,12 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
+# The SPU, with its test programs assembled by unit/spu_asm.h on the module's own table.
+foreach n : ['spu_decode']
+  test(n, executable('test_' + n, 'unit/test_' + n + '.c',
+      include_directories: include_directories('../isa/spu'), dependencies: core_dep),
+    suite: 'unit', kwargs: std)
+endforeach
 # Remote windows (unit/test_remote.c), with a device of the owner that resets the reader
 # (boards/reset_peer.c); its -queued and -threaded builds below take the same sources.
 world_srcs = { 'remote': ['boards/reset_peer.c'] }
