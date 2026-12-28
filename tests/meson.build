@@ -1089,7 +1089,9 @@ endif
 
 if have_ppc
   booke = ['-o', 'model=booke']
+  vec = ['-o', 'altivec=1']
   runs += [
+    ['ppc', 'vectest', uam_run, ['-b', 'ppc-ref'] + vec + ['--stats'], fw_ppc['vectest'], both],
     ['ppc', 'selftest', uam_run, ['-b', 'ppc-ref', '--stats'], fw_ppc['selftest'], both],
     ['ppc', 'smptest', uam_run, ['-b', 'ppc-ref', '-o', 'cpus=4'], fw_ppc['smptest'], both],
     ['ppc', 'smptest-unit', uam_run, ['-b', 'ppc-ref', '-o', 'cpus=4', '-o', 'clock=unit'],
@@ -1104,6 +1106,7 @@ if have_ppc
      ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
     ['ppc-selftest-booke', uam_run, 'ppc-ref', fw_ppc['selftest-booke'],
      ['1', '8000', '8400', '9500', '11900', '13000', '14850', '--'] + booke],
+    ['ppc-vectest', uam_run, 'ppc-ref', fw_ppc['vectest'], ['900', '60000', '150000', '195000', '--'] + vec],
   ]
   # -n N on several harts (runner/insn-limit-check.sh)
   test('insn-limit-ppc', sh,
@@ -1112,6 +1115,7 @@ if have_ppc
   covs += [
     ['ppc-selftest', 'ppc-ref', fw_ppc['selftest'], []],
     ['ppc-selftest-booke', 'ppc-ref', fw_ppc['selftest-booke'], ['--'] + booke],
+    ['ppc-vectest', 'ppc-ref', fw_ppc['vectest'], ['--'] + vec],
   ]
   fuzzes += [['ppc', 'ppc-ref', [fw_ppc['fuzztarget'], fw_ppc['fuzztarget.bin']], {}, []]]
   test('uninit-ppc', sh, args: [uninit_check, uam_run, 'ppc-ref', fw_ppc['fuzztarget'], '0x800000'],
