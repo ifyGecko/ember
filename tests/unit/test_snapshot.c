@@ -1283,7 +1283,7 @@ static void test_disk_state(void)
         uam_machine *m = build_open(RAM_SIZE);
         char path[] = "/tmp/uam-test-disk-XXXXXX";
         uam_blockdev *bd = disk_image(uam_machine_world(m), path, kinds[k].bytes, 512,
-                                      UAM_BLK_VOLATILE);
+                                      0);
         CHECK(bd != NULL, "%s: open the image", kinds[k].name);
         uam_device *dev = NULL;
         if (bd && k == 0) {
@@ -1321,7 +1321,7 @@ static void test_disk_state(void)
     /* A record saved before disks were: the overlay is emptied (the disk as opened). */
     char path[] = "/tmp/uam-test-disk-XXXXXX";
     uam_world *dw = uam_world_new();
-    uam_blockdev *bd = disk_image(dw, path, 65536, 512, UAM_BLK_VOLATILE);
+    uam_blockdev *bd = disk_image(dw, path, 65536, 512, 0);
     put_sector(bd, 2, 0xE2);
     uam_state_writer *w = uam_state_writer_new(NULL);
     uam_state_begin(w, "old");

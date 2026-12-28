@@ -11,7 +11,9 @@
  *   0xB2 software SMI port (any write raises SMI# on every processor), for the
  *        SMM tests' SMIs raised by I/O instructions
  *   -o disk=PATH     ATA disk on AHCI port 0 (PCI 00:02.0), -o cdrom=PATH an
- *                    ATAPI disc on port 1 (-o <key>-mode=rw|ro|volatile)
+ *                    ATAPI disc on port 1 (-o <key>-mode=volatile|rw|ro:
+ *                    volatile unless given, the image file never changed; these
+ *                    and every image below)
  *   -o nvme=PATH     NVMe namespace 1 (PCI 00:03.0)
  *   -o ide0=PATH, -o ide1=PATH  ATA disks on the IDE primary channel,
  *                    -o idecd=PATH an ATAPI disc on the secondary master; the

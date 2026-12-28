@@ -52,13 +52,15 @@ uam_status uam_board_open_disk(uam_machine *m, const uam_board_config *cfg, cons
     char mkey[64];
     snprintf(mkey, sizeof(mkey), "%s-mode", key);
     const char *mode = uam_board_config_option(cfg, mkey);
-    unsigned flags = 0;
-    if (mode && strcmp(mode, "ro") == 0)
+    unsigned flags = 0;   /* volatile */
+    if (mode && strcmp(mode, "ro") == 0) {
         flags = UAM_BLK_READONLY;
-    else if (mode && strcmp(mode, "volatile") == 0)
-        flags = UAM_BLK_VOLATILE;
-    else if (mode && strcmp(mode, "rw") != 0)
+    } else if (mode && strcmp(mode, "rw") == 0) {
+        flags = UAM_BLK_WRITE_THROUGH;
+    } else if (mode && strcmp(mode, "volatile") != 0) {
+        uam_log(UAM_LOG_ERROR, "board", "%s=%s: volatile, rw or ro", mkey, mode);
         return UAM_ERR_INVALID;
+    }
     *out = uam_blockdev_open_file(uam_machine_world(m), key, path, sector_size, flags);
     return *out ? UAM_OK : UAM_ERR_INVALID;
 }

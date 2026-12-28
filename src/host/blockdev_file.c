@@ -1,13 +1,14 @@
 /*
  * blockdev_file.c - The disk-image-file block backend (uam/blockdev.h).
  *
- * The volatile mode keeps written data in 64 KiB host chunks, allocated on
+ * The volatile mode, the default, keeps written data in 64 KiB host chunks, allocated on
  * first write; reads take each sector from its chunk when one exists and
  * from the file otherwise. Snapshots save the written sectors (lba and data,
  * in lba order) and load them back; a load of the snapshot last saved or
  * loaded, with no write since, does nothing. Chunks stay allocated when a load
  * empties them: only their "written" bits are cleared.
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,7 +29,8 @@ typedef struct {
     unsigned     spc;        /* sectors per chunk */
     uint64_t    *used;       /* volatile: indices of the allocated chunks */
     uint64_t     n_used, cap_used;
-    bool         written;    /* volatile: written since the last save or load */
+    bool         written;    /* volatile: written since the last save or load; persistent:
+                              * written since it was opened */
     uint64_t     base_id;    /* the snapshot last saved or loaded (state.h ids), or 0 */
 } file_bd;
 
@@ -60,17 +62,29 @@ static uam_status fbd_read(uam_blockdev *bd, uint64_t lba, void *buf, uint32_t n
         return file_read_raw(f, lba, buf, n);
     uint8_t *p = buf;
     const uint32_t ss = bd->sector_size;
-    for (uint32_t i = 0; i < n; i++, p += ss) {
-        uint64_t s = lba + i;
+    for (uint32_t i = 0, k; i < n; i += k, p += (size_t)k * ss) {
+        const uint64_t s = lba + i;
+        k = 1;
         if (sector_present(f, s)) {
             memcpy(p, f->chunks[s / f->spc] + (s % f->spc) * ss, ss);
-        } else {
-            uam_status st = file_read_raw(f, s, p, 1);
-            if (st != UAM_OK)
-                return st;
+            continue;
         }
+        while (k < n - i && !sector_present(f, s + k))   /* a run the file has: one read */
+            k++;
+        const uam_status st = file_read_raw(f, s, p, k);
+        if (st != UAM_OK)
+            return st;
     }
     return UAM_OK;
+}
+
+/* The image as it was opened: under the overlay, the file. */
+static uam_status fbd_read_image(uam_blockdev *bd, uint64_t lba, void *buf, uint32_t n)
+{
+    file_bd *f = from_bd(bd);
+    if (!f->overlay && f->written)
+        return UAM_ERR_ILLEGAL;
+    return file_read_raw(f, lba, buf, n);
 }
 
 /* Put one sector into the overlay. */
@@ -108,6 +122,7 @@ static uam_status fbd_write(uam_blockdev *bd, uint64_t lba, const void *buf, uin
 {
     file_bd *f = from_bd(bd);
     const uint32_t ss = bd->sector_size;
+    f->written = true;
     if (!f->overlay) {
         const uint8_t *p = buf;
         uint64_t off = lba * ss, len = (uint64_t)n * ss;
@@ -120,7 +135,6 @@ static uam_status fbd_write(uam_blockdev *bd, uint64_t lba, const void *buf, uin
         return UAM_OK;
     }
     const uint8_t *p = buf;
-    f->written = true;
     for (uint32_t i = 0; i < n; i++, p += ss)
         if (!overlay_put(f, lba + i, p))
             return UAM_ERR_NOMEM;
@@ -234,25 +248,36 @@ static void fbd_destroy(uam_brick *brick)
 static const uam_blockdev_ops file_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "blockdev-file",
                             .destroy = fbd_destroy } },
-    .read = fbd_read, .write = fbd_write, .flush = fbd_flush,
+    .read = fbd_read, .write = fbd_write, .flush = fbd_flush, .read_image = fbd_read_image,
 };
 static const uam_blockdev_ops volatile_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "blockdev-file",
                             .destroy = fbd_destroy } },
     .read = fbd_read, .write = fbd_write, .flush = fbd_flush, .save = fbd_save, .load = fbd_load,
+    .read_image = fbd_read_image,
 };
 
 uam_blockdev *uam_blockdev_open_file(uam_world *w, const char *name, const char *path,
                                      uint32_t sector_size, unsigned flags)
 {
-    if (!sector_size || (sector_size & (sector_size - 1)) || sector_size > CHUNK / 8)
+    const bool ro = flags & UAM_BLK_READONLY, through = flags & UAM_BLK_WRITE_THROUGH;
+    const bool overlay = !ro && !through;
+    if (!sector_size || (sector_size & (sector_size - 1)) || sector_size > CHUNK / 8
+        || (ro && through) || flags & ~(unsigned)(UAM_BLK_READONLY | UAM_BLK_WRITE_THROUGH)) {
+        uam_log(UAM_LOG_ERROR, "blockdev", "opening the store \"%s\" of %s: sectors of %u bytes, "
+                "flags 0x%x", name ? name : "", path, (unsigned)sector_size, flags);
         return NULL;
-    bool ro = flags & UAM_BLK_READONLY, overlay = (flags & UAM_BLK_VOLATILE) && !ro;
-    int fd = open(path, (ro || overlay) ? O_RDONLY : O_RDWR);
-    if (fd < 0)
+    }
+    int fd = open(path, through ? O_RDWR : O_RDONLY);
+    if (fd < 0) {
+        uam_log(UAM_LOG_ERROR, "blockdev", "opening the store \"%s\": cannot open %s%s: %s",
+                name ? name : "", path, through ? " for writing" : "", strerror(errno));
         return NULL;
+    }
     struct stat sb;
     if (fstat(fd, &sb) != 0) {
+        uam_log(UAM_LOG_ERROR, "blockdev", "opening the store \"%s\": %s: %s", name ? name : "",
+                path, strerror(errno));
         close(fd);
         return NULL;
     }

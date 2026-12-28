@@ -1450,7 +1450,7 @@ static uam_blockdev *test_disk(uam_machine *m, const char *name, char *path, uin
     int fd = mkstemp(path);
     CHECK(fd >= 0 && write(fd, img, sizeof(img)) == (ssize_t)sizeof(img), "disk image");
     close(fd);
-    return uam_blockdev_open_file(uam_machine_world(m), name, path, ss, UAM_BLK_VOLATILE);
+    return uam_blockdev_open_file(uam_machine_world(m), name, path, ss, 0);
 }
 
 static void wr32(uam_bus *b, uint64_t a, uint32_t v) { uam_bus_write(b, a, 4, UAM_ACC_LE, v); }

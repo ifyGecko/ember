@@ -936,6 +936,11 @@ if have_x86
   ]
   test('bios', python, args: [files('firmware-x86/bios-check.py'), uam_test_run, fw_x86['biosrom']],
     suite: 'x86', kwargs: std)
+  # a guest that writes its disk (runner/store-run.py): the image file unchanged by default,
+  # written with -o KEY-mode=rw.
+  test('store-run', python,
+    args: [files('runner/store-run.py'), uam_test_run, fw_x86['biosrom']],
+    suite: ['x86', 'runner'], kwargs: std)
   snapshots += [
     ['x86-selftest', uam_test_run, 'x86_64-test', fw_x86['selftest'], ['1000', '5000', '15000', '--'] + raw0],
     ['x86-legacy', uam_run, 'x86_64-ref', fw_x86['legacy'], ['300', '700', '900', '--'] + raw0],

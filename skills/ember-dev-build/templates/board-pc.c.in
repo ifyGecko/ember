@@ -655,7 +655,8 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
      *                         output to "reset:system"), the SCI as ISA IRQ 9 (isa_line)
      *   SPI controller, SMBus (SPD), Super I/O, HECI/ME status, TCO watchdog, GPIO, ...
      * Storage when the firmware boots from a disk: uam_ahci / uam_nvme functions with
-     * uam_board_open_disk (-o disk=PATH). Every device implements save/restore. */
+     * uam_board_open_disk (-o disk=PATH; volatile unless -o disk-mode=rw). Every device
+     * implements save/restore. */
     const char *apm = uam_board_config_option(cfg, "apm-smi");
     if (apm && strcmp(apm, "0") != 0) {
         uam_device *smip = uam_smi_port_create(m, "apm-smi");

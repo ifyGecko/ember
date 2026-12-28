@@ -1909,8 +1909,8 @@ static void test_disks(const target *t)
     char path[] = "/tmp/uam-test-fuzz-disk-XXXXXX";
     disk_file(path);
     uam_machine *m = machine_open_for(t);
-    uam_board_option rw[] = { { "disk", path } };
-    uam_board_config bc = { .options = rw, .n_options = 1 };
+    uam_board_option rw[] = { { "disk", path }, { "disk-mode", "rw" } };
+    uam_board_config bc = { .options = rw, .n_options = 2 };
     uam_blockdev *bd = NULL;
     CHECK(uam_board_open_disk(m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk rw");
     CHECK(bd && uam_backend_store_mode(&bd->backend) == UAM_STORE_PERSISTENT, "a persistent store");
@@ -1929,11 +1929,11 @@ static void test_disks(const target *t)
           "one line naming the store, its taker and the remedy: %s", err);
     tm_free(m);   /* the disk with it */
 
-    /* The same disk opened volatile: in the snapshot, so every input sees the disk the
+    /* The same disk opened volatile, the default: in the snapshot, so every input sees the disk the
      * boot left. */
     m = machine_open_for(t);
-    uam_board_option vol[] = { { "disk", path }, { "disk-mode", "volatile" } };
-    bc = (uam_board_config){ .options = vol, .n_options = 2 };
+    uam_board_option vol[] = { { "disk", path } };
+    bc = (uam_board_config){ .options = vol, .n_options = 1 };
     bd = NULL;
     CHECK(uam_board_open_disk(m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk volatile");
     EQ64(uam_machine_n_unrestorable(m), 0, "a volatile disk is not noted");

@@ -420,8 +420,8 @@ static void test_backend_needs(void)
     if (fd >= 0)
         close(fd);
     static const struct { unsigned flags; uam_store_mode mode; bool refused; } kinds[] = {
-        { 0, UAM_STORE_PERSISTENT, true },
-        { UAM_BLK_VOLATILE, UAM_STORE_VOLATILE, false },
+        { UAM_BLK_WRITE_THROUGH, UAM_STORE_PERSISTENT, true },
+        { 0, UAM_STORE_VOLATILE, false },
         { UAM_BLK_READONLY, UAM_STORE_READ_ONLY, false },
     };
     for (unsigned k = 0; k < UAM_ARRAY_LEN(kinds); k++) {
@@ -432,7 +432,8 @@ static void test_backend_needs(void)
         CHECK(bd && uam_backend_is_store(&bd->backend)
               && uam_backend_store_mode(&bd->backend) == kinds[k].mode,
               "a %s store", uam_store_mode_name(kinds[k].mode));
-        uam_blockdev *spare = uam_blockdev_open_file(w, "spare", path, 512, 0);
+        uam_blockdev *spare = uam_blockdev_open_file(w, "spare", path, 512,
+                                                     UAM_BLK_WRITE_THROUGH);
         CHECK(uam_machine_n_unrestorable(m) == 0, "opened, a store notes nothing");
         uam_device *ahci = uam_ahci_create(m, "ahci", 1, 0xFFFE, 1, 0);
         CHECK(ahci && bd && uam_ahci_attach(ahci, 0, bd, false) == UAM_OK, "attached");

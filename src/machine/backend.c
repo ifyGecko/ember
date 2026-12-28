@@ -116,6 +116,60 @@ void *uam_blockdev_new(uam_world *w, const char *name, size_t size, const uam_bl
     return bd;
 }
 
+static uint64_t le64(const uint8_t *p)
+{
+    return (uint64_t)p[0] | (uint64_t)p[1] << 8 | (uint64_t)p[2] << 16 | (uint64_t)p[3] << 24
+         | (uint64_t)p[4] << 32 | (uint64_t)p[5] << 40 | (uint64_t)p[6] << 48
+         | (uint64_t)p[7] << 56;
+}
+
+/* One 64-bit word into a digest. */
+static uint64_t digest_word(uint64_t h, uint64_t v)
+{
+    h = (h ^ v) * UINT64_C(0x9E3779B97F4A7C15);
+    return h ^ h >> 29;
+}
+
+uam_status uam_blockdev_identity(uam_blockdev *bd, uint64_t *digest)
+{
+    if (!bd || !digest)
+        return UAM_ERR_INVALID;
+    if (!bd->has_identity) {
+        if (!bd->ops->read_image)
+            return UAM_ERR_ILLEGAL;
+        const uint32_t ss = bd->sector_size;
+        const uint32_t per = ss < (1u << 20) ? (1u << 20) / ss : 1;
+        uint8_t *buf = malloc((size_t)per * ss);
+        if (!buf)
+            return UAM_ERR_NOMEM;
+        uint64_t h = 0;
+        for (uint64_t s = 0; s < bd->sectors;) {
+            const uint32_t n = bd->sectors - s < per ? (uint32_t)(bd->sectors - s) : per;
+            const uam_status st = bd->ops->read_image(bd, s, buf, n);
+            if (st != UAM_OK) {
+                free(buf);
+                return st;
+            }
+            /* little-endian words, the last one's missing bytes 0: a digest every host gives */
+            const size_t len = (size_t)n * ss;
+            size_t i = 0;
+            for (; i + 8 <= len; i += 8)
+                h = digest_word(h, le64(buf + i));
+            if (i < len) {
+                uint8_t last[8] = { 0 };
+                memcpy(last, buf + i, len - i);
+                h = digest_word(h, le64(last));
+            }
+            s += n;
+        }
+        free(buf);
+        bd->identity = digest_word(h, bd->sectors * ss);
+        bd->has_identity = true;
+    }
+    *digest = bd->identity;
+    return UAM_OK;
+}
+
 void *uam_video_new(uam_world *w, const char *name, size_t size, const uam_video_ops *ops)
 {
     if (size < sizeof(uam_video))
@@ -215,7 +269,7 @@ uam_status uam_backend_take(uam_backend *b, uam_brick *by)
     char what[256], path[160];
     snprintf(what, sizeof(what), "the store /%s (%s), taken by %s, writes through to its host "
              "file", b->brick.name, b->brick.type->type, uam_brick_path(by, path, sizeof(path)));
-    return uam_machine_note_write_through(by->machine, what, "open it volatile");
+    return uam_machine_note_write_through(by->machine, what, "open it volatile (the default)");
 }
 
 bool uam_backend_live(const uam_backend *b)

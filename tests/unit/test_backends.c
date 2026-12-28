@@ -16,6 +16,7 @@
 #include "test_machine.h"
 #include "uam/backend.h"
 #include "uam/blockdev.h"
+#include "uam/boards.h"
 #include "uam/host.h"
 #include "uam/isa/riscv.h"
 #include "uam/snapshot.h"
@@ -379,6 +380,106 @@ static void test_store(void)
     unlink(path);
 }
 
+/* Whether the file at path holds `len` bytes `b` at `off`. */
+static bool file_has(const char *path, long off, const void *b, size_t len)
+{
+    uint8_t got[2048];
+    FILE *f = fopen(path, "rb");
+    const bool ok = f && len <= sizeof(got) && fseek(f, off, SEEK_SET) == 0
+                    && fread(got, 1, len, f) == len && !memcmp(got, b, len);
+    if (f)
+        fclose(f);
+    return ok;
+}
+
+/* A store's modes: volatile unless asked, the file never changed; written through when
+ * asked; read-only. Its identity: what it held when it was opened. */
+static void test_store_modes(void)
+{
+    enum { SECTORS = 300, SS = 512 };
+    char path[] = "/tmp/uam-test-stores-XXXXXX";
+    int fd = mkstemp(path);
+    static uint8_t img[SECTORS * SS + 100];   /* (a tail short of a sector: not the store's) */
+    for (size_t i = 0; i < sizeof(img); i++)
+        img[i] = (uint8_t)(i / SS + i);
+    CHECK(fd >= 0 && write(fd, img, sizeof(img)) == (ssize_t)sizeof(img), "an image");
+    if (fd >= 0)
+        close(fd);
+    uint8_t sec[SS], buf[4 * SS];
+    memset(sec, 0xC7, sizeof(sec));
+    uint64_t id = 0, id2 = 0;
+
+    uam_world *w = uam_world_new();
+    uam_blockdev *bd = uam_blockdev_open_file(w, "disk", path, SS, 0);
+    CHECK(bd && bd->sectors == SECTORS
+          && uam_backend_store_mode(&bd->backend) == UAM_STORE_VOLATILE, "volatile by default");
+    CHECK(uam_blockdev_write(bd, 7, sec, 1) == UAM_OK && uam_blockdev_flush(bd) == UAM_OK,
+          "a write is taken");
+    CHECK(uam_blockdev_read(bd, 5, buf, 4) == UAM_OK && !memcmp(buf, img + 5 * SS, 2 * SS)
+          && !memcmp(buf + 2 * SS, sec, SS) && !memcmp(buf + 3 * SS, img + 8 * SS, SS),
+          "reads over the written sector and around it");
+    CHECK(uam_blockdev_identity(bd, &id) == UAM_OK, "its identity, after a write");
+    CHECK(uam_blockdev_write(bd, 8, sec, 1) == UAM_OK
+          && uam_blockdev_identity(bd, &id2) == UAM_OK && id2 == id, "the same after another");
+    uam_world_free(w);
+    CHECK(file_has(path, 7 * SS, img + 7 * SS, 2 * SS), "the file is as it was");
+
+    w = uam_world_new();
+    bd = uam_blockdev_open_file(w, "other", path, SS, UAM_BLK_READONLY);
+    CHECK(bd && uam_blockdev_write(bd, 7, sec, 1) == UAM_ERR_ILLEGAL, "read-only refuses writes");
+    CHECK(uam_blockdev_identity(bd, &id2) == UAM_OK && id2 == id,
+          "one image has one identity, whatever the mode and the name");
+    uam_world_free(w);
+
+    w = uam_world_new();
+    bd = uam_blockdev_open_file(w, "disk", path, SS, UAM_BLK_WRITE_THROUGH);
+    uam_blockdev *late = uam_blockdev_open_file(w, "late", path, SS, UAM_BLK_WRITE_THROUGH);
+    CHECK(bd && late && uam_backend_store_mode(&bd->backend) == UAM_STORE_PERSISTENT,
+          "written through when asked");
+    CHECK(uam_blockdev_identity(bd, &id2) == UAM_OK && id2 == id, "its identity before a write");
+    CHECK(uam_blockdev_write(bd, 7, sec, 1) == UAM_OK && file_has(path, 7 * SS, sec, SS),
+          "a write reaches the file");
+    CHECK(uam_blockdev_identity(bd, &id2) == UAM_OK && id2 == id, "the answer is kept");
+    CHECK(uam_blockdev_write(late, 8, sec, 1) == UAM_OK
+          && uam_blockdev_identity(late, &id2) == UAM_ERR_ILLEGAL,
+          "asked after a write through: what it held is gone");
+    uam_world_free(w);
+
+    w = uam_world_new();
+    bd = uam_blockdev_open_file(w, "disk", path, SS, 0);
+    CHECK(bd && uam_blockdev_identity(bd, &id2) == UAM_OK && id2 != id,
+          "another image, another identity");
+    CHECK(truncate(path, 299 * SS) == 0, "a sector less");
+    CHECK(!uam_blockdev_open_file(w, "both", path, SS, UAM_BLK_READONLY | UAM_BLK_WRITE_THROUGH),
+          "read-only and written through: refused");
+    CHECK(!uam_blockdev_open_file(w, "flag", path, SS, 1u << 2), "an unknown flag: refused");
+    CHECK(!uam_blockdev_open_file(w, "none", "/nonexistent/image", SS, 0), "no file: refused");
+    uam_blockdev *cut = uam_blockdev_open_file(w, "cut", path, SS, 0);
+    CHECK(truncate(path, SS) == 0 && cut && uam_blockdev_identity(cut, &id2) == UAM_ERR_FAULT,
+          "an image cut while it is open: reading it fails");
+    uam_world_free(w);
+
+    /* The board's option KEY-mode. */
+    static const struct { const char *mode; uam_status st; uam_store_mode is; } modes[] = {
+        { NULL, UAM_OK, UAM_STORE_VOLATILE },     { "volatile", UAM_OK, UAM_STORE_VOLATILE },
+        { "rw", UAM_OK, UAM_STORE_PERSISTENT },   { "ro", UAM_OK, UAM_STORE_READ_ONLY },
+        { "rwx", UAM_ERR_INVALID, 0 },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(modes); i++) {
+        w = uam_world_new();
+        uam_machine *m = uam_machine_new(w, "main");
+        const uam_board_option o[] = { { "disk", path }, { "disk-mode", modes[i].mode } };
+        const uam_board_config cfg = { .options = o, .n_options = modes[i].mode ? 2 : 1 };
+        bd = NULL;
+        const uam_status st = uam_board_open_disk(m, &cfg, "disk", SS, &bd);
+        CHECK(st == modes[i].st && !bd == (st != UAM_OK)
+              && (!bd || uam_backend_store_mode(&bd->backend) == modes[i].is),
+              "disk-mode %s", modes[i].mode ? modes[i].mode : "absent");
+        uam_world_free(w);
+    }
+    unlink(path);
+}
+
 /* ---- queued input is state ----------------------------------------------------------------- */
 
 /* More than the UART's FIFO holds. */
@@ -608,6 +709,7 @@ int main(void)
     test_stream_input(false);
     test_stream_input(true);
     test_store();
+    test_store_modes();
     test_queued(false);
     test_queued(true);
     test_nothing_queued();
