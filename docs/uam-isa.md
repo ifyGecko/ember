@@ -1403,6 +1403,30 @@ lifter, the optimiser and each backend. A JIT needs nothing from the module: eve
 a call of the core on both hosts, and the x86-64 JIT's host instructions apply only to ops
 that report nothing (REDESIGN 20.4).
 
+## 10m. Registers of 128 bits and nothing else (SPU)
+
+The SPU needed no new IR; these are conventions of its lifter (`isa/spu`), whose references
+are to the SPU ISA document, Version 1.2.
+
+- **A register is two 64-bit halves**, one 128-bit little-endian integer in the register file
+  as PowerPC's vector registers are (10c), and an instruction is 64-bit ops on both, its elements
+  side by side in them. Only the `sv_` functions of `spu_lift.c` know the representation.
+- **IR for nearly every integer instruction**: the insertion controls (`cbd` to `cdx`, shifts
+  by the address), sums, differences, carries and borrows (`addx`, `cg`, `cgx`, `sfx`, `bg`,
+  `bgx`: a carry out is the majority of the top bits), the compares (a borrow or a carry in
+  the top bit, spread over the element), the multiplies (two 64-bit `MUL`s a half), the sign
+  extensions, `clz`, `cntb`, `avgb`, `sumb`, the masks and gathered bits (`fsm*`, `gb*`: a
+  multiplication copies or collects the bits), every shift and rotate by an immediate, those of
+  words by a register, and those of the quadword, where the IR's rule that a count of 64 or
+  more gives 0 makes a 128-bit shift three shifts a half without a test.
+- **One `HELPER` with the decoded instruction** (`spu_ops.c`, plain integer C) for the rest:
+  `shufb`, `absdb`, and the halfword shifts and rotates by a register (`shlh`, `roth`, `rothm`,
+  `rotmah`), whose eight counts would each need their own ops.
+- **Addresses and the pc are taken modulo the local store** by `AND` with a constant, so no
+  access faults or crosses a page.
+- **Stopping is waiting.** `stop` is a `SYSWR` and a `WAIT`; `irq_wakeup` says no until the hart
+  is started again. Halts and invalid instructions are `TRAP`s first.
+
 ## 11. Opcode numbering and extension profiles
 
 Opcode numbers are the order of the one table in `ir.h` (`UAM_OPCODES`); they appear in no

@@ -342,6 +342,12 @@ static void spu_restore(uam_cpu *cpu, uam_state_reader *r)
     s->int_enable = uam_state_get_bool(r);
 }
 
+static const uam_helper_desc helper_descs[SPU_HELPER__COUNT] = {
+    [SPU_HELPER_DATA] = { .name = "spu.data", .n_args = 1, .arg_width = { 64 },
+                          .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_data },
+};
+const uam_helper_table spu_helpers = { helper_descs, SPU_HELPER__COUNT };
+
 const uam_isa uam_isa_spu = {
     .name           = "spu",
     .addr_width     = 32,
@@ -349,6 +355,7 @@ const uam_isa uam_isa_spu = {
     .regfile_size   = SPU_REGFILE_SIZE,
     .regs           = spu_regs,
     .n_regs         = UAM_ARRAY_LEN(spu_regs),
+    .helpers        = { helper_descs, SPU_HELPER__COUNT },
     .init           = spu_init,
     .fini           = spu_fini,
     .reset          = spu_reset,

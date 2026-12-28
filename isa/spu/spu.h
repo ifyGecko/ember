@@ -52,4 +52,37 @@ static inline uint32_t spu_pc(const spu_state *s, uint64_t a)
 /* spu_lift.c */
 uam_status spu_lift(uam_lift_ctx *lc);
 
+/* ---- helpers ---- */
+
+enum { SPU_HELPER_DATA, SPU_HELPER__COUNT };
+extern const uam_helper_table spu_helpers;   /* spu_system.c */
+
+/* A helper's argument: the instruction, decoded. */
+static inline uint64_t spu_pack(spu_insn i)
+{
+    return (uint64_t)i.rt | (uint64_t)i.ra << 8 | (uint64_t)i.rb << 16 | (uint64_t)i.rc << 24
+         | (uint64_t)i.op << 32 | (uint64_t)((uint32_t)i.imm & 0xFFFF) << 48;
+}
+static inline spu_insn spu_unpack(uint64_t v)
+{
+    return (spu_insn){ .op = (spu_op)(v >> 32 & 0xFF), .rt = (uint8_t)v, .ra = (uint8_t)(v >> 8),
+                       .rb = (uint8_t)(v >> 16), .rc = (uint8_t)(v >> 24), .imm = (int16_t)(v >> 48) };
+}
+
+/* A register's value in a helper: doubleword 0 the left one, bytes 0-7. */
+typedef struct spu_quad { uint64_t d[2]; } spu_quad;
+
+static inline spu_quad spu_quad_get(const uam_cpu *cpu, unsigned n)
+{
+    return (spu_quad){ { uam_cpu_reg_read(cpu, SPU_R_HI(n), 64), uam_cpu_reg_read(cpu, SPU_R_LO(n), 64) } };
+}
+static inline void spu_quad_put(uam_cpu *cpu, unsigned n, spu_quad v)
+{
+    uam_cpu_reg_write(cpu, SPU_R_HI(n), 64, v.d[0]);
+    uam_cpu_reg_write(cpu, SPU_R_LO(n), 64, v.d[1]);
+}
+
+/* spu_ops.c: the integer instructions the lifter has no IR for */
+uint64_t spu_helper_data(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
+
 #endif /* UAM_SPU_INTERNAL_H */

@@ -330,8 +330,8 @@ isa/m6502/        m6502_lift.c m6502_system.c m6502.h (private)
 isa/z80/          z80_lift.c z80_system.c z80.h (private)
 isa/xtensa/       xtensa_decode.c xtensa_opc.h (generated) xtensa_lift.c xtensa_system.c
                   xtensa_fpu.c xtensa.h (private)
-isa/spu/          spu_opc.h (the instruction table) spu_decode.c spu_lift.c spu_system.c
-                  spu.h (private)
+isa/spu/          spu_opc.h (the instruction table) spu_decode.c spu_lift.c spu_ops.c
+                  spu_system.c spu.h (private)
 isa/x86/          x86_decode.c x86_decode.h x86_lift*.[ch] x86_string.c x86_sse*.c x86_x87.c
                   x86_helpers.c
                   x86_mmu.c x86_seg.c x86_task.c x86_msr.c x86_smm.c x86_gdb.c x86_system.c
@@ -434,6 +434,7 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   test_mips.c test_arm.c test_x86.c test_ppc.c test_ppc_vec.c test_ppc64.c
                   test_ppc64_mmu.c test_avr.c test_avr32.c
                   test_pic.c test_mcs51.c test_m6502.c test_z80.c test_xtensa.c
+                  test_spu_decode.c test_spu.c (with spu_asm.h, their assembler)
 tests/cov/        cov-check.sh  (block-coverage maps across backends)
 tests/fuzz/       fuzz-check.sh fuzztarget.h  (the harness on planted-bug firmware, all ISAs)
                   formats-check.sh mk_lists.py cov_region_check.py  (site lists, boundary files
@@ -1674,6 +1675,12 @@ Implemented (`meson test -C build`):
   the unaligned loads and stores, random programs against a model that works on bytes and
   numbers, snapshots, the debugger view and what `uam_ppc_configure` refuses; the firmware
   `vectest` does the same with a compiler's code on `ppc-ref` and `ppc64-ref`, `-o altivec=1`.
+- SPU (`test_spu_decode`, `test_spu`, on the interpreter and the JIT): the instruction table
+  against a second transcription of the document's; every instruction on written-out values
+  and against a model that works on bytes, elements and single bits, with every shift count,
+  shuffle control byte, pair of bytes and mask; addresses and the pc over both ends of the
+  local store, stops and run control, random programs that store into their own code,
+  snapshots, the debugger view.
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC (32- and 64-bit)
   under every backend: each verdict and its detail, identical maps and results across
   backends and across restores, paired and begin-only modes, the exception-class policy,

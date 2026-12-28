@@ -24,13 +24,11 @@
  * handler for them, and they stop it. A machine whose harts are all stopped and that has
  * nothing else to do ends its run as a deadlock (UAM_STOP_DEADLOCK).
  *
- * Implemented so far: the quadword loads and stores, constant formation, the logical
- * instructions, the word and halfword additions and subtractions, the branches (with their
- * D and E bits) and hints, the halts, stop, nop, sync and dsync, iret, and the moves to and
- * from special-purpose registers, of which there are none. Any other instruction stops the
- * hart as an invalid one does: the insertion controls, carries and borrows, multiplies,
- * byte and bit operations, compares, shuffle, shifts and rotates, floating point, channels
- * and bisled.
+ * Implemented so far: every load and store, constant formation, integer, logical, shift,
+ * rotate and compare instruction (ISA 3 to 7), the branches but bisled (with their D and E
+ * bits) and hints, the halts, stop, nop, sync and dsync, iret, and the moves to and from
+ * special-purpose registers, of which there are none. Any other instruction stops the hart as
+ * an invalid one does: floating point, channels and bisled.
  *
  * Time. Every instruction is one tick of the instruction clock, or one cycle of a cycle
  * clock: the documents give no timing.
