@@ -3,9 +3,10 @@
  * assembled by spu_asm.h.
  *
  * What is expected is written out from the SPU ISA, Version 1.2, and the CBEA, Version 1.02,
- * or comes from a model of its own (`model` below) that keeps registers as sixteen bytes,
- * byte 0 first, computes an element at a time from the ISA's formulas and shares only the
- * decoder (test_spu_decode.c's subject) with the module:
+ * or comes from a model of its own (`model` below, with spu_fp_model.h for the floating point,
+ * which test_spu_fp.c tests) that keeps registers as sixteen bytes, byte 0 first, computes an
+ * element at a time from the ISA's formulas and shares only the decoder (test_spu_decode.c's
+ * subject) with the module:
  *
  *   - every instruction that computes a register from registers and immediates on written-out
  *     values, and on edges and random values against the model, with RT each of the sources;
@@ -27,6 +28,7 @@
 #include <string.h>
 
 #include "spu_asm.h"
+#include "spu_fp_model.h"
 #include "test_machine.h"
 #include "uam/debug.h"
 #include "uam/isa/spu.h"
@@ -158,6 +160,7 @@ typedef struct model {
     quad     r[128];
     uint32_t pc, mask;    /* mask: LSLR */
     uint32_t status;      /* as uam_spu_status */
+    uint32_t fpscr[4];
     bool     ie;
     uint8_t  ls[LS_SIZE];
 } model;
@@ -414,6 +417,24 @@ static bool model_data(spu_insn i, quad a, quad b, quad c, quad t, quad *out)
     return true;
 }
 
+static model_table estimates;   /* spu_fp_model.h */
+
+/* A single-precision instruction, on words. */
+static bool model_floats(model *M, spu_insn i, quad a, quad b, quad c)
+{
+    uint32_t w[4][4];
+    for (unsigned k = 0; k < 4; k++) {
+        w[0][k] = word_of(a, k);
+        w[1][k] = word_of(b, k);
+        w[2][k] = word_of(c, k);
+        w[3][k] = word_of(M->r[i.rt], k);
+    }
+    if (!m_float(&estimates, i, w[0], w[1], w[2], w[3], M->fpscr))
+        return false;
+    M->r[i.rt] = words(w[3][0], w[3][1], w[3][2], w[3][3]);
+    return true;
+}
+
 /* One instruction. */
 static void model_step(model *M)
 {
@@ -425,7 +446,7 @@ static void model_step(model *M)
     uint32_t ea = 0;
     bool taken = false;
     M->pc = next;
-    if (model_data(i, a, b, c, t, &M->r[i.rt]))
+    if (model_data(i, a, b, c, t, &M->r[i.rt]) || model_floats(M, i, a, b, c))
         return;
     switch (i.op) {
     case SPU_OP_lqd: case SPU_OP_stqd: ea = s * 16 + a0; break;
@@ -1186,12 +1207,22 @@ static const spu_op any_ops[] = {
 };
 #define N_ANY (sizeof(any_ops) / sizeof(any_ops[0]))
 
+static const spu_op float_ops[] = {
+    SPU_OP_fa, SPU_OP_fs, SPU_OP_fm, SPU_OP_fma, SPU_OP_fnms, SPU_OP_fms, SPU_OP_frest, SPU_OP_frsqest, SPU_OP_fi,
+    SPU_OP_csflt, SPU_OP_cflts, SPU_OP_cuflt, SPU_OP_cfltu, SPU_OP_fceq, SPU_OP_fcmeq, SPU_OP_fcgt, SPU_OP_fcmgt,
+    SPU_OP_fscrrd, SPU_OP_fscrwr,
+};
+#define N_FLOAT (sizeof(float_ops) / sizeof(float_ops[0]))
+
 static uint32_t random_insn(void)
 {
     const int rt = (int)(rnd() % 12), ra = (int)(rnd() % 12), rb = (int)(rnd() % 12), rc = (int)(rnd() % 12);
     if (rnd() % 200 == 0)
         return rnd() ^ rnd() << 16;   /* anything */
-    return rnd() % 3 ? assemble(data_ops[rnd() % N_DATA], rt, ra, rb, rc) : assemble(any_ops[rnd() % N_ANY], rt, ra, rb, rc);
+    const uint32_t kind = rnd() % 8;
+    const spu_op op = kind < 4 ? data_ops[rnd() % N_DATA]
+                    : kind < 6 ? float_ops[rnd() % N_FLOAT] : any_ops[rnd() % N_ANY];
+    return assemble(op, rt, ra, rb, rc);
 }
 
 static void compare(uam_machine *m, const model *M, unsigned round, bool memory)
@@ -1205,6 +1236,9 @@ static void compare(uam_machine *m, const model *M, unsigned round, bool memory)
             check_quad(got, M->r[n], what);
         }
     }
+    for (unsigned k = 0; k < 4; k++)
+        CHECK(word_of(get_r(m, 128), k) == M->fpscr[k], "round %u: FPSCR word %u %08x want %08x", round, k,
+              word_of(get_r(m, 128), k), M->fpscr[k]);
     CHECK(uam_hart_pc(hart(m)) == M->pc, "round %u: pc 0x%llx want 0x%x", round,
           (unsigned long long)uam_hart_pc(hart(m)), M->pc);
     CHECK(uam_spu_status(hart(m)) == M->status, "round %u: status %08x want %08x", round, uam_spu_status(hart(m)),
@@ -1216,11 +1250,32 @@ static void compare(uam_machine *m, const model *M, unsigned round, bool memory)
     }
 }
 
+/* The estimates' tables, of which test_spu_fp.c is the judge. */
+static void read_estimates(void)
+{
+    uam_machine *m = machine();
+    const uint32_t w[2] = { spu_frest(3, 4), spu_frsqest(3, 4) };
+    for (uint32_t k = 0; k < 32; k++) {
+        const quad x = words(0x3F800000 | k << 18, 0x40000000 | k << 18, 0, 0);
+        for (unsigned n = 0; n < 2; n++) {
+            set_r(m, 4, x);
+            put32(m, 0x1000, w[n]);
+            run_at(m, 0x1000, 1);
+            if (n == 0)
+                estimates.reciprocal[k] = word_of(get_r(m, 3), 0) & 0x7FFFFF;
+            for (unsigned e = 0; n == 1 && e < 2; e++)
+                estimates.root[!e][k] = word_of(get_r(m, 3), e) & 0x7FFFFF;
+        }
+    }
+    tm_free(m);
+}
+
 static void test_random(void)
 {
     static model M;
     unsigned done = 0, stops = 0;
     const int failed = n_failed;
+    read_estimates();
     for (unsigned program = 0; program < 12; program++) {
         uam_machine *m = machine();
         memset(&M, 0, sizeof(M));

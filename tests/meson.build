@@ -213,8 +213,10 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
-# The SPU, with its test programs assembled by unit/spu_asm.h on the module's own table.
-foreach n : ['spu_decode', 'spu']
+# The SPU, with its test programs assembled by unit/spu_asm.h on the module's own table. Its
+# single precision against exact arithmetic, unit/spu_fp_model.h; the estimates over every
+# operand, which takes some ten seconds: build/tests/test_spu_fp --all
+foreach n : ['spu_decode', 'spu', 'spu_fp']
   test(n, executable('test_' + n, 'unit/test_' + n + '.c',
       include_directories: include_directories('../isa/spu'), dependencies: core_dep),
     suite: 'unit', kwargs: std)
@@ -691,10 +693,11 @@ test('cov_formats',
 header_check = files('headers/header-check.sh')
 cc_cmd = meson.get_compiler('c').cmd_array()
 # No floating point of the host in the software float core: its sources, the names
-# libuam-fp.a needs and its instructions; and in the x87 model, which computes on it: its
-# source and its object in libuam-x86.a (tests/fp/no-host-float.sh).
+# libuam-fp.a needs and its instructions; and in the x87 model and the SPU's floating point,
+# which compute on it: their sources and their objects in libuam-x86.a and libuam-spu.a
+# (tests/fp/no-host-float.sh).
 test('no-host-float', sh, args: [files('fp/no-host-float.sh'), src_root, module_libs['fp'],
-    '--object', module_libs['x86'], 'x86_x87.c'] + cc_cmd,
+    '--object', module_libs['x86'], 'x86_x87.c', '--object', module_libs['spu'], 'spu_fp.c'] + cc_cmd,
   suite: 'unit', kwargs: std)
 test('headers', sh, args: [header_check, 'headers', src_root] + cc_cmd, suite: 'unit', kwargs: std)
 test('headers-no-layout', sh, args: [header_check, 'layout', src_root] + cc_cmd,
