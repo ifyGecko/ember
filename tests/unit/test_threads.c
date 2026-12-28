@@ -190,12 +190,14 @@ static uint64_t xtensa_work(int idx)
 
 #define PPC_CODE 0x1000u
 
+static const uam_isa *g_ppc = &uam_isa_ppc32;   /* the descriptor of the next machines */
+
 static uam_machine *ppc_machine(int idx)
 {
-    uam_machine *m = tm_new(&uam_isa_ppc32);
+    uam_machine *m = tm_new(g_ppc);
     CHECK(m, "ppc: init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "ppc: ram");
-    CHECK(uam_machine_add_harts(m, &uam_isa_ppc32, 1) == UAM_OK, "ppc: a second processor");
+    CHECK(uam_machine_add_harts(m, g_ppc, 1) == UAM_OK, "ppc: a second processor");
     jit_on(m);
     for (uint32_t v = 0x100; v <= 0x1F00; v += 0x100)
         load(m, v, &(uint32_t){ 0x48000000u }, 1, true);   /* b . */
@@ -674,6 +676,10 @@ int main(int argc, char **argv)
     pair("xtensa", xtensa_work);
     pair("ppc", ppc_work);
     test_ppc_broadcast();
+    g_ppc = &uam_isa_ppc64;
+    pair("ppc64", ppc_work);
+    test_ppc_broadcast();
+    g_ppc = &uam_isa_ppc32;
     pair("heap", heap_work);
     pair("rules", rules_work);
     pair("monitor", monitor_work);
@@ -690,6 +696,10 @@ int main(int argc, char **argv)
         pair("xtensa jit", xtensa_work);
         pair("ppc jit", ppc_work);
         test_ppc_broadcast();
+        g_ppc = &uam_isa_ppc64;
+        pair("ppc64 jit", ppc_work);
+        test_ppc_broadcast();
+        g_ppc = &uam_isa_ppc32;
         pair("rules jit", rules_work);
         test_log_lines("log jit");
         pair("seal jit", seal_work);

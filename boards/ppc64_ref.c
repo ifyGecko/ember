@@ -5,6 +5,7 @@
  *   0x0_00000000  RAM (64 MiB; the interrupt vectors, at 0x100 on, are in it)
  *   0x0_f0000000  NS16550A UART (byte registers)        external interrupt source 0
  *   0x0_f0000100  test finisher
+ *   0x0_f0001000  IPI doorbells (-o cpus=N, N > 1)      external interrupt source 1
  *   0x0_fff00000  boot ROM (1 MiB): the reset pc is 0xfff00100
  *   0x1_00000000  high RAM (16 MiB): real addresses that need more than 32 bits
  *
@@ -14,15 +15,22 @@
  * devices mapped in the processor's "spr" register space (uam_hart_reg_space). A raw boot
  * image goes to the ROM with --raw-base 0xfff00000 --entry 0xfff00100.
  *
- * -o dbrx=1 gives the processor ldbrx and stdbrx (UAM_PPC_EXTRA_DBRX), which only some
+ * -o cpus=N (up to 8) adds processors: every one starts at the reset address and tells
+ * itself apart by PIR; int0 is wired to the first only. An IPI doorbell per processor
+ * drives its external interrupt source 1.
+ *
+ * -o dbrx=1 gives the processors ldbrx and stdbrx (UAM_PPC_EXTRA_DBRX), which only some
  * implementations have.
  *
  * The board places and records; the caller seals the world, which maps the devices,
  * connects the lines and resets the machine (uam/world.h).
  */
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "uam/boards.h"
+#include "uam/dev/ipi.h"
 #include "uam/dev/test_finisher.h"
 #include "uam/dev/uart16550.h"
 #include "uam/dev/unknown_mmio.h"
@@ -36,17 +44,25 @@
 #define PPC64_RAM_SIZE   (UINT64_C(64) << 20)
 #define PPC64_UART_BASE  UINT64_C(0xf0000000)
 #define PPC64_TEST_BASE  UINT64_C(0xf0000100)
+#define PPC64_IPI_BASE   UINT64_C(0xf0001000)
 #define PPC64_ROM_BASE   UINT64_C(0xfff00000)
 #define PPC64_ROM_SIZE   (UINT64_C(1) << 20)
 #define PPC64_HIGH_BASE  UINT64_C(0x100000000)
 #define PPC64_HIGH_SIZE  (UINT64_C(16) << 20)
+#define PPC64_MAX_CPUS   8u
 
 static uam_status ppc64_ref_build(uam_world *w, const uam_board_config *cfg)
 {
+    const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
+    const unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
+    if (ncpu < 1 || ncpu > PPC64_MAX_CPUS) {
+        uam_log(UAM_LOG_ERROR, "ppc64-ref", "cpus=%s: 1..%u", ncpu_opt, PPC64_MAX_CPUS);
+        return UAM_ERR_INVALID;
+    }
     uam_machine *m = uam_machine_new(w, "main");
     if (!m)
         return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_harts(m, &uam_isa_ppc64, 1);
+    uam_status st = uam_machine_add_harts(m, &uam_isa_ppc64, ncpu);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "ppc64-ref");
@@ -59,8 +75,9 @@ static uam_status ppc64_ref_build(uam_world *w, const uam_board_config *cfg)
     if (dbrx && !strcmp(dbrx, "1")) {
         uam_ppc_config model = uam_ppc64_ref;
         model.extras |= UAM_PPC_EXTRA_DBRX;
-        if ((st = uam_ppc_configure(uam_machine_hart(m, 0), &model)) != UAM_OK)
-            return st;
+        for (unsigned i = 0; i < ncpu; i++)
+            if ((st = uam_ppc_configure(uam_machine_hart(m, i), &model)) != UAM_OK)
+                return st;
     }
 
     uam_space *space = uam_machine_space(m);
@@ -78,8 +95,24 @@ static uam_status ppc64_ref_build(uam_world *w, const uam_board_config *cfg)
         || (st = uam_space_map_device(space, test, PPC64_TEST_BASE, 0x10, NULL)) != UAM_OK
         || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
                                uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK
-        || (st = uam_wire_named(m, "uart0:irq", "hart0:int0")) != UAM_OK
-        || (st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
+        || (st = uam_wire_named(m, "uart0:irq", "hart0:int0")) != UAM_OK)
+        return st;
+
+    if (ncpu > 1) {
+        uam_device *ipi = uam_ipi_create(m, "ipi", ncpu);
+        if (!ipi)
+            return UAM_ERR_INVALID;
+        if ((st = uam_space_map_device(space, ipi, PPC64_IPI_BASE, UAM_IPI_SIZE, NULL)) != UAM_OK)
+            return st;
+        char out[16], in[24];
+        for (unsigned i = 0; i < ncpu; i++) {
+            snprintf(out, sizeof(out), "ipi:out%u", i);
+            snprintf(in, sizeof(in), "hart%u:int1", i);
+            if ((st = uam_wire_named(m, out, in)) != UAM_OK)
+                return st;
+        }
+    }
+    if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
@@ -93,7 +126,7 @@ static uam_status ppc64_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
-/* The board, and -o clock=insn|unit on its hart (boards.h). */
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
 static uam_status ppc64_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
 {
     const uam_status st = ppc64_ref_build(w, cfg);
@@ -103,6 +136,6 @@ static uam_status ppc64_ref_build_clocked(uam_world *w, const uam_board_config *
 const uam_board uam_board_ppc64_ref = {
     .name = "ppc64-ref",
     .description = "64-bit PowerPC reference board (NS16550A UART, test finisher, boot ROM, RAM "
-                   "above 4 GiB; -o dbrx=1)",
+                   "above 4 GiB; -o cpus=N, -o dbrx=1)",
     .build = ppc64_ref_build_clocked,
 };

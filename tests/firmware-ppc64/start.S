@@ -2,12 +2,8 @@
  * start.S - 64-bit PowerPC interrupt vectors, reset entry and the trap trampoline for the
  * self-test. Each vector saves r3 in SPRG0, loads its offset and joins the common path,
  * which saves every GPR and CR, LR, CTR, XER, SRR0, SRR1, DAR and DSISR to g_frame, calls
- * trap_handler(frame, vector) on its own stack and goes on at the address it returns.
- *
- * The way back is a branch through CTR after an mtmsr of the interrupted MSR's low half:
- * supervisor code that runs untranslated needs no more. CTR is not restored (the
- * interrupted code lists it as clobbered), and nothing here is interrupted while
- * MSR[EE] is on again and g_frame in use.
+ * trap_handler(frame, vector) on its own stack and returns with rfid to the address it
+ * gives, under the frame's SRR1.
  */
     .section .text.init, "ax"
 
@@ -73,11 +69,15 @@ exc_common:
 
     lis     r1, g_frame@ha
     addi    r1, r1, g_frame@l
-    mtctr   r3
+    mtsrr0  r3
+    ld      r0, 296(r1)
+    mtsrr1  r0
     ld      r0, 256(r1)
     mtcr    r0
     ld      r0, 264(r1)
     mtlr    r0
+    ld      r0, 272(r1)
+    mtctr   r0
     ld      r0, 280(r1)
     mtxer   r0
     .irp n, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4
@@ -85,13 +85,9 @@ exc_common:
     .endr
     ld      r2, 16(r1)
     ld      r3, 24(r1)
-    mtsprg0 r3
-    ld      r3, 296(r1)         /* the MSR as it was, last: EE may come on */
     ld      r0, 0(r1)
     ld      r1, 8(r1)
-    mtmsr   r3
-    mfsprg0 r3
-    bctr
+    rfid
 
     .org 0x3000
     .globl _start
@@ -99,6 +95,14 @@ _start:
     li      r3, 0x2000          /* MSR: FP; no translation */
     mtmsr   r3
     isync
+    mfmsr   r3                  /* and ME, which only rfid sets */
+    ori     r3, r3, 0x1000
+    mtsrr1  r3
+    lis     r3, 1f@ha
+    addi    r3, r3, 1f@l
+    mtsrr0  r3
+    rfid
+1:
     lis     r1, __stack_top@ha
     addi    r1, r1, __stack_top@l
     lis     r2, .TOC.@ha

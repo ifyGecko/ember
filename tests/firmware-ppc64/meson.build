@@ -1,4 +1,4 @@
-# The bare-metal 64-bit PowerPC self-test: big-endian code for the ELFv2 ABI (which has no
+# The bare-metal 64-bit PowerPC self-test and the multiprocessor one: big-endian code for the ELFv2 ABI (which has no
 # function descriptors, so that a function's address is its code's), from any 64-bit GCC for
 # PowerPC of either byte order: the one of -Dppc_cross where it makes 64-bit code (the
 # default does), and none otherwise.
@@ -14,11 +14,13 @@ if have_ppc64
     '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
     '-nostdlib', '-nostartfiles', '-Wa,-mregnames',
     '-static', '-no-pie', '-Wl,--build-id=none', '-Wl,--no-warn-rwx-segments']
-  fw_ppc64 += {'selftest': custom_target('ppc64-selftest',
-    output: 'selftest.elf',
-    input: files('start.S', 'selftest.c'),
-    depend_files: files('link.ld'),
-    command: [ppc_gcc, ppc64_flags, '-Wl,-T,' + ppc64_dir / 'link.ld', '@INPUT@', '-o', '@OUTPUT@'])}
+  foreach name, start : {'selftest': 'start.S', 'smptest': 'smpstart.S'}
+    fw_ppc64 += {name: custom_target('ppc64-' + name,
+      output: name + '.elf',
+      input: files(start, name + '.c'),
+      depend_files: files('link.ld', '../smp/smp_test.h'),
+      command: [ppc_gcc, ppc64_flags, '-Wl,-T,' + ppc64_dir / 'link.ld', '@INPUT@', '-o', '@OUTPUT@'])}
+  endforeach
   foreach name, t : fw_ppc64
     firmware_all += t
   endforeach

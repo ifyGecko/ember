@@ -7,7 +7,8 @@
  * code run above 4 GiB with a 64-bit LR and CTR, interrupts (trap, system call, illegal
  * instruction, alignment, translation asked for where there is none) with SRR0, SRR1 and
  * DAR in full, the time base, the decrementer, MSR[POW] sleep and the UART's external
- * interrupt, 32-bit mode entered and left by mtmsrd, and the conversions between
+ * interrupt, 32-bit mode entered and left by mtmsrd, by interrupts and by rfid, MSR[ME] and
+ * a machine check, a reservation held across an interrupt, and the conversions between
  * doublewords and floating point.
  *
  * Results that a C expression gives are computed twice, by the instruction and by 32-bit
@@ -67,12 +68,14 @@ static void run(const char *name, void (*fn)(void))
 #define mfspr(n) ({ uint64_t v_; __asm__ volatile("mfspr %0, %1" : "=r"(v_) : "i"(n)); v_; })
 #define mtspr(n, v) __asm__ volatile("mtspr %0, %1" :: "i"(n), "r"((uint64_t)(v)) : "memory")
 static inline uint64_t mfmsr(void) { uint64_t v; __asm__ volatile("mfmsr %0" : "=r"(v)); return v; }
-static inline void mtmsr(uint64_t v) { __asm__ volatile("mtmsr %0; isync" :: "r"(v) : "memory", "ctr"); }
+static inline void mtmsr(uint64_t v) { __asm__ volatile("mtmsr %0; isync" :: "r"(v) : "memory"); }
 
 #define MSR_SFHV 0x9000000000000000ul
 #define MSR_POW 0x40000ul
 #define MSR_EE 0x8000ul
+#define MSR_PR 0x4000ul
 #define MSR_FP 0x2000ul
+#define MSR_ME 0x1000ul
 #define MSR_IR 0x20ul
 #define MSR_DR 0x10ul
 #define XER_SO 0x80000000u
@@ -116,8 +119,10 @@ uint64_t trap_handler(frame *f, uint64_t vec)
     f->srr1 &= ~(MSR_IR | MSR_DR);
     if (vec == 0xC00)
         return f->srr0;             /* already past the sc */
-    if (vec == 0x400)
+    if (vec == 0x400) {
+        f->srr1 = (f->srr1 & MSR_PR) ? f->srr1 & ~(MSR_PR | MSR_EE) : f->srr1;
         return resume;
+    }
     return f->srr0 + 4;
 }
 
@@ -340,31 +345,71 @@ static void t_high_code(void)
 static void t_traps(void)
 {
     const uint64_t msr = mfmsr();
-    eq(msr, MSR_SFHV | MSR_FP, "MSR");
+    eq(msr, MSR_SFHV | MSR_FP | MSR_ME, "MSR");
     uint64_t pc;
 #define PC_OF_NEXT "bl 1f; 1: mflr %0; addi %0,%0,12; "
     trap_n = 0;
-    __asm__ volatile(PC_OF_NEXT "nop; tdi 31,0,0" : "=&b"(pc) :: "lr", "ctr", "memory");
+    __asm__ volatile(PC_OF_NEXT "nop; tdi 31,0,0" : "=&b"(pc) :: "lr", "memory");
     eq(trap_n, 1, "tdi"); eq(last_vec, 0x700, "tdi: vector"); eq(last_srr0, pc, "tdi: SRR0");
     eq(last_srr1, msr | 0x20000, "tdi: SRR1");
-    __asm__ volatile("td 4,%0,%1" :: "r"(1ul), "r"(0x100000001ul) : "ctr", "memory");
+    __asm__ volatile("td 4,%0,%1" :: "r"(1ul), "r"(0x100000001ul) : "memory");
     eq(trap_n, 1, "td compares 64 bits");
-    __asm__ volatile("tw 4,%0,%1" :: "r"(1ul), "r"(0x100000001ul) : "ctr", "memory");
+    __asm__ volatile("tw 4,%0,%1" :: "r"(1ul), "r"(0x100000001ul) : "memory");
     eq(trap_n, 2, "tw compares 32");
-    __asm__ volatile(PC_OF_NEXT "nop; sc" : "=&b"(pc) :: "lr", "ctr", "memory");
+    __asm__ volatile(PC_OF_NEXT "nop; sc" : "=&b"(pc) :: "lr", "memory");
     eq(trap_n, 3, "sc"); eq(last_vec, 0xC00, "sc: vector"); eq(last_srr0, pc + 4, "sc: SRR0"); eq(last_srr1, msr, "sc: SRR1");
-    __asm__ volatile(".long 0" ::: "ctr", "memory");
+    __asm__ volatile(".long 0" ::: "memory");
     eq(trap_n, 4, "illegal"); eq(last_srr1, msr | 0x80000, "illegal: SRR1");
     uint64_t v;
-    __asm__ volatile("ldarx %0,0,%1" : "=r"(v) : "r"(HIGH_DATA + 4) : "ctr", "memory");
+    __asm__ volatile("ldarx %0,0,%1" : "=r"(v) : "r"(HIGH_DATA + 4) : "memory");
     eq(trap_n, 5, "ldarx misaligned"); eq(last_vec, 0x600, "alignment"); eq(last_dar, HIGH_DATA + 4, "alignment: DAR");
     /* translation asked for: there is none yet */
-    __asm__ volatile("mtmsr %1; ld %0,0(%2)" : "=&r"(v) : "r"(msr | MSR_DR), "b"(HIGH_DATA) : "ctr", "memory");
+    __asm__ volatile("mtmsr %1; ld %0,0(%2)" : "=&r"(v) : "r"(msr | MSR_DR), "b"(HIGH_DATA) : "memory");
     eq(last_vec, 0x300, "MSR[DR]"); eq(last_dar, HIGH_DATA, "DAR"); eq(last_dsisr, 0x40000000, "DSISR");
     eq(mfmsr(), msr, "and off again");
     __asm__ volatile("bl 1f; 1: mflr %0; addi %0,%0,20; std %0,0(%2); mtmsr %1; nop"
-                     : "=&b"(pc) : "r"(msr | MSR_IR), "b"(&resume) : "lr", "ctr", "memory");
+                     : "=&b"(pc) : "r"(msr | MSR_IR), "b"(&resume) : "lr", "memory");
     eq(last_vec, 0x400, "MSR[IR]"); eq(last_srr0, pc - 4, "ISI: SRR0"); eq(last_srr1, msr | MSR_IR | 0x40000000, "ISI: SRR1");
+    /* nothing answers there */
+    __asm__ volatile("ld %0,0(%1)" : "=r"(v) : "b"(0x100000000000ul) : "memory");
+    eq(last_vec, 0x200, "machine check"); eq(last_srr1, msr, "machine check: SRR1"); eq(mfmsr(), msr, "ME on again");
+    mtmsr(msr & ~MSR_ME);
+    eq(mfmsr(), msr, "mtmsr leaves ME");
+    /* the interrupted code's CTR, LR, CR and XER are its own again */
+    uint64_t ctr, cr, xer;
+    __asm__ volatile("mtctr %3; mtcr %3; mtxer %4; sc; mfctr %0; mfcr %1; mfxer %2; li 0,0; mtxer 0"
+                     : "=&r"(ctr), "=&r"(cr), "=&r"(xer) : "r"(0x123456789ABCDEF0ul), "r"(0xA0000000ul)
+                     : "ctr", "r0", "cr0", "cr1", "cr2", "cr3", "cr4", "cr5", "cr6", "cr7", "xer", "memory");
+    eq(ctr, 0x123456789ABCDEF0, "CTR over an interrupt"); eq(cr, 0x9ABCDEF0, "CR"); eq(xer, 0xA0000000, "XER");
+}
+
+/* ---- rfid -------------------------------------------------------------------------- */
+
+#define RFID_TO(junk) "bl 1f; 1: mflr 9; addi 9,9,2f-1b; or 9,9," junk "; mtsrr0 9; mtsrr1 %[to]; rfid; 2: "
+
+static void t_rfid(void)
+{
+    const uint64_t msr = mfmsr(), narrow = msr & ~0x8000000000000000ul;
+    uint64_t in, back, cr, v;
+    /* to 32-bit mode, SRR0's high half dropped; an interrupt there and back */
+    trap_n = 0;
+    __asm__ volatile(RFID_TO("%[junk]") "mfmsr %[in]; sc; mfmsr %[back]; add. %[v],%[x],%[x]; mfcr %[cr]; mtmsrd %[msr]"
+                     : [in] "=&r"(in), [back] "=&r"(back), [v] "=&r"(v), [cr] "=&r"(cr)
+                     : [to] "r"(narrow), [msr] "r"(msr), [junk] "r"(0x5555555500000000ul), [x] "r"(0x80000000ul)
+                     : "r9", "lr", "cr0", "memory");
+    eq(in, narrow, "rfid to 32-bit mode"); eq(trap_n, 1, "sc there"); eq(last_srr1, narrow, "its SRR1");
+    eq(last_srr0 >> 32, 0, "its SRR0"); eq(back, narrow, "and back into it"); eq(cr >> 28, 2, "CR0 of the low word");
+    eq(v, 0x100000000, "add.");
+    /* MSR[PR] brings EE, IR and DR: there is no translation yet, and no further */
+    __asm__ volatile("bl 1f; 1: mflr 9; addi 9,9,2f-1b; mtsrr0 9; mtsrr1 %1; addi 9,9,3f-2f; std 9,0(%2); rfid; 2: nop; 3: mfmsr %0"
+                     : "=&r"(in) : "r"(msr | MSR_PR), "b"(&resume) : "r9", "lr", "memory");
+    eq(last_vec, 0x400, "problem state"); eq(last_srr0, resume - 4, "its SRR0");
+    eq(last_srr1, msr | MSR_PR | MSR_EE | MSR_IR | MSR_DR | 0x40000000, "its SRR1"); eq(in, msr, "and back");
+    /* a reservation is not the interrupt's to take */
+    volatile uint64_t *p = (volatile uint64_t *)(HIGH_DATA + 0x140);
+    *p = 5;
+    __asm__ volatile("ldarx %0,0,%2; sc; stdcx. %3,0,%2; mfcr %1" : "=&r"(v), "=&r"(cr) : "r"(p), "r"(6ul) : "cr0", "memory");
+    eq(v, 5, "ldarx"); eq(cr >> 29 & 1, 1, "stdcx. after an interrupt"); eq(*p, 6, "stored");
 }
 
 static void t_timers(void)
@@ -503,6 +548,7 @@ uint32_t main(void)
     run("atomic", t_atomic);
     run("high-code", t_high_code);
     run("traps", t_traps);
+    run("rfid", t_rfid);
     run("timers", t_timers);
     run("ident", t_ident);
     run("mode32", t_mode32);

@@ -31,7 +31,8 @@
  *                    no stall; the load 1), the same for a fetch's translation (a branch to
  *                    a page whose entry is unreferenced: the walk's write at that block's
  *                    translation, at a boundary the limit can fall on), and MFSPR of an SPR
- *                    the device serves in the hart's "spr" space (isa.h, sysreg_accesses: 1);
+ *                    the device serves in the hart's "spr" space (isa.h, sysreg_accesses: 1), of
+ *                    4 bytes and on the 64-bit descriptor of 8, a byte at a time;
  *   6502, Z80        a byte stored into a device served 4 bytes at a time (2 calls), and on
  *                    the 6502 an IRQ whose stack is in it (each push read to merge: 3 x 2
  *                    and the vector's two reads in RAM), on every executor: the interpreter,
@@ -100,7 +101,7 @@ enum {
     C_A32_ADDR, C_A32_SCALL, C_A32_FETCH, C_A32_INT0, C_A32_XCHG,
     C_XT_RER,
     C_RV_UNITS, C_RV_SPAN, C_RV_AMO,
-    C_PPC_RC, C_PPC_RCF, C_PPC_SPR,
+    C_PPC_RC, C_PPC_RCF, C_PPC_SPR, C_PPC64_SPR,
     C_6502_MERGE, C_6502_IRQ, C_Z80_MERGE,
     N_CASES
 };
@@ -110,12 +111,12 @@ static const char *const case_name[N_CASES] = {
     "AVR32A address exception", "AVR32A SCALL", "AVR32A fetch fault", "AVR32A INT0", "AVR32A XCHG in byte units",
     "Xtensa RER",
     "RISC-V load in byte units", "RISC-V load across the device's end", "RISC-V AMO in byte units",
-    "PowerPC load's walk", "PowerPC fetch's walk", "PowerPC MFSPR",
+    "PowerPC load's walk", "PowerPC fetch's walk", "PowerPC MFSPR", "64-bit PowerPC MFSPR",
     "6502 byte store merged", "6502 IRQ, its pushes merged", "Z80 byte store merged",
 };
 static bool is_x86(int c) { return c <= C_X86_MERGE; }
 static bool is_a32(int c) { return c >= C_A32_ADDR && c <= C_A32_XCHG; }
-static bool is_ppc(int c) { return c >= C_PPC_RC && c <= C_PPC_SPR; }
+static bool is_ppc(int c) { return c >= C_PPC_RC && c <= C_PPC64_SPR; }
 static bool is_rv(int c) { return c >= C_RV_UNITS && c <= C_RV_AMO; }
 static bool is_8bit(int c) { return c >= C_6502_MERGE; }
 /* The limits cut at: 1 .. W - 1. The x86 hart foresees an entry of 544 accesses (isa/x86,
@@ -462,16 +463,18 @@ static void put_be32(uint8_t *p, uint32_t v)
 
 static void make_ppc(rig *g, int c, int ex)
 {
-    g->m = tm_new(&uam_isa_ppc32);
+    const bool wide = c == C_PPC64_SPR, spr_case = wide || c == C_PPC_SPR;
+    g->m = tm_new(wide ? &uam_isa_ppc64 : &uam_isa_ppc32);
     if (!g->m)
         exit(1);
     g->h = uam_machine_hart(g->m, 0);
     uam_bus *bus = uam_machine_bus(g->m);
     CHECK(uam_bus_map_ram(bus, "ram", 0, 0x00100000u) == UAM_OK, "PowerPC: RAM");
-    if (c == C_PPC_SPR) {
-        g->dev = test_busram_create_units(g->m, "dev", 0, 0x1000, 1);   /* an SPR in 4 calls */
+    if (spr_case) {
+        const unsigned size = wide ? 0x2000 : 0x1000;
+        g->dev = test_busram_create_units(g->m, "dev", 0, size, 1);   /* an SPR in 4 calls, or 8 */
         uam_space *spr = uam_hart_reg_space(g->h, "spr");
-        CHECK(spr && g->dev && uam_space_map_device(spr, g->dev, 0, 0x1000, NULL) == UAM_OK, "PowerPC: the SPRs");
+        CHECK(spr && g->dev && uam_space_map_device(spr, g->dev, 0, size, NULL) == UAM_OK, "PowerPC: the SPRs");
     } else {
         g->dev = test_busram_create(g->m, "dev", P_DEV, 0x10000);
         CHECK(g->dev && uam_space_map_device(uam_machine_space(g->m), g->dev, P_DEV, 0x10000, NULL) == UAM_OK,
@@ -487,7 +490,7 @@ static void make_ppc(rig *g, int c, int ex)
         put_be32(code + n, 0x60000000u);   /* nop */
     if (c == C_PPC_RC)
         put_be32(code + (n += 4) - 4, 0x80640000u);   /* lwz r3, 0(r4) */
-    else if (c == C_PPC_SPR)
+    else if (spr_case)
         put_be32(code + (n += 4) - 4, 0x7C0002A6u | 3u << 21 | (P_SPR & 31) << 16 | (P_SPR >> 5) << 11);
     if (c == C_PPC_RCF) {   /* b to page B, which spins */
         put_be32(code + n, 0x48000000u | (0x1000u - (uint32_t)n));
@@ -516,7 +519,8 @@ static void make_ppc(rig *g, int c, int ex)
               && cpu->isa->sysreg_write(cpu, 0x1100, 0) == UAM_OK              /* SR0: VSID 0, keys 0 */
               && cpu->isa->sysreg_write(cpu, 0x1000, c == C_PPC_RCF ? 0x30 : c == C_PPC_RC ? 0x10 : 0) == UAM_OK,
           "PowerPC: SDR1, SR0, MSR");   /* MSR: IR 0x20, DR 0x10 */
-    uam_cpu_reg_write(cpu, 4 * 4, 32, P_DEA);   /* r4 */
+    if (!wide)
+        uam_cpu_reg_write(cpu, 4 * 4, 32, P_DEA);   /* r4 */
 }
 
 /* The 6502 and the Z80: RAM, the device (served 4 bytes at a time) over the 6502's zero

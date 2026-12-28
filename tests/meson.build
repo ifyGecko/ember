@@ -1137,12 +1137,24 @@ if have_ppc
 endif
 
 if have_ppc64
-  runs += [['ppc64', 'selftest', uam_run, ['-b', 'ppc64-ref', '--stats'], fw_ppc64['selftest'], both]]
+  runs += [
+    ['ppc64', 'selftest', uam_run, ['-b', 'ppc64-ref', '--stats'], fw_ppc64['selftest'], both],
+    ['ppc64', 'smptest', uam_run, ['-b', 'ppc64-ref', '-o', 'cpus=4'], fw_ppc64['smptest'], both],
+    ['ppc64', 'smptest-unit', uam_run, ['-b', 'ppc64-ref', '-o', 'cpus=4', '-o', 'clock=unit'],
+     fw_ppc64['smptest'], both],
+  ]
   snapshots += [
     ['ppc64-selftest', uam_run, 'ppc64-ref', fw_ppc64['selftest'],
-     ['1', '777', '60000', '190000', '199500', '200500', '201500', '202100',
-      '203500', '209500']],
+     ['1', '777', '60000', '190000', '199500', '200000', '201100', '201500', '202500',
+      '203500', '211500']],
+    ['ppc64-smptest', uam_run, 'ppc64-ref', fw_ppc64['smptest'],
+     ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97']],
+    ['ppc64-smptest-unit', uam_run, 'ppc64-ref', fw_ppc64['smptest'],
+     ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
   ]
+  test('insn-limit-ppc64', sh,
+    args: [files('runner/insn-limit-check.sh'), uam_run, 'ppc64-ref', fw_ppc64['smptest'], '0'],
+    suite: 'runner', kwargs: std)
   covs += [['ppc64-selftest', 'ppc64-ref', fw_ppc64['selftest'], []]]
 endif
 
@@ -1639,6 +1651,7 @@ cut_pins = {
   'arm-smptest-thumb-be-unit': '7fca701bcb5952df',
   'x86-smp-unit': 'f35cdc337f9ac128',
   'ppc-smptest-unit': '82b3e42c85d99b79',
+  'ppc64-smptest-unit': 'c759b4a737fd521d',
   'rv32-mips-unit': 'ec4370478b26163b',
   'rv32-mips-div2': '48af617a577fe2bc',
 }

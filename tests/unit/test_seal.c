@@ -804,6 +804,7 @@ static void test_joins(void)
 CONFIGURE(uam_mips_configure, uam_mips_ref)
 CONFIGURE(uam_arm_configure, uam_arm_ref)
 CONFIGURE(uam_ppc_configure, uam_ppc_booke_ref)
+static uam_status cfg_ppc64(uam_hart *h) { return uam_ppc_configure(h, &uam_ppc64_ref); }
 CONFIGURE(uam_avr_configure, uam_avr_xm_ref)
 CONFIGURE(uam_avr32_configure, uam_avr32b_ref)
 CONFIGURE(uam_pic_configure, uam_pic18_ref)
@@ -822,6 +823,7 @@ static void test_models(void)
         { &uam_isa_mips32,   cfg_uam_mips_configure,   "uam_mips_configure" },
         { &uam_isa_arm,      cfg_uam_arm_configure,    "uam_arm_configure" },
         { &uam_isa_ppc32,    cfg_uam_ppc_configure,    "uam_ppc_configure" },
+        { &uam_isa_ppc64,    cfg_ppc64,                "uam_ppc_configure" },
         { &uam_isa_avr,      cfg_uam_avr_configure,    "uam_avr_configure" },
         { &uam_isa_avr32,    cfg_uam_avr32_configure,  "uam_avr32_configure" },
         { &uam_isa_pic,      cfg_uam_pic_configure,    "uam_pic_configure" },
