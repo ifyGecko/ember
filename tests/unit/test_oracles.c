@@ -151,6 +151,14 @@ static prog ppc_prog(void)
     return p;
 }
 
+static prog ppc64_prog(void)         /* the same words */
+{
+    prog p = ppc_prog();
+    p.name = "ppc64";
+    p.isa = &uam_isa_ppc64;
+    return p;
+}
+
 typedef enum { BK_INTERP, BK_JIT, BK_JIT_NOCHAIN } backend;
 static const char *const bk_name[] = { "interp", "jit", "jit-nochain" };
 
@@ -863,7 +871,7 @@ static void test_heap_snapshot(void)
 
 int main(void)
 {
-    const prog progs[] = { rv_prog(), mips_prog(true), mips_prog(false), arm_prog(), ppc_prog() };
+    const prog progs[] = { rv_prog(), mips_prog(true), mips_prog(false), arm_prog(), ppc_prog(), ppc64_prog() };
     for (size_t i = 0; i < sizeof(progs) / sizeof(progs[0]); i++) {
         for (int bk = BK_INTERP; bk <= BK_JIT_NOCHAIN; bk++) {
             test_return_guard(&progs[i], (backend)bk);

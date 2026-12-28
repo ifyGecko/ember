@@ -1037,6 +1037,13 @@ static void test_ppc_fit(void)
     CHECK(e && strstr(e, "main/hart0 (ppc32): its caches are kept")
           && strstr(e, "ppc32 keeps none on this model"), "fit: %s", e ? e : "(none)");
     tm_free(m);
+    /* 64-bit: a segment table entry's loss drops everything, on every model */
+    m = tm_new(&uam_isa_ppc64);
+    CHECK(uam_hart_set_caches(uam_machine_hart(m, 0), UAM_CACHES_KEPT) == UAM_OK, "kept");
+    CHECK(!tm_seal(m), "ppc64: sealing refuses kept");
+    e = uam_world_fit_error(uam_machine_world(m));
+    CHECK(e && strstr(e, "main/hart0 (ppc64): its caches are kept"), "fit: %s", e ? e : "(none)");
+    tm_free(m);
     m = p_build(false, UAM_CACHES_KEPT, 1);
     CHECK(uam_machine_cpu(m, 0)->dtlb_scope != NULL, "ppc: a kept classic hart sealed");
     tm_free(m);
