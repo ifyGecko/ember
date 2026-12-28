@@ -1132,7 +1132,7 @@ static void test_stops(void)
     }
 
     /* Invalid: no instruction, and one this module does not have yet. */
-    const uint32_t bad[] = { 0x00800000u, 0xFFE00000u & ~0xE0000000u, spu_rdch(3, 29) };
+    const uint32_t bad[] = { 0x00800000u, 0xFFE00000u & ~0xE0000000u, spu_bisled(3, 4, 0) };
     for (unsigned k = 0; k < 3; k++) {
         put32(m, 0x1200, spu_nop(0));
         put32(m, 0x1204, bad[k]);

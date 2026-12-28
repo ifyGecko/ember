@@ -216,7 +216,7 @@ endforeach
 # The SPU, with its test programs assembled by unit/spu_asm.h on the module's own table. Its
 # single precision against exact arithmetic, unit/spu_fp_model.h; the estimates over every
 # operand, which takes some ten seconds: build/tests/test_spu_fp --all
-foreach n : ['spu_decode', 'spu', 'spu_fp']
+foreach n : ['spu_decode', 'spu', 'spu_fp', 'spu_chan']
   test(n, executable('test_' + n, 'unit/test_' + n + '.c',
       include_directories: include_directories('../isa/spu'), dependencies: core_dep),
     suite: 'unit', kwargs: std)
