@@ -199,7 +199,8 @@ void ppc_fp_fold(uam_cpu *cpu)
     if (!acc && !last && !res)
         return;
     cpu->fp.acc = cpu->fp.last = cpu->fp.res = 0;
-    const uint32_t f0 = (uint32_t)uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32);
+    const uint32_t fpscr_off = ppc_st(cpu)->lay->fpscr;
+    const uint32_t f0 = (uint32_t)uam_cpu_reg_read(cpu, fpscr_off, 32);
     uint32_t exc = exc_of(acc) | (acc & UAM_FP_INV_CMP ? VXVC : 0);
     if ((acc & UAM_FP_UNDERFLOW) || ((acc & UAM_FP_TINY) && (f0 & UE)))
         exc |= UX;
@@ -215,7 +216,7 @@ void ppc_fp_fold(uam_cpu *cpu)
                           << FPRF_SHIFT;
     f = summarise(f);
     if (f != f0)
-        uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, f);
+        uam_cpu_reg_write(cpu, fpscr_off, 32, f);
 }
 
 /* ---- arithmetic ---------------------------------------------------------- */
@@ -314,7 +315,10 @@ static fres to_int(uint64_t B, bool toward_zero, uint32_t fpscr)
 
 /* ---- the helper --------------------------------------------------------- */
 
-static uint64_t fpr(uam_cpu *cpu, unsigned r) { return uam_cpu_reg_read(cpu, PPC_FPR_OFF(r), 64); }
+static uint64_t fpr(uam_cpu *cpu, const ppc_layout *l, unsigned r)
+{
+    return uam_cpu_reg_read(cpu, ppc_fpr_off(l, r), 64);
+}
 
 /*
  * One instruction of opcode 59 or 63 (the lifter checked the encoding and that the
@@ -325,6 +329,7 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
     (void)unused_b; (void)unused_c;
     uam_cpu *cpu = env;
     ppc_state *s = ppc_st(cpu);
+    const ppc_layout *l = s->lay;
     const uint32_t i = (uint32_t)insn;
     const unsigned op = i >> 26, d = (i >> 21) & 31, ra = (i >> 16) & 31, rb = (i >> 11) & 31;
     const unsigned rc = (i >> 6) & 31, xo = (i >> 1) & 0x3FF;
@@ -332,14 +337,14 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
     if (cpu->fp.acc | cpu->fp.last | cpu->fp.res)   /* the FPSCR as the guest reads it, FR
                                                      * and FI this one replaces */
         ppc_fp_fold(cpu);
-    const uint32_t old = (uint32_t)uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32);
+    const uint32_t old = (uint32_t)uam_cpu_reg_read(cpu, l->fpscr, 32);
     uint32_t f = old;
     bool arithmetic = false, explicit_fpscr = false;
     fres o = { 0 };
     bool write = false, move = false;
 
     if (a_form) {
-        uint64_t A = fpr(cpu, ra), B = fpr(cpu, rb), C = fpr(cpu, rc);
+        uint64_t A = fpr(cpu, l, ra), B = fpr(cpu, l, rb), C = fpr(cpu, l, rc);
         arithmetic = true;
         switch (xo & 0x1F) {
         case 18: o = arith(F_DIV, A, B, C, single, false, f); break;
@@ -361,7 +366,7 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
         }
         write = !o.suppress;
     } else {
-        uint64_t B = fpr(cpu, rb);
+        uint64_t B = fpr(cpu, l, rb);
         switch (xo) {
         case 12: /* frsp */
             arithmetic = true;
@@ -375,7 +380,7 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
             write = !o.suppress;
             break;
         case 0: case 32: { /* fcmpu, fcmpo */
-            uint64_t A = fpr(cpu, ra);
+            uint64_t A = fpr(cpu, l, ra);
             uam_fp_ctx cx = uam_fp_ctx_make(&uam_fp_ppc, UAM_FP_RNE);
             unsigned c = cmp_cr[uam_fp_compare(&cx, UAM_FP_B64, uam_fp_b64(A), uam_fp_b64(B),
                                                false)];
@@ -387,7 +392,7 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
                 exc |= VXVC;
             f = raise(f, exc);
             f = (f & ~FPCC) | (c << FPRF_SHIFT);
-            uam_cpu_reg_write(cpu, PPC_CR_OFF((i >> 23) & 7), 8, c);
+            uam_cpu_reg_write(cpu, ppc_cr_off(l, (i >> 23) & 7), 8, c);
             o.exc = exc;
             break;
         }
@@ -399,7 +404,7 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
         case 583: o.r = UINT64_C(0xFFF8000000000000) | f; write = true; break;  /* mffs */
         case 64: { /* mcrfs: copy a field to the CR, clear its exception bits */
             unsigned sf = (i >> 18) & 7;
-            uam_cpu_reg_write(cpu, PPC_CR_OFF((i >> 23) & 7), 8, (f >> (28 - 4 * sf)) & 0xF);
+            uam_cpu_reg_write(cpu, ppc_cr_off(l, (i >> 23) & 7), 8, (f >> (28 - 4 * sf)) & 0xF);
             uint32_t field = 0xFu << (28 - 4 * sf);
             f &= ~(field & (FX | EXC_ALL));
             break;
@@ -450,12 +455,12 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
         f = summarise(f);
 
     if (write)
-        uam_cpu_reg_write(cpu, PPC_FPR_OFF(d), 64, o.r);
-    uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, f);
+        uam_cpu_reg_write(cpu, ppc_fpr_off(l, d), 64, o.r);
+    uam_cpu_reg_write(cpu, l->fpscr, 32, f);
     if (explicit_fpscr)
         ppc_update_code_key(cpu);   /* the enables may have changed (PPC_KEY_FPTRAP) */
     if (i & 1)   /* Rc: CR1 = FX FEX VX OX */
-        uam_cpu_reg_write(cpu, PPC_CR_OFF(1), 8, f >> 28);
+        uam_cpu_reg_write(cpu, ppc_cr_off(l, 1), 8, f >> 28);
 
     /* An enabled exception this instruction raised (or, for the FPSCR instructions,
      * FEX turned on), in a precise or imprecise mode. */

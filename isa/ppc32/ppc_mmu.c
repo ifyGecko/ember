@@ -52,11 +52,11 @@ void ppc_tlb_flush_segment(ppc_state *s, unsigned n)
     }
 }
 
-void ppc_tlb_flush_page(ppc_state *s, uint32_t ea)
+void ppc_tlb_flush_page(ppc_state *s, uint64_t ea)
 {
     /* tlbie: the page's entries, and (like the hardware's congruence class) any entry
      * of the same set, in either TLB. */
-    unsigned k = tlb_set(ea >> 12);
+    unsigned k = tlb_set((uint32_t)(ea >> 12));
     s->itlb[k].vpage = s->dtlb[k].vpage = PPC_TLB_NONE;
 }
 
@@ -105,7 +105,7 @@ static uint32_t pte_search(uam_cpu *cpu, const ppc_state *s, uint32_t vsid, uint
                            uint32_t *pte_pa, uint32_t *w1)
 {
     uint32_t pidx = (ea >> 12) & 0xFFFF, api = pidx >> 10;
-    uint32_t org = s->s.sdr1 & 0xFFFF0000u, hmask = s->s.sdr1 & 0x1FF;
+    uint32_t sdr1 = (uint32_t)s->s.sdr1, org = sdr1 & 0xFFFF0000u, hmask = sdr1 & 0x1FF;
     uint32_t hash = (vsid & 0x7FFFF) ^ pidx;
     for (unsigned h = 0; h < 2; h++, hash = ~hash & 0x7FFFF) {
         uint32_t pteg = (org & 0xFE000000u)
@@ -131,7 +131,7 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
                         uam_xlate *out)
 {
     ppc_state *s = ppc_st(cpu);
-    const uint32_t msr = s->s.msr;
+    const uint64_t msr = s->s.msr;
     const bool pr = !debug && (msr & MSR_PR);
 
     /* The mapping depends on MSR, BATs, segments and SDR1, which all may change. */
@@ -249,11 +249,12 @@ uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_
                  kind == UAM_XLATE_DEBUG, out);
 }
 
-bool ppc_peek_insn(uam_cpu *cpu, uint32_t pc, uint32_t *insn)
+bool ppc_peek_insn(uam_cpu *cpu, uint64_t pc, uint32_t *insn)
 {
     uam_xlate xl = { 0 };
-    uam_status st = ppc_booke(ppc_st(cpu)) ? ppc_booke_translate(cpu, pc, true, false, true, &xl)
-                                           : xlate(cpu, pc, true, false, true, &xl);
+    const uint32_t ea = (uint32_t)pc;   /* both MMUs here are 32-bit */
+    uam_status st = ppc_booke(ppc_st(cpu)) ? ppc_booke_translate(cpu, ea, true, false, true, &xl)
+                                           : xlate(cpu, ea, true, false, true, &xl);
     return st == UAM_OK && pa_read32(cpu, (uint32_t)xl.paddr, insn);
 }
 
@@ -261,7 +262,7 @@ bool ppc_peek_insn(uam_cpu *cpu, uint32_t pc, uint32_t *insn)
  * A data access on behalf of a helper (lswx, stswx): translated and performed like
  * the executor's, with the failure recorded for take_exception.
  */
-uam_status ppc_mem_rw(uam_cpu *cpu, uint32_t ea, unsigned size, bool store, uint64_t *val)
+uam_status ppc_mem_rw(uam_cpu *cpu, uint64_t ea, unsigned size, bool store, uint64_t *val)
 {
     ppc_state *s = ppc_st(cpu);
     uam_xlate xl = { 0 };

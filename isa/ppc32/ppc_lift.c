@@ -806,7 +806,7 @@ static lift_result lift_mtmsr(pl *L, uint32_t i)
     uam_ref v = gpr(L, RD(i));
     if (i & 0x00010000u) /* L = 1: only EE and RI */
         v = bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, uam_sysrd(L->b, 32, PPC_SR_MSR, NONE),
-                                  imm(L, ~(MSR_EE | MSR_RI))),
+                                  imm(L, (uint32_t)~(MSR_EE | MSR_RI))),
                 bin(L, UAM_OP_AND, v, imm(L, MSR_EE | MSR_RI)));
     uam_syswr(L->b, 32, PPC_SR_MSR, v, NONE);
     /* MSR[POW]: the processor sleeps until an exception (the power-saving mode
@@ -823,7 +823,7 @@ static lift_result lift_wrtee(pl *L, uam_ref ee)
     if (privileged(L))
         return LIFT_DONE;
     uam_ref msr = uam_sysrd(L->b, 32, PPC_SR_MSR, NONE);
-    uam_syswr(L->b, 32, PPC_SR_MSR, bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, msr, imm(L, ~MSR_EE)),
+    uam_syswr(L->b, 32, PPC_SR_MSR, bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, msr, imm(L, (uint32_t)~MSR_EE)),
                                         bin(L, UAM_OP_AND, ee, imm(L, MSR_EE))), NONE);
     uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);
     return LIFT_DONE;

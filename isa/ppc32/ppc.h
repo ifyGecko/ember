@@ -1,6 +1,6 @@
 /*
- * ppc.h - Internal definitions shared by the 32-bit PowerPC lifter, the
- * floating-point unit and the system code. Not part of the public interface.
+ * ppc.h - Internal definitions shared by the PowerPC lifter, the floating-point
+ * unit and the system code. Not part of the public interface.
  *
  * Bits are named as the PowerPC books number them (bit 0 is the most significant
  * of a 32-bit register); the constants below are the C values.
@@ -12,9 +12,9 @@
 #include "uam/clock.h"
 
 /*
- * Register file: the 32 GPRs, LR, CTR, FPSCR, the XER split into SO, OV, CA (one
- * byte each, 0 or 1) and the string byte count, the eight CR fields (one byte
- * each, LT GT EQ SO in bits 3..0), then the 32 FPRs (IEEE double bits). The pc
+ * Register file of the 32-bit descriptor: the 32 GPRs, LR, CTR, FPSCR, the XER split
+ * into SO, OV, CA (one byte each, 0 or 1) and the string byte count, the eight CR fields
+ * (one byte each, LT GT EQ SO in bits 3..0), then the 32 FPRs (IEEE double bits). The pc
  * lives in uam_cpu.
  */
 #define PPC_GPR_OFF(i)   ((uint32_t)(i) * 4u)
@@ -29,37 +29,61 @@
 #define PPC_FPR_OFF(i)   (152u + (uint32_t)(i) * 8u)
 #define PPC_REGFILE_SIZE (152u + 32u * 8u)
 
+/*
+ * A descriptor's register layout: the width of a GPR, LR and CTR (and of the MSR, SRR0,
+ * SRR1, DAR and the SPRGs, which live in ppc_sys) and where each register lies in the
+ * register file. The FPSCR is 32 bits, an FPR 64, the XER's parts and the CR fields one
+ * byte each in every layout. The lifter, the FPU and the system code find the registers
+ * of a hart through ppc_state.lay; the offsets above are the 32-bit layout's, for what
+ * only that descriptor has (its register table, Book E).
+ */
+typedef struct ppc_layout {
+    unsigned reg_bits;      /* 32 or 64 */
+    uint32_t gpr;           /* GPR0; GPR n lies n * reg_bits / 8 bytes on */
+    uint32_t lr, ctr, fpscr;
+    uint32_t so, ov, ca, bc;
+    uint32_t cr;            /* CR0; field n lies n bytes on */
+    uint32_t fpr;           /* FPR0; FPR n lies 8 * n bytes on */
+} ppc_layout;
+
+extern const ppc_layout ppc_layout32;   /* ppc_system.c */
+
+static inline uint32_t ppc_gpr_off(const ppc_layout *l, unsigned n) { return l->gpr + n * (l->reg_bits / 8); }
+static inline uint32_t ppc_cr_off(const ppc_layout *l, unsigned f) { return l->cr + f; }
+static inline uint32_t ppc_fpr_off(const ppc_layout *l, unsigned n) { return l->fpr + n * 8; }
+
 /* CR field bits (in a field's byte). */
 #define CR_LT 8u
 #define CR_GT 4u
 #define CR_EQ 2u
 #define CR_SO 1u
 
-/* MSR bits. */
-#define MSR_POW (1u << 18)
-#define MSR_ILE (1u << 16)
-#define MSR_EE  (1u << 15)
-#define MSR_PR  (1u << 14)
-#define MSR_FP  (1u << 13)
-#define MSR_ME  (1u << 12)
-#define MSR_FE0 (1u << 11)
-#define MSR_SE  (1u << 10)
-#define MSR_BE  (1u << 9)
-#define MSR_FE1 (1u << 8)
-#define MSR_IP  (1u << 6)
-#define MSR_IR  (1u << 5)
-#define MSR_DR  (1u << 4)
-#define MSR_RI  (1u << 1)
-#define MSR_LE  (1u << 0)
+/* MSR bits: 64-bit constants, so that the complement of one keeps the high half of a
+ * 64-bit MSR. */
+#define MSR_POW (UINT64_C(1) << 18)
+#define MSR_ILE (UINT64_C(1) << 16)
+#define MSR_EE  (UINT64_C(1) << 15)
+#define MSR_PR  (UINT64_C(1) << 14)
+#define MSR_FP  (UINT64_C(1) << 13)
+#define MSR_ME  (UINT64_C(1) << 12)
+#define MSR_FE0 (UINT64_C(1) << 11)
+#define MSR_SE  (UINT64_C(1) << 10)
+#define MSR_BE  (UINT64_C(1) << 9)
+#define MSR_FE1 (UINT64_C(1) << 8)
+#define MSR_IP  (UINT64_C(1) << 6)
+#define MSR_IR  (UINT64_C(1) << 5)
+#define MSR_DR  (UINT64_C(1) << 4)
+#define MSR_RI  (UINT64_C(1) << 1)
+#define MSR_LE  (UINT64_C(1) << 0)
 /* Book E MSR bits (where they differ from the classic ones; IS and DS sit where IR
  * and DR do, WE where POW does). */
-#define MSR_WE  (1u << 18)
-#define MSR_CE  (1u << 17)
-#define MSR_DE  (1u << 9)
-#define MSR_IS  (1u << 5)
-#define MSR_DS  (1u << 4)
+#define MSR_WE  (UINT64_C(1) << 18)
+#define MSR_CE  (UINT64_C(1) << 17)
+#define MSR_DE  (UINT64_C(1) << 9)
+#define MSR_IS  (UINT64_C(1) << 5)
+#define MSR_DS  (UINT64_C(1) << 4)
 /* MSR bits saved in SRR1 by an interrupt and restored by rfi: 16-23, 25-27, 30-31. */
-#define MSR_SRR1_MASK 0x0000FF73u
+#define MSR_SRR1_MASK UINT64_C(0xFF73)
 
 /* SRR1 bits an interrupt sets besides the MSR copy. */
 #define SRR1_ISI_NOPTE  0x40000000u   /* ISI: no translation */
@@ -199,9 +223,12 @@ typedef struct ppc_tlb_entry {
 
 /* Architected state cleared by a reset. */
 typedef struct ppc_sys {
-    uint32_t msr;
-    uint32_t srr0, srr1, dar, dsisr, ear, sdr1;
-    uint32_t sprg[4];
+    /* As wide as a GPR (ppc_layout.reg_bits): */
+    uint64_t msr;
+    uint64_t srr0, srr1, dar, sdr1;
+    uint64_t sprg[4];
+    /* 32 bits everywhere: */
+    uint32_t dsisr, ear;
     uint32_t ibat[8][2], dbat[8][2];   /* [n][0] upper, [n][1] lower */
     uint32_t sr[16];
     uint64_t tb_bias;       /* TB = ticks + tb_bias */
@@ -233,6 +260,7 @@ typedef struct ppc_booke {
 enum { PPC_REG_SPACE_SPR, PPC_REG_SPACE_DCR };
 
 typedef struct ppc_state {
+    const ppc_layout      *lay;       /* the descriptor's; set by init */
     uam_ppc_config         cfg;       /* chosen by the board; survives reset */
     uam_timer              dec_timer;
     uint8_t                intlines;  /* levels of UAM_PPC_IRQ_INT(0..7) */
@@ -242,9 +270,10 @@ typedef struct ppc_state {
     uint8_t                xmode;
     uint64_t               taken_lines;  /* irq_lines: what the last interrupt came from */
     unsigned               hfault;    /* PPC_HF_*, for the failing helper */
-    uint32_t               hf_ea, hf_dsisr;
+    uint64_t               hf_ea;
+    uint32_t               hf_dsisr;
     ppc_tlb_entry          itlb[PPC_TLB_SETS], dtlb[PPC_TLB_SETS];
-    uint32_t               impl_spr[1024];   /* SPRs left to the default */
+    uint64_t               impl_spr[1024];   /* SPRs left to the default */
     ppc_sys                s;
     /* Book E */
     ppc_booke_regs         bk;
@@ -258,6 +287,9 @@ typedef struct ppc_state {
 } ppc_state;
 
 static inline ppc_state *ppc_st(uam_cpu *cpu) { return (ppc_state *)cpu->isa_state; }
+
+/* v as a register of the hart, a pc or an effective address holds it: reg_bits wide. */
+static inline uint64_t ppc_reg_val(const ppc_state *s, uint64_t v) { return v & uam_mask(s->lay->reg_bits); }
 
 /* ppc_lift.c */
 uam_status ppc_lift(uam_lift_ctx *lc);
@@ -275,20 +307,20 @@ void     ppc_fp_fold(uam_cpu *cpu);
 /* ppc_mmu.c */
 uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out);
 void       ppc_tlb_flush(ppc_state *s);
-void       ppc_tlb_flush_page(ppc_state *s, uint32_t ea);
+void       ppc_tlb_flush_page(ppc_state *s, uint64_t ea);
 void       ppc_tlb_flush_segment(ppc_state *s, unsigned n);
-uam_status ppc_mem_rw(uam_cpu *cpu, uint32_t ea, unsigned size, bool store, uint64_t *val);
-bool       ppc_peek_insn(uam_cpu *cpu, uint32_t pc, uint32_t *insn);
+uam_status ppc_mem_rw(uam_cpu *cpu, uint64_t ea, unsigned size, bool store, uint64_t *val);
+bool       ppc_peek_insn(uam_cpu *cpu, uint64_t pc, uint32_t *insn);
 
 /* ppc_system.c */
 extern const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT];
-void       ppc_msr_write(uam_cpu *cpu, uint32_t v);
+void       ppc_msr_write(uam_cpu *cpu, uint64_t v);
 uint64_t   ppc_ticks_now(uam_cpu *cpu);
 uint64_t   ppc_tb_now(uam_cpu *cpu);
 void       ppc_tb_set(uam_cpu *cpu, uint64_t tb);
 uam_status ppc_impl_read(uam_cpu *cpu, unsigned spr, uint64_t *val);
-uam_status ppc_impl_write(uam_cpu *cpu, unsigned spr, uint32_t v);
-void       ppc_checkstop(uam_cpu *cpu, uint32_t pc);
+uam_status ppc_impl_write(uam_cpu *cpu, unsigned spr, uint64_t v);
+void       ppc_checkstop(uam_cpu *cpu, uint64_t pc);
 uam_cpu   *ppc_next_hart(uam_cpu *cpu);
 void       ppc_update_code_key(uam_cpu *cpu);   /* PPC_KEY_FPTRAP from the FPSCR */
 

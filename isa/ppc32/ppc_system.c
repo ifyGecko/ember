@@ -1,5 +1,5 @@
 /*
- * ppc_system.c - 32-bit PowerPC operating environment and the uam_isa descriptor.
+ * ppc_system.c - PowerPC operating environment and the uam_isa descriptor.
  *
  * The MSR and the privilege it gives (cpu->priv carries PR, FP, SE and BE for the
  * lifter), the supervisor SPRs (SRR0/SRR1, DAR, DSISR, SPRG0-3, EAR, SDR1, PVR,
@@ -32,8 +32,15 @@
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
-/* Register descriptors                                                      */
+/* Register layout and descriptors                                           */
 /* ------------------------------------------------------------------------ */
+
+const ppc_layout ppc_layout32 = {
+    .reg_bits = 32,
+    .gpr = PPC_GPR_OFF(0), .lr = PPC_LR_OFF, .ctr = PPC_CTR_OFF, .fpscr = PPC_FPSCR_OFF,
+    .so = PPC_SO_OFF, .ov = PPC_OV_OFF, .ca = PPC_CA_OFF, .bc = PPC_BC_OFF,
+    .cr = PPC_CR_OFF(0), .fpr = PPC_FPR_OFF(0),
+};
 
 #define G(n, i) { n, PPC_GPR_OFF(i), 32, UAM_REG_GPR }
 #define F(n, i) { n, PPC_FPR_OFF(i), 64, UAM_REG_OTHER }
@@ -135,7 +142,7 @@ uam_cpu *ppc_next_hart(uam_cpu *cpu) { return cpu->next_hart ? cpu->next_hart : 
 /* MSR                                                                       */
 /* ------------------------------------------------------------------------ */
 
-static unsigned priv_of(uint32_t msr)
+static unsigned priv_of(uint64_t msr)
 {
     return ((msr & MSR_PR) ? PPC_PRIV_PR : 0) | ((msr & MSR_FP) ? PPC_PRIV_FP : 0)
          | ((msr & MSR_SE) ? PPC_PRIV_SE : 0) | ((msr & MSR_BE) ? PPC_PRIV_BE : 0)
@@ -160,16 +167,16 @@ static void dec_timer_update(uam_cpu *cpu);
 
 /* Set the MSR. Writes to LE and ILE are ignored (the processor is big-endian), and
  * so is FP without an FPU. */
-void ppc_msr_write(uam_cpu *cpu, uint32_t v)
+void ppc_msr_write(uam_cpu *cpu, uint64_t v)
 {
     ppc_state *s = ppc_st(cpu);
     if (ppc_booke(s)) {
-        ppc_booke_msr_write(cpu, v);
+        ppc_booke_msr_write(cpu, (uint32_t)v);
         return;
     }
-    uint32_t mask = MSR_POW | MSR_EE | MSR_PR | MSR_ME | MSR_FE0 | MSR_SE | MSR_BE | MSR_FE1
+    uint64_t mask = MSR_POW | MSR_EE | MSR_PR | MSR_ME | MSR_FE0 | MSR_SE | MSR_BE | MSR_FE1
                   | MSR_IP | MSR_IR | MSR_DR | MSR_RI | (s->cfg.fpu ? MSR_FP : 0);
-    uint32_t old = s->s.msr;
+    uint64_t old = s->s.msr;
     s->s.msr = v & mask;
     /* IR, DR and PR choose among translations without changing any: cpu->priv carries
      * them, and the software TLB's entries are keyed by PR. */
@@ -265,25 +272,25 @@ enum {
 };
 
 /* Enter the interrupt at `vec`: SRR0 = srr0, SRR1 = the MSR's saved bits | extra. */
-static void enter(uam_cpu *cpu, uint32_t vec, uint32_t srr0, uint32_t extra)
+static void enter(uam_cpu *cpu, uint32_t vec, uint64_t srr0, uint32_t extra)
 {
     ppc_state *s = ppc_st(cpu);
-    uint32_t msr = s->s.msr;
+    uint64_t msr = s->s.msr;
     s->s.srr0 = srr0;
     s->s.srr1 = (msr & MSR_SRR1_MASK) | extra;
     s->s.trace_pending = false;
     cpu->resv.valid = false;
-    uint32_t keep = MSR_IP | (vec == VEC_MCHECK ? 0 : MSR_ME);
+    uint64_t keep = MSR_IP | (vec == VEC_MCHECK ? 0 : MSR_ME);
     cpu->pc = ((msr & MSR_IP) ? 0xFFF00000u : 0) | vec;
     ppc_msr_write(cpu, msr & keep);
 }
 
 /* The processor stops for good: a machine check while MSR[ME] is clear. */
-void ppc_checkstop(uam_cpu *cpu, uint32_t pc)
+void ppc_checkstop(uam_cpu *cpu, uint64_t pc)
 {
     ppc_state *s = ppc_st(cpu);
-    uam_log(UAM_LOG_ERROR, "ppc32", "cpu %u: checkstop (machine check with MSR[ME] = 0) at 0x%08x",
-            cpu->index, pc);
+    uam_log(UAM_LOG_ERROR, "ppc32", "cpu %u: checkstop (machine check with MSR[ME] = 0) at 0x%0*llx",
+            cpu->index, (int)s->lay->reg_bits / 4, (unsigned long long)pc);
     s->s.checkstop = true;
     cpu->pc = pc;                /* stopped at the instruction (or boundary) concerned */
     cpu->waiting = true;
@@ -295,7 +302,7 @@ void ppc_checkstop(uam_cpu *cpu, uint32_t pc)
 }
 
 /* A machine check: taken with MSR[ME] set, else the processor checkstops. */
-static void machine_check(uam_cpu *cpu, uint32_t srr0)
+static void machine_check(uam_cpu *cpu, uint64_t srr0)
 {
     if (ppc_st(cpu)->s.msr & MSR_ME)
         enter(cpu, VEC_MCHECK, srr0, 0);
@@ -304,7 +311,7 @@ static void machine_check(uam_cpu *cpu, uint32_t srr0)
 }
 
 /* DSISR of an alignment exception: the instruction's opcode and register fields. */
-static uint32_t align_dsisr(uam_cpu *cpu, uint32_t pc)
+static uint32_t align_dsisr(uam_cpu *cpu, uint64_t pc)
 {
     uint32_t i = 0;
     if (!ppc_peek_insn(cpu, pc, &i))
@@ -315,7 +322,7 @@ static uint32_t align_dsisr(uam_cpu *cpu, uint32_t pc)
     return d | ((i >> 26) & 1) << 14 | ((i >> 27) & 0xF) << 10;   /* D form: bits 5, 1-4 */
 }
 
-static void data_exception(uam_cpu *cpu, uint32_t pc, uint32_t ea, uint32_t dsisr)
+static void data_exception(uam_cpu *cpu, uint64_t pc, uint64_t ea, uint32_t dsisr)
 {
     ppc_state *s = ppc_st(cpu);
     s->s.dar = ea;
@@ -323,7 +330,7 @@ static void data_exception(uam_cpu *cpu, uint32_t pc, uint32_t ea, uint32_t dsis
     enter(cpu, VEC_DSI, pc, 0);
 }
 
-static void alignment(uam_cpu *cpu, uint32_t pc, uint32_t ea)
+static void alignment(uam_cpu *cpu, uint64_t pc, uint64_t ea)
 {
     ppc_state *s = ppc_st(cpu);
     s->s.dar = ea;
@@ -338,11 +345,11 @@ static void ppc_take_exception(uam_cpu *cpu, const uam_exception *e)
         ppc_booke_take_exception(cpu, e);
         return;
     }
-    const uint32_t pc = (uint32_t)e->pc, va = (uint32_t)e->tval;
+    const uint64_t pc = ppc_reg_val(s, e->pc), va = ppc_reg_val(s, e->tval);
     switch (e->kind) {
     case UAM_EXC_TRAP:
         switch (e->cause) {
-        case PPC_TRAP_SC:   enter(cpu, VEC_SC, pc + 4, 0); break;
+        case PPC_TRAP_SC:   enter(cpu, VEC_SC, ppc_reg_val(s, pc + 4), 0); break;
         case PPC_TRAP_FPU:  enter(cpu, VEC_FPU, pc, 0); break;
         case PPC_TRAP_PRIV: enter(cpu, VEC_PROGRAM, pc, SRR1_PROG_PRIV); break;
         case PPC_TRAP_TRAP: enter(cpu, VEC_PROGRAM, pc, SRR1_PROG_TRAP); break;
@@ -389,7 +396,7 @@ static bool ppc_irq_take(uam_cpu *cpu)
     ppc_state *s = ppc_st(cpu);
     if (ppc_booke(s))
         return ppc_booke_irq_take(cpu);
-    const uint32_t pc = (uint32_t)cpu->pc;
+    const uint64_t pc = ppc_reg_val(s, cpu->pc);
     if (s->s.checkstop)
         return false;
     if (s->s.sreset_pending) {
@@ -489,7 +496,7 @@ uam_status ppc_impl_read(uam_cpu *cpu, unsigned spr, uint64_t *val)
     uint64_t v = 0;
     uam_status st = uam_cpu_reg_space_read(cpu, PPC_REG_SPACE_SPR, spr, &v);
     if (st != UAM_ERR_INVALID) {
-        *val = (uint32_t)v;
+        *val = ppc_reg_val(s, v);
         return st == UAM_OK ? UAM_OK : UAM_ERR_ILLEGAL;
     }
     if (s->s.msr & MSR_PR)
@@ -498,7 +505,7 @@ uam_status ppc_impl_read(uam_cpu *cpu, unsigned spr, uint64_t *val)
     return UAM_OK;
 }
 
-uam_status ppc_impl_write(uam_cpu *cpu, unsigned spr, uint32_t v)
+uam_status ppc_impl_write(uam_cpu *cpu, unsigned spr, uint64_t v)
 {
     ppc_state *s = ppc_st(cpu);
     uam_status st = uam_cpu_reg_space_write(cpu, PPC_REG_SPACE_SPR, spr, v);
@@ -586,13 +593,14 @@ static void sr_write(uam_cpu *cpu, unsigned n, uint32_t v)
 static uam_status ppc_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
 {
     ppc_state *s = ppc_st(cpu);
-    const uint32_t v = (uint32_t)v64;
+    const uint64_t v = ppc_reg_val(s, v64);   /* a register's value ... */
+    const uint32_t w = (uint32_t)v64;         /* ... and that of a 32-bit one */
     if (id == PPC_SR_MSR) {
         ppc_msr_write(cpu, v);
         return UAM_OK;
     }
     if (ppc_booke(s)) {
-        uam_status st = ppc_booke_sysreg_write(cpu, id, v);
+        uam_status st = ppc_booke_sysreg_write(cpu, id, w);
         if (st != UAM_ERR_INVALID)
             return st;
         switch (id) {
@@ -606,20 +614,20 @@ static uam_status ppc_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
         }
     }
     if (id >= PPC_SR_SR0 && id < PPC_SR_SR0 + 16) {
-        sr_write(cpu, id - PPC_SR_SR0, v);
+        sr_write(cpu, id - PPC_SR_SR0, w);
         return UAM_OK;
     }
     uint32_t *bat = bat_reg(s, id);
     if (bat) {
-        *bat = v;
+        *bat = w;
         ppc_tlb_flush(s);
         uam_cpu_xlate_changed(cpu);
         return UAM_OK;
     }
     switch (id) {
-    case SPR_DSISR: s->s.dsisr = v; break;
+    case SPR_DSISR: s->s.dsisr = w; break;
     case SPR_DAR:   s->s.dar = v; break;
-    case SPR_DEC:   dec_write(cpu, v); break;
+    case SPR_DEC:   dec_write(cpu, w); break;
     case SPR_SDR1:
         s->s.sdr1 = v;
         ppc_tlb_flush(s);
@@ -630,14 +638,14 @@ static uam_status ppc_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
     case SPR_SPRG0: case SPR_SPRG0 + 1: case SPR_SPRG0 + 2: case SPR_SPRG3:
         s->s.sprg[id - SPR_SPRG0] = v;
         break;
-    case SPR_EAR:   s->s.ear = v & 0x8000003Fu; break;
+    case SPR_EAR:   s->s.ear = w & 0x8000003Fu; break;
     case SPR_TBL_W: {
-        uint64_t tb = (tb_now(cpu) & ~UINT64_C(0xFFFFFFFF)) | v;
+        uint64_t tb = (tb_now(cpu) & ~UINT64_C(0xFFFFFFFF)) | w;
         s->s.tb_bias = tb - ticks_now(cpu);
         break;
     }
     case SPR_TBU_W: {
-        uint64_t tb = (tb_now(cpu) & UINT64_C(0xFFFFFFFF)) | ((uint64_t)v << 32);
+        uint64_t tb = (tb_now(cpu) & UINT64_C(0xFFFFFFFF)) | ((uint64_t)w << 32);
         s->s.tb_bias = tb - ticks_now(cpu);
         break;
     }
@@ -664,7 +672,7 @@ static uint64_t helper_rfi(void *env, uint64_t a, uint64_t b, uint64_t c, uam_st
         ppc_msr_write(cpu, s->s.srr1);
     else
         ppc_msr_write(cpu, (s->s.msr & ~MSR_SRR1_MASK) | (s->s.srr1 & MSR_SRR1_MASK));
-    return s->s.srr0 & ~3u;
+    return s->s.srr0 & ~UINT64_C(3);
 }
 
 static uint64_t helper_mfsrin(void *env, uint64_t rb, uint64_t b, uint64_t c, uam_status *st)
@@ -681,7 +689,7 @@ static uint64_t helper_mtsrin(void *env, uint64_t rs, uint64_t rb, uint64_t c, u
 }
 
 /* tlbie / tlbia: on every hart of this machine. */
-static void tlb_invalidate(uam_cpu *cpu, bool all, uint32_t ea)
+static void tlb_invalidate(uam_cpu *cpu, bool all, uint64_t ea)
 {
     uam_cpu *c = cpu;
     do {
@@ -700,7 +708,7 @@ static void tlb_invalidate(uam_cpu *cpu, bool all, uint32_t ea)
 static uint64_t helper_tlbie(void *env, uint64_t rb, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)b; (void)c; (void)st;
-    tlb_invalidate(env, false, (uint32_t)rb);
+    tlb_invalidate(env, false, ppc_reg_val(ppc_st(env), rb));
     return 0;
 }
 
@@ -717,11 +725,13 @@ static uint64_t helper_lswx(void *env, uint64_t ea, uint64_t regs, uint64_t c, u
 {
     (void)c;
     uam_cpu *cpu = env;
-    unsigned n = uam_cpu_reg_read(cpu, PPC_BC_OFF, 8) & 0x7F, rd = ((uint32_t)regs >> 10) & 31;
+    const ppc_state *s = ppc_st(cpu);
+    const ppc_layout *l = s->lay;
+    unsigned n = uam_cpu_reg_read(cpu, l->bc, 8) & 0x7F, rd = ((uint32_t)regs >> 10) & 31;
     uint32_t w[32] = { 0 };
     for (unsigned k = 0; k < n; k++) {
         uint64_t byte = 0;
-        uam_status r = ppc_mem_rw(cpu, (uint32_t)ea + k, 1, false, &byte);
+        uam_status r = ppc_mem_rw(cpu, ppc_reg_val(s, ea + k), 1, false, &byte);
         if (r != UAM_OK) {
             *st = r;
             return 0;
@@ -729,7 +739,7 @@ static uint64_t helper_lswx(void *env, uint64_t ea, uint64_t regs, uint64_t c, u
         w[k / 4] |= (uint32_t)byte << (24 - 8 * (k & 3));
     }
     for (unsigned k = 0; k < (n + 3) / 4; k++)
-        uam_cpu_reg_write(cpu, PPC_GPR_OFF((rd + k) & 31), 32, w[k]);
+        uam_cpu_reg_write(cpu, ppc_gpr_off(l, (rd + k) & 31), l->reg_bits, w[k]);
     return 0;
 }
 
@@ -737,11 +747,13 @@ static uint64_t helper_stswx(void *env, uint64_t ea, uint64_t regs, uint64_t c, 
 {
     (void)c;
     uam_cpu *cpu = env;
-    unsigned n = uam_cpu_reg_read(cpu, PPC_BC_OFF, 8) & 0x7F, rs = ((uint32_t)regs >> 10) & 31;
+    const ppc_state *s = ppc_st(cpu);
+    const ppc_layout *l = s->lay;
+    unsigned n = uam_cpu_reg_read(cpu, l->bc, 8) & 0x7F, rs = ((uint32_t)regs >> 10) & 31;
     for (unsigned k = 0; k < n; k++) {
-        uint64_t byte = (uam_cpu_reg_read(cpu, PPC_GPR_OFF((rs + k / 4) & 31), 32)
+        uint64_t byte = (uam_cpu_reg_read(cpu, ppc_gpr_off(l, (rs + k / 4) & 31), 32)
                          >> (24 - 8 * (k & 3))) & 0xFF;
-        uam_status r = ppc_mem_rw(cpu, (uint32_t)ea + k, 1, true, &byte);
+        uam_status r = ppc_mem_rw(cpu, ppc_reg_val(s, ea + k), 1, true, &byte);
         if (r != UAM_OK) {
             *st = r;
             return 0;
@@ -812,13 +824,16 @@ const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT] = {
 /* Lifecycle                                                                 */
 /* ------------------------------------------------------------------------ */
 
-static uam_status ppc_init(uam_cpu *cpu)
+/* A hart of the descriptor whose layout is `lay`, its CPU model `cfg` until the board
+ * chooses one. */
+static uam_status init_hart(uam_cpu *cpu, const ppc_layout *lay, const uam_ppc_config *cfg)
 {
     ppc_state *s = calloc(1, sizeof(ppc_state));
     if (!s)
         return UAM_ERR_NOMEM;
     cpu->isa_state = s;
-    s->cfg = uam_ppc_ref;
+    s->lay = lay;
+    s->cfg = *cfg;
     ppc_xmode_update(cpu);
     s->cpu = cpu;
     uam_timer_init(&s->dec_timer, dec_fire, cpu);
@@ -840,6 +855,8 @@ static uam_status ppc_init(uam_cpu *cpu)
     return UAM_OK;
 }
 
+static uam_status ppc_init(uam_cpu *cpu) { return init_hart(cpu, &ppc_layout32, &uam_ppc_ref); }
+
 static void ppc_fini(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
@@ -857,7 +874,7 @@ static void ppc_fini(uam_cpu *cpu)
  * priv does. */
 void ppc_update_code_key(uam_cpu *cpu)
 {
-    const uint64_t k = (uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32) & 0xF8u) ? PPC_KEY_FPTRAP : 0;
+    const uint64_t k = (uam_cpu_reg_read(cpu, ppc_st(cpu)->lay->fpscr, 32) & 0xF8u) ? PPC_KEY_FPTRAP : 0;
     if (k != cpu->code_key) {
         cpu->code_key = k;
         uam_cpu_request_exit(cpu);
@@ -915,46 +932,66 @@ static void ppc_reset(uam_cpu *cpu, uint64_t entry)
 
 static uint32_t cr_value(uam_cpu *cpu)
 {
+    const ppc_layout *l = ppc_st(cpu)->lay;
     uint32_t cr = 0;
     for (unsigned f = 0; f < 8; f++)
-        cr |= (uint32_t)(uam_cpu_reg_read(cpu, PPC_CR_OFF(f), 8) & 0xF) << (28 - 4 * f);
+        cr |= (uint32_t)(uam_cpu_reg_read(cpu, ppc_cr_off(l, f), 8) & 0xF) << (28 - 4 * f);
     return cr;
 }
 
 static uint32_t xer_value(uam_cpu *cpu)
 {
-    return (uint32_t)(uam_cpu_reg_read(cpu, PPC_SO_OFF, 8) & 1) << 31
-         | (uint32_t)(uam_cpu_reg_read(cpu, PPC_OV_OFF, 8) & 1) << 30
-         | (uint32_t)(uam_cpu_reg_read(cpu, PPC_CA_OFF, 8) & 1) << 29
-         | (uint32_t)(uam_cpu_reg_read(cpu, PPC_BC_OFF, 8) & 0x7F);
+    const ppc_layout *l = ppc_st(cpu)->lay;
+    return (uint32_t)(uam_cpu_reg_read(cpu, l->so, 8) & 1) << 31
+         | (uint32_t)(uam_cpu_reg_read(cpu, l->ov, 8) & 1) << 30
+         | (uint32_t)(uam_cpu_reg_read(cpu, l->ca, 8) & 1) << 29
+         | (uint32_t)(uam_cpu_reg_read(cpu, l->bc, 8) & 0x7F);
 }
 
 static void ppc_dump_state(uam_cpu *cpu, FILE *out)
 {
     ppc_state *s = ppc_st(cpu);
-    fprintf(out, "pc=%08llx icount=%llu msr=%08x %s\n", (unsigned long long)cpu->pc,
-            (unsigned long long)cpu->icount, s->s.msr,
+    const ppc_layout *l = s->lay;
+    const int d = (int)l->reg_bits / 4;   /* hex digits of a register */
+    fprintf(out, "pc=%0*llx icount=%llu msr=%0*llx %s\n", d, (unsigned long long)cpu->pc,
+            (unsigned long long)cpu->icount, d, (unsigned long long)s->s.msr,
             (s->s.msr & MSR_PR) ? "problem" : "supervisor");
     for (unsigned i = 0; i < 32; i++)
-        fprintf(out, "r%-2u=%08llx%s", i,
-                (unsigned long long)uam_cpu_reg_read(cpu, PPC_GPR_OFF(i), 32),
+        fprintf(out, "r%-2u=%0*llx%s", i, d,
+                (unsigned long long)uam_cpu_reg_read(cpu, ppc_gpr_off(l, i), l->reg_bits),
                 (i % 4 == 3) ? "\n" : "  ");
-    fprintf(out, "cr=%08x lr=%08llx ctr=%08llx xer=%08x fpscr=%08llx\n", cr_value(cpu),
-            (unsigned long long)uam_cpu_reg_read(cpu, PPC_LR_OFF, 32),
-            (unsigned long long)uam_cpu_reg_read(cpu, PPC_CTR_OFF, 32), xer_value(cpu),
-            (unsigned long long)uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32));
+    fprintf(out, "cr=%08x lr=%0*llx ctr=%0*llx xer=%08x fpscr=%08llx\n", cr_value(cpu),
+            d, (unsigned long long)uam_cpu_reg_read(cpu, l->lr, l->reg_bits),
+            d, (unsigned long long)uam_cpu_reg_read(cpu, l->ctr, l->reg_bits), xer_value(cpu),
+            (unsigned long long)uam_cpu_reg_read(cpu, l->fpscr, 32));
     if (ppc_booke(s)) {
         ppc_booke_dump(cpu, out);
         return;
     }
-    fprintf(out, "srr0=%08x srr1=%08x dar=%08x dsisr=%08x dec=%08x tb=%016llx sdr1=%08x\n",
-            s->s.srr0, s->s.srr1, s->s.dar, s->s.dsisr, dec_now(cpu),
-            (unsigned long long)tb_now(cpu), s->s.sdr1);
+    fprintf(out, "srr0=%0*llx srr1=%0*llx dar=%0*llx dsisr=%08x dec=%08x tb=%016llx sdr1=%0*llx\n",
+            d, (unsigned long long)s->s.srr0, d, (unsigned long long)s->s.srr1,
+            d, (unsigned long long)s->s.dar, s->s.dsisr, dec_now(cpu),
+            (unsigned long long)tb_now(cpu), d, (unsigned long long)s->s.sdr1);
 }
 
 /* ------------------------------------------------------------------------ */
 /* Snapshots                                                                 */
 /* ------------------------------------------------------------------------ */
+
+/* A register as wide as a GPR: 4 bytes of the record on a 32-bit descriptor, 8 on a 64-bit
+ * one. A restore cannot mix the two: the register file's size, checked before, differs. */
+static void put_reg(uam_state_writer *w, const ppc_state *s, uint64_t v)
+{
+    if (s->lay->reg_bits == 32)
+        uam_state_put_u32(w, (uint32_t)v);
+    else
+        uam_state_put_u64(w, v);
+}
+
+static uint64_t get_reg(uam_state_reader *r, const ppc_state *s)
+{
+    return s->lay->reg_bits == 32 ? uam_state_get_u32(r) : uam_state_get_u64(r);
+}
 
 static void ppc_save(uam_cpu *cpu, uam_state_writer *w)
 {
@@ -966,10 +1003,16 @@ static void ppc_save(uam_cpu *cpu, uam_state_writer *w)
     uam_state_put_u8(w, s->intlines);
     uam_state_put_bool(w, s->sreset_level);
     uam_state_put_bool(w, s->mcp_level);
-    const uint32_t regs[] = { y->msr, y->srr0, y->srr1, y->dar, y->dsisr, y->ear, y->sdr1,
-                              y->sprg[0], y->sprg[1], y->sprg[2], y->sprg[3], y->dec };
-    for (size_t i = 0; i < UAM_ARRAY_LEN(regs); i++)
-        uam_state_put_u32(w, regs[i]);
+    put_reg(w, s, y->msr);
+    put_reg(w, s, y->srr0);
+    put_reg(w, s, y->srr1);
+    put_reg(w, s, y->dar);
+    uam_state_put_u32(w, y->dsisr);
+    uam_state_put_u32(w, y->ear);
+    put_reg(w, s, y->sdr1);
+    for (unsigned n = 0; n < 4; n++)
+        put_reg(w, s, y->sprg[n]);
+    uam_state_put_u32(w, y->dec);
     for (unsigned n = 0; n < 8; n++)
         for (unsigned k = 0; k < 2; k++) {
             uam_state_put_u32(w, y->ibat[n][k]);
@@ -986,7 +1029,7 @@ static void ppc_save(uam_cpu *cpu, uam_state_writer *w)
     uam_state_put_bool(w, y->trace_pending);
     uam_state_put_bool(w, y->checkstop);
     for (unsigned n = 0; n < 1024; n++)
-        uam_state_put_u32(w, s->impl_spr[n]);
+        put_reg(w, s, s->impl_spr[n]);
     uam_state_put_timer(w, &s->dec_timer);
     ppc_booke_save(cpu, w);
 }
@@ -1001,10 +1044,16 @@ static void ppc_restore(uam_cpu *cpu, uam_state_reader *r)
     s->intlines = uam_state_get_u8(r);
     s->sreset_level = uam_state_get_bool(r);
     s->mcp_level = uam_state_get_bool(r);
-    uint32_t *const regs[] = { &y->msr, &y->srr0, &y->srr1, &y->dar, &y->dsisr, &y->ear, &y->sdr1,
-                               &y->sprg[0], &y->sprg[1], &y->sprg[2], &y->sprg[3], &y->dec };
-    for (size_t i = 0; i < UAM_ARRAY_LEN(regs); i++)
-        *regs[i] = uam_state_get_u32(r);
+    y->msr = get_reg(r, s);
+    y->srr0 = get_reg(r, s);
+    y->srr1 = get_reg(r, s);
+    y->dar = get_reg(r, s);
+    y->dsisr = uam_state_get_u32(r);
+    y->ear = uam_state_get_u32(r);
+    y->sdr1 = get_reg(r, s);
+    for (unsigned n = 0; n < 4; n++)
+        y->sprg[n] = get_reg(r, s);
+    y->dec = uam_state_get_u32(r);
     for (unsigned n = 0; n < 8; n++)
         for (unsigned k = 0; k < 2; k++) {
             y->ibat[n][k] = uam_state_get_u32(r);
@@ -1021,7 +1070,7 @@ static void ppc_restore(uam_cpu *cpu, uam_state_reader *r)
     y->trace_pending = uam_state_get_bool(r);
     y->checkstop = uam_state_get_bool(r);
     for (unsigned n = 0; n < 1024; n++)
-        s->impl_spr[n] = uam_state_get_u32(r);
+        s->impl_spr[n] = get_reg(r, s);
     uam_state_get_timer(r, &s->dec_timer);
     ppc_booke_restore(cpu, r);
     s->hfault = PPC_HF_NONE;
@@ -1073,37 +1122,41 @@ static const uint8_t ppc_gdb_sizes[GDB_PPC_NREGS] = {
 
 static bool ppc_gdb_read(uam_cpu *cpu, unsigned n, uint64_t *v)
 {
-    if (n < 32)       *v = uam_cpu_reg_read(cpu, PPC_GPR_OFF(n), 32);
-    else if (n < 64)  *v = uam_cpu_reg_read(cpu, PPC_FPR_OFF(n - 32), 64);
-    else if (n == 64) *v = (uint32_t)cpu->pc;
-    else if (n == 65) *v = ppc_st(cpu)->s.msr;
+    const ppc_state *s = ppc_st(cpu);
+    const ppc_layout *l = s->lay;
+    if (n < 32)       *v = uam_cpu_reg_read(cpu, ppc_gpr_off(l, n), l->reg_bits);
+    else if (n < 64)  *v = uam_cpu_reg_read(cpu, ppc_fpr_off(l, n - 32), 64);
+    else if (n == 64) *v = ppc_reg_val(s, cpu->pc);
+    else if (n == 65) *v = s->s.msr;
     else if (n == 66) *v = cr_value(cpu);
-    else if (n == 67) *v = uam_cpu_reg_read(cpu, PPC_LR_OFF, 32);
-    else if (n == 68) *v = uam_cpu_reg_read(cpu, PPC_CTR_OFF, 32);
+    else if (n == 67) *v = uam_cpu_reg_read(cpu, l->lr, l->reg_bits);
+    else if (n == 68) *v = uam_cpu_reg_read(cpu, l->ctr, l->reg_bits);
     else if (n == 69) *v = xer_value(cpu);
-    else if (n == 70) *v = uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32);
+    else if (n == 70) *v = uam_cpu_reg_read(cpu, l->fpscr, 32);
     else return false;
     return true;
 }
 
 static bool ppc_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v)
 {
-    if (n < 32)       uam_cpu_reg_write(cpu, PPC_GPR_OFF(n), 32, v);
-    else if (n < 64)  uam_cpu_reg_write(cpu, PPC_FPR_OFF(n - 32), 64, v);
-    else if (n == 64) cpu->pc = (uint32_t)v & ~3u;
-    else if (n == 65) ppc_msr_write(cpu, (uint32_t)v);
+    const ppc_state *s = ppc_st(cpu);
+    const ppc_layout *l = s->lay;
+    if (n < 32)       uam_cpu_reg_write(cpu, ppc_gpr_off(l, n), l->reg_bits, v);
+    else if (n < 64)  uam_cpu_reg_write(cpu, ppc_fpr_off(l, n - 32), 64, v);
+    else if (n == 64) cpu->pc = ppc_reg_val(s, v) & ~UINT64_C(3);
+    else if (n == 65) ppc_msr_write(cpu, ppc_reg_val(s, v));
     else if (n == 66) {
         for (unsigned f = 0; f < 8; f++)
-            uam_cpu_reg_write(cpu, PPC_CR_OFF(f), 8, (v >> (28 - 4 * f)) & 0xF);
-    } else if (n == 67) uam_cpu_reg_write(cpu, PPC_LR_OFF, 32, v);
-    else if (n == 68) uam_cpu_reg_write(cpu, PPC_CTR_OFF, 32, v);
+            uam_cpu_reg_write(cpu, ppc_cr_off(l, f), 8, (v >> (28 - 4 * f)) & 0xF);
+    } else if (n == 67) uam_cpu_reg_write(cpu, l->lr, l->reg_bits, v);
+    else if (n == 68) uam_cpu_reg_write(cpu, l->ctr, l->reg_bits, v);
     else if (n == 69) {
-        uam_cpu_reg_write(cpu, PPC_SO_OFF, 8, (v >> 31) & 1);
-        uam_cpu_reg_write(cpu, PPC_OV_OFF, 8, (v >> 30) & 1);
-        uam_cpu_reg_write(cpu, PPC_CA_OFF, 8, (v >> 29) & 1);
-        uam_cpu_reg_write(cpu, PPC_BC_OFF, 8, v & 0x7F);
+        uam_cpu_reg_write(cpu, l->so, 8, (v >> 31) & 1);
+        uam_cpu_reg_write(cpu, l->ov, 8, (v >> 30) & 1);
+        uam_cpu_reg_write(cpu, l->ca, 8, (v >> 29) & 1);
+        uam_cpu_reg_write(cpu, l->bc, 8, v & 0x7F);
     } else if (n == 70) {
-        uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, v);   /* the key: ppc_regs_written */
+        uam_cpu_reg_write(cpu, l->fpscr, 32, v);   /* the key: ppc_regs_written */
     } else return false;
     return true;
 }

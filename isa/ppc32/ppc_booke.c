@@ -1119,17 +1119,18 @@ uam_status uam_ppc_tlb_find(uam_hart *hart, uint32_t ea, unsigned ts, uint32_t p
 uint32_t uam_ppc_gpr(uam_hart *hart, unsigned n)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
-    return (uint32_t)uam_cpu_reg_read(cpu, PPC_GPR_OFF(n & 31), 32);
+    return (uint32_t)uam_cpu_reg_read(cpu, ppc_gpr_off(ppc_st(cpu)->lay, n & 31), 32);
 }
 void uam_ppc_set_gpr(uam_hart *hart, unsigned n, uint32_t v)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
-    uam_cpu_reg_write(cpu, PPC_GPR_OFF(n & 31), 32, v);
+    const ppc_layout *l = ppc_st(cpu)->lay;
+    uam_cpu_reg_write(cpu, ppc_gpr_off(l, n & 31), l->reg_bits, v);
 }
 void uam_ppc_set_cr_field(uam_hart *hart, unsigned field, unsigned v)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
-    uam_cpu_reg_write(cpu, PPC_CR_OFF(field & 7), 8, v & 0xF);
+    uam_cpu_reg_write(cpu, ppc_cr_off(ppc_st(cpu)->lay, field & 7), 8, v & 0xF);
 }
 
 static void put_tlbe(uam_state_writer *w, const uam_ppc_tlbe *e)
@@ -1220,7 +1221,7 @@ void ppc_booke_dump(uam_cpu *cpu, FILE *out)
     ppc_state *s = ppc_st(cpu);
     const ppc_booke_regs *b = &s->bk;
     fprintf(out, "srr0=%08x srr1=%08x csrr0=%08x csrr1=%08x dear=%08x esr=%08x ivpr=%08x pid=%x\n",
-            s->s.srr0, s->s.srr1, b->csrr0, b->csrr1, b->dear, b->esr, b->ivpr, b->pid[0]);
+            (uint32_t)s->s.srr0, (uint32_t)s->s.srr1, b->csrr0, b->csrr1, b->dear, b->esr, b->ivpr, b->pid[0]);
     fprintf(out, "tcr=%08x tsr=%08x dec=%08x tb=%016llx mas0=%08x mas1=%08x mas2=%08x mas3=%08x\n",
             b->tcr, b->tsr, s->s.dec, (unsigned long long)ppc_tb_now(cpu), b->mas[0], b->mas[1],
             b->mas[2], b->mas[3]);
