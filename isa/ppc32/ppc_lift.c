@@ -1,5 +1,11 @@
 /*
- * ppc_lift.c - 32-bit PowerPC decoder and lifter.
+ * ppc_lift.c - PowerPC decoder and lifter.
+ *
+ * Shared by every PowerPC descriptor: the width of a GPR and where each register lies are
+ * the descriptor's (ppc_layout, ppc.h). Registers, effective addresses, LR, CTR, carry,
+ * overflow and CR0 are computed at that width; the word forms (word compares and traps,
+ * rotates and shifts, word multiplies and divides, the XER and CR images) at 32 bits,
+ * widened when they reach a GPR.
  *
  * Covers the user instruction set of 32-bit implementations: integer arithmetic
  * with carry and overflow (XER[CA], XER[OV], XER[SO]) and record forms (CR0),
@@ -36,7 +42,7 @@
 #define XO9(i)   (((i) >> 1) & 0x1FFu)
 #define OE(i)    (((i) >> 10) & 1u)
 #define RCB(i)   ((i) & 1u)
-#define SIMM(i)  ((uint32_t)(int32_t)(int16_t)(i))
+#define SIMM(i)  ((uint32_t)(int32_t)(int16_t)(i))   /* as a word; simm() as a register */
 #define UIMM(i)  ((i) & 0xFFFFu)
 #define CRFD(i)  (((i) >> 23) & 7u)
 #define CRFS(i)  (((i) >> 18) & 7u)
@@ -51,7 +57,9 @@ typedef struct pl {
     uam_lift_ctx    *lc;
     uam_builder     *b;
     const ppc_state *s;
-    uint32_t         pc;
+    const ppc_layout *lay;
+    unsigned         rw;       /* lay->reg_bits: the width of a GPR */
+    uint64_t         pc;
     uint32_t         raw;
     unsigned         priv;
     uam_ref          fp_env;   /* the block's float environment (f_env); NONE: not yet */
@@ -62,11 +70,19 @@ typedef struct pl {
 static uam_ref imm(pl *L, uint64_t v) { return uam_imm(L->b, v); }
 static uint64_t immval(pl *L, uam_ref r) { return L->b->imm[uam_ref_index(r)]; }
 
-static uam_ref bin(pl *L, uam_opcode op, uam_ref a, uam_ref b) { return uam_binop(L->b, op, 32, a, b); }
+/* v at a register's width, as an immediate; an instruction's SIMM field so; an address. */
+static uam_ref rimm(pl *L, uint64_t v) { return imm(L, v & uam_mask(L->rw)); }
+static uam_ref simm(pl *L, uint32_t i) { return rimm(L, (uint64_t)(int64_t)(int16_t)i); }
+static uint64_t addr(const pl *L, uint64_t a) { return a & uam_mask(L->rw); }
+static uam_ref next_pc(pl *L) { return imm(L, addr(L, L->pc + 4)); }
+
+/* An operation at a register's width, and at a word's. */
+static uam_ref bin(pl *L, uam_opcode op, uam_ref a, uam_ref b) { return uam_binop(L->b, op, L->rw, a, b); }
+static uam_ref bin32(pl *L, uam_opcode op, uam_ref a, uam_ref b) { return uam_binop(L->b, op, 32, a, b); }
 static uam_ref bin8(pl *L, uam_opcode op, uam_ref a, uam_ref b) { return uam_binop(L->b, op, 8, a, b); }
 static uam_ref bool_or(pl *L, uam_ref a, uam_ref b) { return uam_binop(L->b, UAM_OP_OR, 1, a, b); }
 static uam_ref bool_and(pl *L, uam_ref a, uam_ref b) { return uam_binop(L->b, UAM_OP_AND, 1, a, b); }
-static uam_ref notv(pl *L, uam_ref a) { return bin(L, UAM_OP_XOR, a, imm(L, 0xFFFFFFFFu)); }
+static uam_ref notv(pl *L, uam_ref a) { return bin(L, UAM_OP_XOR, a, rimm(L, ~UINT64_C(0))); }
 
 /* Width conversions; conversions need a temporary source, so immediates fold here. */
 static uam_ref zx(pl *L, unsigned w, uam_ref v)
@@ -83,17 +99,25 @@ static uam_ref tr(pl *L, unsigned w, uam_ref v)
     return uam_unop(L->b, UAM_OP_TRUNC, w, v);
 }
 
-/* Sign-extend the low `from` bits of a 32-bit value. */
+/* Sign-extend the low `from` bits of a register value. */
 static uam_ref sx_from(pl *L, uam_ref v, unsigned from)
 {
     if (uam_ref_is_imm(v))
-        return imm(L, (uint32_t)uam_sext(immval(L, v), from));
-    return uam_unop(L->b, UAM_OP_SEXT, 32, uam_unop(L->b, UAM_OP_TRUNC, from, v));
+        return rimm(L, uam_sext(immval(L, v), from));
+    return uam_unop(L->b, UAM_OP_SEXT, L->rw, uam_unop(L->b, UAM_OP_TRUNC, from, v));
 }
 
-static uam_ref gpr(pl *L, unsigned r) { return uam_get(L->b, 32, PPC_GPR_OFF(r)); }
+/* A 32-bit result as a register value, zero- or sign-extended: itself where a GPR is 32
+ * bits. Forms whose 64-bit result is neither (mullw's whole product, a rotate whose mask
+ * wraps, rlwimi's insert) need a case of their own on a 64-bit descriptor. */
+static uam_ref wz(pl *L, uam_ref v) { return L->rw == 32 ? v : zx(L, L->rw, v); }
+static uam_ref ws(pl *L, uam_ref v) { return L->rw == 32 ? v : uam_unop(L->b, UAM_OP_SEXT, L->rw, v); }
+
+static uam_ref gpr(pl *L, unsigned r) { return uam_get(L->b, L->rw, ppc_gpr_off(L->lay, r)); }
+/* Its low word (the register file holds every register little-endian). */
+static uam_ref gpr32(pl *L, unsigned r) { return uam_get(L->b, 32, ppc_gpr_off(L->lay, r)); }
 static uam_ref gpr0(pl *L, unsigned r) { return r ? gpr(L, r) : imm(L, 0); }   /* (rA|0) */
-static void gpr_w(pl *L, unsigned r, uam_ref v) { uam_put(L->b, 32, PPC_GPR_OFF(r), v, NONE); }
+static void gpr_w(pl *L, unsigned r, uam_ref v) { uam_put(L->b, L->rw, ppc_gpr_off(L->lay, r), v, NONE); }
 
 static uam_ref get8(pl *L, uint32_t off) { return uam_get(L->b, 8, off); }
 static void put8(pl *L, uint32_t off, uam_ref v) { uam_put(L->b, 8, off, v, NONE); }
@@ -127,11 +151,11 @@ static uam_ref helper(pl *L, unsigned id, uam_ref a, uam_ref b)
 
 /* ---- XER and CR -------------------------------------------------------- */
 
-/* A CR field value: LT, GT or EQ of a against b, plus `so` (an 8-bit 0/1). */
-static uam_ref cmp_field(pl *L, uam_ref a, uam_ref b, bool sign, uam_ref so)
+/* A CR field value: LT, GT or EQ of a against b, w bits wide, plus `so` (an 8-bit 0/1). */
+static uam_ref cmp_field(pl *L, unsigned w, uam_ref a, uam_ref b, bool sign, uam_ref so)
 {
     uam_opcode lt = sign ? UAM_OP_SLT : UAM_OP_ULT;
-    uam_ref l = bin(L, lt, a, b), g = bin(L, lt, b, a);
+    uam_ref l = uam_binop(L->b, lt, w, a, b), g = uam_binop(L->b, lt, w, b, a);
     uam_ref v = uam_select(L->b, 8, l, imm(L, CR_LT), uam_select(L->b, 8, g, imm(L, CR_GT), imm(L, CR_EQ)));
     return bin8(L, UAM_OP_OR, v, so);
 }
@@ -139,42 +163,44 @@ static uam_ref cmp_field(pl *L, uam_ref a, uam_ref b, bool sign, uam_ref so)
 /* Rc = 1: CR0 from a result and XER[SO] (read after any OE update). */
 static void record(pl *L, uam_ref r)
 {
-    put8(L, PPC_CR_OFF(0), cmp_field(L, r, imm(L, 0), true, get8(L, PPC_SO_OFF)));
+    put8(L, ppc_cr_off(L->lay, 0), cmp_field(L, L->rw, r, imm(L, 0), true, get8(L, L->lay->so)));
 }
 
 /* OE = 1: XER[OV] = ov, XER[SO] |= ov. */
 static void set_ov(pl *L, uam_ref ov)
 {
     uam_ref o8 = zx(L, 8, ov);
-    put8(L, PPC_OV_OFF, o8);
-    put8(L, PPC_SO_OFF, bin8(L, UAM_OP_OR, get8(L, PPC_SO_OFF), o8));
+    put8(L, L->lay->ov, o8);
+    put8(L, L->lay->so, bin8(L, UAM_OP_OR, get8(L, L->lay->so), o8));
 }
 
-static void set_ca(pl *L, uam_ref ca) { put8(L, PPC_CA_OFF, zx(L, 8, ca)); }
+static void set_ca(pl *L, uam_ref ca) { put8(L, L->lay->ca, zx(L, 8, ca)); }
 
-static uam_ref ca32(pl *L) { return zx(L, 32, get8(L, PPC_CA_OFF)); }
+/* XER[CA] as a carry in, a register value. */
+static uam_ref ca_in(pl *L) { return zx(L, L->rw, get8(L, L->lay->ca)); }
 
+/* The XER and CR images: 32-bit values. */
 static uam_ref xer_read(pl *L)
 {
-    uam_ref so = bin(L, UAM_OP_SHL, zx(L, 32, get8(L, PPC_SO_OFF)), imm(L, 31));
-    uam_ref ov = bin(L, UAM_OP_SHL, zx(L, 32, get8(L, PPC_OV_OFF)), imm(L, 30));
-    uam_ref ca = bin(L, UAM_OP_SHL, ca32(L), imm(L, 29));
-    uam_ref bc = zx(L, 32, get8(L, PPC_BC_OFF));
-    return bin(L, UAM_OP_OR, bin(L, UAM_OP_OR, so, ov), bin(L, UAM_OP_OR, ca, bc));
+    uam_ref so = bin32(L, UAM_OP_SHL, zx(L, 32, get8(L, L->lay->so)), imm(L, 31));
+    uam_ref ov = bin32(L, UAM_OP_SHL, zx(L, 32, get8(L, L->lay->ov)), imm(L, 30));
+    uam_ref ca = bin32(L, UAM_OP_SHL, zx(L, 32, get8(L, L->lay->ca)), imm(L, 29));
+    uam_ref bc = zx(L, 32, get8(L, L->lay->bc));
+    return bin32(L, UAM_OP_OR, bin32(L, UAM_OP_OR, so, ov), bin32(L, UAM_OP_OR, ca, bc));
 }
 
 static void xer_write(pl *L, uam_ref v)
 {
-    put8(L, PPC_SO_OFF, tr(L, 8, bin(L, UAM_OP_AND, bin(L, UAM_OP_LSHR, v, imm(L, 31)), imm(L, 1))));
-    put8(L, PPC_OV_OFF, tr(L, 8, bin(L, UAM_OP_AND, bin(L, UAM_OP_LSHR, v, imm(L, 30)), imm(L, 1))));
-    put8(L, PPC_CA_OFF, tr(L, 8, bin(L, UAM_OP_AND, bin(L, UAM_OP_LSHR, v, imm(L, 29)), imm(L, 1))));
-    put8(L, PPC_BC_OFF, tr(L, 8, bin(L, UAM_OP_AND, v, imm(L, 0x7F))));
+    put8(L, L->lay->so, tr(L, 8, bin32(L, UAM_OP_AND, bin32(L, UAM_OP_LSHR, v, imm(L, 31)), imm(L, 1))));
+    put8(L, L->lay->ov, tr(L, 8, bin32(L, UAM_OP_AND, bin32(L, UAM_OP_LSHR, v, imm(L, 30)), imm(L, 1))));
+    put8(L, L->lay->ca, tr(L, 8, bin32(L, UAM_OP_AND, bin32(L, UAM_OP_LSHR, v, imm(L, 29)), imm(L, 1))));
+    put8(L, L->lay->bc, tr(L, 8, bin32(L, UAM_OP_AND, v, imm(L, 0x7F))));
 }
 
 /* CR bit `bi` (0 = CR0[LT]) as a 1-bit value. */
 static uam_ref cr_bit(pl *L, unsigned bi)
 {
-    uam_ref f = get8(L, PPC_CR_OFF(bi >> 2));
+    uam_ref f = get8(L, ppc_cr_off(L->lay, bi >> 2));
     return bin8(L, UAM_OP_NE, bin8(L, UAM_OP_AND, f, imm(L, 8u >> (bi & 3))), imm(L, 0));
 }
 
@@ -182,15 +208,15 @@ static uam_ref cr_read(pl *L)
 {
     uam_ref cr = imm(L, 0);
     for (unsigned f = 0; f < 8; f++) {
-        uam_ref v = zx(L, 32, get8(L, PPC_CR_OFF(f)));
-        cr = bin(L, UAM_OP_OR, cr, f == 7 ? v : bin(L, UAM_OP_SHL, v, imm(L, 28 - 4 * f)));
+        uam_ref v = zx(L, 32, get8(L, ppc_cr_off(L->lay, f)));
+        cr = bin32(L, UAM_OP_OR, cr, f == 7 ? v : bin32(L, UAM_OP_SHL, v, imm(L, 28 - 4 * f)));
     }
     return cr;
 }
 
 /* ---- arithmetic -------------------------------------------------------- */
 
-/* r = a + b + cin (cin a 32-bit 0/1); carry out and signed overflow as 1-bit values. */
+/* r = a + b + cin (cin a 0/1 of a register's width); carry out and signed overflow as 1-bit values. */
 static uam_ref add3(pl *L, uam_ref a, uam_ref b, uam_ref cin, uam_ref *carry, uam_ref *ov)
 {
     uam_ref s = bin(L, UAM_OP_ADD, a, b);
@@ -216,14 +242,14 @@ static lift_result lift_addsub(pl *L, uint32_t i, unsigned xo)
     switch (xo) {
     case 266: cin = imm(L, 0); sets_ca = false; break;                      /* add */
     case 10:  cin = imm(L, 0); break;                                       /* addc */
-    case 138: cin = ca32(L); break;                                         /* adde */
-    case 234: b = imm(L, 0xFFFFFFFFu); cin = ca32(L); break;                /* addme */
-    case 202: b = imm(L, 0); cin = ca32(L); break;                          /* addze */
+    case 138: cin = ca_in(L); break;                                         /* adde */
+    case 234: b = rimm(L, ~UINT64_C(0)); cin = ca_in(L); break;                /* addme */
+    case 202: b = imm(L, 0); cin = ca_in(L); break;                          /* addze */
     case 40:  a = notv(L, a); cin = imm(L, 1); sets_ca = false; break;      /* subf */
     case 8:   a = notv(L, a); cin = imm(L, 1); break;                       /* subfc */
-    case 136: a = notv(L, a); cin = ca32(L); break;                         /* subfe */
-    case 232: a = notv(L, a); b = imm(L, 0xFFFFFFFFu); cin = ca32(L); break; /* subfme */
-    case 200: a = notv(L, a); b = imm(L, 0); cin = ca32(L); break;          /* subfze */
+    case 136: a = notv(L, a); cin = ca_in(L); break;                         /* subfe */
+    case 232: a = notv(L, a); b = rimm(L, ~UINT64_C(0)); cin = ca_in(L); break; /* subfme */
+    case 200: a = notv(L, a); b = imm(L, 0); cin = ca_in(L); break;          /* subfze */
     default:  a = notv(L, a); b = imm(L, 0); cin = imm(L, 1); sets_ca = false; break; /* neg */
     }
     uam_ref r = add3(L, a, b, cin, sets_ca ? &ca : NULL, OE(i) ? &ov : NULL);
@@ -239,28 +265,29 @@ static lift_result lift_addsub(pl *L, uint32_t i, unsigned xo)
 
 static lift_result lift_muldiv(pl *L, uint32_t i, unsigned xo)
 {
-    uam_ref a = gpr(L, RA(i)), b = gpr(L, RB(i)), r, ov = NONE;
+    uam_ref a = gpr32(L, RA(i)), b = gpr32(L, RB(i)), r, ov = NONE;
     switch (xo) {
     case 235: /* mullw: overflow when the high word is not the low word's sign */
-        r = bin(L, UAM_OP_MUL, a, b);
+        r = bin32(L, UAM_OP_MUL, a, b);
         if (OE(i))
-            ov = bin(L, UAM_OP_NE, bin(L, UAM_OP_MULHS, a, b), bin(L, UAM_OP_ASHR, r, imm(L, 31)));
+            ov = bin32(L, UAM_OP_NE, bin32(L, UAM_OP_MULHS, a, b), bin32(L, UAM_OP_ASHR, r, imm(L, 31)));
         break;
-    case 75:  r = bin(L, UAM_OP_MULHS, a, b); break;   /* mulhw */
-    case 11:  r = bin(L, UAM_OP_MULHU, a, b); break;   /* mulhwu */
+    case 75:  r = bin32(L, UAM_OP_MULHS, a, b); break;   /* mulhw */
+    case 11:  r = bin32(L, UAM_OP_MULHU, a, b); break;   /* mulhwu */
     case 491: /* divw; the quotient of an overflowing division follows the IR (undefined here) */
-        r = bin(L, UAM_OP_SDIV, a, b);
+        r = bin32(L, UAM_OP_SDIV, a, b);
         if (OE(i))
-            ov = bool_or(L, bin(L, UAM_OP_EQ, b, imm(L, 0)),
-                         bool_and(L, bin(L, UAM_OP_EQ, a, imm(L, 0x80000000u)),
-                                  bin(L, UAM_OP_EQ, b, imm(L, 0xFFFFFFFFu))));
+            ov = bool_or(L, bin32(L, UAM_OP_EQ, b, imm(L, 0)),
+                         bool_and(L, bin32(L, UAM_OP_EQ, a, imm(L, 0x80000000u)),
+                                  bin32(L, UAM_OP_EQ, b, imm(L, 0xFFFFFFFFu))));
         break;
     default:  /* divwu */
-        r = bin(L, UAM_OP_UDIV, a, b);
+        r = bin32(L, UAM_OP_UDIV, a, b);
         if (OE(i))
-            ov = bin(L, UAM_OP_EQ, b, imm(L, 0));
+            ov = bin32(L, UAM_OP_EQ, b, imm(L, 0));
         break;
     }
+    r = wz(L, r);
     gpr_w(L, RD(i), r);
     if (OE(i) && xo != 75 && xo != 11)
         set_ov(L, ov);
@@ -279,27 +306,28 @@ static uint32_t rot_mask(unsigned mb, unsigned me)
 
 static uam_ref rotl(pl *L, uam_ref v, uam_ref n)
 {
-    return bin(L, UAM_OP_ROTR, v, bin(L, UAM_OP_SUB, imm(L, 32), n));
+    return bin32(L, UAM_OP_ROTR, v, bin32(L, UAM_OP_SUB, imm(L, 32), n));
 }
 
 static lift_result lift_rotate(pl *L, uint32_t i)
 {
     uint32_t m = rot_mask(MB(i), ME(i));
-    uam_ref rs = gpr(L, RD(i)), r;
+    uam_ref rs = gpr32(L, RD(i)), r;
     switch (OPCD(i)) {
     case 20: { /* rlwimi */
         uam_ref rot = rotl(L, rs, imm(L, RB(i)));
-        r = bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, rot, imm(L, m)),
-                bin(L, UAM_OP_AND, gpr(L, RA(i)), imm(L, ~m)));
+        r = bin32(L, UAM_OP_OR, bin32(L, UAM_OP_AND, rot, imm(L, m)),
+                bin32(L, UAM_OP_AND, gpr32(L, RA(i)), imm(L, ~m)));
         break;
     }
     case 21: /* rlwinm */
-        r = bin(L, UAM_OP_AND, rotl(L, rs, imm(L, RB(i))), imm(L, m));
+        r = bin32(L, UAM_OP_AND, rotl(L, rs, imm(L, RB(i))), imm(L, m));
         break;
     default: /* rlwnm */
-        r = bin(L, UAM_OP_AND, rotl(L, rs, bin(L, UAM_OP_AND, gpr(L, RB(i)), imm(L, 31))), imm(L, m));
+        r = bin32(L, UAM_OP_AND, rotl(L, rs, bin32(L, UAM_OP_AND, gpr32(L, RB(i)), imm(L, 31))), imm(L, m));
         break;
     }
+    r = wz(L, r);
     gpr_w(L, RA(i), r);
     if (RCB(i))
         record(L, r);
@@ -309,11 +337,12 @@ static lift_result lift_rotate(pl *L, uint32_t i)
 /* sraw / srawi: CA is set when the source is negative and 1 bits were shifted out. */
 static void lift_sra(pl *L, uint32_t i, uam_ref n)
 {
-    uam_ref rs = gpr(L, RD(i));
-    uam_ref r = bin(L, UAM_OP_ASHR, rs, n);
-    uam_ref lost = notv(L, bin(L, UAM_OP_SHL, imm(L, 0xFFFFFFFFu), n));
-    uam_ref ca = bool_and(L, bin(L, UAM_OP_SLT, rs, imm(L, 0)),
-                          bin(L, UAM_OP_NE, bin(L, UAM_OP_AND, rs, lost), imm(L, 0)));
+    uam_ref rs = gpr32(L, RD(i));
+    uam_ref r = bin32(L, UAM_OP_ASHR, rs, n);
+    uam_ref lost = bin32(L, UAM_OP_XOR, bin32(L, UAM_OP_SHL, imm(L, 0xFFFFFFFFu), n), imm(L, 0xFFFFFFFFu));
+    uam_ref ca = bool_and(L, bin32(L, UAM_OP_SLT, rs, imm(L, 0)),
+                          bin32(L, UAM_OP_NE, bin32(L, UAM_OP_AND, rs, lost), imm(L, 0)));
+    r = ws(L, r);
     gpr_w(L, RA(i), r);
     set_ca(L, ca);
     if (RCB(i))
@@ -324,7 +353,7 @@ static void lift_sra(pl *L, uint32_t i, uam_ref n)
 
 static uam_ref ea_d(pl *L, uint32_t i)
 {
-    return RA(i) ? bin(L, UAM_OP_ADD, gpr(L, RA(i)), imm(L, SIMM(i))) : imm(L, SIMM(i));
+    return RA(i) ? bin(L, UAM_OP_ADD, gpr(L, RA(i)), simm(L, i)) : simm(L, i);
 }
 
 static uam_ref ea_x(pl *L, uint32_t i)
@@ -338,8 +367,8 @@ static lift_result load(pl *L, uint32_t i, uam_ref ea, unsigned w, bool sign, bo
     if (update && RA(i) == 0)
         return illegal(L);
     uam_ref v = uam_ld(L->b, w, order, ea, NONE);
-    if (w < 32)
-        v = uam_unop(L->b, sign ? UAM_OP_SEXT : UAM_OP_ZEXT, 32, v);
+    if (w < L->rw)
+        v = uam_unop(L->b, sign ? UAM_OP_SEXT : UAM_OP_ZEXT, L->rw, v);
     gpr_w(L, RD(i), v);
     if (update)
         gpr_w(L, RA(i), ea);
@@ -351,7 +380,7 @@ static lift_result store(pl *L, uint32_t i, uam_ref ea, unsigned w, bool update,
     if (update && RA(i) == 0)
         return illegal(L);
     uam_ref v = gpr(L, RD(i));
-    uam_st(L->b, w, order, ea, w < 32 ? tr(L, w, v) : v, NONE);
+    uam_st(L->b, w, order, ea, w < L->rw ? tr(L, w, v) : v, NONE);
     if (update)
         gpr_w(L, RA(i), ea);
     return LIFT_SEQ;
@@ -366,13 +395,13 @@ static lift_result lift_multiple(pl *L, uint32_t i, bool st)
     for (unsigned r = r0; r < 32; r++) {
         uam_ref a = r == r0 ? ea : bin(L, UAM_OP_ADD, ea, imm(L, 4 * (r - r0)));
         if (st)
-            uam_st(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED, a, gpr(L, r), NONE);
+            uam_st(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED, a, gpr32(L, r), NONE);
         else
             v[r] = uam_ld(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED, a, NONE);
     }
     if (!st)
         for (unsigned r = r0; r < 32; r++)
-            gpr_w(L, r, v[r]);
+            gpr_w(L, r, wz(L, v[r]));
     return LIFT_SEQ;
 }
 
@@ -389,16 +418,16 @@ static lift_result lift_string_imm(pl *L, uint32_t i, bool st)
         unsigned r = (RD(i) + k / 4) & 31, sh = 24 - 8 * (k & 3);
         uam_ref a = k ? bin(L, UAM_OP_ADD, ea, imm(L, k)) : ea;
         if (st) {
-            uam_ref byte = bin(L, UAM_OP_AND, bin(L, UAM_OP_LSHR, gpr(L, r), imm(L, sh)), imm(L, 0xFF));
+            uam_ref byte = bin32(L, UAM_OP_AND, bin32(L, UAM_OP_LSHR, gpr32(L, r), imm(L, sh)), imm(L, 0xFF));
             uam_st(L->b, 8, UAM_ACC_BE, a, tr(L, 8, byte), NONE);
         } else {
-            uam_ref byte = bin(L, UAM_OP_SHL, zx(L, 32, uam_ld(L->b, 8, UAM_ACC_BE, a, NONE)), imm(L, sh));
-            acc[k / 4] = (k & 3) ? bin(L, UAM_OP_OR, acc[k / 4], byte) : byte;
+            uam_ref byte = bin32(L, UAM_OP_SHL, zx(L, 32, uam_ld(L->b, 8, UAM_ACC_BE, a, NONE)), imm(L, sh));
+            acc[k / 4] = (k & 3) ? bin32(L, UAM_OP_OR, acc[k / 4], byte) : byte;
         }
     }
     if (!st)
         for (unsigned n = 0; n < nregs; n++)
-            gpr_w(L, (RD(i) + n) & 31, acc[n]);
+            gpr_w(L, (RD(i) + n) & 31, wz(L, acc[n]));
     return LIFT_SEQ;
 }
 
@@ -406,7 +435,7 @@ static lift_result lift_string_imm(pl *L, uint32_t i, bool st)
 static lift_result lift_dcbz(pl *L, uint32_t i)
 {
     unsigned line = L->s->cfg.cache_block;
-    uam_ref base = bin(L, UAM_OP_AND, ea_x(L, i), imm(L, ~(uint32_t)(line - 1)));
+    uam_ref base = bin(L, UAM_OP_AND, ea_x(L, i), rimm(L, ~(uint64_t)(line - 1)));
     for (unsigned k = 0; k < line; k += 8)
         uam_st(L->b, 64, UAM_ACC_BE, k ? bin(L, UAM_OP_ADD, base, imm(L, k)) : base, imm(L, 0), NONE);
     return LIFT_SEQ;
@@ -428,8 +457,8 @@ static bool fp_usable(pl *L)
     return true;
 }
 
-static uam_ref fpr(pl *L, unsigned r) { return uam_get(L->b, 64, PPC_FPR_OFF(r)); }
-static void fpr_w(pl *L, unsigned r, uam_ref v) { uam_put(L->b, 64, PPC_FPR_OFF(r), v, NONE); }
+static uam_ref fpr(pl *L, unsigned r) { return uam_get(L->b, 64, ppc_fpr_off(L->lay, r)); }
+static void fpr_w(pl *L, unsigned r, uam_ref v) { uam_put(L->b, 64, ppc_fpr_off(L->lay, r), v, NONE); }
 
 /* lfs/lfd and their update and indexed forms. */
 static lift_result fp_load(pl *L, uint32_t i, uam_ref ea, bool dbl, bool update)
@@ -490,7 +519,7 @@ _Static_assert(UAM_FP_RNE == 0 && UAM_FP_RTZ == 1 && UAM_FP_RUP == 2 && UAM_FP_R
 static uam_ref f_env(pl *L)
 {
     if (uam_ref_is_none(L->fp_env))
-        L->fp_env = bin(L, UAM_OP_AND, uam_get(L->b, 32, PPC_FPSCR_OFF), imm(L, 3));
+        L->fp_env = bin32(L, UAM_OP_AND, uam_get(L->b, 32, L->lay->fpscr), imm(L, 3));
     return L->fp_env;
 }
 
@@ -541,9 +570,9 @@ static bool lift_fop(pl *L, uint32_t i)
         uam_ref r = uam_fop(b, UAM_OP_FCMP, 64, UAM_F_RCMP | (xo == 32 ? UAM_F_SIGNALLING : 0),
                             fpr(L, RA(i)), fpr(L, RB(i)), NONE);
         /* the outcome (less, equal, greater, unordered) to 8, 2, 4, 1 */
-        uam_ref sh = bin(L, UAM_OP_SHL, zx(L, 32, r), imm(L, 2));
-        put8(L, PPC_CR_OFF(CRFD(i)),
-             tr(L, 8, bin(L, UAM_OP_AND, bin(L, UAM_OP_LSHR, imm(L, 0x1428), sh), imm(L, 0xF))));
+        uam_ref sh = bin32(L, UAM_OP_SHL, zx(L, 32, r), imm(L, 2));
+        put8(L, ppc_cr_off(L->lay, CRFD(i)),
+             tr(L, 8, bin32(L, UAM_OP_AND, bin32(L, UAM_OP_LSHR, imm(L, 0x1428), sh), imm(L, 0xF))));
         return true;
     }
     case 14: case 15: { /* fctiw, fctiwz: to a signed word, saturating; FPRF kept */
@@ -626,8 +655,8 @@ static uam_ref branch_cond(pl *L, unsigned bo, unsigned bi, bool may_decrement)
 {
     uam_ref c = NONE;
     if (!(bo & 4) && may_decrement) {
-        uam_ref ctr = bin(L, UAM_OP_SUB, uam_get(L->b, 32, PPC_CTR_OFF), imm(L, 1));
-        uam_put(L->b, 32, PPC_CTR_OFF, ctr, NONE);
+        uam_ref ctr = bin(L, UAM_OP_SUB, uam_get(L->b, L->rw, L->lay->ctr), imm(L, 1));
+        uam_put(L->b, L->rw, L->lay->ctr, ctr, NONE);
         c = bin(L, (bo & 2) ? UAM_OP_EQ : UAM_OP_NE, ctr, imm(L, 0));
     }
     if (!(bo & 16)) {
@@ -645,38 +674,39 @@ static lift_result finish_branch(pl *L, uam_ref cond, uam_ref target, uam_exit_k
         uam_exit(L->b, NONE, target, kind);
     } else {
         uam_exit(L->b, cond, target, kind);
-        uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);
+        uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
     }
     return LIFT_DONE;
 }
 
 static lift_result lift_b(pl *L, uint32_t i)
 {
-    uint32_t li = (uint32_t)((int32_t)(i << 6) >> 6) & ~3u;
-    uint32_t tgt = ((i & 2) ? 0 : L->pc) + li;
+    uint64_t li = (uint64_t)(int64_t)((int32_t)(i << 6) >> 6) & ~UINT64_C(3);
+    uint64_t tgt = addr(L, ((i & 2) ? 0 : L->pc) + li);
     if (i & 1)
-        uam_put(L->b, 32, PPC_LR_OFF, imm(L, L->pc + 4), NONE);
+        uam_put(L->b, L->rw, L->lay->lr, next_pc(L), NONE);
     uam_exit(L->b, NONE, imm(L, tgt), (i & 1) ? UAM_EXIT_CALL : UAM_EXIT_JUMP);
     return LIFT_DONE;
 }
 
 static lift_result lift_bc(pl *L, uint32_t i)
 {
-    uint32_t bd = SIMM(i & 0xFFFCu);
-    uint32_t tgt = ((i & 2) ? 0 : L->pc) + bd;
+    uint64_t bd = (uint64_t)(int64_t)(int16_t)(i & 0xFFFCu);
+    uint64_t tgt = addr(L, ((i & 2) ? 0 : L->pc) + bd);
     uam_ref c = branch_cond(L, RD(i), RA(i), true);
     if (i & 1)
-        uam_put(L->b, 32, PPC_LR_OFF, imm(L, L->pc + 4), NONE);
+        uam_put(L->b, L->rw, L->lay->lr, next_pc(L), NONE);
     return finish_branch(L, c, imm(L, tgt), (i & 1) ? UAM_EXIT_CALL : UAM_EXIT_JUMP);
 }
 
 /* bclr (to LR, read before LK replaces it) and bcctr (no CTR decrement). */
 static lift_result lift_bcreg(pl *L, uint32_t i, bool to_lr)
 {
-    uam_ref tgt = bin(L, UAM_OP_AND, uam_get(L->b, 32, to_lr ? PPC_LR_OFF : PPC_CTR_OFF), imm(L, ~3u));
+    uam_ref tgt = bin(L, UAM_OP_AND, uam_get(L->b, L->rw, to_lr ? L->lay->lr : L->lay->ctr),
+                      rimm(L, ~UINT64_C(3)));
     uam_ref c = branch_cond(L, RD(i), RA(i), to_lr);
     if (i & 1)
-        uam_put(L->b, 32, PPC_LR_OFF, imm(L, L->pc + 4), NONE);
+        uam_put(L->b, L->rw, L->lay->lr, next_pc(L), NONE);
     /* Hints for analysis: a branch to LR that does not link is a return, taken or not. */
     uam_exit_kind kind = (i & 1) ? UAM_EXIT_CALL : to_lr ? UAM_EXIT_RET : UAM_EXIT_JUMP;
     return finish_branch(L, c, tgt, kind);
@@ -698,10 +728,10 @@ static lift_result lift_cr_logic(pl *L, uint32_t i, unsigned xo)
     default:  r = bool_or(L, a, uam_binop(L->b, UAM_OP_XOR, 1, b, imm(L, 1))); break;    /* crorc */
     }
     unsigned d = RD(i), bit = 8u >> (d & 3);
-    uam_ref f = get8(L, PPC_CR_OFF(d >> 2));
+    uam_ref f = get8(L, ppc_cr_off(L->lay, d >> 2));
     uam_ref nv = bin8(L, UAM_OP_OR, bin8(L, UAM_OP_AND, f, imm(L, ~bit & 0xFFu)),
                       uam_select(L->b, 8, r, imm(L, bit), imm(L, 0)));
-    put8(L, PPC_CR_OFF(d >> 2), nv);
+    put8(L, ppc_cr_off(L->lay, d >> 2), nv);
     return LIFT_SEQ;
 }
 
@@ -710,7 +740,7 @@ static lift_result lift_op19(pl *L, uint32_t i)
     unsigned xo = XO10(i);
     switch (xo) {
     case 0: /* mcrf */
-        put8(L, PPC_CR_OFF(CRFD(i)), get8(L, PPC_CR_OFF(CRFS(i))));
+        put8(L, ppc_cr_off(L->lay, CRFD(i)), get8(L, ppc_cr_off(L->lay, CRFS(i))));
         return LIFT_SEQ;
     case 16:  return lift_bcreg(L, i, true);     /* bclr */
     case 528: return lift_bcreg(L, i, false);    /* bcctr */
@@ -733,7 +763,7 @@ static lift_result lift_op19(pl *L, uint32_t i)
     }
     case 150: /* isync: context synchronising */
         uam_fence(L->b, UAM_FENCE_INSN);
-        uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);
+        uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
         return LIFT_DONE;
     default:
         return illegal(L);
@@ -742,7 +772,8 @@ static lift_result lift_op19(pl *L, uint32_t i)
 
 /* ---- opcode 31 --------------------------------------------------------- */
 
-static lift_result lift_tw(pl *L, unsigned to, uam_ref a, uam_ref b)
+/* Trap when a compares with b, w bits wide, as TO says. */
+static lift_result lift_tw(pl *L, unsigned w, unsigned to, uam_ref a, uam_ref b)
 {
     if (to == 0)
         return LIFT_SEQ;
@@ -758,7 +789,7 @@ static lift_result lift_tw(pl *L, unsigned to, uam_ref a, uam_ref b)
     for (unsigned k = 0; k < UAM_ARRAY_LEN(t); k++) {
         if (!(to & t[k].bit))
             continue;
-        uam_ref x = t[k].swap ? bin(L, t[k].op, b, a) : bin(L, t[k].op, a, b);
+        uam_ref x = t[k].swap ? uam_binop(L->b, t[k].op, w, b, a) : uam_binop(L->b, t[k].op, w, a, b);
         c = uam_ref_is_none(c) ? x : bool_or(L, c, x);
     }
     trap(L, c, PPC_TRAP_TRAP, imm(L, L->raw));
@@ -769,13 +800,13 @@ static lift_result lift_mfspr(pl *L, uint32_t i, unsigned n)
 {
     uam_ref v;
     switch (n) {
-    case SPR_XER: v = xer_read(L); break;
-    case SPR_LR:  v = uam_get(L->b, 32, PPC_LR_OFF); break;
-    case SPR_CTR: v = uam_get(L->b, 32, PPC_CTR_OFF); break;
+    case SPR_XER: v = wz(L, xer_read(L)); break;
+    case SPR_LR:  v = uam_get(L->b, L->rw, L->lay->lr); break;
+    case SPR_CTR: v = uam_get(L->b, L->rw, L->lay->ctr); break;
     default:
         if (SPR_PRIVILEGED(n) && privileged(L))
             return LIFT_DONE;
-        v = uam_sysrd(L->b, 32, n, NONE);
+        v = uam_sysrd(L->b, L->rw, n, NONE);
         break;
     }
     gpr_w(L, RD(i), v);
@@ -784,17 +815,17 @@ static lift_result lift_mfspr(pl *L, uint32_t i, unsigned n)
 
 static lift_result lift_mtspr(pl *L, uint32_t i, unsigned n)
 {
-    uam_ref v = gpr(L, RD(i));
+    uam_ref v = n == SPR_XER ? gpr32(L, RD(i)) : gpr(L, RD(i));
     switch (n) {
     case SPR_XER: xer_write(L, v); return LIFT_SEQ;
-    case SPR_LR:  uam_put(L->b, 32, PPC_LR_OFF, v, NONE); return LIFT_SEQ;
-    case SPR_CTR: uam_put(L->b, 32, PPC_CTR_OFF, v, NONE); return LIFT_SEQ;
+    case SPR_LR:  uam_put(L->b, L->rw, L->lay->lr, v, NONE); return LIFT_SEQ;
+    case SPR_CTR: uam_put(L->b, L->rw, L->lay->ctr, v, NONE); return LIFT_SEQ;
     default:
         if (SPR_PRIVILEGED(n) && privileged(L))
             return LIFT_DONE;
         /* May change translation, the decrementer or anything a board models. */
-        uam_syswr(L->b, 32, n, v, NONE);
-        uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);
+        uam_syswr(L->b, L->rw, n, v, NONE);
+        uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
         return LIFT_DONE;
     }
 }
@@ -805,15 +836,15 @@ static lift_result lift_mtmsr(pl *L, uint32_t i)
         return LIFT_DONE;
     uam_ref v = gpr(L, RD(i));
     if (i & 0x00010000u) /* L = 1: only EE and RI */
-        v = bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, uam_sysrd(L->b, 32, PPC_SR_MSR, NONE),
-                                  imm(L, (uint32_t)~(MSR_EE | MSR_RI))),
+        v = bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, uam_sysrd(L->b, L->rw, PPC_SR_MSR, NONE),
+                                  rimm(L, ~(MSR_EE | MSR_RI))),
                 bin(L, UAM_OP_AND, v, imm(L, MSR_EE | MSR_RI)));
-    uam_syswr(L->b, 32, PPC_SR_MSR, v, NONE);
+    uam_syswr(L->b, L->rw, PPC_SR_MSR, v, NONE);
     /* MSR[POW]: the processor sleeps until an exception (the power-saving mode
      * itself is the implementation's; any interrupt wakes it). */
     uam_ref pow = bin(L, UAM_OP_NE, bin(L, UAM_OP_AND, v, imm(L, MSR_POW)), imm(L, 0));
-    uam_exit(L->b, uam_binop(L->b, UAM_OP_XOR, 1, pow, imm(L, 1)), imm(L, L->pc + 4), UAM_EXIT_JUMP);
-    uam_wait(L->b, imm(L, L->pc + 4));
+    uam_exit(L->b, uam_binop(L->b, UAM_OP_XOR, 1, pow, imm(L, 1)), next_pc(L), UAM_EXIT_JUMP);
+    uam_wait(L->b, next_pc(L));
     return LIFT_DONE;
 }
 
@@ -822,10 +853,10 @@ static lift_result lift_wrtee(pl *L, uam_ref ee)
 {
     if (privileged(L))
         return LIFT_DONE;
-    uam_ref msr = uam_sysrd(L->b, 32, PPC_SR_MSR, NONE);
-    uam_syswr(L->b, 32, PPC_SR_MSR, bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, msr, imm(L, (uint32_t)~MSR_EE)),
+    uam_ref msr = uam_sysrd(L->b, L->rw, PPC_SR_MSR, NONE);
+    uam_syswr(L->b, L->rw, PPC_SR_MSR, bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, msr, rimm(L, ~MSR_EE)),
                                         bin(L, UAM_OP_AND, ee, imm(L, MSR_EE))), NONE);
-    uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);
+    uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
     return LIFT_DONE;
 }
 
@@ -851,7 +882,7 @@ static int lift_op31_booke(pl *L, uint32_t i, unsigned xo)
         } else {
             helper(L, PPC_HELPER_TLBIVAX, ea_x(L, i), NONE);
         }
-        uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);   /* mappings changed */
+        uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);   /* mappings changed */
         return LIFT_DONE;
     }
     case 323: case 259: /* mfdcr, mfdcrx */
@@ -863,7 +894,7 @@ static int lift_op31_booke(pl *L, uint32_t i, unsigned xo)
         if (privileged(L))
             return LIFT_DONE;
         helper(L, PPC_HELPER_MTDCR, xo == 451 ? imm(L, SPRN(i)) : gpr(L, RA(i)), gpr(L, RD(i)));
-        uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);
+        uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
         return LIFT_DONE;
     default:
         return -1;
@@ -875,7 +906,7 @@ static lift_result lift_op31(pl *L, uint32_t i)
     unsigned xo = XO10(i);
     if (((i >> 1) & 0x1F) == 15 && L->s->cfg.isel) {   /* isel rD,(rA|0),rB,crb */
         uam_ref c = cr_bit(L, (i >> 6) & 31);
-        gpr_w(L, RD(i), uam_select(L->b, 32, c, gpr0(L, RA(i)), gpr(L, RB(i))));
+        gpr_w(L, RD(i), uam_select(L->b, L->rw, c, gpr0(L, RA(i)), gpr(L, RB(i))));
         return LIFT_SEQ;
     }
     if (booke(L)) {
@@ -901,12 +932,12 @@ static lift_result lift_op31(pl *L, uint32_t i)
 
     switch (xo) {
     /* compares and traps */
-    case 0: case 32: { /* cmp, cmpl */
-        uam_ref f = cmp_field(L, gpr(L, RA(i)), gpr(L, RB(i)), xo == 0, get8(L, PPC_SO_OFF));
-        put8(L, PPC_CR_OFF(CRFD(i)), f);
+    case 0: case 32: { /* cmp, cmpl (words: the L bit is ignored) */
+        uam_ref f = cmp_field(L, 32, gpr32(L, RA(i)), gpr32(L, RB(i)), xo == 0, get8(L, L->lay->so));
+        put8(L, ppc_cr_off(L->lay, CRFD(i)), f);
         return LIFT_SEQ;
     }
-    case 4: return lift_tw(L, RD(i), gpr(L, RA(i)), gpr(L, RB(i)));
+    case 4: return lift_tw(L, 32, RD(i), gpr32(L, RA(i)), gpr32(L, RB(i)));
 
     /* logical */
     case 28: case 60: case 444: case 412: case 316: case 476: case 124: case 284: {
@@ -927,8 +958,8 @@ static lift_result lift_op31(pl *L, uint32_t i)
         return LIFT_SEQ;
     }
     case 954: case 922: case 26: { /* extsb, extsh, cntlzw */
-        uam_ref s = gpr(L, RD(i));
-        uam_ref r = xo == 26 ? uam_unop(L->b, UAM_OP_CLZ, 32, s) : sx_from(L, s, xo == 954 ? 8 : 16);
+        uam_ref s = xo == 26 ? gpr32(L, RD(i)) : gpr(L, RD(i));
+        uam_ref r = xo == 26 ? wz(L, uam_unop(L->b, UAM_OP_CLZ, 32, s)) : sx_from(L, s, xo == 954 ? 8 : 16);
         gpr_w(L, RA(i), r);
         if (RCB(i))
             record(L, r);
@@ -937,43 +968,43 @@ static lift_result lift_op31(pl *L, uint32_t i)
 
     /* shifts */
     case 24: case 536: { /* slw, srw */
-        uam_ref n = bin(L, UAM_OP_AND, gpr(L, RB(i)), imm(L, 0x3F));
-        uam_ref r = bin(L, xo == 24 ? UAM_OP_SHL : UAM_OP_LSHR, gpr(L, RD(i)), n);
+        uam_ref n = bin32(L, UAM_OP_AND, gpr32(L, RB(i)), imm(L, 0x3F));
+        uam_ref r = wz(L, bin32(L, xo == 24 ? UAM_OP_SHL : UAM_OP_LSHR, gpr32(L, RD(i)), n));
         gpr_w(L, RA(i), r);
         if (RCB(i))
             record(L, r);
         return LIFT_SEQ;
     }
-    case 792: lift_sra(L, i, bin(L, UAM_OP_AND, gpr(L, RB(i)), imm(L, 0x3F))); return LIFT_SEQ; /* sraw */
+    case 792: lift_sra(L, i, bin32(L, UAM_OP_AND, gpr32(L, RB(i)), imm(L, 0x3F))); return LIFT_SEQ; /* sraw */
     case 824: lift_sra(L, i, imm(L, RB(i))); return LIFT_SEQ;                                  /* srawi */
 
     /* condition register, XER, MSR, SPRs */
-    case 19: gpr_w(L, RD(i), cr_read(L)); return LIFT_SEQ;      /* mfcr (also mfocrf) */
+    case 19: gpr_w(L, RD(i), wz(L, cr_read(L))); return LIFT_SEQ;      /* mfcr (also mfocrf) */
     case 144: { /* mtcrf (also mtocrf) */
         unsigned fxm = (i >> 12) & 0xFF;
-        uam_ref s = gpr(L, RD(i));
+        uam_ref s = gpr32(L, RD(i));
         for (unsigned f = 0; f < 8; f++)
             if (fxm & (0x80u >> f))
-                put8(L, PPC_CR_OFF(f), tr(L, 8, bin(L, UAM_OP_AND, f == 7 ? s
-                                                    : bin(L, UAM_OP_LSHR, s, imm(L, 28 - 4 * f)),
+                put8(L, ppc_cr_off(L->lay, f), tr(L, 8, bin32(L, UAM_OP_AND, f == 7 ? s
+                                                    : bin32(L, UAM_OP_LSHR, s, imm(L, 28 - 4 * f)),
                                                     imm(L, 0xF))));
         return LIFT_SEQ;
     }
     case 512: { /* mcrxr: CR[crfD] = SO OV CA 0; clear them */
         uam_ref f = bin8(L, UAM_OP_OR,
-                         bin8(L, UAM_OP_OR, bin8(L, UAM_OP_SHL, get8(L, PPC_SO_OFF), imm(L, 3)),
-                              bin8(L, UAM_OP_SHL, get8(L, PPC_OV_OFF), imm(L, 2))),
-                         bin8(L, UAM_OP_SHL, get8(L, PPC_CA_OFF), imm(L, 1)));
-        put8(L, PPC_CR_OFF(CRFD(i)), f);
-        put8(L, PPC_SO_OFF, imm(L, 0));
-        put8(L, PPC_OV_OFF, imm(L, 0));
-        put8(L, PPC_CA_OFF, imm(L, 0));
+                         bin8(L, UAM_OP_OR, bin8(L, UAM_OP_SHL, get8(L, L->lay->so), imm(L, 3)),
+                              bin8(L, UAM_OP_SHL, get8(L, L->lay->ov), imm(L, 2))),
+                         bin8(L, UAM_OP_SHL, get8(L, L->lay->ca), imm(L, 1)));
+        put8(L, ppc_cr_off(L->lay, CRFD(i)), f);
+        put8(L, L->lay->so, imm(L, 0));
+        put8(L, L->lay->ov, imm(L, 0));
+        put8(L, L->lay->ca, imm(L, 0));
         return LIFT_SEQ;
     }
     case 83: /* mfmsr */
         if (privileged(L))
             return LIFT_DONE;
-        gpr_w(L, RD(i), uam_sysrd(L->b, 32, PPC_SR_MSR, NONE));
+        gpr_w(L, RD(i), uam_sysrd(L->b, L->rw, PPC_SR_MSR, NONE));
         return LIFT_SEQ;
     case 146: return lift_mtmsr(L, i);
     case 339: return lift_mfspr(L, i, SPRN(i));
@@ -982,7 +1013,7 @@ static lift_result lift_op31(pl *L, uint32_t i)
         unsigned n = SPRN(i);
         if (n != SPR_TBL_R && n != SPR_TBU_R)
             return illegal(L);
-        gpr_w(L, RD(i), uam_sysrd(L->b, 32, n, NONE));
+        gpr_w(L, RD(i), uam_sysrd(L->b, L->rw, n, NONE));
         return LIFT_SEQ;
     }
 
@@ -990,24 +1021,24 @@ static lift_result lift_op31(pl *L, uint32_t i)
     case 595: /* mfsr */
         if (privileged(L))
             return LIFT_DONE;
-        gpr_w(L, RD(i), uam_sysrd(L->b, 32, PPC_SR_SR0 + (RA(i) & 15), NONE));
+        gpr_w(L, RD(i), wz(L, uam_sysrd(L->b, 32, PPC_SR_SR0 + (RA(i) & 15), NONE)));
         return LIFT_SEQ;
     case 210: /* mtsr */
         if (privileged(L))
             return LIFT_DONE;
-        uam_syswr(L->b, 32, PPC_SR_SR0 + (RA(i) & 15), gpr(L, RD(i)), NONE);
-        uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);
+        uam_syswr(L->b, 32, PPC_SR_SR0 + (RA(i) & 15), gpr32(L, RD(i)), NONE);
+        uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
         return LIFT_DONE;
     case 659: /* mfsrin */
         if (privileged(L))
             return LIFT_DONE;
-        gpr_w(L, RD(i), helper(L, PPC_HELPER_MFSRIN, gpr(L, RB(i)), NONE));
+        gpr_w(L, RD(i), wz(L, helper(L, PPC_HELPER_MFSRIN, gpr(L, RB(i)), NONE)));
         return LIFT_SEQ;
     case 242: /* mtsrin */
         if (privileged(L))
             return LIFT_DONE;
         helper(L, PPC_HELPER_MTSRIN, gpr(L, RD(i)), gpr(L, RB(i)));
-        uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);
+        uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
         return LIFT_DONE;
     case 306: case 370: /* tlbie, tlbia */
         if (privileged(L))
@@ -1016,7 +1047,7 @@ static lift_result lift_op31(pl *L, uint32_t i)
             helper(L, PPC_HELPER_TLBIE, gpr(L, RB(i)), NONE);
         else
             helper(L, PPC_HELPER_TLBIA, NONE, NONE);
-        uam_exit(L->b, NONE, imm(L, L->pc + 4), UAM_EXIT_JUMP);
+        uam_exit(L->b, NONE, next_pc(L), UAM_EXIT_JUMP);
         return LIFT_DONE;
     case 566: /* tlbsync: the tlbie broadcast is complete at once */
         if (privileged(L))
@@ -1037,12 +1068,12 @@ static lift_result lift_op31(pl *L, uint32_t i)
 
     /* reservations */
     case 20: /* lwarx */
-        gpr_w(L, RD(i), uam_ld(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED | UAM_ACC_X, ea_x(L, i), NONE));
+        gpr_w(L, RD(i), wz(L, uam_ld(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED | UAM_ACC_X, ea_x(L, i), NONE)));
         return LIFT_SEQ;
     case 150: { /* stwcx. */
-        uam_ref ok = uam_stx(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED, ea_x(L, i), gpr(L, RD(i)), NONE);
-        put8(L, PPC_CR_OFF(0), bin8(L, UAM_OP_OR, uam_select(L->b, 8, ok, imm(L, CR_EQ), imm(L, 0)),
-                                    get8(L, PPC_SO_OFF)));
+        uam_ref ok = uam_stx(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED, ea_x(L, i), gpr32(L, RD(i)), NONE);
+        put8(L, ppc_cr_off(L->lay, 0), bin8(L, UAM_OP_OR, uam_select(L->b, 8, ok, imm(L, CR_EQ), imm(L, 0)),
+                                    get8(L, L->lay->so)));
         return LIFT_SEQ;
     }
 
@@ -1096,27 +1127,28 @@ static lift_result lift_op31(pl *L, uint32_t i)
 static lift_result lift_insn(pl *L, uint32_t i)
 {
     switch (OPCD(i)) {
-    case 3: return lift_tw(L, RD(i), gpr(L, RA(i)), imm(L, SIMM(i)));      /* twi */
+    case 3: return lift_tw(L, 32, RD(i), gpr32(L, RA(i)), imm(L, SIMM(i)));      /* twi */
     case 7: { /* mulli */
-        gpr_w(L, RD(i), bin(L, UAM_OP_MUL, gpr(L, RA(i)), imm(L, SIMM(i))));
+        gpr_w(L, RD(i), bin(L, UAM_OP_MUL, gpr(L, RA(i)), simm(L, i)));
         return LIFT_SEQ;
     }
     case 8: { /* subfic: ~rA + SIMM + 1 */
         uam_ref ca;
-        uam_ref r = add3(L, notv(L, gpr(L, RA(i))), imm(L, SIMM(i)), imm(L, 1), &ca, NULL);
+        uam_ref r = add3(L, notv(L, gpr(L, RA(i))), simm(L, i), imm(L, 1), &ca, NULL);
         gpr_w(L, RD(i), r);
         set_ca(L, ca);
         return LIFT_SEQ;
     }
     case 10: case 11: { /* cmpli, cmpi */
         bool sign = OPCD(i) == 11;
-        uam_ref f = cmp_field(L, gpr(L, RA(i)), imm(L, sign ? SIMM(i) : UIMM(i)), sign, get8(L, PPC_SO_OFF));
-        put8(L, PPC_CR_OFF(CRFD(i)), f);
+        uam_ref f = cmp_field(L, 32, gpr32(L, RA(i)), imm(L, sign ? SIMM(i) : UIMM(i)), sign,
+                              get8(L, L->lay->so));
+        put8(L, ppc_cr_off(L->lay, CRFD(i)), f);
         return LIFT_SEQ;
     }
     case 12: case 13: { /* addic, addic. */
         uam_ref ca;
-        uam_ref r = add3(L, gpr(L, RA(i)), imm(L, SIMM(i)), imm(L, 0), &ca, NULL);
+        uam_ref r = add3(L, gpr(L, RA(i)), simm(L, i), imm(L, 0), &ca, NULL);
         gpr_w(L, RD(i), r);
         set_ca(L, ca);
         if (OPCD(i) == 13)
@@ -1124,12 +1156,13 @@ static lift_result lift_insn(pl *L, uint32_t i)
         return LIFT_SEQ;
     }
     case 14: /* addi */
-        gpr_w(L, RD(i), RA(i) ? bin(L, UAM_OP_ADD, gpr(L, RA(i)), imm(L, SIMM(i))) : imm(L, SIMM(i)));
+        gpr_w(L, RD(i), RA(i) ? bin(L, UAM_OP_ADD, gpr(L, RA(i)), simm(L, i)) : simm(L, i));
         return LIFT_SEQ;
-    case 15: /* addis */
-        gpr_w(L, RD(i), RA(i) ? bin(L, UAM_OP_ADD, gpr(L, RA(i)), imm(L, UIMM(i) << 16))
-                              : imm(L, UIMM(i) << 16));
+    case 15: { /* addis */
+        const uint64_t v = (uint64_t)(int64_t)(int32_t)(UIMM(i) << 16);
+        gpr_w(L, RD(i), RA(i) ? bin(L, UAM_OP_ADD, gpr(L, RA(i)), rimm(L, v)) : rimm(L, v));
         return LIFT_SEQ;
+    }
     case 16: return lift_bc(L, i);
     case 17: /* sc */
         if (!(i & 2))
@@ -1188,9 +1221,10 @@ static bool is_branch(uint32_t i)
 
 uam_status ppc_lift(uam_lift_ctx *lc)
 {
-    pl L = { .lc = lc, .b = lc->b, .s = ppc_st(lc->cpu), .priv = lc->cpu->priv,
-             .fp_env = NONE };
-    uint32_t pc = (uint32_t)lc->pc;
+    const ppc_state *s = ppc_st(lc->cpu);
+    pl L = { .lc = lc, .b = lc->b, .s = s, .lay = s->lay, .rw = s->lay->reg_bits,
+             .priv = lc->cpu->priv, .fp_env = NONE };
+    uint64_t pc = addr(&L, lc->pc);
     bool trace = L.priv & (PPC_PRIV_SE | PPC_PRIV_BE);
     uint32_t limit = trace ? 1 : lc->max_insns;
 
@@ -1219,6 +1253,6 @@ uam_status ppc_lift(uam_lift_ctx *lc)
             helper(&L, PPC_HELPER_TRACE, NONE, NONE);
         if (lift_insn(&L, i) == LIFT_DONE)
             return UAM_OK;
-        pc += 4;
+        pc = addr(&L, pc + 4);
     }
 }
