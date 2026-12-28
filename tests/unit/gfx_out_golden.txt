@@ -1,0 +1,3 @@
+# test_gfx_out: the scene's two colour targets and its depth surface; what the random draws gave
+yard 10fdff1edf1fafb8 37890d1f5586d088 358568fe48bbc6a5
+random df3e801f6c1041d4
