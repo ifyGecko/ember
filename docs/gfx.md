@@ -12,7 +12,7 @@ none of it, and no board, option or snapshot changes because it is there.
 Contents: [status](#status) · [quick start](#quick-start) · [memory](#memory-and-surfaces) ·
 [a draw](#what-a-draw-does) · [vertices](#vertices) ·
 [shader programs](#shader-programs) · [operations](#operations) · [functions](#functions) ·
-[textures](#textures) · [coverage](#coverage) · [values](#interpolation-and-depth) ·
+[textures](#textures) · [compressed blocks](#compressed-blocks) · [coverage](#coverage) · [values](#interpolation-and-depth) ·
 [tests and blending](#the-pixels-way-to-memory) ·
 [clears and reading back](#clears-and-reading-back) · [errors](#errors) ·
 [determinism](#determinism) · [snapshots](#snapshots-and-replay) · [limits](#limits) ·
@@ -20,11 +20,11 @@ Contents: [status](#status) · [quick start](#quick-start) · [memory](#memory-a
 
 ## Status
 
-There now: linear colour and depth surfaces, clears, triangle lists, strips and fans, vertex
+There now: colour and depth surfaces, linear or swizzled, of 16 bits a pixel and more, clears, triangle lists, strips and fans, vertex
 streams in memory, vertex and fragment programs in a neutral instruction set, clipping,
 viewport, scissor, culling, flat and perspective-correct attributes, a depth offset, the alpha,
 stencil and depth tests, blending, up to four colour targets with masks, textures for fragment
-programs (1D, 2D and cubes, with mip levels), reading a surface back. No 3D textures and no
+programs (1D, 2D and cubes, with mip levels, compressed too), reading a surface back. No 3D textures and no
 index buffers yet: see [later stages](#later-stages).
 
 ## Quick start
@@ -60,12 +60,13 @@ The device gives two callbacks, usually around `uam_space_dma_read` and
 touches and has written everything back when it returns, so a guest that writes a surface
 between two draws, or reads one after a draw, sees what it should.
 
-A surface is an address, a pitch, a size, a format, a layout (linear) and the byte order of
+A surface is an address, a pitch, a size, a format, a [layout](#layouts) and the byte order of
 its words:
 
 | Format | Pixel | Values |
 |---|---|---|
-| `UAM_GFX_A8R8G8B8` | one 32-bit word, A in the top byte | 0 to 255 for 0 to 1 |
+| `UAM_GFX_A8R8G8B8` `A8B8G8R8` `R8G8B8A8` `B8G8R8A8` | one 32-bit word, named from the top byte down | 0 to 255 for 0 to 1 |
+| `UAM_GFX_R5G6B5` `A1R5G5B5` `R5G5B5A1` `A4R4G4B4` | one 16-bit word, named from the top bits down | 0 to 2^n - 1 for 0 to 1 |
 | `UAM_GFX_RGBA32F` | four 32-bit words, R first | binary32, not clamped |
 | `UAM_GFX_D16` | one 16-bit word | 0 to 65535 for 0 to 1 |
 | `UAM_GFX_D24S8` | one 32-bit word, depth in bits 31:8 | 0 to 2^24 - 1 for 0 to 1; the stencil value, 0 to 255, in bits 7:0 |
@@ -73,12 +74,45 @@ its words:
 The other formats of `uam_gfx_format` are for [textures](#textures) only.
 
 A value becomes an integer by clamping to 0..1 and rounding `v * (2^n - 1)` exactly, to
-nearest, a tie up; a NaN becomes 0.
+nearest, a tie up; a NaN becomes 0. There is no dithering. A part whose 16-bit pixel has a bit that
+is no alpha takes the format with that bit as A and sets what it wants there with `color_keep` or
+the colour's alpha.
 
 Which accesses a call makes, in what order and of what size, is the same on every host but
 is no promise of this document: a later version may make others. Only the span between the first
 and the last pixel changed in a row of a tile is written. Surfaces used together must not
 overlap; if they do, the result is repeatable but not described here.
+
+### Layouts
+
+| Layout | Pixel (x, y) of w x h begins at | For |
+|---|---|---|
+| `UAM_GFX_LINEAR` | `addr + y * pitch + x * size` | surfaces, textures |
+| `UAM_GFX_SWIZZLED` | `addr + S(x, y) * size` | surfaces, textures; w and h are powers of 2 |
+| `UAM_GFX_PACKED` | `addr + (y * w + x) * size` | textures: rows without a gap, w each level's own |
+
+`size` is the format's bytes a pixel. The last two have no pitch, and what `pitch` says is not looked
+at. **S is ember's own rule** for an order that parts call swizzled, twiddled or Morton: the bits of
+the coordinates in turn, from the lowest up, x before y, as long as both have some, and then the rest
+of the longer one. With `n = min(log2 w, log2 h)`:
+
+```
+S = x0 y0 x1 y1 ... x(n-1) y(n-1), bit 0 first; then the bits of x from n on, or those of y
+
+ 4 x 4   0  1  4  5       8 x 2   0  1  4  5  8  9 12 13       2 x 4   0  1
+         2  3  6  7               2  3  6  7 10 11 14 15               2  3
+         8  9 12 13                                                    4  5
+        10 11 14 15                                                    6  7
+```
+
+So an image that is not square is a row, or a column, of swizzled squares of its shorter side, one
+after the other, and one of a single row or column is linear. Every pixel of the image has a place
+within `w * h` and none is left over. `uam_gfx_swizzled(x, y, w, h)` is S, for a device that moves
+pixels itself. A part that takes y before x, or that swizzles an image whose sides are no powers of
+2, needs a layout of its own here.
+
+The layout changes no result: what a draw stores in a pixel is the same, and only its place differs. The
+accesses are smaller, so a swizzled target is slower.
 
 ## What a draw does
 
@@ -376,6 +410,58 @@ format, those beside it are right, and the draw goes on and returns `UAM_ERR_FAU
 that a sample takes counts as a fault, and its address is the one reported. The library
 reads no byte outside the rows of the image.
 
+**Layouts.** What is above holds for a `LINEAR` image. Without a pitch, `SWIZZLED` or `PACKED`, each
+level begins at the byte after the one before, in every format, and each is laid out by
+[its own](#layouts) width and height. A cube's faces are `face_pitch` apart in every layout.
+
+### Compressed blocks
+
+`BC1`, `BC2` and `BC3` keep 4 x 4 texels in a block of 8, 16 and 16 bytes: the usual three block
+formats of 4 and 8 bits a texel. They are for textures only. A level of w x h texels has `(w + 3) / 4` by
+`(h + 3) / 4` blocks, rounded down, whatever w and h are: texels of a block that lie beyond the
+level's edge are not there, and a wrap goes by the level's true size. Levels of 2 and 1 texels have
+one block. Where a layout says pixel, read block: `pitch` is from a row of blocks to the next, and
+`SWIZZLED` orders blocks by S of the block's place and the level's size in blocks (w and h in texels
+are powers of 2). `PACKED` is a chain of compressed levels as image files have it.
+
+A block is bytes, and is the same whatever `endian` says:
+
+| Bytes | BC1 | BC2 | BC3 |
+|---|---|---|---|
+| 0, 1 | endpoint c0, the low byte first | alpha of row 0: the left texel in bits 3:0 | a0, a1 |
+| 2, 3 | endpoint c1 | alpha of row 1 | codes of alpha, 48 bits, the low byte first: |
+| 4 to 7 | codes, a byte a row, the upper row first; the left texel in bits 1:0 | alpha of rows 2 and 3 | 3 bits a texel, row by row, from bit 0 |
+| 8 to 15 | | colours, as BC1's eight bytes | colours, as BC1's eight bytes |
+
+An endpoint is a word of `R5G6B5`. With c the endpoint's component and `m` 31 or 63, a texel's R, G and B:
+
+| Code | c0 > c1, and always in BC2 and BC3 | BC1, c0 <= c1 |
+|---|---|---|
+| 0 | `c0 / m` | `c0 / m` |
+| 1 | `c1 / m` | `c1 / m` |
+| 2 | `(2 * c0 + c1) / (3 * m)` | `(c0 + c1) / (2 * m)` |
+| 3 | `(c0 + 2 * c1) / (3 * m)` | 0, with A 0 |
+
+`c0 > c1` compares the words. BC1's A is 1 but for that last case; for a format without alpha, whose
+code 3 is black, `remap` A to `ONE`. BC2's A is its 4 bits `/ 15`. BC3's, by code k:
+
+| k | a0 > a1 | a0 <= a1 |
+|---|---|---|
+| 0, 1 | `a0 / 255`, `a1 / 255` | the same |
+| 2 to 5 | `((8 - k) * a0 + (k - 1) * a1) / (7 * 255)` | `((6 - k) * a0 + (k - 1) * a1) / (5 * 255)` |
+| 6, 7 | the same | 0, 1 |
+
+**Nothing is rounded there.** The library keeps a colour as an integer of `6 * m` steps and BC3's alpha
+as one of `35 * 255`, in which all of these are exact (code 2 is `4 * c0 + 2 * c1`, or `3 * c0 + 3 * c1`).
+A filter sums these integers with its weights, and the sample is rounded once, in the division by
+the steps times 2^24, as for every integer format. This is ember's own rule: parts bring the
+endpoints to 8 bits and round the mixtures in ways of their own, so a texel can differ from a
+part's in the last bits of 8. The border's colour is rounded as an endpoint is, its alpha to 1, 4 or
+8 bits.
+
+A block that cannot be read counts as zero bytes: black, with A 1 in BC1 and 0 in the others. Each of its
+texels that a sample takes counts as a fault, with the block's address.
+
 ## Coverage
 
 A pixel is covered when its centre is inside the triangle. A centre exactly on an edge is
@@ -465,12 +551,14 @@ S is the drawn colour, D the stored one, C `blend.constant`. The colour (`op_rgb
 The arithmetic is that of the target's format. This is ember's own rule; how parts round is not
 public.
 
-- **`A8R8G8B8`: exact integers, rounded once.** S and C become integers of 0 to 255 first, as a
-  drawn colour does; D is one. "1" is 255. With f and g the factors,
+- **Integer formats: exact integers, rounded once.** S and D are integers of the component's own bits, 0
+  to m, S rounded first as a drawn colour is. A factor is an integer of 0 to 255, and "1" is 255: made
+  of S or C, it is their value rounded to 8 bits; made of D, the stored integer brought to 8 bits,
+  `d * 255 / m` to nearest; the alpha of a format that has none is 255. With f and g the factors,
 
   ```
   n = S * f + D * g        (SUB: S * f - D * g; RSUB: D * g - S * f)
-  result = 0 if n <= 0, 255 if n >= 255 * 255, else (n + 127) / 255 rounded down
+  result = 0 if n <= 0, m if n >= m * 255, else (n + 127) / 255 rounded down
   ```
 
   which is n / 255 to the nearest integer; 255 is odd, so there is no tie. So factors of 1
@@ -491,8 +579,8 @@ here too: `color_keep[i]`, and `stencil[0].keep` whether the test is on or not. 
 clears take no notice of its masks sets them to 0 in the state it passes. The tests and
 blending have no part in it.
 
-`uam_gfx_read` gives a rectangle as 32-bit words: a colour surface as `0xAARRGGBB`, which
-is a frame for `uam_video_frame`, a depth surface as its words. It is for tests, dumps and
+`uam_gfx_read` gives a rectangle as 32-bit words: a colour surface as `0xAARRGGBB`, each
+component brought to 8 bits as `v * 255 / m` to nearest, A 255 where there is none, which is a frame for `uam_video_frame`, a depth surface as its words. It is for tests, dumps and
 presenters. A guest reads its memory.
 
 ## Errors
@@ -560,8 +648,7 @@ stage raises `UAM_ABI_VERSION`.
 
 | Stage | Adds | Where it goes |
 |---|---|---|
-| More targets | more colour formats to draw to, logic operations, equations for each target | `uam_gfxi_is_color`, `uam_gfxi_encode`, `src/gfx/output.c`; the state. A mask is stored so that zero means "written" |
-| Layouts | swizzled surfaces, compressed formats | `uam_gfx_layout`, `uam_gfx_format`; `address()` and `load()` in `src/gfx/tex.c` for textures |
+| More targets | binary16 and one- and two-component formats to draw to, logic operations, equations for each target | `src/gfx/codec.c`, `src/gfx/output.c`; the state. A mask is stored so that zero means "written" |
 | Index buffers | vertices named by numbers in memory | `uam_gfx_draw_info` |
 | More textures | 3D, the vertex stage's own units, depth textures with a comparison, anisotropy | `uam_gfx_texture`, the state; `src/gfx/tex.c` |
 | Presenting | a presenter of a scan-out surface to `uam/video.h` | outside the library |
@@ -586,8 +673,13 @@ stage raises `UAM_ABI_VERSION`.
   and equation against tables worked out by hand for both kinds of target, the order of the steps,
   masks, clears, several targets, the depth offset, 20,000 random states against a second model
   of the pixel's way, and golden hashes (`tests/unit/gfx_out_golden.txt`).
+- `gfx-layout` (`tests/unit/test_gfx_layout.c`): the swizzled order against lists written by hand and a
+  second rule, images and targets in every layout against linear ones, packed targets' bits and
+  blending against a second model, every code of a compressed block by hand, random blocks
+  against a second decoder, sizes that are no multiple of 4, hostile descriptions, and golden hashes
+  (`tests/unit/gfx_layout_golden.txt`).
 - `gfx-arith` (`tests/gfx/arith-check.sh`): the library needs no libm name and has no fused
   instruction.
 
-`build/tests/test_gfx --ppm DIR` writes the frames as pictures, and `test_gfx_ir`, `test_gfx_tex`
-and `test_gfx_out` with `--ppm DIR` their own.
+`build/tests/test_gfx --ppm DIR` writes the frames as pictures, and `test_gfx_ir`, `test_gfx_tex`,
+`test_gfx_out` and `test_gfx_layout` with `--ppm DIR` their own.

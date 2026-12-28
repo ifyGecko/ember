@@ -855,7 +855,7 @@ static void test_refusals(void)
     REFUSED(s.ncolor = 255);
     REFUSED(s.color[1].format = 0);
     REFUSED(s.color[1].format = UAM_GFX_D24S8);
-    REFUSED(s.color[1].format = UAM_GFX_R5G6B5);
+    REFUSED(s.color[1].format = UAM_GFX_L8);
     REFUSED(s.color[1].pitch = 15);
     REFUSED(s.stencil_test = 3);
     REFUSED(s.stencil[0].func = 8);

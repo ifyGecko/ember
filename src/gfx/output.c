@@ -121,21 +121,22 @@ static uint32_t factor8(unsigned f, unsigned i, const uint32_t s[4], const uint3
     return f & 1 ? 255 - v : v;
 }
 
-/* Integers of 0..255: exact up to the one rounding at the end. */
-static uint32_t blend8(const uam_gfx_blend *b, unsigned i, const uint32_t s[4], const uint32_t d[4],
-                       const uint32_t c[4])
+/* Component i, vs drawn over vd stored, integers of the target's format up to `one`; s, d and c, of
+ * 0..255, are what the factors are made of. Exact up to the one rounding at the end. */
+static uint32_t blendi(const uam_gfx_blend *b, unsigned i, uint32_t vs, uint32_t vd, uint32_t one,
+                       const uint32_t s[4], const uint32_t d[4], const uint32_t c[4])
 {
     const unsigned op = i < 3 ? b->op_rgb : b->op_a;
     if (op == UAM_GFX_BLEND_MIN)
-        return s[i] < d[i] ? s[i] : d[i];
+        return vs < vd ? vs : vd;
     if (op == UAM_GFX_BLEND_MAX)
-        return s[i] > d[i] ? s[i] : d[i];
-    const int32_t x = (int32_t)(s[i] * factor8(i < 3 ? b->src_rgb : b->src_a, i, s, d, c));
-    const int32_t y = (int32_t)(d[i] * factor8(i < 3 ? b->dst_rgb : b->dst_a, i, s, d, c));
+        return vs > vd ? vs : vd;
+    const int32_t x = (int32_t)(vs * factor8(i < 3 ? b->src_rgb : b->src_a, i, s, d, c));
+    const int32_t y = (int32_t)(vd * factor8(i < 3 ? b->dst_rgb : b->dst_a, i, s, d, c));
     const int32_t v = op == UAM_GFX_BLEND_SUB ? x - y : op == UAM_GFX_BLEND_RSUB ? y - x : x + y;
     if (v <= 0)
         return 0;
-    return v >= 255 * 255 ? 255 : (uint32_t)(v + 127) / 255;    /* 255 is odd: there is no tie */
+    return v >= (int32_t)one * 255 ? one : (uint32_t)(v + 127) / 255;   /* 255 is odd: no tie */
 }
 
 /* A factor times its value; ZERO leaves the term out, whatever the value is. */
@@ -173,23 +174,6 @@ static float blendf(const uam_gfx_blend *b, unsigned i, const float s[4], const 
 
 /* ---- the colour targets -------------------------------------------------------------------------- */
 
-/* Where R, G, B, A are in a word of A8R8G8B8. */
-static const uint8_t shifts[4] = { 16, 8, 0, 24 };
-
-void uam_gfxi_keep_bytes(const uam_gfx_surface *s, unsigned keep, uint8_t *px)
-{
-    uint32_t word = 0;
-    for (unsigned i = 0; i < 4; i++) {
-        const bool k = keep >> i & 1;
-        if (s->format == UAM_GFX_RGBA32F)
-            uam_gfxi_put(px + 4 * i, 4, s->endian, k ? UINT32_MAX : 0);
-        else
-            word |= k ? UINT32_C(255) << shifts[i] : 0;
-    }
-    if (s->format != UAM_GFX_RGBA32F)
-        uam_gfxi_put(px, 4, s->endian, word);
-}
-
 void uam_gfxi_output(uam_gfx *g, const float rgba[UAM_GFX_MAX_COLOR][4], unsigned tx, unsigned ty)
 {
     const uam_gfx_blend *b = &g->s->blend;
@@ -214,17 +198,22 @@ void uam_gfxi_output(uam_gfx *g, const float rgba[UAM_GFX_MAX_COLOR][4], unsigne
                     uam_gfxi_put(px + 4 * i, 4, endian,
                                  uam_gfxi_store_bits(blend ? blendf(b, i, src, d) : src[i]));
         } else {
-            uint32_t word = uam_gfxi_get(px, 4, endian), s[4], d[4], c[4];
+            const uam_gfxi_codec *k = uam_gfxi_codec_of(t->s->format);
+            uint32_t word = uam_gfxi_get(px, k->size, endian), stored[4], s[4], d[4], c[4];
+            uam_gfxi_decode(k, endian, px, stored);
             for (unsigned i = 0; i < 4; i++) {
                 s[i] = uam_gfxi_unorm(src[i], 8);
-                d[i] = word >> shifts[i] & 255;
+                d[i] = uam_gfxi_to_8(stored[i], uam_gfxi_one(k, i));
                 c[i] = uam_gfxi_unorm(b->constant[i], 8);
             }
-            for (unsigned i = 0; i < 4; i++)
-                if (!(keep >> i & 1))
-                    word = (word & ~(UINT32_C(255) << shifts[i])) |
-                           (blend ? blend8(b, i, s, d, c) : s[i]) << shifts[i];
-            uam_gfxi_put(px, 4, endian, word);
+            for (unsigned i = 0; i < 4; i++) {
+                if (keep >> i & 1 || !k->c[i].bits)
+                    continue;
+                const uint32_t one = uam_gfxi_one(k, i), v = uam_gfxi_unorm(src[i], k->c[i].bits);
+                word = (word & ~(one << k->c[i].shift)) |
+                       (blend ? blendi(b, i, v, stored[i], one, s, d, c) : v) << k->c[i].shift;
+            }
+            uam_gfxi_put(px, k->size, endian, word);
         }
     }
 }

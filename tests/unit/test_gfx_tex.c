@@ -1011,7 +1011,7 @@ static void test_refusals(void)
     NO(t->h = UAM_GFX_MAX_DIM + 1);
     NO(t->pitch = 63);
     NO(t->pitch = 0);
-    NO(t->layout = 1);
+    NO(t->layout = 3);
     NO(t->endian = 0);
     NO(t->shape = UAM_GFX_TEX_3D);
     NO(t->shape = 4);
@@ -1108,7 +1108,8 @@ static uint64_t test_random(unsigned rounds, bool hostile)
             unsigned f;
             do
                 f = 1 + below(UAM_GFX_RGBA16F + 8);
-            while (!uam_gfx_format_size(f) || f == UAM_GFX_D16 || f == UAM_GFX_D24S8);
+            while (!uam_gfx_format_size(f) || f == UAM_GFX_D16 || f == UAM_GFX_D24S8 ||
+                   (!hostile && uam_gfx_format_block(f) != 1));     /* those: test_gfx_layout */
             const unsigned side = 1 + below(40);
             const unsigned other = 1 + below(40);
             *t = texture(f, side, shape == UAM_GFX_TEX_CUBE ? side : shape == UAM_GFX_TEX_1D ? 1 : other);

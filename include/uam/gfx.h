@@ -60,24 +60,24 @@ typedef struct uam_gfx_mem {
     void *ctx;
 } uam_gfx_mem;
 
-/* Pixel formats, named from the most significant bits of the pixel's word down. The first four
- * are a target's; all but the depth formats are a texture's. */
+/* Pixel formats, named from the most significant bits of the pixel's word down. An integer of n
+ * bits is 0 .. 2^n - 1 for 0..1. Those marked + can be drawn to; all but the depth formats are a
+ * texture's. */
 typedef enum uam_gfx_format {
     UAM_GFX_NONE = 0,       /* no surface */
-    UAM_GFX_A8R8G8B8,       /* colour: a 32-bit word, each component 0..255 for 0..1 */
-    UAM_GFX_RGBA32F,        /* colour: four binary32 words, R at the lowest address */
-    UAM_GFX_D16,            /* depth: a 16-bit word, 0..65535 for 0..1 */
-    UAM_GFX_D24S8,          /* depth in bits 31:8 of a 32-bit word, the stencil value in 7:0 */
-    /* textures only. An integer of n bits is 0 .. 2^n - 1 for 0..1; L is R, G and B at once; a
-     * component that is not there is 0, and A is 1 */
-    UAM_GFX_A8B8G8R8,       /* 32-bit words */
+    UAM_GFX_A8R8G8B8,       /* + colour: a 32-bit word */
+    UAM_GFX_RGBA32F,        /* + colour: four binary32 words, R at the lowest address */
+    UAM_GFX_D16,            /* + depth: a 16-bit word, 0..65535 for 0..1 */
+    UAM_GFX_D24S8,          /* + depth in bits 31:8 of a 32-bit word, the stencil value in 7:0 */
+    /* L is R, G and B at once; a component that is not there is 0, and A is 1 */
+    UAM_GFX_A8B8G8R8,       /* + 32-bit words */
     UAM_GFX_R8G8B8A8,
     UAM_GFX_B8G8R8A8,
-    UAM_GFX_R5G6B5,         /* 16-bit words */
+    UAM_GFX_R5G6B5,         /* + 16-bit words */
     UAM_GFX_A1R5G5B5,
     UAM_GFX_R5G5B5A1,
     UAM_GFX_A4R4G4B4,
-    UAM_GFX_L8,             /* a byte */
+    UAM_GFX_L8,             /* a byte. From here on textures only */
     UAM_GFX_A8,             /* a byte */
     UAM_GFX_A8L8,           /* a 16-bit word */
     UAM_GFX_L16,            /* a 16-bit word */
@@ -88,15 +88,24 @@ typedef enum uam_gfx_format {
     UAM_GFX_RG16F,
     UAM_GFX_RGBA16F,
     UAM_GFX_R32F,           /* a binary32 word */
+    /* blocks of 4 x 4 texels (docs/gfx.md, "Compressed blocks"): two colours of 5, 6 and 5 bits and
+     * two bits a texel that mix them */
+    UAM_GFX_BC1,            /* 8 bytes: that, and texels that are not there (A is 0) */
+    UAM_GFX_BC2,            /* 16 bytes: four bits of alpha a texel first */
+    UAM_GFX_BC3,            /* 16 bytes: two alphas and three bits a texel that mix them first */
 } uam_gfx_format;
 
 typedef enum uam_gfx_layout {
     UAM_GFX_LINEAR = 0,     /* pixel (x, y) at addr + y * pitch + x * the pixel's size */
+    UAM_GFX_SWIZZLED,       /* at addr + uam_gfx_swizzled(x, y, w, h) * its size; w and h are powers
+                             * of 2, and there is no pitch */
+    UAM_GFX_PACKED,         /* textures only: at addr + (y * w + x) * its size, w each level's own;
+                             * there is no pitch */
 } uam_gfx_layout;
 
 typedef struct uam_gfx_surface {
     uint64_t addr;          /* of pixel (0, 0): the top left one */
-    uint32_t pitch;         /* bytes from a row to the next, at least a row's bytes */
+    uint32_t pitch;         /* bytes from a row to the next, at least a row's bytes; LINEAR only */
     uint16_t w, h;          /* pixels, 1 .. UAM_GFX_MAX_DIM */
     uint8_t  format;        /* enum uam_gfx_format */
     uint8_t  layout;        /* enum uam_gfx_layout */
@@ -105,8 +114,15 @@ typedef struct uam_gfx_surface {
 
 typedef struct uam_gfx_rect { uint16_t x, y, w, h; } uam_gfx_rect;
 
-/* Bytes a pixel of the format; 0: not a format. */
-size_t uam_gfx_format_size(unsigned format);
+/* Bytes a pixel of the format, or a block; 0: not a format. */
+size_t   uam_gfx_format_size(unsigned format);
+/* Texels a side of a block of the format: 4, or 1 for a pixel; 0: not a format. */
+unsigned uam_gfx_format_block(unsigned format);
+
+/* The number of pixel (x, y) in a swizzled image of w x h, powers of 2: the bits of x and y in
+ * turn, x's lowest at the bottom, as long as both have some; above them what is left of the longer
+ * one. For a device that moves pixels itself. */
+uint32_t uam_gfx_swizzled(unsigned x, unsigned y, unsigned w, unsigned h);
 
 /* ---- state ----------------------------------------------------------------------------- */
 
@@ -266,16 +282,19 @@ enum uam_gfx_remap {
  *
  * Level n is max(w >> n, 1) x max(h >> n, 1) texels. Level 0 begins at addr; each other one a
  * row after the last row of the one before; `pitch` is from a row to the next in all of
- * them. A cube is six such images, +x -x +y -y +z -z, face_pitch bytes from one to the next. */
+ * them. Without a pitch (SWIZZLED, PACKED) a level begins where the one before ends. Of a
+ * compressed format all this counts blocks: a quarter of the level's texels a side, rounded up.
+ * A cube is six such images, +x -x +y -y +z -z, face_pitch bytes from one to the next. */
 typedef struct uam_gfx_texture {
     uint64_t addr;
-    uint32_t pitch;         /* bytes, at least those of level 0's row */
+    uint32_t pitch;         /* bytes, at least those of level 0's row; LINEAR only */
     uint32_t face_pitch;    /* cube: bytes */
     uint16_t w, h;          /* texels of level 0, 1 .. UAM_GFX_MAX_DIM; 1D: h is 1; cube: w is h */
     uint8_t  format;        /* enum uam_gfx_format; UAM_GFX_NONE: the unit has no texture, and all
                              * of its samples are 0, 0, 0, 1 */
     uint8_t  layout;        /* enum uam_gfx_layout */
-    uint8_t  endian;        /* byte order of each word: UAM_ACC_LE or UAM_ACC_BE */
+    uint8_t  endian;        /* byte order of each word: UAM_ACC_LE or UAM_ACC_BE. A compressed block
+                             * is the same bytes with either */
     uint8_t  shape;         /* enum uam_gfx_target, but 3D */
     uint8_t  levels;        /* how many there are; 0: one. None comes after that of one texel,
                              * whatever this says */
@@ -391,7 +410,8 @@ uam_status uam_gfx_draw(uam_gfx *g, const uam_gfx_state *s, const uam_gfx_progra
 
 /* The pixels of `r` (NULL: the whole surface) into out, `stride` bytes from a row to the
  * next (at least 4 * the width, a multiple of 4), rows top to bottom. A colour surface gives
- * 0xAARRGGBB, which is a frame for uam_video_frame (video.h, UAM_PIXEL_XRGB8888); a depth
+ * 0xAARRGGBB, each component brought to 0..255, to nearest, which is a frame for uam_video_frame
+ * (video.h, UAM_PIXEL_XRGB8888); a depth
  * surface gives its words. UAM_ERR_INVALID, nothing written: the surface or the rectangle is
  * not one, the format is a texture's only, or the stride is too small. UAM_ERR_FAULT: pixels
  * that could not be read are 0. */

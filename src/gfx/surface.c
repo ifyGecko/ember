@@ -1,51 +1,35 @@
 /*
- * surface.c - Surfaces of the 3D library (uam/gfx.h): formats, the tiles a draw works on,
+ * surface.c - Surfaces of the 3D library (uam/gfx.h): the tiles a draw works on,
  * clears, reading back; the context. Arithmetic: gfx_int.h's rules.
  */
 #include <stdlib.h>
 
 #include "gfx_int.h"
 
-/* ---- formats -------------------------------------------------------------------------------- */
-
-size_t uam_gfx_format_size(unsigned format)
-{
-    switch (format) {
-    case UAM_GFX_L8: case UAM_GFX_A8: case UAM_GFX_R8:
-        return 1;
-    case UAM_GFX_D16: case UAM_GFX_R5G6B5: case UAM_GFX_A1R5G5B5: case UAM_GFX_R5G5B5A1:
-    case UAM_GFX_A4R4G4B4: case UAM_GFX_A8L8: case UAM_GFX_L16: case UAM_GFX_G8R8: case UAM_GFX_R16F:
-        return 2;
-    case UAM_GFX_A8R8G8B8: case UAM_GFX_D24S8: case UAM_GFX_A8B8G8R8: case UAM_GFX_R8G8B8A8:
-    case UAM_GFX_B8G8R8A8: case UAM_GFX_G16R16: case UAM_GFX_RG16F: case UAM_GFX_R32F:
-        return 4;
-    case UAM_GFX_RGBA16F:
-        return 8;
-    case UAM_GFX_RGBA32F:
-        return 16;
-    default:
-        return 0;
-    }
-}
-
-bool uam_gfxi_is_color(unsigned format)
-{
-    return format == UAM_GFX_A8R8G8B8 || format == UAM_GFX_RGBA32F;
-}
-
-bool uam_gfxi_is_depth(unsigned format)
-{
-    return format == UAM_GFX_D16 || format == UAM_GFX_D24S8;
-}
+/* ---- surfaces ------------------------------------------------------------------------------ */
 
 bool uam_gfxi_surface_ok(const uam_gfx_surface *s)
 {
     const uint64_t row = (uint64_t)s->w * uam_gfx_format_size(s->format);
-    if (!row || !s->h || s->w > UAM_GFX_MAX_DIM || s->h > UAM_GFX_MAX_DIM || s->pitch < row)
+    if (!row || !s->h || s->w > UAM_GFX_MAX_DIM || s->h > UAM_GFX_MAX_DIM ||
+        (s->endian != UAM_ACC_LE && s->endian != UAM_ACC_BE))
         return false;
-    if (s->layout != UAM_GFX_LINEAR || (s->endian != UAM_ACC_LE && s->endian != UAM_ACC_BE))
+    uint64_t extent;
+    switch (s->layout) {
+    case UAM_GFX_LINEAR:
+        if (s->pitch < row)
+            return false;
+        extent = (uint64_t)(s->h - 1u) * s->pitch + row;
+        break;
+    case UAM_GFX_SWIZZLED:
+        if (!uam_gfxi_power_of_2(s->w) || !uam_gfxi_power_of_2(s->h))
+            return false;
+        extent = row * s->h;
+        break;
+    default:
         return false;
-    return s->addr <= UINT64_MAX - ((uint64_t)(s->h - 1u) * s->pitch + (row - 1));
+    }
+    return s->addr <= UINT64_MAX - (extent - 1);
 }
 
 uam_gfxi_area uam_gfxi_scissored(const uam_gfx_state *s, unsigned w, unsigned h)
@@ -61,18 +45,6 @@ uam_gfxi_area uam_gfxi_scissored(const uam_gfx_state *s, unsigned w, unsigned h)
             a.y1 = r->y + r->h;
     }
     return a;
-}
-
-void uam_gfxi_encode(const uam_gfx_surface *s, const float rgba[4], uint8_t *px)
-{
-    if (s->format == UAM_GFX_RGBA32F) {
-        for (unsigned i = 0; i < 4; i++)
-            uam_gfxi_put(px + 4 * i, 4, s->endian, uam_gfxi_store_bits(rgba[i]));
-    } else {
-        uam_gfxi_put(px, 4, s->endian, uam_gfxi_unorm(rgba[3], 8) << 24 |
-                     uam_gfxi_unorm(rgba[0], 8) << 16 | uam_gfxi_unorm(rgba[1], 8) << 8 |
-                     uam_gfxi_unorm(rgba[2], 8));
-    }
 }
 
 uint32_t uam_gfxi_depth_from(float z, unsigned format)
@@ -102,9 +74,25 @@ bool uam_gfxi_write_mem(uam_gfx *g, uint64_t addr, const void *buf, size_t n)
     return counted(g, addr, g->mem.write(g->mem.ctx, addr, buf, n));
 }
 
-static uint64_t px_addr(const uam_gfx_surface *s, unsigned bpp, unsigned x, unsigned y)
+/* n pixels of a row from (x, y) on: read into `in`, or written from `out`. In a swizzled surface
+ * they lie in pairs, or one by one. false: an access failed; a read gave zeros there. */
+static bool span(uam_gfx *g, const uam_gfx_surface *s, unsigned bpp, unsigned x, unsigned y,
+                 unsigned n, uint8_t *in, const uint8_t *out)
 {
-    return s->addr + (uint64_t)y * s->pitch + (uint64_t)x * bpp;
+    bool ok = true;
+    for (unsigned i = 0, run; i < n; i += run) {
+        uint64_t at;
+        if (s->layout == UAM_GFX_LINEAR) {
+            run = n;
+            at = (uint64_t)y * s->pitch + (uint64_t)x * bpp;
+        } else {
+            run = (x + i) % 2 == 0 && n - i > 1 ? 2 : 1;
+            at = (uint64_t)uam_gfx_swizzled(x + i, y, s->w, s->h) * bpp;
+        }
+        ok &= in ? uam_gfxi_read_mem(g, s->addr + at, in + i * bpp, (size_t)run * bpp)
+                 : uam_gfxi_write_mem(g, s->addr + at, out + i * bpp, (size_t)run * bpp);
+    }
+    return ok;
 }
 
 /* ---- tiles -------------------------------------------------------------------------------------- */
@@ -125,9 +113,8 @@ void uam_gfxi_tile_begin(uam_gfxi_tile *t, const uam_gfx_surface *s, unsigned x,
 
 void uam_gfxi_tile_load(uam_gfx *g, uam_gfxi_tile *t, unsigned row)
 {
-    const bool ok = uam_gfxi_read_mem(g, px_addr(t->s, t->bpp, t->x, t->y + row),
-                                      t->px + row * UAM_GFXI_TILE * t->bpp,
-                                      (size_t)t->w * t->bpp);
+    const bool ok = span(g, t->s, t->bpp, t->x, t->y + row, t->w,
+                         t->px + row * UAM_GFXI_TILE * t->bpp, NULL);
     t->row[row] = ok ? 1 : 2;
 }
 
@@ -137,9 +124,8 @@ void uam_gfxi_tile_end(uam_gfx *g, uam_gfxi_tile *t)
         return;
     for (unsigned r = 0; r < UAM_GFXI_TILE; r++)
         if (t->row[r] == 1 && t->lo[r] < t->hi[r])
-            uam_gfxi_write_mem(g, px_addr(t->s, t->bpp, t->x + t->lo[r], t->y + r),
-                               t->px + (r * UAM_GFXI_TILE + t->lo[r]) * t->bpp,
-                               (size_t)(t->hi[r] - t->lo[r]) * t->bpp);
+            span(g, t->s, t->bpp, t->x + t->lo[r], t->y + r, t->hi[r] - t->lo[r], NULL,
+                 t->px + (r * UAM_GFXI_TILE + t->lo[r]) * t->bpp);
 }
 
 /* ---- clears --------------------------------------------------------------------------------------- */
@@ -161,16 +147,15 @@ static void fill(uam_gfx *g, const uam_gfx_surface *s, uam_gfxi_area a, const ui
         return;
     for (int32_t y = a.y0; y < a.y1; y++)
         for (int32_t x = a.x0; x < a.x1; x += (int32_t)UAM_GFXI_TILE) {
-            const uint64_t addr = px_addr(s, bpp, (unsigned)x, (unsigned)y);
             const unsigned n = a.x1 - x < (int32_t)UAM_GFXI_TILE ? (unsigned)(a.x1 - x)
                                                                  : UAM_GFXI_TILE;
             if (some) {
-                if (!uam_gfxi_read_mem(g, addr, buf, (size_t)n * bpp))
+                if (!span(g, s, bpp, (unsigned)x, (unsigned)y, n, buf, NULL))
                     continue;
                 for (unsigned i = 0; i < n * bpp; i++)
                     buf[i] = (uint8_t)((buf[i] & keep[i % bpp]) | (px[i % bpp] & ~keep[i % bpp]));
             }
-            uam_gfxi_write_mem(g, addr, buf, (size_t)n * bpp);
+            span(g, s, bpp, (unsigned)x, (unsigned)y, n, NULL, buf);
         }
 }
 
@@ -236,6 +221,7 @@ uam_status uam_gfx_read(uam_gfx *g, const uam_gfx_surface *s, const uam_gfx_rect
         return UAM_ERR_INVALID;
 
     const unsigned bpp = (unsigned)uam_gfx_format_size(s->format);
+    const uam_gfxi_codec *k = uam_gfxi_codec_of(s->format);     /* NULL: depth */
     uint8_t buf[UAM_GFXI_TILE * UAM_GFXI_MAX_PX];
     memset(&g->counts, 0, sizeof g->counts);
     for (unsigned y = 0; y < r->h; y++) {
@@ -244,17 +230,19 @@ uam_status uam_gfx_read(uam_gfx *g, const uam_gfx_surface *s, const uam_gfx_rect
             const unsigned i = x % UAM_GFXI_TILE;
             if (!i) {
                 const unsigned n = r->w - x < UAM_GFXI_TILE ? r->w - x : UAM_GFXI_TILE;
-                uam_gfxi_read_mem(g, px_addr(s, bpp, r->x + x, r->y + y), buf, (size_t)n * bpp);
+                span(g, s, bpp, r->x + x, r->y + y, n, buf, NULL);
             }
             const uint8_t *p = buf + i * bpp;
-            if (s->format == UAM_GFX_RGBA32F) {
-                uint32_t c[4];
-                for (unsigned k = 0; k < 4; k++)
-                    c[k] = uam_gfxi_unorm(uam_gfxi_float(uam_gfxi_get(p + 4 * k, 4, s->endian)), 8);
-                row[x] = c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2];
-            } else {
+            if (!k) {
                 row[x] = uam_gfxi_get(p, bpp, s->endian);
+                continue;
             }
+            uint32_t c[4];
+            uam_gfxi_decode(k, s->endian, p, c);
+            for (unsigned j = 0; j < 4; j++)
+                c[j] = k->nfloat ? uam_gfxi_unorm(uam_gfxi_float(c[j]), 8)
+                                 : uam_gfxi_to_8(c[j], uam_gfxi_one(k, j));
+            row[x] = c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2];
         }
     }
     return g->counts.faults ? UAM_ERR_FAULT : UAM_OK;

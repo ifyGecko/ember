@@ -1063,7 +1063,7 @@ static void test_refusals(void)
     REFUSED(s.color[0].format = 0);
     REFUSED(s.color[0].format = UAM_GFX_D16);
     REFUSED(s.color[0].format = 77);
-    REFUSED(s.color[0].layout = 1);
+    REFUSED(s.color[0].layout = 3);
     REFUSED(s.color[0].endian = 0);
     REFUSED(s.color[0].endian = UAM_ACC_LE | UAM_ACC_BE);
     REFUSED(s.color[0].w = 0);

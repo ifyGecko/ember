@@ -19,68 +19,6 @@
  */
 #include "gfx_int.h"
 
-/* ---- formats -------------------------------------------------------------------------------- */
-
-/* Where R, G, B, A are. Integers: `bits` bits from `shift` up of the pixel's word; no bits: the
- * component is not there. Floats: component i is word i, for i < nfloat. */
-typedef struct codec {
-    uint8_t nfloat;                             /* 0: integers */
-    struct { uint8_t shift, bits; } c[4];
-} codec;
-
-static const codec codecs[] = {
-    [UAM_GFX_A8R8G8B8] = { 0, { { 16, 8 }, { 8, 8 }, { 0, 8 }, { 24, 8 } } },
-    [UAM_GFX_A8B8G8R8] = { 0, { { 0, 8 }, { 8, 8 }, { 16, 8 }, { 24, 8 } } },
-    [UAM_GFX_R8G8B8A8] = { 0, { { 24, 8 }, { 16, 8 }, { 8, 8 }, { 0, 8 } } },
-    [UAM_GFX_B8G8R8A8] = { 0, { { 8, 8 }, { 16, 8 }, { 24, 8 }, { 0, 8 } } },
-    [UAM_GFX_R5G6B5]   = { 0, { { 11, 5 }, { 5, 6 }, { 0, 5 }, { 0, 0 } } },
-    [UAM_GFX_A1R5G5B5] = { 0, { { 10, 5 }, { 5, 5 }, { 0, 5 }, { 15, 1 } } },
-    [UAM_GFX_R5G5B5A1] = { 0, { { 11, 5 }, { 6, 5 }, { 1, 5 }, { 0, 1 } } },
-    [UAM_GFX_A4R4G4B4] = { 0, { { 8, 4 }, { 4, 4 }, { 0, 4 }, { 12, 4 } } },
-    [UAM_GFX_L8]       = { 0, { { 0, 8 }, { 0, 8 }, { 0, 8 }, { 0, 0 } } },
-    [UAM_GFX_A8]       = { 0, { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 8 } } },
-    [UAM_GFX_A8L8]     = { 0, { { 0, 8 }, { 0, 8 }, { 0, 8 }, { 8, 8 } } },
-    [UAM_GFX_L16]      = { 0, { { 0, 16 }, { 0, 16 }, { 0, 16 }, { 0, 0 } } },
-    [UAM_GFX_R8]       = { 0, { { 0, 8 }, { 0, 0 }, { 0, 0 }, { 0, 0 } } },
-    [UAM_GFX_G8R8]     = { 0, { { 0, 8 }, { 8, 8 }, { 0, 0 }, { 0, 0 } } },
-    [UAM_GFX_G16R16]   = { 0, { { 0, 16 }, { 16, 16 }, { 0, 0 }, { 0, 0 } } },
-    [UAM_GFX_R16F]     = { 1, { { 0, 0 } } },
-    [UAM_GFX_RG16F]    = { 2, { { 0, 0 } } },
-    [UAM_GFX_RGBA16F]  = { 4, { { 0, 0 } } },
-    [UAM_GFX_R32F]     = { 1, { { 0, 0 } } },
-    [UAM_GFX_RGBA32F]  = { 4, { { 0, 0 } } },
-};
-
-/* What a component that is not there counts as, a texel's own way: 0, and 1 for A. */
-static uint32_t absent(const codec *k, unsigned i)
-{
-    return i < 3 ? 0 : k->nfloat ? uam_gfxi_bits(1.0f) : 1;
-}
-
-/* A pixel's `size` bytes as R, G, B, A: the integers as they are, or a float's bits. */
-static void decode(const codec *k, unsigned size, unsigned endian, const uint8_t *px, uint32_t c[4])
-{
-    if (k->nfloat) {
-        const unsigned n = size / k->nfloat;
-        for (unsigned i = 0; i < 4; i++) {
-            const uint32_t v = i < k->nfloat ? uam_gfxi_get(px + i * n, n, endian) : 0;
-            c[i] = i >= k->nfloat ? absent(k, i) : n == 4 ? v : uam_gfxi_bits(uam_gfxi_from_half(v));
-        }
-        return;
-    }
-    const uint32_t v = uam_gfxi_get(px, size, endian);
-    for (unsigned i = 0; i < 4; i++)
-        c[i] = k->c[i].bits ? v >> k->c[i].shift & ((UINT32_C(1) << k->c[i].bits) - 1) : absent(k, i);
-}
-
-/* The border's colour as a texel of the format. */
-static void border(const codec *k, const float rgba[4], uint32_t c[4])
-{
-    for (unsigned i = 0; i < 4; i++)
-        c[i] = k->nfloat ? i < k->nfloat ? uam_gfxi_bits(rgba[i]) : absent(k, i)
-             : k->c[i].bits ? uam_gfxi_unorm(rgba[i], k->c[i].bits) : absent(k, i);
-}
-
 /* ---- the image in memory --------------------------------------------------------------------- */
 
 static unsigned side(unsigned n, unsigned level)
@@ -99,24 +37,48 @@ static unsigned last_level(const uam_gfx_texture *t)
     return n;
 }
 
+/* Pixels, or blocks, along n texels. */
+static unsigned units(const uam_gfxi_codec *k, unsigned n) { return k->block ? (n + 3) / 4 : n; }
+
 /* Bytes from an image's first texel to the first of its level. */
-static uint64_t level_offset(const uam_gfx_texture *t, unsigned level)
+static uint64_t level_offset(const uam_gfx_texture *t, const uam_gfxi_codec *k, unsigned level)
 {
-    uint64_t rows = 0;
-    for (unsigned i = 0; i < level; i++)
-        rows += side(t->h, i);
-    return rows * t->pitch;
+    uint64_t rows = 0, all = 0;
+    for (unsigned i = 0; i < level; i++) {
+        const unsigned h = units(k, side(t->h, i));
+        rows += h;
+        all += (uint64_t)h * units(k, side(t->w, i));
+    }
+    return t->layout == UAM_GFX_LINEAR ? rows * t->pitch : all * k->size;
+}
+
+/* Bytes from a level's first pixel or block to that of texel (x, y). */
+static uint64_t unit_offset(const uam_gfx_texture *t, const uam_gfxi_codec *k, unsigned level,
+                            unsigned x, unsigned y)
+{
+    const unsigned w = units(k, side(t->w, level)), h = units(k, side(t->h, level));
+    if (k->block) {
+        x /= 4;
+        y /= 4;
+    }
+    switch (t->layout) {
+    case UAM_GFX_LINEAR:   return (uint64_t)y * t->pitch + (uint64_t)x * k->size;
+    case UAM_GFX_SWIZZLED: return (uint64_t)uam_gfx_swizzled(x, y, w, h) * k->size;
+    default:               return ((uint64_t)y * w + x) * k->size;      /* PACKED */
+    }
 }
 
 bool uam_gfxi_texture_ok(const uam_gfx_texture *t)
 {
     if (t->format == UAM_GFX_NONE)
         return true;
-    const uint64_t size = uam_gfxi_is_depth(t->format) ? 0 : uam_gfx_format_size(t->format);
-    const uint64_t row = t->w * size;
-    if (!row || !t->h || t->w > UAM_GFX_MAX_DIM || t->h > UAM_GFX_MAX_DIM || t->pitch < row)
+    const uam_gfxi_codec *k = uam_gfxi_codec_of(t->format);
+    if (!k || !t->w || !t->h || t->w > UAM_GFX_MAX_DIM || t->h > UAM_GFX_MAX_DIM ||
+        t->layout > UAM_GFX_PACKED || (t->endian != UAM_ACC_LE && t->endian != UAM_ACC_BE))
         return false;
-    if (t->layout != UAM_GFX_LINEAR || (t->endian != UAM_ACC_LE && t->endian != UAM_ACC_BE))
+    if (t->layout == UAM_GFX_LINEAR && t->pitch < (uint64_t)units(k, t->w) * k->size)
+        return false;
+    if (t->layout == UAM_GFX_SWIZZLED && !(uam_gfxi_power_of_2(t->w) && uam_gfxi_power_of_2(t->h)))
         return false;
     if (t->shape == UAM_GFX_TEX_1D ? t->h != 1 : t->shape == UAM_GFX_TEX_CUBE ? t->w != t->h
                                                                   : t->shape != UAM_GFX_TEX_2D)
@@ -128,11 +90,11 @@ bool uam_gfxi_texture_ok(const uam_gfx_texture *t)
     for (unsigned i = 0; i < 4; i++)
         if (t->remap[i] > UAM_GFX_REMAP_ONE)
             return false;
-    /* no sum here comes near 2^64: a pitch is below 2^32 and all levels have below 2^16 rows */
+    /* no sum here comes near 2^64: a pitch is below 2^32 and all levels have below 2^29 texels */
     const unsigned last = last_level(t);
     const uint64_t extent = (t->shape == UAM_GFX_TEX_CUBE ? 5 * (uint64_t)t->face_pitch : 0) +
-                            level_offset(t, last) + (side(t->h, last) - 1) * (uint64_t)t->pitch +
-                            side(t->w, last) * size;
+                            level_offset(t, k, last) + k->size +
+                            unit_offset(t, k, last, side(t->w, last) - 1, side(t->h, last) - 1);
     return t->addr <= UINT64_MAX - (extent - 1);
 }
 
@@ -150,35 +112,42 @@ void uam_gfxi_tex_begin(uam_gfx *g)
 typedef struct source {
     uam_gfx *g;
     const uam_gfx_texture *t;
-    const codec *k;
-    unsigned size;          /* bytes a texel */
+    const uam_gfxi_codec *k;
     unsigned unit, face;
 } source;
 
+/* Of texel (x, y), or of its block. */
 static uint64_t address(const source *u, unsigned level, unsigned x, unsigned y)
 {
-    return u->t->addr + (uint64_t)u->face * u->t->face_pitch + level_offset(u->t, level) +
-           (uint64_t)y * u->t->pitch + (uint64_t)x * u->size;
+    return u->t->addr + (uint64_t)u->face * u->t->face_pitch + level_offset(u->t, u->k, level) +
+           unit_offset(u->t, u->k, level, x, y);
 }
 
-/* Read the texels of a line from memory. One that cannot be read is zeros, and only that one. */
+/* Read the texels of a line from memory. One that cannot be read is zeros, and only that one, or
+ * those of its block. */
 static void load(const source *u, uam_gfxi_line *l, unsigned level)
 {
     const uam_gfx_texture *t = u->t;
+    const uam_gfxi_codec *k = u->k;
     const uam_gfx_mem *m = &u->g->mem;
-    const unsigned x = l->x * UAM_GFXI_LINE, size = u->size, w = side(t->w, level);
+    const unsigned x = l->x * UAM_GFXI_LINE, size = k->size, w = side(t->w, level);
     const unsigned n = w - x < UAM_GFXI_LINE ? w - x : UAM_GFXI_LINE;
-    const uint64_t addr = address(u, level, x, l->y);
+    const unsigned per = k->block ? 4 : 1, count = units(k, n);     /* texels a unit; units */
     uint8_t px[UAM_GFXI_LINE * UAM_GFXI_MAX_PX];
     l->bad = 0;
-    if (!m->read(m->ctx, addr, px, (size_t)n * size))
-        for (unsigned i = 0; i < n; i++)
-            if (!m->read(m->ctx, addr + (uint64_t)i * size, px + i * size, size)) {
+    if (t->layout == UAM_GFX_SWIZZLED ||
+        !m->read(m->ctx, address(u, level, x, l->y), px, (size_t)count * size))
+        for (unsigned i = 0; i < count; i++)
+            if (!m->read(m->ctx, address(u, level, x + i * per, l->y), px + i * size, size)) {
                 memset(px + i * size, 0, size);
-                l->bad |= UINT32_C(1) << i;
+                l->bad |= ((UINT32_C(1) << per) - 1) << i * per;
             }
-    for (unsigned i = 0; i < n; i++)
-        decode(u->k, size, t->endian, px + i * size, l->c[i]);
+    for (unsigned i = 0; i < n; i++) {
+        if (k->block)
+            uam_gfxi_decode_block(k, px + i / 4 * size, i % 4, l->y % 4, l->c[i]);
+        else
+            uam_gfxi_decode(k, t->endian, px + i * size, l->c[i]);
+    }
 }
 
 /* Texel (x, y) of a level; x and y are on it. A failed access counts when its texel is asked
@@ -215,7 +184,7 @@ typedef struct mix {
 } mix;
 
 /* Add a texel; the weights of a sample add up to 2^24. */
-static void add(mix *m, const codec *k, const uint32_t c[4], unsigned weight)
+static void add(mix *m, const uam_gfxi_codec *k, const uint32_t c[4], unsigned weight)
 {
     if (k->nfloat) {
         const float w = (float)(int32_t)weight * 0x1p-24f;
@@ -293,7 +262,7 @@ static void add_level(const source *u, mix *m, float s, float t, unsigned level,
             if (!w)
                 continue;
             if (h.i[i] < 0 || v.i[j] < 0) {
-                border(u->k, x->border, edge);
+                uam_gfxi_decode_border(u->k, x->border, edge);
                 add(m, u->k, edge, w);
             } else {
                 add(m, u->k, texel(u, level, (unsigned)h.i[i], (unsigned)v.i[j]), w);
@@ -364,7 +333,7 @@ static unsigned on_face(const float v[3], const float dx[3], const float dy[3], 
 static void sample(const source *u, const spot *at, int32_t lod, float rgba[4])
 {
     const uam_gfx_texture *t = u->t;
-    const codec *k = u->k;
+    const uam_gfxi_codec *k = u->k;
     const int32_t last = (int32_t)last_level(t);
     mix m = { .any = false };
     if (t->lod_clamp) {
@@ -389,7 +358,7 @@ static void sample(const source *u, const spot *at, int32_t lod, float rgba[4])
     if (next)
         add_level(u, &m, at->s, at->t, (unsigned)level + 1, linear, next);
     for (unsigned i = 0; i < 4; i++) {
-        const uint32_t max = k->c[i].bits ? (UINT32_C(1) << k->c[i].bits) - 1 : 1;
+        const uint32_t max = uam_gfxi_one(k, i);
         rgba[i] = k->nfloat ? uam_gfxi_canon(m.f[i]) : (float)m.n[i] / ((float)(int32_t)max * 0x1p24f);
     }
 }
@@ -400,8 +369,8 @@ void uam_gfxi_texture(uam_gfx *g, const uam_gfx_ins *in, float a[4][4], float dx
     const uam_gfx_texture *t = &g->s->tex[in->unit];
     if (t->format == UAM_GFX_NONE || t->shape != in->target)
         return;
-    source u = { .g = g, .t = t, .k = &codecs[t->format], .unit = in->unit,
-                 .size = (unsigned)uam_gfx_format_size(t->format) };
+    source u = { .g = g, .t = t, .k = uam_gfxi_codec_of(t->format),
+                 .unit = in->unit };
     if (in->op == UAM_GFX_OP_TXP)
         for (unsigned c = 0; c < 3; c++)
             for (unsigned p = 0; p < 4; p++)

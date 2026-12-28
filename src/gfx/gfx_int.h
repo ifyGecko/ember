@@ -158,6 +158,45 @@ typedef struct uam_gfxi_vm {
 void uam_gfxi_exec(uam_gfxi_vm *vm, const uam_gfx_program *p, const uam_gfx_consts *k,
                    uam_gfx *tex, unsigned run, unsigned real);
 
+/* ---- formats (codec.c) ---------------------------------------------------------------------- */
+
+/* Where R, G, B, A are. Integers: `bits` bits from `shift` up of the pixel's word; no bits: the
+ * component is not there. Floats: component i is word i, for i < nfloat. A compressed format's
+ * bits and shifts are its endpoints' (A: its alpha's bits), and a texel is in 1/`unit` of them. */
+typedef struct uam_gfxi_codec {
+    uint8_t size;                               /* bytes a pixel, or a block; 0: no colour format */
+    uint8_t nfloat;                             /* 0: integers */
+    uint8_t block;                              /* 1 to 3: blocks of 4 x 4 texels, BC1 to BC3 */
+    struct { uint8_t shift, bits, unit; } c[4];
+} uam_gfxi_codec;
+
+const uam_gfxi_codec *uam_gfxi_codec_of(unsigned format);   /* NULL: not a colour format */
+/* The value of a component that stands for 1. */
+static inline uint32_t uam_gfxi_one(const uam_gfxi_codec *k, unsigned i)
+{
+    return k->c[i].bits ? ((UINT32_C(1) << k->c[i].bits) - 1) * k->c[i].unit : 1;
+}
+/* v of 0 .. one as an integer of 0 .. 255, to nearest (`one` is 255 or no tie comes of it). */
+static inline uint32_t uam_gfxi_to_8(uint32_t v, uint32_t one)
+{
+    return (v * 510 + one) / (2 * one);
+}
+/* What a call can draw to. */
+bool uam_gfxi_is_color(unsigned format);
+bool uam_gfxi_is_depth(unsigned format);
+
+/* For a target: a colour as a pixel's bytes; the components `keep` as the bits they are there. */
+void uam_gfxi_encode(const uam_gfx_surface *s, const float rgba[4], uint8_t *px);
+void uam_gfxi_keep_bytes(const uam_gfx_surface *s, unsigned keep, uint8_t *px);
+/* For a texture, R, G, B, A as integers up to uam_gfxi_one or as a float's bits: a pixel's bytes;
+ * texel (x, y) of a block's; the border's colour. */
+void uam_gfxi_decode(const uam_gfxi_codec *k, unsigned endian, const uint8_t *px, uint32_t c[4]);
+void uam_gfxi_decode_block(const uam_gfxi_codec *k, const uint8_t *b, unsigned x, unsigned y,
+                           uint32_t c[4]);
+void uam_gfxi_decode_border(const uam_gfxi_codec *k, const float rgba[4], uint32_t c[4]);
+
+static inline bool uam_gfxi_power_of_2(unsigned v) { return v && !(v & (v - 1)); }
+
 /* ---- surfaces (surface.c) ------------------------------------------------------------------ */
 
 /* A tile's side in pixels: even, so that a 2 x 2 block of pixels never spans two tiles. */
@@ -174,8 +213,6 @@ typedef struct uam_gfxi_tile {
     uint8_t  px[UAM_GFXI_TILE * UAM_GFXI_TILE * UAM_GFXI_MAX_PX];
 } uam_gfxi_tile;
 
-bool uam_gfxi_is_color(unsigned format);
-bool uam_gfxi_is_depth(unsigned format);
 /* A well-formed surface of a known format. */
 bool uam_gfxi_surface_ok(const uam_gfx_surface *s);
 /* The pixels a call may touch: the used surfaces' common part inside the scissor, [x0, x1) x
@@ -183,8 +220,7 @@ bool uam_gfxi_surface_ok(const uam_gfx_surface *s);
 typedef struct uam_gfxi_area { int32_t x0, y0, x1, y1; } uam_gfxi_area;
 uam_gfxi_area uam_gfxi_scissored(const uam_gfx_state *s, unsigned w, unsigned h);
 
-/* A colour as the surface's bytes; depth bits of a surface's word, and back. */
-void     uam_gfxi_encode(const uam_gfx_surface *s, const float rgba[4], uint8_t *px);
+/* The depth bits of a surface's word. */
 uint32_t uam_gfxi_depth_from(float z, unsigned format);
 
 /* Bytes through the device's callbacks, a failure counted. */
@@ -239,8 +275,6 @@ bool uam_gfxi_alpha(const uam_gfx_state *s, float a);
 bool uam_gfxi_tests(uam_gfx *g, bool front, float z, unsigned tx, unsigned ty);
 /* Write a pixel that passed: colour i to target i, blended and masked. */
 void uam_gfxi_output(uam_gfx *g, const float rgba[UAM_GFX_MAX_COLOR][4], unsigned tx, unsigned ty);
-/* The components `keep` of a colour surface's pixel as the bits they are in its bytes. */
-void uam_gfxi_keep_bytes(const uam_gfx_surface *s, unsigned keep, uint8_t *px);
 
 /* ---- a draw (draw.c, vertex.c, raster.c) ----------------------------------------------------- */
 
