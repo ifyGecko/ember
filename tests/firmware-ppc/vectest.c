@@ -5,8 +5,9 @@
  * registers lazily does), vector loads and stores at every offset, element loads and
  * stores, lvsl and lvsr, the logical instructions, vsel, the splats of immediates, the
  * VSCR, the integer arithmetic as the compiler's intrinsics and predicates use it (against
- * the same sums in scalar C), VRSAVE and the registers in problem state, the data-stream touches, and all 32
- * registers kept across interrupts.
+ * the same sums in scalar C), the permutes, packs, multiplies and sums across likewise,
+ * VRSAVE and the registers in problem state, the data-stream touches, and all 32 registers
+ * kept across interrupts.
  *
  * start.S has no vector at 0xF20: main copies the one at 0xD00 there.
  */
@@ -439,6 +440,248 @@ static void t_wide_shift(void)
     }
 }
 
+/* ---- permutes, packs, multiplies, sums: the intrinsics against scalar C ---- */
+
+typedef vector unsigned char vu8;
+typedef vector signed char vs8;
+typedef vector unsigned short vu16;
+typedef vector signed short vs16;
+typedef vector unsigned int vu32;
+typedef vector signed int vs32;
+#define U32(v) ((vu32)(v))
+
+#define SIXTEEN(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
+
+static void t_permute(void)
+{
+    for (unsigned round = 0; round < 12; round++) {
+        quad a, b, c, w[16];
+        operands(&a, &b, round);
+        operands(&c, &w[0], 0);
+        const vu8 x = (vu8)a.v, y = (vu8)b.v;
+        for (unsigned i = 0; i < 16; i++) {
+            const unsigned n = c.b[i] & 31;
+            w[0].b[i] = n < 16 ? a.b[n] : b.b[n - 16];
+        }
+        eq_quad(U32(vec_perm(x, y, (vu8)c.v)), &w[0], "vperm");
+        for (unsigned n = 0; n < 16; n++)
+            for (unsigned i = 0; i < 16; i++)
+                w[n].b[i] = n + i < 16 ? a.b[n + i] : b.b[n + i - 16];
+#define SLD(n) eq_quad(U32(vec_sld(x, y, n)), &w[n], "vsldoi");
+        SIXTEEN(SLD)
+        for (unsigned n = 0; n < 16; n++)
+            for (unsigned i = 0; i < 16; i++)
+                w[n].b[i] = b.b[n];
+#define SPLAT(n) eq_quad(U32(vec_splat(y, n)), &w[n], "vspltb");
+        SIXTEEN(SPLAT)
+        for (unsigned i = 0; i < 8; i++) {
+            w[0].h[i] = b.h[5];
+            w[1].w[i / 2] = b.w[2];
+            w[2].b[2 * i] = a.b[i];
+            w[2].b[2 * i + 1] = b.b[i];
+            w[3].b[2 * i] = a.b[8 + i];
+            w[3].b[2 * i + 1] = b.b[8 + i];
+            w[4].h[i] = i & 1 ? b.h[i / 2] : a.h[i / 2];
+            w[5].h[i] = i & 1 ? b.h[4 + i / 2] : a.h[4 + i / 2];
+            w[6].w[i / 2] = i & 2 ? b.w[i / 4] : a.w[i / 4];
+            w[7].w[i / 2] = i & 2 ? b.w[2 + i / 4] : a.w[2 + i / 4];
+        }
+        eq_quad(U32(vec_splat((vu16)b.v, 5)), &w[0], "vsplth");
+        eq_quad(vec_splat(b.v, 2), &w[1], "vspltw");
+        eq_quad(U32(vec_mergeh(x, y)), &w[2], "vmrghb");
+        eq_quad(U32(vec_mergel(x, y)), &w[3], "vmrglb");
+        eq_quad(U32(vec_mergeh((vu16)a.v, (vu16)b.v)), &w[4], "vmrghh");
+        eq_quad(U32(vec_mergel((vu16)a.v, (vu16)b.v)), &w[5], "vmrglh");
+        eq_quad(vec_mergeh(a.v, b.v), &w[6], "vmrghw");
+        eq_quad(vec_mergel(a.v, b.v), &w[7], "vmrglw");
+    }
+    /* what the two are for: an unaligned quadword, by lvsl and vperm */
+    fill();
+    for (int o = 0; o < 32; o++) {
+        quad w;
+        for (int i = 0; i < 16; i++)
+            w.b[i] = mem[o + i];
+        eq_quad(U32(vec_perm(vec_ld(o, mem), vec_ld(o + 15, mem), vec_lvsl(o, mem))), &w, "an unaligned load");
+    }
+}
+
+static void t_pack(void)
+{
+    vec_mtvscr(vec_splat_u32(0));
+    for (unsigned round = 0; round < 24; round++) {
+        quad a, b, w[15];
+        uint32_t sat[6] = { 0, 0, 0, 0, 0, 0 };
+        operands(&a, &b, round);
+        if (round & 4)   /* few of these saturate */
+            for (unsigned i = 0; i < 4; i++) {
+                a.w[i] = (uint32_t)((int32_t)a.w[i] >> 15);
+                b.w[i] &= 0x00FF007Fu;
+            }
+        for (unsigned i = 0; i < 16; i++) {
+            const uint16_t h = i < 8 ? a.h[i] : b.h[i - 8];
+            w[0].b[i] = (uint8_t)h;
+            w[1].b[i] = (uint8_t)clamp(h, 0, 255, &sat[0]);
+            w[2].b[i] = (uint8_t)clamp((int16_t)h, 0, 255, &sat[1]);
+            w[3].b[i] = (uint8_t)clamp((int16_t)h, -128, 127, &sat[2]);
+        }
+        for (unsigned i = 0; i < 8; i++) {
+            const uint32_t v = i < 4 ? a.w[i] : b.w[i - 4];
+            w[4].h[i] = (uint16_t)v;
+            w[5].h[i] = (uint16_t)(v > 0xFFFF ? 0xFFFF : v);
+            sat[3] |= v > 0xFFFF;
+            w[6].h[i] = (uint16_t)clamp((int32_t)v, 0, 0xFFFF, &sat[4]);
+            w[7].h[i] = (uint16_t)clamp((int32_t)v, -0x8000, 0x7FFF, &sat[5]);
+            w[8].h[i] = (uint16_t)((v >> 24 & 1) << 15 | (v >> 19 & 31) << 10 | (v >> 11 & 31) << 5 | (v >> 3 & 31));
+            w[9].h[i] = (uint16_t)(int8_t)b.b[i];
+            w[10].h[i] = (uint16_t)(int8_t)b.b[8 + i];
+        }
+        for (unsigned i = 0; i < 4; i++) {
+            const uint16_t p = b.h[i], q = b.h[4 + i];
+            w[11].w[i] = (uint32_t)(int16_t)p;
+            w[12].w[i] = (uint32_t)(int16_t)q;
+            w[13].w[i] = (p >> 15 ? 0xFF000000u : 0) | (p >> 10 & 31u) << 16 | (p >> 5 & 31u) << 8 | (p & 31u);
+            w[14].w[i] = (q >> 15 ? 0xFF000000u : 0) | (q >> 10 & 31u) << 16 | (q >> 5 & 31u) << 8 | (q & 31u);
+        }
+        eq_quad(U32(vec_pack((vu16)a.v, (vu16)b.v)), &w[0], "vpkuhum");
+        eq_quad(U32(vec_pack(a.v, b.v)), &w[4], "vpkuwum");
+        eq_quad(U32(vec_packpx(a.v, b.v)), &w[8], "vpkpx");
+        eq_quad(U32(vec_unpackh((vs8)b.v)), &w[9], "vupkhsb");
+        eq_quad(U32(vec_unpackl((vs8)b.v)), &w[10], "vupklsb");
+        eq_quad(U32(vec_unpackh((vs16)b.v)), &w[11], "vupkhsh");
+        eq_quad(U32(vec_unpackl((vs16)b.v)), &w[12], "vupklsh");
+        eq_quad(vec_unpackh((vector pixel)b.v), &w[13], "vupkhpx");
+        eq_quad(vec_unpackl((vector pixel)b.v), &w[14], "vupklpx");
+        eq(take_sat(), 0, "these leave SAT");
+        eq_quad(U32(vec_packs((vu16)a.v, (vu16)b.v)), &w[1], "vpkuhus");
+        eq(take_sat(), sat[0], "vpkuhus: SAT");
+        eq_quad(U32(vec_packsu((vs16)a.v, (vs16)b.v)), &w[2], "vpkshus");
+        eq(take_sat(), sat[1], "vpkshus: SAT");
+        eq_quad(U32(vec_packs((vs16)a.v, (vs16)b.v)), &w[3], "vpkshss");
+        eq(take_sat(), sat[2], "vpkshss: SAT");
+        eq_quad(U32(vec_packs(a.v, b.v)), &w[5], "vpkuwus");
+        eq(take_sat(), sat[3], "vpkuwus: SAT");
+        eq_quad(U32(vec_packsu((vs32)a.v, (vs32)b.v)), &w[6], "vpkswus");
+        eq(take_sat(), sat[4], "vpkswus: SAT");
+        eq_quad(U32(vec_packs((vs32)a.v, (vs32)b.v)), &w[7], "vpkswss");
+        eq(take_sat(), sat[5], "vpkswss: SAT");
+    }
+}
+
+static void t_multiply(void)
+{
+    vec_mtvscr(vec_splat_u32(0));
+    for (unsigned round = 0; round < 24; round++) {
+        quad a, b, c, w[11];
+        uint32_t sat[2] = { 0, 0 };
+        operands(&a, &b, round);
+        operands(&c, &w[0], round >> 2);
+        for (unsigned i = 0; i < 8; i++) {
+            const unsigned e = 2 * i, o = e + 1;
+            const int32_t p = (int16_t)a.h[i] * (int16_t)b.h[i], z = (int16_t)c.h[i];
+            w[0].h[i] = (uint16_t)(a.b[e] * b.b[e]);
+            w[1].h[i] = (uint16_t)(a.b[o] * b.b[o]);
+            w[2].h[i] = (uint16_t)((int8_t)a.b[e] * (int8_t)b.b[e]);
+            w[3].h[i] = (uint16_t)((int8_t)a.b[o] * (int8_t)b.b[o]);
+            w[8].h[i] = (uint16_t)clamp((p >> 15) + z, -0x8000, 0x7FFF, &sat[0]);
+            w[9].h[i] = (uint16_t)clamp(((p + 0x4000) >> 15) + z, -0x8000, 0x7FFF, &sat[1]);
+            w[10].h[i] = (uint16_t)((uint32_t)a.h[i] * b.h[i] + c.h[i]);
+        }
+        for (unsigned i = 0; i < 4; i++) {
+            const unsigned e = 2 * i, o = e + 1;
+            w[4].w[i] = (uint32_t)a.h[e] * b.h[e];
+            w[5].w[i] = (uint32_t)a.h[o] * b.h[o];
+            w[6].w[i] = (uint32_t)((int16_t)a.h[e] * (int16_t)b.h[e]);
+            w[7].w[i] = (uint32_t)((int16_t)a.h[o] * (int16_t)b.h[o]);
+        }
+        eq_quad(U32(vec_mule((vu8)a.v, (vu8)b.v)), &w[0], "vmuleub");
+        eq_quad(U32(vec_mulo((vu8)a.v, (vu8)b.v)), &w[1], "vmuloub");
+        eq_quad(U32(vec_mule((vs8)a.v, (vs8)b.v)), &w[2], "vmulesb");
+        eq_quad(U32(vec_mulo((vs8)a.v, (vs8)b.v)), &w[3], "vmulosb");
+        eq_quad(U32(vec_mule((vu16)a.v, (vu16)b.v)), &w[4], "vmuleuh");
+        eq_quad(U32(vec_mulo((vu16)a.v, (vu16)b.v)), &w[5], "vmulouh");
+        eq_quad(U32(vec_mule((vs16)a.v, (vs16)b.v)), &w[6], "vmulesh");
+        eq_quad(U32(vec_mulo((vs16)a.v, (vs16)b.v)), &w[7], "vmulosh");
+        eq_quad(U32(vec_mladd((vu16)a.v, (vu16)b.v, (vu16)c.v)), &w[10], "vmladduhm");
+        eq(take_sat(), 0, "these leave SAT");
+        eq_quad(U32(vec_madds((vs16)a.v, (vs16)b.v, (vs16)c.v)), &w[8], "vmhaddshs");
+        eq(take_sat(), sat[0], "vmhaddshs: SAT");
+        eq_quad(U32(vec_mradds((vs16)a.v, (vs16)b.v, (vs16)c.v)), &w[9], "vmhraddshs");
+        eq(take_sat(), sat[1], "vmhraddshs: SAT");
+    }
+}
+
+static uint32_t clamp_word(int64_t v, int64_t lo, int64_t hi, uint32_t *sat)
+{
+    if (v < lo || v > hi)
+        *sat = 1;
+    return (uint32_t)(v < lo ? lo : v > hi ? hi : v);
+}
+
+static void t_sum(void)
+{
+    const int64_t smin = -(int64_t)0x80000000u, smax = 0x7FFFFFFF, umax = 0xFFFFFFFFu;
+    vec_mtvscr(vec_splat_u32(0));
+    for (unsigned round = 0; round < 24; round++) {
+        quad a, b, c, w[11];
+        uint32_t sat[7] = { 0, 0, 0, 0, 0, 0, 0 };
+        int64_t all = 0;
+        operands(&a, &b, round);
+        operands(&c, &w[0], round >> 2);
+        for (unsigned i = 0; i < 4; i++) {
+            const int32_t sz = (int32_t)c.w[i];
+            uint32_t ub = 0, uh = 0, mb = 0, sh = 0;   /* modulo */
+            int64_t us = c.w[i], ss = sz, s4ub = c.w[i], s4sb = sz, s4sh = sz;
+            for (unsigned k = 4 * i; k < 4 * i + 4; k++) {
+                ub += (uint32_t)a.b[k] * b.b[k];
+                mb += (uint32_t)((int8_t)a.b[k] * (int32_t)b.b[k]);
+                s4ub += a.b[k];
+                s4sb += (int8_t)a.b[k];
+            }
+            for (unsigned k = 2 * i; k < 2 * i + 2; k++) {
+                const uint32_t u = (uint32_t)a.h[k] * b.h[k];
+                const int32_t s = (int16_t)a.h[k] * (int16_t)b.h[k];
+                uh += u;
+                sh += (uint32_t)s;
+                us += u;
+                ss += s;
+                s4sh += (int16_t)a.h[k];
+            }
+            w[0].w[i] = c.w[i] + ub;
+            w[1].w[i] = c.w[i] + mb;
+            w[2].w[i] = c.w[i] + uh;
+            w[3].w[i] = c.w[i] + sh;
+            w[4].w[i] = clamp_word(us, 0, umax, &sat[0]);
+            w[5].w[i] = clamp_word(ss, smin, smax, &sat[1]);
+            w[6].w[i] = clamp_word(s4ub, 0, umax, &sat[2]);
+            w[7].w[i] = clamp_word(s4sb, smin, smax, &sat[3]);
+            w[8].w[i] = clamp_word(s4sh, smin, smax, &sat[4]);
+            w[9].w[i] = i & 1 ? clamp_word((int64_t)(int32_t)a.w[i - 1] + (int32_t)a.w[i] + sz, smin, smax, &sat[5]) : 0;
+            w[10].w[i] = 0;
+            all += (int32_t)a.w[i];
+        }
+        w[10].w[3] = clamp_word(all + (int32_t)c.w[3], smin, smax, &sat[6]);
+        eq_quad(vec_msum((vu8)a.v, (vu8)b.v, c.v), &w[0], "vmsumubm");
+        eq_quad(U32(vec_msum((vs8)a.v, (vu8)b.v, (vs32)c.v)), &w[1], "vmsummbm");
+        eq_quad(vec_msum((vu16)a.v, (vu16)b.v, c.v), &w[2], "vmsumuhm");
+        eq_quad(U32(vec_msum((vs16)a.v, (vs16)b.v, (vs32)c.v)), &w[3], "vmsumshm");
+        eq(take_sat(), 0, "these leave SAT");
+        eq_quad(vec_msums((vu16)a.v, (vu16)b.v, c.v), &w[4], "vmsumuhs");
+        eq(take_sat(), sat[0], "vmsumuhs: SAT");
+        eq_quad(U32(vec_msums((vs16)a.v, (vs16)b.v, (vs32)c.v)), &w[5], "vmsumshs");
+        eq(take_sat(), sat[1], "vmsumshs: SAT");
+        eq_quad(vec_sum4s((vu8)a.v, c.v), &w[6], "vsum4ubs");
+        eq(take_sat(), sat[2], "vsum4ubs: SAT");
+        eq_quad(U32(vec_sum4s((vs8)a.v, (vs32)c.v)), &w[7], "vsum4sbs");
+        eq(take_sat(), sat[3], "vsum4sbs: SAT");
+        eq_quad(U32(vec_sum4s((vs16)a.v, (vs32)c.v)), &w[8], "vsum4shs");
+        eq(take_sat(), sat[4], "vsum4shs: SAT");
+        eq_quad(U32(vec_sum2s((vs32)a.v, (vs32)c.v)), &w[9], "vsum2sws");
+        eq(take_sat(), sat[5], "vsum2sws: SAT");
+        eq_quad(U32(vec_sums((vs32)a.v, (vs32)c.v)), &w[10], "vsumsws");
+        eq(take_sat(), sat[6], "vsumsws: SAT");
+    }
+}
+
 static volatile uint32_t user_vrsave;
 static quad user_v __attribute__((aligned(16)));
 
@@ -503,6 +746,10 @@ int main(void)
     run("halfwords", t_halfwords);
     run("words", t_words);
     run("wide shift", t_wide_shift);
+    run("permute", t_permute);
+    run("pack", t_pack);
+    run("multiply", t_multiply);
+    run("sum", t_sum);
     run("user", t_user);
     run("registers", t_registers);
     eq(n_other, 0, "other interrupts");
