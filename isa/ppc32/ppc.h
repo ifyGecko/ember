@@ -124,7 +124,8 @@ static inline uint32_t ppc_fpr_off(const ppc_layout *l, unsigned n) { return l->
 
 /*
  * cpu->priv tags translated code with the MSR bits lifted code depends on:
- * problem state (privileged instructions), floating point available, and single
+ * problem state (privileged instructions), floating point available, the 64-bit
+ * descriptor's computation mode (which data addresses depend on too), and single
  * step / branch trace (one instruction per block, then the trace exception); and
  * with the bits translation depends on besides the mappings: problem state and
  * instruction and data relocation (classic IR and DR, Book E's address spaces IS and
@@ -136,6 +137,7 @@ static inline uint32_t ppc_fpr_off(const ppc_layout *l, unsigned n) { return l->
 #define PPC_PRIV_BE 8u
 #define PPC_PRIV_IR 16u   /* MSR[IR], Book E MSR[IS] */
 #define PPC_PRIV_DR 32u   /* MSR[DR], Book E MSR[DS] */
+#define PPC_PRIV_SF 64u   /* MSR[SF]: 64-bit mode; never set on the 32-bit descriptor */
 
 /* cpu->code_key (ppc_update_code_key): the FPSCR enables an exception (VE, OE, UE, ZE or
  * XE), so the floating-point forms stay on the PPC_HELPER_FP helper (REDESIGN 20.16
@@ -314,8 +316,18 @@ static inline ppc_state *ppc_st(uam_cpu *cpu) { return (ppc_state *)cpu->isa_sta
 /* The 64-bit descriptor's hart. */
 static inline bool ppc_is64(const ppc_state *s) { return s->lay->reg_bits == 64; }
 
-/* v as a register of the hart, a pc or an effective address holds it: reg_bits wide. */
+/* v as a register of the hart holds it: reg_bits wide. */
 static inline uint64_t ppc_reg_val(const ppc_state *s, uint64_t v) { return v & uam_mask(s->lay->reg_bits); }
+
+/* The hart runs in 32-bit mode of a 64-bit processor. */
+static inline bool ppc_narrow(const ppc_state *s) { return ppc_is64(s) && !(s->s.msr & MSR_SF); }
+
+/* v as a pc or an effective address in the mode the hart runs in: in 32-bit mode the high
+ * half is cleared for every use but an update form's rA. */
+static inline uint64_t ppc_ea_val(const ppc_state *s, uint64_t v)
+{
+    return ppc_narrow(s) ? (uint32_t)v : ppc_reg_val(s, v);
+}
 
 /* ppc_lift.c */
 uam_status ppc_lift(uam_lift_ctx *lc);

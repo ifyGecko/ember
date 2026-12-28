@@ -231,12 +231,15 @@ static __attribute__((noinline)) uam_status xlate_scoped(uam_cpu *cpu, uint32_t 
 /*
  * The 64-bit descriptor's: with translation off the real address is the effective address
  * without its two high bits (bit 0 only says whether the hypervisor's offset, which is
- * zero here, applies; bit 1 is ignored). With it on there is no translation to find.
+ * zero here, applies; bit 1 is ignored). With it on there is no translation to find. In
+ * 32-bit mode an effective address has 32 bits: the second half of an access that crosses
+ * 4 GiB, which the executor asks for at 2^32, is at 0.
  */
 static uam_status xlate64(uam_cpu *cpu, uint64_t ea, bool fetch, uam_xlate *out)
 {
     out->fixed = false;
     out->regs_only = false;
+    ea = ppc_ea_val(ppc_st(cpu), ea);
     if (ppc_st(cpu)->s.msr & (fetch ? MSR_IR : MSR_DR)) {
         out->fault = PPC_XF_NOPTE;
         return UAM_ERR_XLATE;

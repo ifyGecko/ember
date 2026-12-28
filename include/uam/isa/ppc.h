@@ -36,16 +36,23 @@
  *                        bits wide; the doubleword instructions exist (loads and
  *                        stores, ldarx/stdcx., rotates, shifts, multiplies, divides,
  *                        compares and traps), and the word forms leave in a GPR's high
- *                        half what the architecture says. Interrupts are taken at
- *                        0x0000000000000nnn.
+ *                        half what the architecture says; the FPU converts to and
+ *                        from doublewords (fctid, fctidz, fcfid). Interrupts are taken
+ *                        at 0x0000000000000nnn.
  *
- *   So far the processor is always in 64-bit mode (MSR[SF] reads 1) and in hypervisor
- *   state (MSR[HV] reads 1, and gives no resource of its own), and addresses are real
- *   ones: the low 62 bits of the effective address, HRMOR being zero. An access made with
- *   MSR[IR] or MSR[DR] set takes the instruction or data storage interrupt for "no
- *   translation". rfid, mtmsrd, the segment lookaside buffer's instructions and AltiVec
- *   are illegal; so are rfi and the segment register instructions, which a 64-bit
- *   processor does not have.
+ *   MSR[SF] chooses the computation mode. In 32-bit mode every instruction exists and
+ *   gives the GPRs what it gives in 64-bit mode; memory is addressed by, and branches go
+ *   to, the low 32 bits of an address, which wraps at 4 GiB; LR, SRR0 and DAR are written
+ *   with a zero high half; CR0 by Rc and the CA and OV of additions and subtractions are
+ *   those of the low word, and branches test the low word of CTR. Interrupts are taken in
+ *   64-bit mode.
+ *
+ *   So far the processor is always in hypervisor state (MSR[HV] reads 1, and gives no
+ *   resource of its own), and addresses are real ones: the low 62 bits of the effective
+ *   address, HRMOR being zero. An access made with MSR[IR] or MSR[DR] set takes the
+ *   instruction or data storage interrupt for "no translation". rfid, the segment
+ *   lookaside buffer's instructions and AltiVec are illegal; so are rfi and the segment
+ *   register instructions, which a 64-bit processor does not have.
  *
  *   Results the architecture leaves undefined: mulhw, mulhwu, divw and divwu clear the
  *   high half of rD; a division by zero gives all ones in the quotient's width, the most

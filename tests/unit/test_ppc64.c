@@ -6,8 +6,11 @@
  * interpreter and the JIT (lifted_pin.h) over edge operands: shift counts of 0, 63, 64 and
  * more, masks that wrap, division by zero and overflow, carries across bit 32 and out of
  * bit 0, the record and OE forms. The expected values come from a model of its own below,
- * which works bit by bit or in 128 bits as the books' definitions do. Then loads and stores
- * at addresses above 4 GiB, reservations, branches, traps and interrupts, the MSR, the CPU
+ * which works bit by bit or in 128 bits as the books' definitions do. All of that in
+ * 64-bit and in 32-bit mode, from the same code addresses, so that translated code is
+ * told apart by the mode. Then loads and stores at addresses above 4 GiB, what wraps at
+ * 4 GiB in 32-bit mode, mode switches inside and between blocks, the conversions between
+ * doublewords and floating point, reservations, branches, traps and interrupts, the MSR, the CPU
  * model's refusals, the "spr" space, a snapshot, and a 64-bit big-endian ELF image.
  */
 #include <stdio.h>
@@ -51,12 +54,15 @@ __extension__ typedef unsigned __int128 u128;
 #define MSR_ME 0x1000u
 #define MSR_IR 0x20u
 #define MSR_DR 0x10u
+#define MSR_RI 0x2u
+#define TOP UINT64_C(0xFFFFF000)        /* the last page below 4 GiB, RAM too */
 #define TRAP_WORD 0x7FE00008u
 
-enum { R_PC = 64, R_MSR, R_CR, R_LR, R_CTR, R_XER };   /* the debugger's numbers */
+enum { R_F = 32, R_PC = 64, R_MSR, R_CR, R_LR, R_CTR, R_XER, R_FPSCR };   /* the debugger's numbers */
 
 typedef struct mach { uam_machine *m; lp_ctx lp; int jit; } mach;
 static mach M[2];
+static bool m32;                          /* the machines are in 32-bit mode */
 
 static uint64_t reg(uam_machine *m, unsigned n)
 {
@@ -69,6 +75,13 @@ static void set(uam_machine *m, unsigned n, uint64_t v)
 {
     uam_cpu *c = uam_machine_cpu(m, 0);
     CHECK(c->isa->gdb->write_reg(c, n, v), "register %u", n);
+    uam_cpu_regs_written(c);
+}
+static void mode(bool narrow)
+{
+    m32 = narrow;
+    for (int k = 0; k < 2; k++)
+        set(M[k].m, R_MSR, narrow ? 0 : MSR_SF);
 }
 static uint64_t sysr(uam_machine *m, uint32_t id)
 {
@@ -101,6 +114,7 @@ static uam_machine *machine(const uam_ppc_config *cfg, int jit)
     uam_machine *m = tm_new(&uam_isa_ppc64);
     if (!m || uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 4 << 20) != UAM_OK
         || uam_bus_map_ram(uam_machine_bus(m), "high", HIGH, 1 << 20) != UAM_OK
+        || uam_bus_map_ram(uam_machine_bus(m), "top", TOP, 0x1000) != UAM_OK
         || (cfg && uam_ppc_configure(uam_machine_hart(m, 0), cfg) != UAM_OK)
         || (jit && !uam_machine_set_jit(m, true))) {
         fprintf(stderr, "machine init failed\n");
@@ -136,17 +150,18 @@ static void one(const char *name, uint32_t insn, in x, out want, unsigned crf)
         if (want.cr >= 0)
             wcr = (wcr & ~(UINT64_C(0xF) << (28 - 4 * crf))) | (uint64_t)want.cr << (28 - 4 * crf);
         CHECK(r == LP_DONE && d == want.d && xer == wxer && cr == wcr,
-              "%s %s (%08x) a=%016llx b=%016llx d=%016llx: run %d, %016llx xer %08llx cr %08llx, want "
-              "%016llx xer %08llx cr %08llx", k ? "jit" : "interp", name, insn, (unsigned long long)x.a,
+              "%s-%d %s (%08x) a=%016llx b=%016llx d=%016llx: run %d, %016llx xer %08llx cr %08llx, want "
+              "%016llx xer %08llx cr %08llx", k ? "jit" : "interp", m32 ? 32 : 64, name, insn, (unsigned long long)x.a,
               (unsigned long long)x.b, (unsigned long long)x.d, r, (unsigned long long)d,
               (unsigned long long)xer, (unsigned long long)cr, (unsigned long long)want.d,
               (unsigned long long)wxer, (unsigned long long)wcr);
     }
 }
 
-static int cr_of(int64_t v, unsigned so) { return (v < 0 ? 8 : v > 0 ? 4 : 2) | (int)so; }
+/* A result against 0: in 32-bit mode its low word. */
+static int cr_of(int64_t v, unsigned so) { v = m32 ? (int32_t)v : v; return (v < 0 ? 8 : v > 0 ? 4 : 2) | (int)so; }
 
-/* The insn with and without Rc: CR0 is the signed 64-bit result against 0. */
+/* The insn with and without Rc. */
 static void both_rc(const char *name, uint32_t insn, in x, out w)
 {
     w.cr = -1;
@@ -183,12 +198,21 @@ static void test_addsub(void)
             unsigned c = T[t].c == 2 ? x.ca : (unsigned)T[t].c;
             u128 u = (u128)a + b + c;
             s128 s = (s128)(int64_t)a + (int64_t)b + c;
-            out w = { .d = (uint64_t)u, .so = x.so, .ca = T[t].ca ? (unsigned)(u >> 64) : x.ca };
+            out w = { .d = (uint64_t)u, .so = x.so };
+            bool ov = s != (int64_t)(uint64_t)u;
+            if (m32) {      /* CA and OV of the low words */
+                u = (u128)(uint32_t)a + (uint32_t)b + c;
+                s = (s128)(int32_t)a + (int32_t)b + c;
+                ov = s != (int32_t)(uint32_t)u;
+            }
+            w.ca = T[t].ca ? (unsigned)(u >> (m32 ? 32 : 64)) : x.ca;
             both_rc(T[t].n, insn, x, w);
-            w.ov = s != (int64_t)(uint64_t)u;
+            w.ov = ov;
             w.so |= w.ov;
             both_rc(T[t].n, insn | OE_BIT, x, w);
         }
+#define CA(a, b, c) (m32 ? (unsigned)(((uint64_t)(uint32_t)(a) + (uint32_t)(b) + (c)) >> 32) \
+                       : (unsigned)(((u128)(uint64_t)(a) + (uint64_t)(b) + (c)) >> 64))
     /* the immediates: SIMM is sign-extended to 64 bits, addis' shifted word too */
     static const uint32_t S[] = { 0, 1, 0x7FFF, 0x8000, 0xFFFF };
     for (size_t i = 0; i < NV; i++) for (size_t j = 0; j < UAM_ARRAY_LEN(S); j++) {
@@ -199,11 +223,11 @@ static void test_addsub(void)
         w.d = x.a + si * 65536; one("addis", 15u << 26 | (uint32_t)f, x, w, 0);
         w.d = (uint64_t)((s128)(int64_t)x.a * (int64_t)si); one("mulli", 7u << 26 | (uint32_t)f, x, w, 0);
         u128 u = (u128)x.a + si;
-        w.d = (uint64_t)u; w.ca = (unsigned)(u >> 64); one("addic", 12u << 26 | (uint32_t)f, x, w, 0);
+        w.d = (uint64_t)u; w.ca = CA(x.a, si, 0u); one("addic", 12u << 26 | (uint32_t)f, x, w, 0);
         w.cr = cr_of((int64_t)w.d, 1); one("addic.", 13u << 26 | (uint32_t)f, x, w, 0);
         w.cr = -1;
         u = (u128)(uint64_t)~x.a + si + 1;
-        w.d = (uint64_t)u; w.ca = (unsigned)(u >> 64); one("subfic", 8u << 26 | (uint32_t)f, x, w, 0);
+        w.d = (uint64_t)u; w.ca = CA(~x.a, si, 1u); one("subfic", 8u << 26 | (uint32_t)f, x, w, 0);
     }
 }
 
@@ -440,8 +464,10 @@ static uint32_t XM(unsigned xo) { return 31u << 26 | 3 << 21 | 4 << 16 | 5 << 11
 
 static void test_memory(void)
 {
-    /* The two high bits of an effective address do not reach the bus; the rest does. */
-    const uint64_t pa = HIGH + 0x200, ea = pa | UINT64_C(3) << 62, D1 = 0x8182838485868788, D2 = 0xF1F2F3F4F5F6F7F8;
+    /* The two high bits of an effective address do not reach the bus; the rest does. In
+     * 32-bit mode no bit of the high half does, and an update form still writes all 64. */
+    const uint64_t base = m32 ? 0x8000 : HIGH, junk = m32 ? UINT64_C(0xDEADBEEF00000000) : UINT64_C(3) << 62;
+    const uint64_t pa = base + 0x200, ea = pa | junk, D1 = 0x8182838485868788, D2 = 0xF1F2F3F4F5F6F7F8;
     static const struct { const char *n; uint32_t i, x; uint64_t want; bool upd; } L[] = {
         { "ld", 58, 21, 0x8182838485868788, 0 },  { "ldu", 58, 53, 0x8182838485868788, 1 },
         { "lwa", 58, 341, 0xFFFFFFFF81828384, 0 }, { "lwz", 32, 23, 0x81828384, 0 },
@@ -510,26 +536,27 @@ static void test_memory(void)
         CHECK(seq(k, &w, 1, NULL) == LP_DONE, "stswx ran");
         EQ64(get(m, pa + 0x10), 0x8182838485868700, "stswx");
         /* dcbz: 128 bytes */
-        for (unsigned o = 0; o < 0x180; o += 8) put(m, HIGH + 0x400 + o, 8, D1);
+        for (unsigned o = 0; o < 0x180; o += 8) put(m, base + 0x400 + o, 8, D1);
         w = 31u << 26 | 4 << 16 | 5 << 11 | 1014 << 1;
-        set(m, 4, (HIGH + 0x4C5)); set(m, 5, 0);
+        set(m, 4, (base + 0x4C5) | junk); set(m, 5, 0);
         CHECK(seq(k, &w, 1, NULL) == LP_DONE, "dcbz ran");
-        EQ64(get(m, HIGH + 0x478), D1, "before the block"); EQ64(get(m, HIGH + 0x480), 0, "its start");
-        EQ64(get(m, HIGH + 0x4F8), 0, "its end"); EQ64(get(m, HIGH + 0x500), D1, "after it");
+        EQ64(get(m, base + 0x478), D1, "before the block"); EQ64(get(m, base + 0x480), 0, "its start");
+        EQ64(get(m, base + 0x4F8), 0, "its end"); EQ64(get(m, base + 0x500), D1, "after it");
     }
 }
 
 static void test_reservation(void)
 {
+    const uint64_t base = m32 ? 0x8000 : HIGH, junk = m32 ? UINT64_C(0xDEADBEEF00000000) : 0;
     const uint32_t ldarx = XM(84), stdcx = 31u << 26 | 6 << 21 | 4 << 16 | 5 << 11 | 214 << 1 | 1;
     for (int k = 0; k < 2; k++) {
         uam_machine *m = M[k].m;
-        put(m, HIGH + 0x600, 8, 0x1122334455667788);
-        set(m, 4, HIGH); set(m, 5, 0x600); set(m, 6, 0x99AABBCCDDEEFF00); set(m, R_XER, 0x80000000u); set(m, R_CR, 0);
+        put(m, base + 0x600, 8, 0x1122334455667788);
+        set(m, 4, base | junk); set(m, 5, 0x600); set(m, 6, 0x99AABBCCDDEEFF00); set(m, R_XER, 0x80000000u); set(m, R_CR, 0);
         const uint32_t p[] = { ldarx, stdcx };
         CHECK(seq(k, p, 2, NULL) == LP_DONE, "ldarx stdcx.");
         EQ64(reg(m, 3), 0x1122334455667788, "ldarx");
-        EQ64(get(m, HIGH + 0x600), 0x99AABBCCDDEEFF00, "stdcx. stored");
+        EQ64(get(m, base + 0x600), 0x99AABBCCDDEEFF00, "stdcx. stored");
         EQ64(reg(m, R_CR) >> 28, 3, "stdcx.: EQ and SO");
         set(m, 6, 1);
         const uint32_t q[] = { ldarx, stdcx, stdcx };
@@ -650,7 +677,7 @@ static void test_branches(void)
 static void test_illegal(void)
 {
     static const struct { const char *n; uint32_t w; } T[] = {
-        { "rfi", 0x4C000064u }, { "rfid", 0x4C000024u }, { "mtmsrd", 0x7C600164u },
+        { "rfi", 0x4C000064u }, { "rfid", 0x4C000024u },
         { "mfsr", 0x7C6004A6u }, { "mtsr", 0x7C6001A4u }, { "mfsrin", 0x7C602D26u }, { "mtsrin", 0x7C6029E4u },
         { "slbia", 0x7C0003E4u }, { "ldu r3,8(0)", 0xE8600009u }, { "stdux r3,0,r5", 0x7C60296Au },
         { "58 with 3", 0xE8640003u }, { "62 with 2", 0xF8640002u }, { "30 with 5", 0x78830014u },
@@ -659,6 +686,371 @@ static void test_illegal(void)
     for (int k = 0; k < 2; k++) for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) {
         CHECK(seq(k, &T[t].w, 1, NULL) == LP_FAULT, "%s is illegal", T[t].n);
         EQ64(M[k].lp.exc.tval, T[t].w, "the instruction in tval");
+    }
+}
+
+/* ---- 32-bit mode --------------------------------------------------------------------- */
+
+#define MTMSRD(r, l) (0x7C000164u | (uint32_t)(r) << 21 | (uint32_t)(l) << 16)
+#define NOP 0x60000000u
+static uint32_t ADDI(unsigned d, unsigned a, int v) { return D(14, d, a, (unsigned)v); }
+
+static void place(uam_machine *m, uint64_t pa, const uint32_t *w, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        put(m, pa + 4 * i, 4, w[i]);
+}
+
+/* Branches, LR and CTR in 32-bit mode. */
+static void test_narrow_branches(void)
+{
+    const uint64_t junk = UINT64_C(0xABCDEF0100000000);
+    for (int k = 0; k < 2; k++) {
+        uam_machine *m = M[k].m;
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        uint64_t at;
+        put(m, 0x9000, 4, 0x4E800020u);                          /* blr */
+        const uint32_t p[] = { SPR(467, 4, 9), 0x4E800421u, SPR(339, 3, 9) };   /* mtctr bctrl mfctr */
+        set(m, 4, junk | 0x9003);
+        CHECK(seq(k, p, 3, &at) == LP_DONE, "bctrl in 32-bit mode");
+        EQ64(reg(m, R_LR), at + 8, "LR");
+        EQ64(reg(m, 3), junk | 0x9003, "CTR keeps its high half");
+        /* blr drops LR's high half; blrl links */
+        const uint32_t q[] = { SPR(467, 4, 8), 0x4E800021u };
+        set(m, 4, junk | 0x9000);
+        put(m, 0x9000, 4, 0x4E800020u);
+        CHECK(seq(k, q, 2, &at) == LP_DONE, "blrl in 32-bit mode");
+        EQ64(reg(m, R_LR), at + 8, "blrl's LR");
+        /* CTR: all of it counts, its low word is tested */
+        static const struct { uint64_t ctr; bool z; } T[] = {
+            { 1, true }, { 0x100000001, true }, { 0x100000000, false }, { 0, false }, { 0xFFFFFFFF00000002, false } };
+        for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) for (int z = 0; z < 2; z++) {
+            const uint32_t w[] = { z ? 0x42400008u : 0x42000008u, TRAP_WORD, NOP };
+            set(m, R_CTR, T[t].ctr);
+            seq(k, w, 3, &at);
+            EQ64(c->pc, (T[t].z == (z != 0)) ? at + 12 : at + 4, z ? "bdz" : "bdnz");
+            EQ64(reg(m, R_CTR), T[t].ctr - 1, "CTR");
+        }
+    }
+}
+
+/* What runs through 4 GiB: at HIGH in 64-bit mode, at 0 in 32-bit mode. */
+static void test_wrap(void)
+{
+    const uint64_t after = m32 ? 0 : HIGH, junk = m32 ? UINT64_C(0x7777777700000000) : 0;
+    const uint64_t D1 = 0x8182838485868788, D2 = 0x9192939495969798, D3 = 0xA1A2A3A4A5A6A7A8;
+    for (int k = 0; k < 2; k++) {
+        uam_machine *m = M[k].m;
+        const uint32_t tail[] = { ADDI(3, 3, 2), ADDI(3, 3, 3) }, zero[] = { ADDI(3, 3, 0x10), TRAP_WORD },
+                       high[] = { ADDI(3, 3, 0x20), TRAP_WORD };
+        uam_hart_flush(uam_machine_hart(m, 0));
+        place(m, TOP + 0xFF8, tail, 2); place(m, 0, zero, 2); place(m, HIGH, high, 2);
+        for (int rep = 0; rep < 3; rep++) {
+            set(m, 3, 0);
+            CHECK(lp_run(&M[k].lp, TOP + 0xFF8, after + 4) == LP_DONE, "falling through 4 GiB");
+            EQ64(reg(m, 3), m32 ? 0x15 : 0x25, "the code after 4 GiB");
+        }
+        /* a call from the last word: its target and its LR */
+        const uint32_t call[] = { NOP, 0x48000009u };                    /* bl +8, to 4 */
+        place(m, TOP + 0xFF8, call, 2);
+        CHECK(lp_run(&M[k].lp, TOP + 0xFF8, after + 4) == LP_DONE, "bl past 4 GiB");
+        EQ64(reg(m, R_LR), after, "its LR");
+        /* backwards from 0, and an absolute target sign-extended */
+        const uint32_t back[] = { 0x4BFFFFF8u, TRAP_WORD };              /* b -8 */
+        place(m, after, back, 2);
+        put(m, TOP + 0xFF8, 4, TRAP_WORD);
+        CHECK(lp_run(&M[k].lp, after, TOP + 0xFF8) == LP_DONE, "b backwards through 4 GiB");
+        if (m32) {
+            put(m, after, 4, 0x4BFFFFFAu);                               /* ba -8 */
+            CHECK(lp_run(&M[k].lp, after, TOP + 0xFF8) == LP_DONE, "ba -8");
+        }
+        /* data: every form that can straddle */
+        put(m, TOP + 0xFF8, 8, D1); put(m, 0, 8, D2); put(m, HIGH, 8, D3);
+        const uint64_t next = m32 ? D2 : D3, ea = junk | (TOP + 0xFFC);
+        const uint64_t str = D1 << 32 | next >> 32;
+        static const struct { const char *n; uint32_t w; unsigned sh, wd; } L[] = {
+            { "ld", 0xE8640000u, 0, 64 }, { "ldx", 0x7C64282Au, 0, 64 }, { "ldu", 0xE8640001u, 0, 64 },
+        };
+        for (size_t t = 0; t < UAM_ARRAY_LEN(L); t++) {
+            set(m, 4, ea); set(m, 5, 0);
+            CHECK(seq(k, &L[t].w, 1, NULL) == LP_DONE, "%s ran", L[t].n);
+            EQ64(reg(m, 3), str, L[t].n);
+        }
+        uint32_t w = D(32, 3, 4, 2);                                       /* lwz at -2 */
+        set(m, 4, ea);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lwz across");
+        EQ64(reg(m, 3), (uint32_t)(D1 << 16 | next >> 48), "lwz across 4 GiB");
+        w = D(46, 28, 4, 0);                                               /* lmw r28: 4 words */
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lmw across");
+        EQ64(reg(m, 28), (uint32_t)D1, "lmw before"); EQ64(reg(m, 29), next >> 32, "lmw after");
+        EQ64(reg(m, 30), (uint32_t)next, "lmw after");
+        w = 31u << 26 | 28 << 21 | 4 << 16 | 8 << 11 | 597 << 1;           /* lswi r28,r4,8 */
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lswi across");
+        EQ64(reg(m, 28), (uint32_t)D1, "lswi before"); EQ64(reg(m, 29), next >> 32, "lswi after");
+        w = 31u << 26 | 28 << 21 | 4 << 16 | 5 << 11 | 533 << 1;           /* lswx */
+        set(m, R_XER, 8); set(m, 29, 0);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lswx across");
+        EQ64(reg(m, 29), next >> 32, "lswx after");
+        w = 50u << 26 | 1 << 21 | 4 << 16;                                 /* lfd f1 */
+        set(m, R_MSR, (m32 ? 0 : MSR_SF) | MSR_FP);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lfd across");
+        EQ64(reg(m, R_F + 1), str, "lfd across 4 GiB");
+        w = 54u << 26 | 1 << 21 | 4 << 16;                                 /* stfd f1 */
+        set(m, R_F + 1, 0x1112131415161718);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "stfd across");
+        EQ64(get(m, after) >> 32, 0x15161718, "stfd's second word"); EQ64(get(m, m32 ? HIGH : 0), m32 ? D3 : D2, "the other place");
+        mode(m32);
+        w = 62u << 26 | 3 << 21 | 4 << 16;                                 /* std r3 */
+        set(m, 3, 0x2122232425262728);
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "std across");
+        EQ64(get(m, TOP + 0xFF8), (D1 & ~UINT64_C(0xFFFFFFFF)) | 0x21222324, "std before");
+        EQ64(get(m, after) >> 32, 0x25262728, "std after"); EQ64(get(m, m32 ? HIGH : 0), m32 ? D3 : D2, "the other place");
+        /* the effective address itself wraps */
+        w = D(32, 3, 4, 0x100);
+        put(m, after + 0x80, 8, D1);
+        set(m, 4, junk | (TOP + 0xF80));
+        CHECK(seq(k, &w, 1, NULL) == LP_DONE, "lwz past");
+        EQ64(reg(m, 3), D1 >> 32, "an address past 4 GiB");
+        put(m, 0, 8, 0); put(m, HIGH, 8, 0);
+    }
+}
+
+/* mtmsrd: what it writes, and the mode of the code after it, in one block and across. */
+static void test_mode_switch(void)
+{
+    for (int k = 0; k < 2; k++) {
+        uam_machine *m = M[k].m;
+        /* 2^31 + 2^31 is 2^32: positive in 64-bit mode; 0, with a carry, in 32-bit mode. */
+        const uint32_t addc = 31u << 26 | 3 << 21 | 4 << 16 | 5 << 11 | 10 << 1 | 1;     /* addc. r3,r4,r5 */
+        const uint32_t adde = 31u << 26 | 10 << 21 | 10 << 16 | 202 << 1, add7 = 31u << 26 | 11 << 21 | 11 << 16 | 7 << 11 | 266 << 1;
+        const uint32_t mfcr = 31u << 26 | 7 << 21 | 19 << 1;
+        const uint32_t in_[] = { SPR(467, 9, 9), MTMSRD(6, 0), addc, adde, mfcr, add7, MTMSRD(8, 0), addc, adde, mfcr,
+                                add7, 0x42000000u | (0xFFFC & (0u - 40)) };              /* bdnz to the first mtmsrd */
+        const uint32_t f[] = { addc, adde, mfcr, add7, 0x4E800020u };
+        place(m, 0x9100, f, 5);
+        const uint32_t out_[] = { SPR(467, 9, 9), MTMSRD(6, 0), 0x48009103u, MTMSRD(8, 0), 0x48009103u,   /* bla 0x9100 */
+                                  0x42000000u | (0xFFFC & (0u - 16)) };
+        for (int far = 0; far < 2; far++) {
+            mode(false);
+            set(m, 4, 0x80000000u); set(m, 5, 0x80000000u); set(m, 6, 0); set(m, 8, MSR_SF);
+            set(m, 9, 60); set(m, 10, 0); set(m, 11, 0); set(m, R_CR, 0); set(m, R_XER, 0);
+            uint64_t at;
+            CHECK((far ? seq(k, out_, 6, &at) : seq(k, in_, 12, &at)) == LP_DONE, "a loop of two modes");
+            EQ64(reg(m, 10), 60, "a carry in each 32-bit half of it");
+            EQ64(reg(m, 11), UINT64_C(60) * 0x60000000, "CR0 by mode");
+            EQ64(sysr(m, SR_MSR), MSR_SF | MSR_HV, "back in 64-bit mode");
+        }
+        /* from above 4 GiB: the next instruction is at the low half of the address */
+        const uint32_t sw = MTMSRD(6, 0);
+        put(m, HIGH + 0x9200, 4, sw); put(m, HIGH + 0x9204, 4, 0x48000000u); put(m, 0x9204, 4, TRAP_WORD);
+        CHECK(lp_run(&M[k].lp, HIGH + 0x9200, 0x9204) == LP_DONE, "mtmsrd above 4 GiB to 32-bit mode");
+        mode(false);
+        put(m, HIGH + 0x9210, 4, sw); put(m, HIGH + 0x9214, 4, TRAP_WORD);
+        set(m, 6, MSR_SF >> 1);              /* bit 1 sets SF as bit 0 does */
+        CHECK(lp_run(&M[k].lp, HIGH + 0x9210, HIGH + 0x9214) == LP_DONE, "mtmsrd above 4 GiB to 64-bit mode");
+        /* the bits it writes: not HV, not ME; L = 1: EE and RI alone */
+        static const struct { uint64_t was, rs; unsigned l; uint64_t want; } T[] = {
+            { MSR_SF | MSR_ME, MSR_FP, 0, MSR_HV | MSR_ME | MSR_FP },
+            { MSR_SF, MSR_SF | MSR_ME | MSR_RI, 0, MSR_SF | MSR_HV | MSR_RI },
+            { 0, MSR_SF >> 1, 0, MSR_SF | MSR_HV },
+            { MSR_SF, MSR_SF | MSR_PR, 0, MSR_SF | MSR_HV | MSR_PR | MSR_EE | MSR_IR | MSR_DR },
+            { MSR_SF | MSR_FP | MSR_ME, MSR_EE | MSR_RI | MSR_PR, 1, MSR_SF | MSR_HV | MSR_FP | MSR_ME | MSR_EE | MSR_RI },
+            { MSR_EE | MSR_RI, MSR_SF, 1, MSR_HV },
+        };
+        for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) {
+            uint64_t at;
+            const uint32_t w = MTMSRD(3, T[t].l);
+            seq(k, &w, 1, &at);             /* places it */
+            set(m, R_MSR, T[t].was); set(m, 3, T[t].rs);
+            uam_machine_cpu(m, 0)->pc = at;
+            uam_machine_run(m, 1);
+            EQ64(sysr(m, SR_MSR), T[t].want, "mtmsrd");
+            EQ64(uam_machine_cpu(m, 0)->pc, at + 4, "mtmsrd: the next instruction");
+        }
+        mode(false);
+    }
+}
+
+/* ---- the conversions between doublewords and floating point ------------------------ */
+
+#define F_FX  0x80000000u
+#define F_XX  0x02000000u
+#define F_XSN 0x01000000u
+#define F_FR  0x00040000u
+#define F_FI  0x00020000u
+#define F_CVI 0x00000100u
+#define F_FPRF 0x0001F000u
+#define F_INV 0x01F80700u
+
+/* Whether to round a magnitude up: rem of 2^cut left over, below it an odd or even one. */
+static bool up(unsigned rn, bool neg, bool odd, u128 rem, u128 half)
+{
+    switch (rn) {
+    case 0:  return rem > half || (rem == half && odd);
+    case 1:  return false;
+    case 2:  return rem != 0 && !neg;
+    default: return rem != 0 && neg;
+    }
+}
+
+/* The FPSCR after an operation from f with exceptions `ex`, FR, FI and (class) FPRF. */
+static uint32_t fpscr_after(uint32_t f, uint32_t ex, bool fr, bool fi, int fprf)
+{
+    if (ex & ~f)
+        f |= F_FX;
+    f = (f | ex) & ~(F_FR | F_FI);
+    f |= (fr ? F_FR : 0) | (fi ? F_FI : 0);
+    if (fprf >= 0)
+        f = (f & ~F_FPRF) | (uint32_t)fprf << 12;
+    f &= ~0x60000000u;
+    if (f & F_INV)
+        f |= 0x20000000u;
+    if (((f & 0x20000000u) && (f & 0x80)) || ((f >> 25 & 0x1F) & (f >> 3 & 0x1F) & 0xF))
+        f |= 0x40000000u;
+    return f;
+}
+
+static uint64_t m_fcfid(int64_t v, uint32_t f, uint32_t *fo)
+{
+    const bool neg = v < 0;
+    const uint64_t a = neg ? 0 - (uint64_t)v : (uint64_t)v;
+    if (!a) {
+        *fo = fpscr_after(f, 0, false, false, 2);
+        return 0;
+    }
+    unsigned len = 64 - lead(a, 64), e = len - 1;
+    uint64_t q = len <= 53 ? a << (53 - len) : a >> (len - 53);
+    bool fr = false, fi = false;
+    if (len > 53) {
+        const unsigned cut = len - 53;
+        const uint64_t rem = a & ((UINT64_C(1) << cut) - 1);
+        fi = rem != 0;
+        fr = up(f & 3, neg, q & 1, rem, UINT64_C(1) << (cut - 1));
+        q += fr;
+        if (q >> 53) { q >>= 1; e++; }
+    }
+    *fo = fpscr_after(f, fi ? F_XX : 0, fr, fi, neg ? 8 : 4);
+    return (uint64_t)neg << 63 | (uint64_t)(e + 1023) << 52 | (q & ((UINT64_C(1) << 52) - 1));
+}
+
+/* false: an enabled invalid operation, frD stays. */
+static bool m_fctid(uint64_t x, bool trunc, uint32_t f, uint32_t *fo, uint64_t *r)
+{
+    const bool neg = x >> 63;
+    const int e = (int)(x >> 52 & 0x7FF);
+    const uint64_t m = (x & ((UINT64_C(1) << 52) - 1)) | (uint64_t)(e != 0) << 52;
+    const unsigned rn = trunc ? 1 : f & 3;
+    uint32_t ex = F_CVI;
+    u128 n = 0;
+    bool fr = false, fi = false, ok = false;
+    if (e == 0x7FF && m << 12) {
+        if (!(m >> 51 & 1))
+            ex |= F_XSN;
+        *r = UINT64_C(1) << 63;
+    } else {
+        const int s = (e ? e : 1) - 1075;                 /* m * 2^s */
+        if (s >= 12) {
+            n = (u128)1 << 100;
+        } else if (s >= 0) {
+            n = (u128)m << s;
+        } else {
+            const unsigned c = s < -64 ? 64 : (unsigned)-s;  /* below 2^-11: any nonzero rest */
+            const u128 one = (u128)1 << c, rem = m & (one - 1);
+            n = m >> (c > 63 ? 63 : c);
+            fi = rem != 0;
+            fr = up(rn, neg, n & 1, rem, one >> 1);
+            n += fr;
+        }
+        ok = n <= (u128)INT64_MAX + neg;
+        *r = ok ? (neg ? 0 - (uint64_t)n : (uint64_t)n) : (uint64_t)INT64_MAX + neg;
+    }
+    if (ok) {
+        *fo = fpscr_after(f, fi ? F_XX : 0, fr, fi, -1);
+        return true;
+    }
+    *fo = fpscr_after(f, ex, false, false, -1);
+    return !(f & 0x80);
+}
+
+static uint64_t rng(uint64_t *s)
+{
+    uint64_t z = (*s += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return z ^ (z >> 31);
+}
+
+static void test_conversions(void)
+{
+    static const uint64_t FP[] = {
+        0, 1ull << 63, 1, 0x800FFFFFFFFFFFFF, 0x3FE0000000000000, 0xBFE0000000000000, 0x3FE0000000000001,
+        0x3FDFFFFFFFFFFFFF, 0x3FF0000000000000, 0x3FF8000000000000, 0xBFF8000000000000, 0x4004000000000000,
+        0xC004000000000000, 0x4330000000000001, 0x4320000000000001, 0x4320000000000003, 0x432FFFFFFFFFFFFF,
+        0x43DFFFFFFFFFFFFF, 0x43E0000000000000, 0xC3DFFFFFFFFFFFFF, 0xC3E0000000000000, 0xC3E0000000000001,
+        0x43F0000000000000, 0x7FEFFFFFFFFFFFFF, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000,
+        0xFFF8000000000123, 0x7FF0000000000001, 0xFFF4000000000000, 0x41DFFFFFFFE00000, 0x41E0000000000000,
+    };
+    static const uint64_t IV[] = {
+        0, 1, ~0ull, 0x20000000000000, 0x20000000000001, 0x20000000000002, 0x20000000000003, 0x3FFFFFFFFFFFFF,
+        0x7FFFFFFFFFFFFFFF, 0x7FFFFFFFFFFFFC00, 0x7FFFFFFFFFFFFBFF, 0x7FFFFFFFFFFFFE00, 0x7FFFFFFFFFFFFDFF,
+        0x8000000000000000, 0x8000000000000001, 0x8000000000000200, 0x8000000000000201, 0xFFE0000000000001,
+        0xFFDFFFFFFFFFFFFF, 0xFFDFFFFFFFFFFFFD, 0x100000000, 0x80000000, 0xFFFFFFFF80000000,
+    };
+    /* nothing enabled and clear; sticky bits; XE and VE enabled (MSR[FE0,FE1] = 0: no trap) */
+    static const uint32_t env[] = { 0, 0x82011000, 0x000000F8, 0x00064000 };
+    static const struct { const char *n; unsigned xo; } T[] = { { "fctid", 814 }, { "fctidz", 815 }, { "fcfid", 846 } };
+    uint64_t s = 1;
+    for (int k = 0; k < 2; k++)
+        set(M[k].m, R_MSR, MSR_SF | MSR_FP);
+    for (unsigned t = 0; t < 3; t++) for (unsigned i = 0; i < 700; i++) {
+        uint64_t x = rng(&s);
+        if (t == 2) {
+            x = i < UAM_ARRAY_LEN(IV) ? IV[i] : (uint64_t)((int64_t)x >> (rng(&s) & 63));
+            if (i % 5 == 0 && i >= UAM_ARRAY_LEN(IV))
+                x = (x & ~UINT64_C(0x7FF)) | 0x400;          /* a tie, for 64 bits' length */
+        } else if (i < UAM_ARRAY_LEN(FP)) {
+            x = FP[i];
+        } else if (i % 8) {
+            x = (x & ~(UINT64_C(0x7FF) << 52)) | (1015 + rng(&s) % 76) << 52;
+            if (i & 1)
+                x &= ~UINT64_C(0) << (rng(&s) % 53);
+        }
+        for (unsigned rn = 0; rn < 4; rn++) for (unsigned e = 0; e < UAM_ARRAY_LEN(env); e++) for (unsigned rc = 0; rc < 2; rc++) {
+            const uint32_t f = env[e] | rn, w = 63u << 26 | 2 << 21 | 1 << 11 | T[t].xo << 1 | rc;
+            const uint64_t old = 0x5A5A5A5A5A5A5A5A;
+            uint32_t wf;
+            uint64_t want = old, v;
+            if (t == 2)
+                want = m_fcfid((int64_t)x, f, &wf);
+            else if (m_fctid(x, t == 1, f, &wf, &v))
+                want = v;
+            for (int k = 0; k < 2; k++) {
+                uam_machine *m = M[k].m;
+                set(m, R_F + 1, x); set(m, R_F + 2, old); set(m, R_FPSCR, f); set(m, R_CR, 0x55555555u);
+                const int r = seq(k, &w, 1, NULL);
+                uam_cpu_fp_fold(uam_machine_cpu(m, 0));
+                const uint64_t d = reg(m, R_F + 2), g = reg(m, R_FPSCR), cr = reg(m, R_CR);
+                CHECK(r == LP_DONE && d == want && g == wf && cr == (rc ? 0x50555555u | (wf >> 28) << 24 : 0x55555555u),
+                      "%s %s%s %016llx fpscr %08x: run %d, %016llx %08llx cr %08llx, want %016llx %08x", k ? "jit" : "interp",
+                      T[t].n, rc ? "." : "", (unsigned long long)x, f, r, (unsigned long long)d, (unsigned long long)g,
+                      (unsigned long long)cr, (unsigned long long)want, wf);
+            }
+        }
+    }
+    /* enabled and MSR[FE0]: the program interrupt */
+    for (int k = 0; k < 2; k++) {
+        const uint32_t w = 63u << 26 | 2 << 21 | 1 << 11 | 815 << 1;
+        set(M[k].m, R_MSR, MSR_SF | MSR_FP | 0x800);
+        set(M[k].m, R_F + 1, 0x7FF8000000000000); set(M[k].m, R_F + 2, 77); set(M[k].m, R_FPSCR, 0x80);
+        CHECK(seq(k, &w, 1, NULL) == LP_FAULT, "an enabled invalid conversion traps");
+        EQ64(reg(M[k].m, R_F + 2), 77, "frD stays");
+        set(M[k].m, R_FPSCR, 0);
+    }
+    /* without MSR[FP] they are unavailable */
+    mode(false);
+    for (int k = 0; k < 2; k++) for (unsigned t = 0; t < 3; t++) {
+        const uint32_t w = 63u << 26 | 2 << 21 | 1 << 11 | T[t].xo << 1;
+        CHECK(seq(k, &w, 1, NULL) == LP_FAULT, "%s without MSR[FP]", T[t].n);
     }
 }
 
@@ -674,7 +1066,7 @@ static void test_interrupts(void)
         EQ64(sysr(m, 287), uam_ppc64_ref.pvr, "PVR");
         /* sc from above 4 GiB: SRR0 and SRR1 in full, vector 0xC00 */
         put(m, HIGH + 0x40, 4, 0x44000002u);
-        set(m, R_MSR, MSR_EE | MSR_FP | MSR_ME);
+        set(m, R_MSR, MSR_SF | MSR_EE | MSR_FP | MSR_ME);
         c->pc = HIGH + 0x40;
         uam_machine_run(m, 3);
         EQ64(c->pc, 0xC00, "sc"); EQ64(sysr(m, 26), HIGH + 0x44, "sc: SRR0");
@@ -698,24 +1090,42 @@ static void test_interrupts(void)
         uam_machine_run(m, 3);
         EQ64(c->pc, 0x200, "machine check"); EQ64(sysr(m, SR_MSR), base, "ME cleared");
         /* translation on: there is none */
-        set(m, R_MSR, MSR_DR | MSR_ME);
+        set(m, R_MSR, MSR_SF | MSR_DR | MSR_ME);
         c->pc = HIGH + 0x40;
         uam_machine_run(m, 3);
         EQ64(c->pc, 0x300, "DSI with MSR[DR]"); EQ64(sysr(m, 19), UINT64_C(0x3000000000000000), "DSI: DAR");
         EQ64(sysr(m, 18), 0x40000000u, "DSI: DSISR");
-        set(m, R_MSR, MSR_IR | MSR_ME);
+        set(m, R_MSR, MSR_SF | MSR_IR | MSR_ME);
         c->pc = HIGH + 0x40;
         uam_machine_run(m, 3);
         EQ64(c->pc, 0x400, "ISI with MSR[IR]"); EQ64(sysr(m, 27), base | MSR_IR | MSR_ME | 0x40000000u, "ISI: SRR1");
+        /* from 32-bit mode: a high half of 0 in SRR0 and DAR, SF saved and set */
+        put(m, 0x9300, 4, 0x44000002u);
+        set(m, R_MSR, MSR_ME);
+        c->pc = 0x9300;
+        uam_machine_run(m, 2);
+        EQ64(c->pc, 0xC00, "sc in 32-bit mode"); EQ64(sysr(m, 26), 0x9304, "its SRR0");
+        EQ64(sysr(m, 27), MSR_HV | MSR_ME, "its SRR1"); EQ64(sysr(m, SR_MSR), base | MSR_ME, "in 64-bit mode");
+        put(m, TOP + 0xFFC, 4, 0x44000002u);
+        set(m, R_MSR, MSR_ME);
+        c->pc = TOP + 0xFFC;
+        uam_machine_run(m, 2);
+        EQ64(sysr(m, 26), 0, "sc in the last word below 4 GiB: SRR0");
+        put(m, 0x9300, 4, 0x7C6020A8u);   /* ldarx r3,0,r4 */
+        set(m, R_MSR, MSR_ME);
+        c->pc = 0x9300;
+        set(m, 4, UINT64_C(0xC000000100000804));
+        uam_machine_run(m, 2);
+        EQ64(c->pc, 0x600, "alignment in 32-bit mode"); EQ64(sysr(m, 19), 0x804, "its DAR");
         /* problem state (which a debugger may set untranslated) */
         put(m, HIGH + 0x40, 4, 0x7C6000A6u);   /* mfmsr */
-        set(m, R_MSR, MSR_PR | MSR_ME);
+        set(m, R_MSR, MSR_SF | MSR_PR | MSR_ME);
         c->pc = HIGH + 0x40;
         uam_machine_run(m, 3);
         EQ64(c->pc, 0x700, "mfmsr in problem state"); EQ64(sysr(m, 27), base | MSR_PR | MSR_ME | 0x40000, "privileged");
         /* mtmsr: neither the high half nor ME; PR brings EE, IR and DR */
         put(m, HIGH + 0x40, 4, 0x7C600124u);   /* mtmsr r3 */
-        set(m, R_MSR, MSR_ME);
+        set(m, R_MSR, MSR_SF | MSR_ME);
         set(m, 3, MSR_FP | MSR_EE);
         c->pc = HIGH + 0x40;
         uam_machine_run(m, 1);
@@ -725,14 +1135,14 @@ static void test_interrupts(void)
         uam_machine_run(m, 1);
         EQ64(sysr(m, SR_MSR), base | MSR_ME | MSR_PR | MSR_EE | MSR_IR | MSR_DR, "mtmsr to problem state");
         /* the external interrupt and the decrementer */
-        set(m, R_MSR, MSR_EE | MSR_ME);
+        set(m, R_MSR, MSR_SF | MSR_EE | MSR_ME);
         c->pc = 0x1000;
         uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_PPC_IRQ_INT(3), 1);
         uam_machine_run(m, 5);
         EQ64(c->pc, 0x500, "external"); EQ64(sysr(m, 26), 0x1000, "external: SRR0");
         uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_PPC_IRQ_INT(3), 0);
         c->isa->sysreg_write(c, 22, 20);
-        set(m, R_MSR, MSR_EE | MSR_ME);
+        set(m, R_MSR, MSR_SF | MSR_EE | MSR_ME);
         c->pc = 0x1000;
         uam_machine_run(m, 60);
         EQ64(c->pc, 0x900, "decrementer");
@@ -813,7 +1223,7 @@ static void test_snapshot(void)
     static const unsigned S[] = { 19, 26, 27, 272, 273, 274, 275, 1008 };
     uam_cpu *c = uam_machine_cpu(m, 0);
     for (unsigned r = 0; r < 32; r++) set(m, r, UINT64_C(0x1000000100000001) * r);
-    set(m, R_LR, ~UINT64_C(5)); set(m, R_CTR, ~UINT64_C(6)); set(m, R_MSR, MSR_FP | MSR_ME);
+    set(m, R_LR, ~UINT64_C(5)); set(m, R_CTR, ~UINT64_C(6)); set(m, R_MSR, MSR_FP | MSR_ME);   /* 32-bit mode */
     for (size_t i = 0; i < UAM_ARRAY_LEN(S); i++) c->isa->sysreg_write(c, S[i], UINT64_C(0xA000000B00000000) + S[i]);
     uam_snapshot *s = NULL;
     CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take");
@@ -870,15 +1280,23 @@ int main(void)
         M[k].jit = k;
         lp_init(&M[k].lp, M[k].m, CODE, (4 << 20) - CODE, 0);
     }
-    test_addsub();
-    test_muldiv();
-    test_rotates();
-    test_shifts();
-    test_logical();
-    test_compare();
-    test_traps();
-    test_memory();
-    test_reservation();
+    for (int n = 0; n < 2; n++) {
+        mode(n);
+        test_addsub();
+        test_muldiv();
+        test_rotates();
+        test_shifts();
+        test_logical();
+        test_compare();
+        test_traps();
+        test_memory();
+        test_reservation();
+        test_wrap();
+    }
+    test_narrow_branches();
+    mode(false);
+    test_mode_switch();
+    test_conversions();
     test_brx();
     test_registers();
     test_branches();

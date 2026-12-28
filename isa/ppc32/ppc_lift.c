@@ -3,8 +3,9 @@
  *
  * Shared by every PowerPC descriptor: the width of a GPR and where each register lies are
  * the descriptor's (ppc_layout, ppc.h). Registers, effective addresses, LR, CTR, carry,
- * overflow and CR0 are computed at that width; the word forms (word compares and traps,
- * rotates and shifts, word multiplies and divides, the XER and CR images) at 32 bits,
+ * overflow and CR0 are computed at that width (in a 64-bit processor's 32-bit mode with
+ * the difference narrow() names); the word forms (word compares and traps, rotates and shifts,
+ * word multiplies and divides, the XER and CR images) at 32 bits,
  * widened when they reach a GPR. The instructions only a 64-bit processor has (is64
  * below) are the doubleword loads, stores, rotates, shifts, multiplies, divides, compares
  * and traps, ldarx/stdcx., lwa, extsw and cntlzd; a 64-bit processor's word forms that do
@@ -23,7 +24,7 @@
  * exception in problem state; cpu->priv carries MSR[PR] and MSR[FP] so that this
  * is decided when the block is lifted. Anything else (64-bit instructions on a
  * 32-bit processor, AltiVec, Book E) is an illegal instruction; so are, on a 64-bit
- * processor, rfi and the segment register instructions, and for now rfid, mtmsrd and the
+ * processor, rfi and the segment register instructions, and for now rfid and the
  * segment lookaside buffer's.
  *
  * The CPU model decides the rest: the classic MMU instructions (mfsr, mtsr,
@@ -67,6 +68,8 @@ typedef struct pl {
     const ppc_state *s;
     const ppc_layout *lay;
     unsigned         rw;       /* lay->reg_bits: the width of a GPR */
+    unsigned         aw;       /* the width of an address and of what CR0, CA, OV and the CTR
+                                * test look at: rw, or 32 in 32-bit mode (narrow) */
     uint64_t         pc;
     uint32_t         raw;
     unsigned         priv;
@@ -81,10 +84,21 @@ static uint64_t immval(pl *L, uam_ref r) { return L->b->imm[uam_ref_index(r)]; }
 /* A 64-bit processor. */
 static bool is64(const pl *L) { return L->rw == 64; }
 
+/*
+ * A 64-bit processor in 32-bit mode (MSR[SF] = 0; cpu->priv has it, so that a block is of
+ * one mode). Every instruction exists and gives a GPR the value it gives in 64-bit mode,
+ * the effective address an update form leaves in rA included. What differs: the address
+ * memory is accessed at, a branch's target, the next instruction's address and so LR are
+ * the low 32 bits with a zero high half; CR0 compares the result's low word with zero; CA
+ * and OV of the additions and subtractions are those of the low words; and the CTR test
+ * looks at the low word (all of CTR is decremented).
+ */
+static bool narrow(const pl *L) { return L->aw < L->rw; }
+
 /* v at a register's width, as an immediate; an instruction's SIMM field so; an address. */
 static uam_ref rimm(pl *L, uint64_t v) { return imm(L, v & uam_mask(L->rw)); }
 static uam_ref simm(pl *L, uint32_t i) { return rimm(L, (uint64_t)(int64_t)(int16_t)i); }
-static uint64_t addr(const pl *L, uint64_t a) { return a & uam_mask(L->rw); }
+static uint64_t addr(const pl *L, uint64_t a) { return a & uam_mask(L->aw); }
 static uam_ref next_pc(pl *L) { return imm(L, addr(L, L->pc + 4)); }
 
 /* An operation at a register's width, and at a word's. */
@@ -123,6 +137,14 @@ static uam_ref sx_from(pl *L, uam_ref v, unsigned from)
  * bits. */
 static uam_ref wz(pl *L, uam_ref v) { return L->rw == 32 ? v : zx(L, L->rw, v); }
 static uam_ref ws(pl *L, uam_ref v) { return L->rw == 32 ? v : uam_unop(L->b, UAM_OP_SEXT, L->rw, v); }
+
+/* The address an access to effective address ea is made at. */
+static uam_ref mem_ea(pl *L, uam_ref ea)
+{
+    if (!narrow(L))
+        return ea;
+    return uam_ref_is_imm(ea) ? imm(L, addr(L, immval(L, ea))) : bin(L, UAM_OP_AND, ea, imm(L, uam_mask(L->aw)));
+}
 
 static uam_ref gpr(pl *L, unsigned r) { return uam_get(L->b, L->rw, ppc_gpr_off(L->lay, r)); }
 /* Its low word (the register file holds every register little-endian). */
@@ -176,7 +198,8 @@ static uam_ref cmp_field(pl *L, unsigned w, uam_ref a, uam_ref b, bool sign, uam
 /* Rc = 1: CR0 from a result and XER[SO] (read after any OE update). */
 static void record(pl *L, uam_ref r)
 {
-    put8(L, ppc_cr_off(L->lay, 0), cmp_field(L, L->rw, r, imm(L, 0), true, get8(L, L->lay->so)));
+    put8(L, ppc_cr_off(L->lay, 0), cmp_field(L, L->aw, narrow(L) ? tr(L, 32, r) : r, imm(L, 0), true,
+                                              get8(L, L->lay->so)));
 }
 
 /* OE = 1: XER[OV] = ov, XER[SO] |= ov. */
@@ -232,6 +255,13 @@ static uam_ref cr_read(pl *L)
 /* r = a + b + cin (cin a 0/1 of a register's width); carry out and signed overflow as 1-bit values. */
 static uam_ref add3(pl *L, uam_ref a, uam_ref b, uam_ref cin, uam_ref *carry, uam_ref *ov)
 {
+    if (narrow(L) && (carry || ov)) {   /* those of the low words' sum */
+        uam_ref r = add3(L, a, b, cin, NULL, NULL);
+        pl W = *L;
+        W.rw = 32;
+        add3(&W, tr(L, 32, a), tr(L, 32, b), tr(L, 32, cin), carry, ov);
+        return r;
+    }
     uam_ref s = bin(L, UAM_OP_ADD, a, b);
     if (uam_ref_is_imm(cin) && immval(L, cin) == 0) {
         if (carry) *carry = bin(L, UAM_OP_CARRY, a, b);
@@ -459,7 +489,7 @@ static lift_result load(pl *L, uint32_t i, uam_ref ea, unsigned w, bool sign, bo
 {
     if (update && RA(i) == 0)
         return illegal(L);
-    uam_ref v = uam_ld(L->b, w, order, ea, NONE);
+    uam_ref v = uam_ld(L->b, w, order, mem_ea(L, ea), NONE);
     if (w < L->rw)
         v = uam_unop(L->b, sign ? UAM_OP_SEXT : UAM_OP_ZEXT, L->rw, v);
     gpr_w(L, RD(i), v);
@@ -473,7 +503,7 @@ static lift_result store(pl *L, uint32_t i, uam_ref ea, unsigned w, bool update,
     if (update && RA(i) == 0)
         return illegal(L);
     uam_ref v = gpr(L, RD(i));
-    uam_st(L->b, w, order, ea, w < L->rw ? tr(L, w, v) : v, NONE);
+    uam_st(L->b, w, order, mem_ea(L, ea), w < L->rw ? tr(L, w, v) : v, NONE);
     if (update)
         gpr_w(L, RA(i), ea);
     return LIFT_SEQ;
@@ -482,7 +512,7 @@ static lift_result store(pl *L, uint32_t i, uam_ref ea, unsigned w, bool update,
 /* lwarx, ldarx: load w bits with a reservation. */
 static lift_result load_reserved(pl *L, uint32_t i, unsigned w)
 {
-    uam_ref v = uam_ld(L->b, w, UAM_ACC_BE | UAM_ACC_ALIGNED | UAM_ACC_X, ea_x(L, i), NONE);
+    uam_ref v = uam_ld(L->b, w, UAM_ACC_BE | UAM_ACC_ALIGNED | UAM_ACC_X, mem_ea(L, ea_x(L, i)), NONE);
     gpr_w(L, RD(i), w == 32 ? wz(L, v) : v);
     return LIFT_SEQ;
 }
@@ -490,7 +520,8 @@ static lift_result load_reserved(pl *L, uint32_t i, unsigned w)
 /* stwcx., stdcx.: CR0 = 0 0 stored SO. */
 static lift_result store_conditional(pl *L, uint32_t i, unsigned w)
 {
-    uam_ref ok = uam_stx(L->b, w, UAM_ACC_BE | UAM_ACC_ALIGNED, ea_x(L, i), gpr_n(L, w, RD(i)), NONE);
+    uam_ref ok = uam_stx(L->b, w, UAM_ACC_BE | UAM_ACC_ALIGNED, mem_ea(L, ea_x(L, i)),
+                        gpr_n(L, w, RD(i)), NONE);
     put8(L, ppc_cr_off(L->lay, 0), bin8(L, UAM_OP_OR, uam_select(L->b, 8, ok, imm(L, CR_EQ), imm(L, 0)),
                                 get8(L, L->lay->so)));
     return LIFT_SEQ;
@@ -503,7 +534,7 @@ static lift_result lift_multiple(pl *L, uint32_t i, bool st)
     unsigned r0 = RD(i);
     uam_ref v[32];
     for (unsigned r = r0; r < 32; r++) {
-        uam_ref a = r == r0 ? ea : bin(L, UAM_OP_ADD, ea, imm(L, 4 * (r - r0)));
+        uam_ref a = mem_ea(L, r == r0 ? ea : bin(L, UAM_OP_ADD, ea, imm(L, 4 * (r - r0))));
         if (st)
             uam_st(L->b, 32, UAM_ACC_BE | UAM_ACC_ALIGNED, a, gpr32(L, r), NONE);
         else
@@ -526,7 +557,7 @@ static lift_result lift_string_imm(pl *L, uint32_t i, bool st)
     unsigned nregs = (nb + 3) / 4;
     for (unsigned k = 0; k < nb; k++) {
         unsigned r = (RD(i) + k / 4) & 31, sh = 24 - 8 * (k & 3);
-        uam_ref a = k ? bin(L, UAM_OP_ADD, ea, imm(L, k)) : ea;
+        uam_ref a = mem_ea(L, k ? bin(L, UAM_OP_ADD, ea, imm(L, k)) : ea);
         if (st) {
             uam_ref byte = bin32(L, UAM_OP_AND, bin32(L, UAM_OP_LSHR, gpr32(L, r), imm(L, sh)), imm(L, 0xFF));
             uam_st(L->b, 8, UAM_ACC_BE, a, tr(L, 8, byte), NONE);
@@ -545,7 +576,7 @@ static lift_result lift_string_imm(pl *L, uint32_t i, bool st)
 static lift_result lift_dcbz(pl *L, uint32_t i)
 {
     unsigned line = L->s->cfg.cache_block;
-    uam_ref base = bin(L, UAM_OP_AND, ea_x(L, i), rimm(L, ~(uint64_t)(line - 1)));
+    uam_ref base = bin(L, UAM_OP_AND, ea_x(L, i), imm(L, addr(L, ~(uint64_t)(line - 1))));
     for (unsigned k = 0; k < line; k += 8)
         uam_st(L->b, 64, UAM_ACC_BE, k ? bin(L, UAM_OP_ADD, base, imm(L, k)) : base, imm(L, 0), NONE);
     return LIFT_SEQ;
@@ -577,7 +608,7 @@ static lift_result fp_load(pl *L, uint32_t i, uam_ref ea, bool dbl, bool update)
         return LIFT_DONE;
     if (update && RA(i) == 0)
         return illegal(L);
-    uam_ref v = uam_ld(L->b, dbl ? 64 : 32, UAM_ACC_BE, ea, NONE);
+    uam_ref v = uam_ld(L->b, dbl ? 64 : 32, UAM_ACC_BE, mem_ea(L, ea), NONE);
     if (!dbl)
         v = helper(L, PPC_HELPER_SP2DP, v, NONE);
     fpr_w(L, RD(i), v);
@@ -593,13 +624,13 @@ static lift_result fp_store(pl *L, uint32_t i, uam_ref ea, unsigned kind, bool u
         return LIFT_DONE;
     if (update && RA(i) == 0)
         return illegal(L);
-    uam_ref v = fpr(L, RD(i));
+    uam_ref v = fpr(L, RD(i)), a = mem_ea(L, ea);
     if (kind == 0)          /* single */
-        uam_st(L->b, 32, UAM_ACC_BE, ea, helper(L, PPC_HELPER_DP2SP, v, NONE), NONE);
+        uam_st(L->b, 32, UAM_ACC_BE, a, helper(L, PPC_HELPER_DP2SP, v, NONE), NONE);
     else if (kind == 1)     /* double */
-        uam_st(L->b, 64, UAM_ACC_BE, ea, v, NONE);
+        uam_st(L->b, 64, UAM_ACC_BE, a, v, NONE);
     else                    /* stfiwx: the low word */
-        uam_st(L->b, 32, UAM_ACC_BE, ea, uam_unop(L->b, UAM_OP_TRUNC, 32, v), NONE);
+        uam_st(L->b, 32, UAM_ACC_BE, a, uam_unop(L->b, UAM_OP_TRUNC, 32, v), NONE);
     if (update)
         gpr_w(L, RA(i), ea);
     return LIFT_SEQ;
@@ -788,7 +819,7 @@ static uam_ref branch_cond(pl *L, unsigned bo, unsigned bi, bool may_decrement)
     if (!(bo & 4) && may_decrement) {
         uam_ref ctr = bin(L, UAM_OP_SUB, uam_get(L->b, L->rw, L->lay->ctr), imm(L, 1));
         uam_put(L->b, L->rw, L->lay->ctr, ctr, NONE);
-        c = bin(L, (bo & 2) ? UAM_OP_EQ : UAM_OP_NE, ctr, imm(L, 0));
+        c = uam_binop(L->b, (bo & 2) ? UAM_OP_EQ : UAM_OP_NE, L->aw, narrow(L) ? tr(L, 32, ctr) : ctr, imm(L, 0));
     }
     if (!(bo & 16)) {
         uam_ref bit = cr_bit(L, bi);
@@ -834,7 +865,7 @@ static lift_result lift_bc(pl *L, uint32_t i)
 static lift_result lift_bcreg(pl *L, uint32_t i, bool to_lr)
 {
     uam_ref tgt = bin(L, UAM_OP_AND, uam_get(L->b, L->rw, to_lr ? L->lay->lr : L->lay->ctr),
-                      rimm(L, ~UINT64_C(3)));
+                      imm(L, addr(L, ~UINT64_C(3))));
     uam_ref c = branch_cond(L, RD(i), RA(i), to_lr);
     if (i & 1)
         uam_put(L->b, L->rw, L->lay->lr, next_pc(L), NONE);
@@ -963,17 +994,24 @@ static lift_result lift_mtspr(pl *L, uint32_t i, unsigned n)
     }
 }
 
-static lift_result lift_mtmsr(pl *L, uint32_t i)
+/* mtmsr, and mtmsrd (`dword`) of a 64-bit processor. */
+static lift_result lift_mtmsr(pl *L, uint32_t i, bool dword)
 {
     if (privileged(L))
         return LIFT_DONE;
-    uam_ref v = gpr(L, RD(i));
+    uam_ref v = gpr(L, RD(i)), next = NONE;
     if (i & 0x00010000u) /* L = 1: only EE and RI */
         v = bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, uam_sysrd(L->b, L->rw, PPC_SR_MSR, NONE),
                                   rimm(L, ~(MSR_EE | MSR_RI))),
                 bin(L, UAM_OP_AND, v, imm(L, MSR_EE | MSR_RI)));
-    else if (is64(L)) { /* the high half stays, and ME, which only a return from interrupt sets */
-        const uint64_t keep = ~uam_mask(32) | MSR_ME;
+    else if (is64(L)) { /* ME, which only a return from interrupt sets, stays; of the high half
+                         * mtmsr keeps all and mtmsrd HV (SF: rS's bit 0 or bit 1) */
+        const uint64_t keep = (dword ? MSR_HV : ~uam_mask(32)) | MSR_ME;
+        if (dword)
+            v = bin(L, UAM_OP_OR, v, bin(L, UAM_OP_AND, bin(L, UAM_OP_SHL, v, imm(L, 1)), imm(L, MSR_SF)));
+        if (dword && (L->pc + 4) >> 32)   /* above 4 GiB: 32-bit mode clears the pc's high half */
+            next = uam_select(L->b, 64, bin(L, UAM_OP_SLT, v, imm(L, 0)), next_pc(L),
+                              imm(L, (L->pc + 4) & uam_mask(32)));
         v = bin(L, UAM_OP_OR, bin(L, UAM_OP_AND, uam_sysrd(L->b, L->rw, PPC_SR_MSR, NONE), imm(L, keep)),
                 bin(L, UAM_OP_AND, v, imm(L, ~keep)));
     }
@@ -981,8 +1019,10 @@ static lift_result lift_mtmsr(pl *L, uint32_t i)
     /* MSR[POW]: the processor sleeps until an exception (the power-saving mode
      * itself is the implementation's; any interrupt wakes it). */
     uam_ref pow = bin(L, UAM_OP_NE, bin(L, UAM_OP_AND, v, imm(L, MSR_POW)), imm(L, 0));
-    uam_exit(L->b, uam_binop(L->b, UAM_OP_XOR, 1, pow, imm(L, 1)), next_pc(L), UAM_EXIT_JUMP);
-    uam_wait(L->b, next_pc(L));
+    if (uam_ref_is_none(next))
+        next = next_pc(L);
+    uam_exit(L->b, uam_binop(L->b, UAM_OP_XOR, 1, pow, imm(L, 1)), next, UAM_EXIT_JUMP);
+    uam_wait(L->b, next);
     return LIFT_DONE;
 }
 
@@ -1090,6 +1130,7 @@ static int lift_op31_64(pl *L, uint32_t i, unsigned xo)
         return xo == 532 ? load(L, i, ea_x(L, i), 64, false, false, UAM_ACC_LE)
                          : store(L, i, ea_x(L, i), 64, false, UAM_ACC_LE);
 
+    case 178: return lift_mtmsr(L, i, true);                                 /* mtmsrd */
     case 595: case 210: case 659: case 242: /* mfsr mtsr mfsrin mtsrin */
         return illegal(L);
     default:
@@ -1207,7 +1248,7 @@ static lift_result lift_op31(pl *L, uint32_t i)
             return LIFT_DONE;
         gpr_w(L, RD(i), uam_sysrd(L->b, L->rw, PPC_SR_MSR, NONE));
         return LIFT_SEQ;
-    case 146: return lift_mtmsr(L, i);
+    case 146: return lift_mtmsr(L, i, false);
     case 339: return lift_mfspr(L, i, SPRN(i));
     case 467: return lift_mtspr(L, i, SPRN(i));
     case 371: { /* mftb */
@@ -1434,6 +1475,7 @@ uam_status ppc_lift(uam_lift_ctx *lc)
 {
     const ppc_state *s = ppc_st(lc->cpu);
     pl L = { .lc = lc, .b = lc->b, .s = s, .lay = s->lay, .rw = s->lay->reg_bits,
+             .aw = s->lay->reg_bits == 64 && !(lc->cpu->priv & PPC_PRIV_SF) ? 32 : s->lay->reg_bits,
              .priv = lc->cpu->priv, .fp_env = NONE };
     uint64_t pc = addr(&L, lc->pc);
     bool trace = L.priv & (PPC_PRIV_SE | PPC_PRIV_BE);
@@ -1465,5 +1507,9 @@ uam_status ppc_lift(uam_lift_ctx *lc)
         if (lift_insn(&L, i) == LIFT_DONE)
             return UAM_OK;
         pc = addr(&L, pc + 4);
+        if (narrow(&L) && pc == 0) {   /* wrapped at 4 GiB: the block's pages would not adjoin */
+            uam_exit(lc->b, NONE, uam_imm(lc->b, 0), UAM_EXIT_JUMP);
+            return UAM_OK;
+        }
     }
 }

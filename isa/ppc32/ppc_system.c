@@ -197,14 +197,15 @@ static unsigned priv_of(uint64_t msr)
 {
     return ((msr & MSR_PR) ? PPC_PRIV_PR : 0) | ((msr & MSR_FP) ? PPC_PRIV_FP : 0)
          | ((msr & MSR_SE) ? PPC_PRIV_SE : 0) | ((msr & MSR_BE) ? PPC_PRIV_BE : 0)
-         | ((msr & MSR_IR) ? PPC_PRIV_IR : 0) | ((msr & MSR_DR) ? PPC_PRIV_DR : 0);
+         | ((msr & MSR_IR) ? PPC_PRIV_IR : 0) | ((msr & MSR_DR) ? PPC_PRIV_DR : 0)
+         | ((msr & MSR_SF) ? PPC_PRIV_SF : 0);
 }
 
-/* Loads and stores translate by MSR[PR] and MSR[DR] (Book E: DS) among the bits of
- * cpu->priv. */
+/* Loads and stores translate by MSR[PR], MSR[DR] (Book E: DS) and MSR[SF] among the bits of
+ * cpu->priv: in 32-bit mode an access that runs past 4 GiB goes on at 0 (ppc_translate). */
 static unsigned ppc_xlate_class(unsigned priv)
 {
-    return priv & (PPC_PRIV_PR | PPC_PRIV_DR);
+    return priv & (PPC_PRIV_PR | PPC_PRIV_DR | PPC_PRIV_SF);
 }
 
 /* The classic models keep across a segment register write (sr_write); Book E keeps
@@ -219,7 +220,7 @@ static bool ppc_keeps_scopes(const uam_cpu *cpu)
 static void dec_timer_update(uam_cpu *cpu);
 
 /* Set the MSR. Writes to LE and ILE are ignored (the processor is big-endian), and
- * so is FP without an FPU. The 64-bit descriptor's has no IP; its SF and HV stay 1. */
+ * so is FP without an FPU. The 64-bit descriptor's has SF, no IP, and an HV that stays 1. */
 void ppc_msr_write(uam_cpu *cpu, uint64_t v)
 {
     ppc_state *s = ppc_st(cpu);
@@ -232,8 +233,8 @@ void ppc_msr_write(uam_cpu *cpu, uint64_t v)
     uint64_t old = s->s.msr;
     s->s.msr = v & mask;
     if (ppc_is64(s))
-        s->s.msr = (s->s.msr & ~MSR_IP) | MSR_SF | MSR_HV;
-    /* IR, DR and PR choose among translations without changing any: cpu->priv carries
+        s->s.msr = (s->s.msr & ~MSR_IP) | (v & MSR_SF) | MSR_HV;
+    /* IR, DR, PR and SF choose among translations without changing any: cpu->priv carries
      * them, and the software TLB's entries are keyed by PR. */
     cpu->priv = priv_of(s->s.msr);
     if ((old ^ s->s.msr) & MSR_EE)
@@ -337,7 +338,7 @@ static void enter(uam_cpu *cpu, uint32_t vec, uint64_t srr0, uint32_t extra)
     cpu->resv.valid = false;
     uint64_t keep = MSR_IP | (vec == VEC_MCHECK ? 0 : MSR_ME);
     cpu->pc = ((msr & MSR_IP) ? 0xFFF00000u : 0) | vec;
-    ppc_msr_write(cpu, msr & keep);
+    ppc_msr_write(cpu, (msr & keep) | (ppc_is64(s) ? MSR_SF : 0));   /* 64-bit mode, whatever it was */
 }
 
 /* The processor stops for good: a machine check while MSR[ME] is clear. */
@@ -400,11 +401,11 @@ static void ppc_take_exception(uam_cpu *cpu, const uam_exception *e)
         ppc_booke_take_exception(cpu, e);
         return;
     }
-    const uint64_t pc = ppc_reg_val(s, e->pc), va = ppc_reg_val(s, e->tval);
+    const uint64_t pc = ppc_ea_val(s, e->pc), va = ppc_ea_val(s, e->tval);
     switch (e->kind) {
     case UAM_EXC_TRAP:
         switch (e->cause) {
-        case PPC_TRAP_SC:   enter(cpu, VEC_SC, ppc_reg_val(s, pc + 4), 0); break;
+        case PPC_TRAP_SC:   enter(cpu, VEC_SC, ppc_ea_val(s, pc + 4), 0); break;
         case PPC_TRAP_FPU:  enter(cpu, VEC_FPU, pc, 0); break;
         case PPC_TRAP_PRIV: enter(cpu, VEC_PROGRAM, pc, SRR1_PROG_PRIV); break;
         case PPC_TRAP_TRAP: enter(cpu, VEC_PROGRAM, pc, SRR1_PROG_TRAP); break;
@@ -451,7 +452,7 @@ static bool ppc_irq_take(uam_cpu *cpu)
     ppc_state *s = ppc_st(cpu);
     if (ppc_booke(s))
         return ppc_booke_irq_take(cpu);
-    const uint64_t pc = ppc_reg_val(s, cpu->pc);
+    const uint64_t pc = ppc_ea_val(s, cpu->pc);
     if (s->s.checkstop)
         return false;
     if (s->s.sreset_pending) {
@@ -776,7 +777,7 @@ static void tlb_invalidate(uam_cpu *cpu, bool all, uint64_t ea)
 static uint64_t helper_tlbie(void *env, uint64_t rb, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)b; (void)c; (void)st;
-    tlb_invalidate(env, false, ppc_reg_val(ppc_st(env), rb));
+    tlb_invalidate(env, false, ppc_ea_val(ppc_st(env), rb));
     return 0;
 }
 
@@ -799,7 +800,7 @@ static uint64_t helper_lswx(void *env, uint64_t ea, uint64_t regs, uint64_t c, u
     uint32_t w[32] = { 0 };
     for (unsigned k = 0; k < n; k++) {
         uint64_t byte = 0;
-        uam_status r = ppc_mem_rw(cpu, ppc_reg_val(s, ea + k), 1, false, &byte);
+        uam_status r = ppc_mem_rw(cpu, ppc_ea_val(s, ea + k), 1, false, &byte);
         if (r != UAM_OK) {
             *st = r;
             return 0;
@@ -821,7 +822,7 @@ static uint64_t helper_stswx(void *env, uint64_t ea, uint64_t regs, uint64_t c, 
     for (unsigned k = 0; k < n; k++) {
         uint64_t byte = (uam_cpu_reg_read(cpu, ppc_gpr_off(l, (rs + k / 4) & 31), 32)
                          >> (24 - 8 * (k & 3))) & 0xFF;
-        uam_status r = ppc_mem_rw(cpu, ppc_reg_val(s, ea + k), 1, true, &byte);
+        uam_status r = ppc_mem_rw(cpu, ppc_ea_val(s, ea + k), 1, true, &byte);
         if (r != UAM_OK) {
             *st = r;
             return 0;

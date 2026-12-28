@@ -7,7 +7,8 @@
  * code run above 4 GiB with a 64-bit LR and CTR, interrupts (trap, system call, illegal
  * instruction, alignment, translation asked for where there is none) with SRR0, SRR1 and
  * DAR in full, the time base, the decrementer, MSR[POW] sleep and the UART's external
- * interrupt.
+ * interrupt, 32-bit mode entered and left by mtmsrd, and the conversions between
+ * doublewords and floating point.
  *
  * Results that a C expression gives are computed twice, by the instruction and by 32-bit
  * halves or bit loops the compiler cannot turn into it. The result is reported through
@@ -400,6 +401,95 @@ static void t_ident(void)
     eq(mfspr(272), 0x0123456789ABCDEF, "SPRG0");
 }
 
+/* ---- 32-bit mode ------------------------------------------------------------------- */
+
+#define mtmsrd(v) __asm__ volatile("mtmsrd %0; isync" :: "r"((uint64_t)(v)) : "memory")
+
+/* Compiled code, the same in both modes: what it returns differs by none, for it keeps to
+ * 32-bit addresses and looks at no flag of a 64-bit result. */
+static __attribute__((noinline)) uint64_t mix(const volatile uint64_t *p, unsigned n)
+{
+    uint64_t h = 0xCBF29CE484222325;
+    for (unsigned i = 0; i < n; i++)
+        h = (h ^ p[i]) * 0x100000001B3 + (h >> 29);
+    return h;
+}
+
+static void t_mode32(void)
+{
+    const uint64_t msr = mfmsr(), want = mix(OPS, NOPS);
+    uint64_t in = 0, v, cr, ca, n = 0, ctr, lr, a, got;
+    mtmsrd(msr & ~0x8000000000000000ul);
+    in = mfmsr();
+    got = mix(OPS, NOPS);
+    __asm__ volatile("addc. %0,%3,%3; mfcr %1; mfxer %2" : "=r"(v), "=r"(cr), "=r"(ca) : "r"(0x80000000ul) : "xer", "cr0");
+    __asm__ volatile("mtctr %2; 1: addi %0,%0,1; bdnz 1b; mfctr %1" : "+b"(n), "=r"(ctr) : "r"(0x500000003ul) : "ctr");
+    __asm__ volatile("mtlr %1; bl 1f; 1: mflr %0" : "=r"(lr) : "r"(~0ul) : "lr");
+    a = (uint64_t)&OPS[6] | 0xABCD000000000000ul;
+    uint64_t l;
+    __asm__ volatile("ldu %0,8(%1)" : "=r"(l), "+b"(a));
+    mtmsrd(msr);
+    eq(in, msr & ~0x8000000000000000ul, "mtmsrd clears SF"); eq(mfmsr(), msr, "and sets it");
+    eq(got, want, "compiled code in 32-bit mode");
+    eq(v, 0x100000000, "addc.: all 64 bits"); eq(cr >> 28, 2, "addc.: CR0 of the low word"); eq(ca, XER_CA, "addc.: CA out of bit 32");
+    eq(n, 3, "bdnz tests CTR's low word"); eq(ctr, 0x500000000, "and decrements all of it");
+    eq(lr >> 32, 0, "LR's high half");
+    eq(l, OPS[7], "ldu below 4 GiB"); eq(a, (uint64_t)&OPS[7] | 0xABCD000000000000ul, "ldu: all of rA");
+    /* one block of both modes, many times */
+    uint64_t s = 0, k = 1000;
+    __asm__ volatile("mtctr %1; 1: mtmsrd %2; addc %%r9,%4,%4; addze %0,%0; mtmsrd %3; addc %%r9,%4,%4; addze %0,%0; bdnz 1b"
+                     : "+r"(s) : "r"(k), "r"(msr & ~0x8000000000000000ul), "r"(msr), "r"(0x80000000ul) : "r9", "ctr", "xer");
+    eq(s, k, "a carry in 32-bit mode only");
+}
+
+/* ---- doublewords and floating point ----------------------------------------------- */
+
+static uint64_t fconv(unsigned op, uint64_t x, uint64_t rn, uint32_t *fpscr)
+{
+    static volatile uint64_t in, out, st;
+    static volatile uint64_t mode_;
+    in = x;
+    mode_ = rn;
+    __asm__ volatile("lfd 1,0(%0); mtfsf 0xff,1; lfd 2,0(%1)" :: "b"(&mode_), "b"(&in) : "fr1", "fr2", "memory");
+    if (op == 0)      __asm__ volatile("fcfid 3,2" ::: "fr3");
+    else if (op == 1) __asm__ volatile("fctid 3,2" ::: "fr3");
+    else              __asm__ volatile("fctidz 3,2" ::: "fr3");
+    __asm__ volatile("mffs 4; stfd 3,0(%0); stfd 4,0(%1)" :: "b"(&out), "b"(&st) : "fr4", "memory");
+    *fpscr = (uint32_t)st;
+    return out;
+}
+
+static void t_convert(void)
+{
+    static const struct { uint32_t op, rn; uint64_t x, want; uint32_t f; } T[] = {
+        { 0, 0, 0, 0, 0x00002000 },
+        { 0, 0, ~0ul, 0xBFF0000000000000, 0x00008000 },
+        { 0, 0, 0x20000000000001, 0x4340000000000000, 0x82024000 },     /* 2^53 + 1: a tie, to even */
+        { 0, 2, 0x20000000000001, 0x4340000000000001, 0x82064002 },
+        { 0, 1, 0x7FFFFFFFFFFFFFFF, 0x43DFFFFFFFFFFFFF, 0x82024001 },
+        { 0, 0, 0x7FFFFFFFFFFFFFFF, 0x43E0000000000000, 0x82064000 },
+        { 0, 3, 0x8000000000000001, 0xC3E0000000000000, 0x82068003 },
+        { 1, 0, 0x4004000000000000, 2, 0x82020000 },                    /* 2.5 */
+        { 1, 2, 0x4004000000000000, 3, 0x82060002 },
+        { 2, 2, 0xC004000000000000, -2ul, 0x82020002 },
+        { 1, 0, 0x43DFFFFFFFFFFFFF, 0x7FFFFFFFFFFFFC00, 0 },
+        { 1, 0, 0x43E0000000000000, 0x7FFFFFFFFFFFFFFF, 0xA0000100 },
+        { 2, 0, 0xC3E0000000000000, 0x8000000000000000, 0 },
+        { 2, 0, 0x7FF8000000000000, 0x8000000000000000, 0xA0000100 },   /* a NaN */
+        { 2, 0, 0x7FF0000000000001, 0x8000000000000000, 0xA1000100 },
+    };
+    for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+        uint32_t f;
+        eq(fconv(T[i].op, T[i].x, T[i].rn, &f), T[i].want, "the result");
+        eq(f, T[i].f, "the FPSCR");
+    }
+    for (unsigned i = 0; i < NOPS; i++) {                 /* as the compiler does it */
+        const int64_t v = (int64_t)OPS[i] >> 11;
+        volatile double d = (double)v;
+        eq((uint64_t)(int64_t)d, (uint64_t)v, "there and back");
+    }
+}
+
 uint32_t main(void);
 uint32_t main(void)
 {
@@ -415,6 +505,8 @@ uint32_t main(void)
     run("traps", t_traps);
     run("timers", t_timers);
     run("ident", t_ident);
+    run("mode32", t_mode32);
+    run("convert", t_convert);
     puts_("result: ");
     puthex(n_pass);
     puts_(" passed, ");

@@ -1140,7 +1140,8 @@ if have_ppc64
   runs += [['ppc64', 'selftest', uam_run, ['-b', 'ppc64-ref', '--stats'], fw_ppc64['selftest'], both]]
   snapshots += [
     ['ppc64-selftest', uam_run, 'ppc64-ref', fw_ppc64['selftest'],
-     ['1', '777', '60000', '190000', '199500', '200500', '201500', '202100']],
+     ['1', '777', '60000', '190000', '199500', '200500', '201500', '202100',
+      '203500', '209500']],
   ]
   covs += [['ppc64-selftest', 'ppc64-ref', fw_ppc64['selftest'], []]]
 endif
