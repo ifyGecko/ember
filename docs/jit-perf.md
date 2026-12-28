@@ -853,10 +853,37 @@ The float kernels (`--float`, the same host):
 | dsp | 0.018 s | 0.019 s | 0.020 s |
 
 `ppc64v` is the compiler's own vectorisation. It pays where one call to the float core does
-four elements (`vflt`, `smat`). The integer kernels run a multiple of the scalar time:
-`vperm`, the multiply-sums, the sums across and the element shifts are each a helper call
-(`isa/ppc32/ppc_vec.c`), where a scalar instruction is a host instruction or two. Lifting
-those to IR is open.
+four elements (`vflt`, `smat`). In this table the integer kernels run a multiple of the scalar
+time: `vperm`, the multiplies and multiply-sums and the element shifts were each a helper call.
+
+Those are V ops now ([`uam-isa.md`](uam-isa.md) 7.9), which both JITs run by calling the
+operation's function (`src/exec/vop.c`). Before and after, best of 11 interleaved runs at 1500
+rounds, on a loaded host (load average 30 on 12 processors, so read the ratios and not the times):
+
+| kernel | helper | V ops | ratio | `ppc64`, scalar |
+|---|---|---|---|---|
+| idot | 0.540 s | 0.122 s | 0.23 | 0.026 s |
+| imat | 2.358 s | 0.609 s | 0.26 | 0.115 s |
+| vint | 0.028 s | 0.009 s | 0.32 | 0.005 s |
+| vflt (float: the helper still) | 0.027 s | 0.028 s | 1.0 | 0.054 s |
+
+One instruction in a chain in which each takes the result of the one before, ns, best of 3 at
+load 25, the empty part of the loop included:
+
+| | helper | V op | | helper | V op |
+|---|---|---|---|---|---|
+| `vrlw` | 25.6 | 7.8 | `vperm` | 41.2 | 11.3 |
+| `vslw` | 35.5 | 8.6 | `vpkshss` | 57.1 | 17.3 |
+| `vsrah` | 35.4 | 10.3 | `vmulouh` | 28.8 | 8.9 |
+| `vaddubs` | 46.7 | 4.6 | `vmladduhm` | 75.9 | 6.3 |
+| `vmaxsw` | 29.0 | 2.4 | `vmsumuhm` | 45.7 | 10.4 |
+| `vcmpgtuw` | 26.4 | 2.3 | `vmsumshs` | 45.4 | 17.4 |
+
+What the lifter does with a few 64-bit ops on the halves it still does so: as V ops through the
+call each was slower or no faster (best of 9: `vand` 0.25 against 2.0 ns, `vadduwm` 1.1 against
+2.1, `vspltw` 0.8 against 3.8, `vmrghb` 1.8 against 2.2, `vpkuhum` 1.9 against 10.8, `vcmpequw.` 2.1
+against 2.1). The integer kernels stay behind the scalar code until a code generator runs V ops as
+host vector instructions; that is open, on x86-64 and AArch64.
 
 ## Not done yet
 
