@@ -546,10 +546,37 @@ static lift_result branch_indirect_if(sl *L, spu_insn i, bool halfword, bool zer
 
 /* ---- stops ------------------------------------------------------------------------ */
 
+static lift_result trap(sl *L, uam_spu_exc cause, uint32_t word, uam_ref guard)
+{
+    uam_trap(L->b, guard, UAM_TRAP_EXCEPTION, imm(L, cause), imm(L, word));
+    return LIFT_DONE;
+}
+
 static lift_result stop(sl *L, uint32_t code)
 {
     uam_syswr(L->b, 32, SPU_SYS_STOP, imm(L, code), NONE);
     uam_wait(L->b, imm(L, next_pc(L)));
+    return LIFT_DONE;
+}
+
+/* ---- channels --------------------------------------------------------------------- */
+
+/*
+ * rdch and wrch. One that finds its channel's count 0 has done nothing: the hart waits at the
+ * instruction, and executes it again when it wakes (spu_chan.c).
+ */
+static lift_result channel(sl *L, spu_insn i, uint32_t word)
+{
+    const spu_access access = spu_channel_access(i.ra, i.op == SPU_OP_wrch);
+    if (access == SPU_ACCESS_INVALID)
+        return trap(L, UAM_SPU_EXC_CHANNEL, word, NONE);
+    uam_ref r = uam_helper(L->b, &spu_helpers, SPU_HELPER_CHANNEL, imm(L, spu_pack(i)), NONE, NONE, NONE);
+    if (access == SPU_ACCESS_DONE)
+        return LIFT_SEQ;
+    trap(L, UAM_SPU_EXC_CHANNEL, word, uam_binop(L->b, UAM_OP_EQ, 64, r, imm(L, UAM_SPU_CHANNEL_INVALID)));
+    uam_exit(L->b, uam_binop(L->b, UAM_OP_EQ, 64, r, imm(L, UAM_SPU_CHANNEL_DONE)), imm(L, next_pc(L)),
+             UAM_EXIT_JUMP);
+    uam_wait(L->b, imm(L, L->pc));
     return LIFT_DONE;
 }
 
@@ -561,8 +588,7 @@ static lift_result halt_if(sl *L, uam_ref c)
 
 static lift_result invalid(sl *L, uint32_t word)
 {
-    uam_trap(L->b, NONE, UAM_TRAP_EXCEPTION, imm(L, UAM_SPU_EXC_INVALID), imm(L, word));
-    return LIFT_DONE;
+    return trap(L, UAM_SPU_EXC_INVALID, word, NONE);
 }
 
 /* ---- the instructions ------------------------------------------------------------- */
@@ -805,7 +831,7 @@ static lift_result lift_insn(sl *L, uint32_t word)
         uam_exit(L->b, NONE, t, UAM_EXIT_CALL);
         return LIFT_DONE;
     }
-    case SPU_OP_iret: {
+    case SPU_OP_iret: {   /* what wrch wrote to SRR0 is there at once: sync.c does no more than sync */
         uam_ref t = uam_sysrd(L->b, 32, SPU_SYS_SRR0, NONE);
         feature_bits(L, i, NONE);
         uam_exit(L->b, NONE, t, UAM_EXIT_EXC_RETURN);
@@ -826,6 +852,11 @@ static lift_result lift_insn(sl *L, uint32_t word)
     case SPU_OP_dsync:
         uam_fence(L->b, UAM_FENCE_FULL);
         return LIFT_SEQ;
+    case SPU_OP_rchcnt:
+        uam_helper(L->b, &spu_helpers, SPU_HELPER_CHANNEL, imm(L, spu_pack(i)), NONE, NONE, NONE);
+        return LIFT_SEQ;
+    case SPU_OP_rdch: case SPU_OP_wrch:
+        return channel(L, i, word);
     case SPU_OP_mfspr: /* no special-purpose register is defined: zeros */
         RT(sv_splat(L, 32, 0));
     case SPU_OP_mtspr: /* and nothing is done */

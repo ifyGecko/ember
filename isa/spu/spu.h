@@ -5,8 +5,12 @@
 #ifndef UAM_SPU_INTERNAL_H
 #define UAM_SPU_INTERNAL_H
 
+#include <stdio.h>
+
 #include "spu_opc.h"
+#include "uam/clock.h"
 #include "uam/isa/spu.h"
+#include "uam/state.h"
 
 #define SPU_NREGS 128u
 
@@ -32,12 +36,39 @@
 #define SPU_FPSCR_HI_BITS UINT64_C(0x00000F0700003F07)
 #define SPU_FPSCR_LO_BITS UINT64_C(0x00003F0700000F07)
 
-/* System register ids (SYSRD/SYSWR). */
+/* System register ids (SYSRD/SYSWR), behind the channel numbers, which stand for the channels
+ * where accesses to system registers are traced. */
 enum {
-    SPU_SYS_STOP = 1,   /* write a stop and signal type: the hart is stopped (WAIT follows) */
+    SPU_SYS_STOP = 0x100, /* write a stop and signal type: the hart is stopped (WAIT follows) */
     SPU_SYS_IE,         /* interrupts enabled, 0 or 1 */
     SPU_SYS_SRR0,       /* Save-and-Restore Register 0, iret's target */
 };
+
+/* A mailbox: the oldest of its n entries is at slot `first`. */
+typedef struct spu_mailbox {
+    uint32_t slot[UAM_SPU_MAILBOX_MAX];
+    uint32_t first, n;
+} spu_mailbox;
+
+/* The channels the hart has itself (spu_chan.c), their counts and what is behind them. */
+typedef struct spu_channels {
+    /* events (CBEA 9.11): the SPU Pending Event Register, the mask as written, and the count
+     * of channel 0 */
+    uint32_t pending, mask;
+    bool     event_count;
+    /* signal notification 1 and 2 (9.6) */
+    struct { uint32_t value; bool count; } sig[2];
+    uint32_t signal_or;      /* UAM_SPU_SIGNAL_OR_* */
+    /* the decrementer (9.7): dec at tick dec_base, one less each tick after it while it runs;
+     * its most significant bit next changes from 0 to 1 at tick dec_next */
+    uint32_t dec;
+    bool     dec_running;
+    uint64_t dec_base, dec_next;
+    spu_mailbox inbox, outbox, outbox_intr;   /* 9.5 */
+    /* the hart waits for the count of channel stall_ch (cpu->waiting too) */
+    bool     stalled;
+    uint8_t  stall_ch;
+} spu_channels;
 
 /* ISA-private hart state. */
 typedef struct spu_state {
@@ -46,9 +77,21 @@ typedef struct spu_state {
     uint32_t why;         /* the UAM_SPU_STATUS_ bits but RUNNING, with the stop's code */
     uint32_t srr0;
     bool     int_enable;
+    spu_channels ch;
+    uam_timer dec_timer;     /* the decrementer event, while it can be noticed */
+    /* port ends (uam/port.h) */
+    uam_spu_port_channel_ref mfc, channel;
+    uam_port_notify_ref      inbox_read, outbox_written, outbox_intr_written;
 } spu_state;
 
 static inline spu_state *spu_st(uam_cpu *cpu) { return (spu_state *)cpu->isa_state; }
+
+/* An SPU hart's processor, or NULL. */
+static inline uam_cpu *spu_cpu(uam_hart *hart)
+{
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    return cpu && cpu->isa == &uam_isa_spu && cpu->isa_state ? cpu : NULL;
+}
 
 /* An address as a program counter: in the local store, of a word. */
 static inline uint32_t spu_pc(const spu_state *s, uint64_t a)
@@ -61,7 +104,7 @@ uam_status spu_lift(uam_lift_ctx *lc);
 
 /* ---- helpers ---- */
 
-enum { SPU_HELPER_DATA, SPU_HELPER_FP, SPU_HELPER_FP64, SPU_HELPER__COUNT };
+enum { SPU_HELPER_DATA, SPU_HELPER_FP, SPU_HELPER_FP64, SPU_HELPER_CHANNEL, SPU_HELPER__COUNT };
 extern const uam_helper_table spu_helpers;   /* spu_system.c */
 
 /* A helper's argument: the instruction, decoded. */
@@ -95,5 +138,31 @@ uint64_t spu_helper_data(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_s
  * conversions between the two, with their flags in the FPSCR */
 uint64_t spu_helper_fp(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
 uint64_t spu_helper_fp64(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
+
+/* ---- channels (spu_chan.c) ---- */
+
+/* What rdch (wrch with `write`) on a channel can do, as far as the lifter knows. */
+typedef enum spu_access {
+    SPU_ACCESS_INVALID,   /* no such channel, or not in this direction */
+    SPU_ACCESS_DONE,      /* always done */
+    SPU_ACCESS_ASK,       /* the helper's result says */
+} spu_access;
+spu_access spu_channel_access(unsigned ch, bool write);
+
+/* rdch, wrch and rchcnt whole, with their registers; a uam_spu_channel_result (rchcnt's is
+ * always DONE). On BLOCK the hart is noted as waiting for the channel; a WAIT follows. */
+uint64_t spu_helper_channel(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
+
+void spu_channels_init(uam_cpu *cpu);
+void spu_channels_reset(uam_cpu *cpu);
+void spu_channels_save(uam_cpu *cpu, uam_state_writer *w);
+void spu_channels_restore(uam_cpu *cpu, uam_state_reader *r);
+void spu_channels_dump(uam_cpu *cpu, FILE *out);
+/* Is a hart that waits for a channel's count still to wait? */
+bool spu_channel_stalled(uam_cpu *cpu);
+/* Something the decrementer's timer depends on changed: it, or whether the hart runs. */
+void spu_channels_update(uam_cpu *cpu);
+/* The hart's state changed from outside its run. */
+void spu_note_changed(uam_hart *hart);
 
 #endif /* UAM_SPU_INTERNAL_H */

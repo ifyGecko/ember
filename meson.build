@@ -139,7 +139,7 @@ modules = {
   'xtensa': files('isa/xtensa/xtensa_decode.c', 'isa/xtensa/xtensa_lift.c',
     'isa/xtensa/xtensa_system.c', 'isa/xtensa/xtensa_fpu.c'),
   'spu': files('isa/spu/spu_decode.c', 'isa/spu/spu_lift.c', 'isa/spu/spu_ops.c',
-    'isa/spu/spu_fp.c', 'isa/spu/spu_system.c'),
+    'isa/spu/spu_chan.c', 'isa/spu/spu_fp.c', 'isa/spu/spu_system.c'),
   'fp': fp_src,
   'devices': files('devices/clint.c', 'devices/plic.c', 'devices/uart16550.c',
     'devices/test_finisher.c', 'devices/unknown_mmio.c', 'devices/unimp.c', 'devices/virtio_net.c',

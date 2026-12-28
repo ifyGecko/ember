@@ -27,10 +27,26 @@
  * Implemented so far: every load and store, constant formation, integer, logical, shift,
  * rotate and compare instruction (ISA 3 to 7), floating point (ISA 9) and the moves to and
  * from the FPSCR, the branches but bisled (with their D and E bits) and hints, the halts,
- * stop, nop, sync and dsync, iret, and the moves to and from special-purpose registers, of
- * which there are none. Any other instruction stops the hart as an invalid one does: channels
- * and bisled. So do the instructions that the ISA calls optional, the double-precision
- * compares and dftsv, unless the model has them (UAM_SPU_OPT_DFCMP).
+ * stop, nop, sync and dsync, iret, the channels (ISA 11) and the moves to and from
+ * special-purpose registers, of which there are none. Any other instruction stops the hart as
+ * an invalid one does: bisled. So do the instructions that the ISA calls optional, the
+ * double-precision compares and dftsv, unless the model has them (UAM_SPU_OPT_DFCMP).
+ *
+ * Channels (CBEA 9). The SPU's own are the hart's: events (channels 0, 1, 2 and 11), signal
+ * notification (3 and 4), the decrementer (7 and 8), the machine state and SRR0 (13 to 15)
+ * and the mailboxes (28 to 30). The other side of them, which the CBEA gives to other
+ * processors as registers, are functions below. The memory flow controller's channels and the
+ * reserved ones belong to devices that offer them: the port ends "mfc" and "channel"
+ * (uam/isa/spu_port.h). An rdch or wrch that finds a count of 0 waits, as a processor waits for
+ * an interrupt, and is executed again when the count is another; each attempt is an
+ * instruction of the hart's time. On a channel that does not exist or goes the other way they
+ * stop the hart (UAM_SPU_EXC_CHANNEL), and rchcnt gives 0. Traces and observers of system
+ * registers see the accesses, with the channel's number as the register's.
+ *
+ * The hart has more port ends, which a board may leave open: it needs "inbox-read",
+ * "outbox-written" and "outbox-intr-written", notify ends called when the SPU reads its
+ * inbound mailbox or writes an outbound one, with the number of entries then in it; and it
+ * offers "events" (type "spu-events"), for the devices behind the channels.
  *
  * Floating point is computed in integers: the same bits on every host. Double precision is
  * IEEE 754's with the choices the ISA offers (9.2) taken so: denormal operands read as zeros,
@@ -47,6 +63,7 @@
 #define UAM_ISA_SPU_H
 
 #include "uam/isa.h"
+#include "uam/isa/spu_port.h"
 
 extern const uam_isa uam_isa_spu;
 
@@ -54,15 +71,30 @@ extern const uam_isa uam_isa_spu;
 #define UAM_SPU_OPT_DFCMP 1u   /* dfceq, dfcgt, dfcmeq, dfcmgt and dftsv, which the ISA makes
                                 * optional; without it they are invalid instructions */
 
+/* uam_spu_config.signal_or, uam_spu_set_signal_modes: the signal notification registers that
+ * collect what is written to them with OR; the others keep the last value (CBEA 16.4) */
+#define UAM_SPU_SIGNAL_OR_1 1u
+#define UAM_SPU_SIGNAL_OR_2 2u
+
+#define UAM_SPU_MAILBOX_MAX 16u   /* the deepest mailbox a model can have */
+
 typedef struct uam_spu_config {
     const char *name;
     uint32_t    ls_size;         /* the local store's size in bytes: a power of two from 4 KiB
                                   * to 2 GiB. LSLR is ls_size - 1 */
     uint32_t    options;         /* UAM_SPU_OPT_* */
     bool        start_stopped;   /* a reset leaves the hart stopped, for uam_spu_run */
+    uint32_t    dec_div;         /* the decrementer counts once every so many counts of the
+                                  * hart's clock (uam/clock.h). 0 here and for a depth:
+                                  * uam_spu_base's */
+    uint32_t    inbox;           /* the mailboxes' depths, up to UAM_SPU_MAILBOX_MAX: the */
+    uint32_t    outbox;          /* CBEA leaves them to the implementation */
+    uint32_t    outbox_intr;
+    uint32_t    signal_or;       /* UAM_SPU_SIGNAL_OR_* a reset sets */
 } uam_spu_config;
 
-/* 256 KiB of local store, no optional instruction, running from reset. */
+/* 256 KiB of local store, no optional instruction, running from reset, a decrementer at the
+ * clock's rate, an inbound mailbox of 4 entries and outbound ones of 1, signals that replace. */
 extern const uam_spu_config uam_spu_base;
 
 /* Select the model of an SPU hart (uam_spu_base without this call), before sealing.
@@ -77,6 +109,7 @@ const uam_spu_config *uam_spu_config_of(uam_hart *hart);
 #define UAM_SPU_STATUS_STOPPED  0x02u   /* P: stopped by stop or stopd; the code is valid */
 #define UAM_SPU_STATUS_HALTED   0x04u   /* H: by a halt instruction */
 #define UAM_SPU_STATUS_INVALID  0x20u   /* I: by an invalid instruction */
+#define UAM_SPU_STATUS_CHANNEL  0x40u   /* C: by an invalid channel instruction */
 #define UAM_SPU_STATUS_CODE_SHIFT 16u   /* the 14-bit stop and signal type, with STOPPED */
 #define UAM_SPU_STOPD_CODE      0x3FFFu /* stopd's */
 
@@ -86,6 +119,8 @@ typedef enum uam_spu_exc {
                                 * the instruction's own */
     UAM_SPU_EXC_HALT    = 2,   /* a halt instruction's condition held; the next pc is the
                                 * instruction after it, of which none has run */
+    UAM_SPU_EXC_CHANNEL = 3,   /* rdch or wrch of a channel that does not exist or not in that
+                                * direction; tval is the word, the next pc its own */
 } uam_spu_exc;
 
 /*
@@ -111,5 +146,33 @@ uam_status uam_spu_run(uam_hart *hart, uint32_t npc);
 void       uam_spu_request_stop(uam_hart *hart);
 uint32_t   uam_spu_status(uam_hart *hart);
 uint32_t   uam_spu_next_pc(uam_hart *hart);
+
+/*
+ * The other side of the channels (CBEA 8.6, 8.7): what another processor's accesses to these
+ * registers do, as calls a device or a board makes, as above. Every one that changes a
+ * channel's count wakes a hart that waits for it.
+ *
+ * uam_spu_inbox_put writes the SPU Inbound Mailbox; false, nothing written, when it is full
+ * (the CBEA asks software to look first and does not say what happens then).
+ * uam_spu_outbox_get and _intr_get read the outbound mailboxes; false when empty.
+ * uam_spu_mailbox_status is the SPU Mailbox Status Register: entries in the outbound interrupt
+ * mailbox in bits 0xFF0000, free ones in the inbound in 0xFF00, entries in the outbound in 0xFF.
+ *
+ * uam_spu_signal writes signal notification register n, 1 or 2; uam_spu_signal_value reads it
+ * without taking it.
+ *
+ * uam_spu_raise_events makes these events (UAM_SPU_EVENT_*, uam/isa/spu_port.h) happen: the
+ * privileged attention event, or one of a channel a device serves. The hart raises those of
+ * its own channels itself.
+ */
+bool       uam_spu_inbox_put(uam_hart *hart, uint32_t v);
+bool       uam_spu_outbox_get(uam_hart *hart, uint32_t *v);
+bool       uam_spu_outbox_intr_get(uam_hart *hart, uint32_t *v);
+uint32_t   uam_spu_mailbox_status(uam_hart *hart);
+void       uam_spu_signal(uam_hart *hart, unsigned n, uint32_t v);
+uint32_t   uam_spu_signal_value(uam_hart *hart, unsigned n);
+void       uam_spu_set_signal_modes(uam_hart *hart, uint32_t modes);
+uint32_t   uam_spu_signal_modes(uam_hart *hart);
+void       uam_spu_raise_events(uam_hart *hart, uint32_t events);
 
 #endif /* UAM_ISA_SPU_H */

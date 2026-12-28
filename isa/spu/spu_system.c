@@ -19,25 +19,33 @@
 
 /* ---- the model ------------------------------------------------------------------- */
 
-const uam_spu_config uam_spu_base = { .name = "spu-base", .ls_size = 256u << 10 };
+const uam_spu_config uam_spu_base = {
+    .name = "spu-base", .ls_size = 256u << 10, .dec_div = 1, .inbox = 4, .outbox = 1, .outbox_intr = 1,
+};
 
-/* An SPU hart's processor, or NULL. */
-static uam_cpu *spu_cpu(uam_hart *hart)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    return cpu && cpu->isa == &uam_isa_spu && cpu->isa_state ? cpu : NULL;
-}
 
 uam_status uam_spu_configure(uam_hart *hart, const uam_spu_config *cfg)
 {
     uam_cpu *cpu = spu_cpu(hart);
     if (!cpu || !cfg || cfg->ls_size < UINT32_C(4) << 10 || cfg->ls_size > UINT32_C(2) << 30
-        || (cfg->ls_size & (cfg->ls_size - 1)) || (cfg->options & ~UAM_SPU_OPT_DFCMP))
+        || (cfg->ls_size & (cfg->ls_size - 1)) || (cfg->options & ~UAM_SPU_OPT_DFCMP)
+        || cfg->inbox > UAM_SPU_MAILBOX_MAX || cfg->outbox > UAM_SPU_MAILBOX_MAX
+        || cfg->outbox_intr > UAM_SPU_MAILBOX_MAX
+        || (cfg->signal_or & ~(UAM_SPU_SIGNAL_OR_1 | UAM_SPU_SIGNAL_OR_2)))
         return UAM_ERR_INVALID;
     uam_status model = uam_cpu_model_check(cpu, "uam_spu_configure");
     if (model != UAM_OK)
         return model;
-    spu_st(cpu)->cfg = *cfg;
+    uam_spu_config *c = &spu_st(cpu)->cfg;
+    *c = *cfg;
+    if (!c->dec_div)
+        c->dec_div = uam_spu_base.dec_div;
+    if (!c->inbox)
+        c->inbox = uam_spu_base.inbox;
+    if (!c->outbox)
+        c->outbox = uam_spu_base.outbox;
+    if (!c->outbox_intr)
+        c->outbox_intr = uam_spu_base.outbox_intr;
     return UAM_OK;
 }
 
@@ -57,10 +65,11 @@ static void stop(uam_cpu *cpu, uint32_t why)
     s->running = false;
     s->why = why;
     cpu->waiting = true;
+    spu_channels_update(cpu);
     uam_cpu_request_exit(cpu);
 }
 
-static void note_changed(uam_hart *hart)
+void spu_note_changed(uam_hart *hart)
 {
     uam_machine *m = uam_brick_machine(uam_hart_brick(hart));
     if (m)
@@ -78,8 +87,10 @@ uam_status uam_spu_run(uam_hart *hart, uint32_t npc)
     s->int_enable = npc & 1;
     cpu->pc = spu_pc(s, npc);
     cpu->waiting = false;
+    s->ch.stalled = false;
+    spu_channels_update(cpu);
     uam_cpu_request_exit(cpu);
-    note_changed(hart);
+    spu_note_changed(hart);
     return UAM_OK;
 }
 
@@ -89,7 +100,7 @@ void uam_spu_request_stop(uam_hart *hart)
     if (!cpu || !spu_st(cpu)->running)
         return;
     stop(cpu, 0);
-    note_changed(hart);
+    spu_note_changed(hart);
 }
 
 uint32_t uam_spu_status(uam_hart *hart)
@@ -112,7 +123,7 @@ static uam_status spu_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
 {
     if (id != SPU_SYS_SRR0)
         return UAM_ERR_ILLEGAL;
-    *val = spu_st(cpu)->srr0;
+    *val = spu_pc(spu_st(cpu), spu_st(cpu)->srr0);   /* wrch writes all of its bits */
     return UAM_OK;
 }
 
@@ -140,7 +151,7 @@ static void spu_take_exception(uam_cpu *cpu, const uam_exception *e)
         cpu->pc = spu_pc(spu_st(cpu), e->pc + 4);
         stop(cpu, UAM_SPU_STATUS_HALTED);
     } else if (e->kind == UAM_EXC_TRAP) {
-        stop(cpu, UAM_SPU_STATUS_INVALID);
+        stop(cpu, e->cause == UAM_SPU_EXC_CHANNEL ? UAM_SPU_STATUS_CHANNEL : UAM_SPU_STATUS_INVALID);
     } else {   /* the board maps less than the model's local store */
         uam_log(UAM_LOG_ERROR, "spu", "pc=0x%05llx: %s 0x%05llx, where the local store is not mapped: stopped",
                 (unsigned long long)e->pc,
@@ -156,7 +167,17 @@ static bool spu_irq_take(uam_cpu *cpu)
     return false;
 }
 
-static bool spu_irq_wakeup(uam_cpu *cpu) { return spu_st(cpu)->running; }
+static bool spu_irq_wakeup(uam_cpu *cpu) { return spu_st(cpu)->running && !spu_channel_stalled(cpu); }
+
+/* The pc was moved from outside: a wait for a channel was the instruction's it left. */
+static void spu_pc_moved(uam_cpu *cpu)
+{
+    spu_state *s = spu_st(cpu);
+    if (s->running && s->ch.stalled) {
+        s->ch.stalled = false;
+        cpu->waiting = false;
+    }
+}
 
 /* The hart publishes no input lines. */
 static void spu_irq_input(uam_cpu *cpu, unsigned line, int level) { (void)cpu; (void)line; (void)level; }
@@ -170,6 +191,7 @@ static uam_status spu_init(uam_cpu *cpu)
         return UAM_ERR_NOMEM;
     s->cfg = uam_spu_base;
     cpu->isa_state = s;
+    spu_channels_init(cpu);
     return UAM_OK;
 }
 
@@ -188,6 +210,7 @@ static void spu_reset(uam_cpu *cpu, uint64_t entry)
     s->why = 0;
     s->srr0 = 0;
     s->int_enable = false;
+    spu_channels_reset(cpu);
     cpu->priv = 0;
     cpu->pc = spu_pc(s, entry);
     cpu->waiting = !s->running;
@@ -267,7 +290,7 @@ static bool spu_gdb_read(uam_cpu *cpu, unsigned n, uint64_t *v)
 static bool spu_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v)
 {
     if (n == G_PC)
-        cpu->pc = spu_pc(spu_st(cpu), v);
+        uam_cpu_set_pc(cpu, spu_pc(spu_st(cpu), v));
     else if (n == G_SRR0)
         spu_st(cpu)->srr0 = spu_pc(spu_st(cpu), v);
     else if (n >= G_S0 && n < G_N)
@@ -309,6 +332,7 @@ static void spu_dump_state(uam_cpu *cpu, FILE *out)
     fprintf(out, "pc=%05llx srr0=%05x ie=%d status=%08x icount=%llu model=%s", (unsigned long long)cpu->pc,
             s->srr0, s->int_enable, uam_spu_status(uam_cpu_hart(cpu)), (unsigned long long)cpu->icount,
             s->cfg.name ? s->cfg.name : "?");
+    spu_channels_dump(cpu, out);
     for (unsigned n = 0; n <= SPU_NREGS; n++) {
         char name[8] = "fpscr";
         if (n < SPU_NREGS)
@@ -331,6 +355,7 @@ static void spu_save(uam_cpu *cpu, uam_state_writer *w)
     uam_state_put_u32(w, s->why);
     uam_state_put_u32(w, s->srr0);
     uam_state_put_bool(w, s->int_enable);
+    spu_channels_save(cpu, w);
 }
 
 static void spu_restore(uam_cpu *cpu, uam_state_reader *r)
@@ -342,6 +367,7 @@ static void spu_restore(uam_cpu *cpu, uam_state_reader *r)
     s->why = uam_state_get_u32(r);
     s->srr0 = uam_state_get_u32(r);
     s->int_enable = uam_state_get_bool(r);
+    spu_channels_restore(cpu, r);
 }
 
 static const uam_helper_desc helper_descs[SPU_HELPER__COUNT] = {
@@ -351,6 +377,8 @@ static const uam_helper_desc helper_descs[SPU_HELPER__COUNT] = {
                           .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_fp },
     [SPU_HELPER_FP64] = { .name = "spu.fp64", .n_args = 1, .arg_width = { 64 },
                           .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_fp64 },
+    [SPU_HELPER_CHANNEL] = { .name = "spu.channel", .n_args = 1, .arg_width = { 64 }, .result_width = 64,
+                             .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_channel },
 };
 const uam_helper_table spu_helpers = { helper_descs, SPU_HELPER__COUNT };
 
@@ -370,6 +398,7 @@ const uam_isa uam_isa_spu = {
     .irq_take       = spu_irq_take,
     .irq_wakeup     = spu_irq_wakeup,
     .irq_input      = spu_irq_input,
+    .pc_moved       = spu_pc_moved,
     .sysreg_read    = spu_sysreg_read,
     .sysreg_write   = spu_sysreg_write,
     .gdb            = &spu_gdb,

@@ -1441,6 +1441,15 @@ are to the SPU ISA document, Version 1.2.
   (`frsqest`); a reciprocal below the format is 0.
 - **Addresses and the pc are taken modulo the local store** by `AND` with a constant, so no
   access faults or crosses a page.
+- **A channel instruction is a helper, an `EXIT` and a `WAIT`** (`spu_chan.c`). The helper does
+  an `rdch` or a `wrch` whole, registers included, or finds the channel's count 0 and only
+  notes the channel; a guarded `EXIT` goes on behind the instruction, and the `WAIT` that
+  follows names the instruction itself. `irq_wakeup` then asks the count, so a change of it
+  wakes the hart at the first point at which the run loop looks, the same in every run, and
+  the instruction is lifted and counted as any other each time it is attempted. Where the
+  channel map (CBEA Table 9-2) says that a channel never blocks, the block goes on; where it
+  says that the channel goes the other way, the instruction is a `TRAP`. `rchcnt` is the
+  helper alone.
 - **Stopping is waiting.** `stop` is a `SYSWR` and a `WAIT`; `irq_wakeup` says no until the hart
   is started again. Halts and invalid instructions are `TRAP`s first.
 
