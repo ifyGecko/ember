@@ -1146,6 +1146,7 @@ if have_ppc64
     ['ppc64', 'smptest', uam_run, ['-b', 'ppc64-ref', '-o', 'cpus=4'], fw_ppc64['smptest'], both],
     ['ppc64', 'smptest-unit', uam_run, ['-b', 'ppc64-ref', '-o', 'cpus=4', '-o', 'clock=unit'],
      fw_ppc64['smptest'], both],
+    ['ppc64', 'vectest', uam_run, ['-b', 'ppc64-ref'] + vec + ['--stats'], fw_ppc64['vectest'], both],
   ]
   snapshots += [
     ['ppc64-selftest', uam_run, 'ppc64-ref', fw_ppc64['selftest'],
@@ -1155,11 +1156,17 @@ if have_ppc64
      ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97']],
     ['ppc64-smptest-unit', uam_run, 'ppc64-ref', fw_ppc64['smptest'],
      ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
+    ['ppc64-vectest', uam_run, 'ppc64-ref', fw_ppc64['vectest'],
+     ['900', '60000', '150000', '195000', '500000', '832000', '880000', '930000', '970000', '1000000',
+      '1060000', '1130000', '--'] + vec],
   ]
   test('insn-limit-ppc64', sh,
     args: [files('runner/insn-limit-check.sh'), uam_run, 'ppc64-ref', fw_ppc64['smptest'], '0'],
     suite: 'runner', kwargs: std)
-  covs += [['ppc64-selftest', 'ppc64-ref', fw_ppc64['selftest'], []]]
+  covs += [
+    ['ppc64-selftest', 'ppc64-ref', fw_ppc64['selftest'], []],
+    ['ppc64-vectest', 'ppc64-ref', fw_ppc64['vectest'], ['--'] + vec],
+  ]
 endif
 
 # PIC32: the self-test as MIPS32 on the mz model (TLB, shadow sets, the external interrupt

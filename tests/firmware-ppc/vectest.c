@@ -1,6 +1,6 @@
 /*
  * vectest.c - Bare-metal self-test of the PowerPC vector facility for the UAM ppc-ref
- * board with -o altivec=1: the vector-unavailable interrupt taken once by the first vector
+ * board and, built as 64-bit code, the ppc64-ref board, both with -o altivec=1: the vector-unavailable interrupt taken once by the first vector
  * instruction (the handler sets MSR[VEC] and retries, as a system that switches the
  * registers lazily does), vector loads and stores at every offset, element loads and
  * stores, lvsl and lvsr, the logical instructions, vsel, the splats of immediates, the
@@ -75,16 +75,16 @@ static void eq_quad(vector unsigned int got, const quad *want, const char *what)
 static inline uint32_t mfmsr(void) { uint32_t v; __asm__ volatile("mfmsr %0" : "=r"(v)); return v; }
 
 typedef struct frame {
-    uint32_t r[32];
-    uint32_t cr, lr, ctr, xer, srr0, srr1, dar, dsisr, vec;
+    uintptr_t r[32];
+    uintptr_t cr, lr, ctr, xer, srr0, srr1, dar, dsisr;
 } frame;
 
 static volatile uint32_t n_vec, n_sc, n_other, last_vec, sc_msr;
 void user_resume(void);
-void enter_user(uint32_t pc, uint32_t arg);
+void enter_user(uintptr_t pc, uint32_t arg);
 
-uint32_t trap_handler(frame *f, uint32_t vec);
-uint32_t trap_handler(frame *f, uint32_t vec)
+uintptr_t trap_handler(frame *f, uint32_t vec);
+uintptr_t trap_handler(frame *f, uint32_t vec)
 {
     last_vec = vec;
     if (vec == 0xF20) {          /* make the facility available and try again */
@@ -96,8 +96,8 @@ uint32_t trap_handler(frame *f, uint32_t vec)
         n_sc++;
         sc_msr = mfmsr();
         if (f->r[0] == 1) {
-            f->srr1 &= ~MSR_PR;
-            return (uint32_t)(uintptr_t)user_resume;
+            f->srr1 &= ~(uintptr_t)MSR_PR;
+            return (uintptr_t)user_resume;
         }
         return f->srr0;
     }
@@ -109,7 +109,7 @@ uint32_t trap_handler(frame *f, uint32_t vec)
  * its relative branch adjusted. */
 static void install_vector(void)
 {
-    static volatile uint32_t at[2] = { 0xD00, 0xF20 };   /* not constants to the compiler */
+    static volatile uintptr_t at[2] = { 0xD00, 0xF20 };   /* not constants to the compiler */
     volatile uint32_t *from = (volatile uint32_t *)at[0], *to = (volatile uint32_t *)at[1];
     to[0] = from[0];
     to[1] = (from[1] & 0xFFFF0000u) | 0xF20;
@@ -852,6 +852,7 @@ static void t_estimates(void)
     }
 }
 
+#ifndef __powerpc64__   /* there, problem state needs translation */
 static volatile uint32_t user_vrsave;
 static quad user_v __attribute__((aligned(16)));
 
@@ -872,13 +873,14 @@ static void t_user(void)
     for (unsigned i = 0; i < 4; i++)
         user_v.w[i] = i + 1;
     const uint32_t before = n_sc;
-    enter_user((uint32_t)(uintptr_t)user_code, 0xF000000Fu);
+    enter_user((uintptr_t)user_code, 0xF000000Fu);
     eq(n_sc - before, 1, "one system call");
     eq(sc_msr & MSR_VEC, 0, "the handler runs with the facility off");
     eq(user_vrsave, 0xF000000Fu, "vrsave in problem state");
     eq_quad(user_v.v, &w, "vnor in problem state");
     eq(n_vec, 1, "still one interrupt");
 }
+#endif
 
 #define EACH(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
     X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31)
@@ -891,7 +893,7 @@ static void t_registers(void)
     for (unsigned n = 0; n < 32; n++)
         for (unsigned i = 0; i < 4; i++)
             all[n].w[i] = n * 0x01010101u + (i << 28);
-    register uint32_t p __asm__("r9") = (uint32_t)(uintptr_t)all;
+    register quad *p __asm__("r9") = all;
 #define LOAD(n)  "li 10," #n "*16; lvx " #n ",9,10;"
 #define STORE(n) "li 10," #n "*16; vnor " #n "," #n "," #n "; stvx " #n ",9,10;"
 #define NAME(n)  , "v" #n
@@ -904,7 +906,8 @@ static void t_registers(void)
 int main(void);
 int main(void)
 {
-    puts_("UAM vector self-test (ppc32v, ppc-ref -o altivec=1)\n");
+    puts_(sizeof(void *) == 8 ? "UAM vector self-test (ppc64, ppc64-ref -o altivec=1)\n"
+                              : "UAM vector self-test (ppc32v, ppc-ref -o altivec=1)\n");
     install_vector();
     run("unavailable", t_unavailable);
     run("loadstore", t_loadstore);
@@ -923,7 +926,9 @@ int main(void)
     run("float", t_float);
     run("float integers", t_float_int);
     run("estimates", t_estimates);
+#ifndef __powerpc64__
     run("user", t_user);
+#endif
     run("registers", t_registers);
     eq(n_other, 0, "other interrupts");
 

@@ -128,8 +128,55 @@ _start:
     stw     r3, 0x100(r4)
 3:  b       3b
 
+/*
+ * enter_user(pc, arg): continue at `pc` in problem state with r3 = arg, on the same stack;
+ * the MSR as now plus PR, with which rfid also sets EE, IR and DR. The trap handler ends the
+ * excursion by returning user_resume with PR clear in the frame's SRR1: it puts back the
+ * MSR and what a function has to keep, and returns from enter_user.
+ */
+    .text
+    .globl enter_user
+enter_user:
+    lis     r5, g_saved@ha
+    addi    r5, r5, g_saved@l
+    std     r1, 0(r5)
+    mflr    r0
+    std     r0, 8(r5)
+    mfcr    r0
+    std     r0, 16(r5)
+    mfmsr   r6
+    std     r6, 24(r5)
+    .irp n, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    std     \n, (8 * \n)(r5)
+    .endr
+    mtsrr0  r3
+    ori     r6, r6, 0x4000      /* PR */
+    mtsrr1  r6
+    mr      r12, r3             /* a function's address, by the ABI */
+    mr      r3, r4
+    rfid
+
+    .globl user_resume
+user_resume:
+    lis     r5, g_saved@ha
+    addi    r5, r5, g_saved@l
+    ld      r0, 24(r5)
+    mtmsrd  r0
+    isync
+    ld      r1, 0(r5)
+    ld      r0, 8(r5)
+    mtlr    r0
+    ld      r0, 16(r5)
+    mtcr    r0
+    .irp n, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    ld      \n, (8 * \n)(r5)
+    .endr
+    blr
+
     .section .bss
     .align 4
     .globl g_frame
 g_frame:
     .space 320
+g_saved:
+    .space 256

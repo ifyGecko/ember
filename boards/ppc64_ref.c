@@ -20,7 +20,8 @@
  * drives its external interrupt source 1.
  *
  * -o dbrx=1 gives the processors ldbrx and stdbrx (UAM_PPC_EXTRA_DBRX), which only some
- * implementations have.
+ * implementations have. -o altivec=1 gives them the vector facility, and -o vlx=1 beside it
+ * the unaligned vector loads and stores (UAM_PPC_EXTRA_VLX). 0 is each one's default.
  *
  * The board places and records; the caller seals the world, which maps the devices,
  * connects the lines and resets the machine (uam/world.h).
@@ -51,6 +52,17 @@
 #define PPC64_HIGH_SIZE  (UINT64_C(16) << 20)
 #define PPC64_MAX_CPUS   8u
 
+/* -o NAME=0|1; false after a report: something else */
+static bool switch_option(const uam_board_config *cfg, const char *name, bool *on)
+{
+    const char *v = uam_board_config_option(cfg, name);
+    *on = v && !strcmp(v, "1");
+    if (!v || *on || !strcmp(v, "0"))
+        return true;
+    uam_log(UAM_LOG_ERROR, "ppc64-ref", "%s=%s: 0 or 1", name, v);
+    return false;
+}
+
 static uam_status ppc64_ref_build(uam_world *w, const uam_board_config *cfg)
 {
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
@@ -67,14 +79,17 @@ static uam_status ppc64_ref_build(uam_world *w, const uam_board_config *cfg)
         return st;
     uam_machine_set_board_name(m, "ppc64-ref");
     uam_machine_set_reset_pc(m, PPC64_ROM_BASE + 0x100);   /* overridden by the loaded image's entry */
-    const char *dbrx = uam_board_config_option(cfg, "dbrx");
-    if (dbrx && strcmp(dbrx, "0") && strcmp(dbrx, "1")) {
-        uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "dbrx=%s: 0 or 1", dbrx);
+    bool dbrx, vlx;
+    uam_ppc_config model = uam_ppc64_ref;
+    if (!switch_option(cfg, "dbrx", &dbrx) || !switch_option(cfg, "altivec", &model.altivec)
+        || !switch_option(cfg, "vlx", &vlx))
+        return UAM_ERR_INVALID;
+    if (vlx && !model.altivec) {
+        uam_log(UAM_LOG_ERROR, "ppc64-ref", "vlx=1 needs altivec=1");
         return UAM_ERR_INVALID;
     }
-    if (dbrx && !strcmp(dbrx, "1")) {
-        uam_ppc_config model = uam_ppc64_ref;
-        model.extras |= UAM_PPC_EXTRA_DBRX;
+    model.extras = (dbrx ? UAM_PPC_EXTRA_DBRX : 0) | (vlx ? UAM_PPC_EXTRA_VLX : 0);
+    if (model.extras || model.altivec) {
         for (unsigned i = 0; i < ncpu; i++)
             if ((st = uam_ppc_configure(uam_machine_hart(m, i), &model)) != UAM_OK)
                 return st;
@@ -136,6 +151,6 @@ static uam_status ppc64_ref_build_clocked(uam_world *w, const uam_board_config *
 const uam_board uam_board_ppc64_ref = {
     .name = "ppc64-ref",
     .description = "64-bit PowerPC reference board (NS16550A UART, test finisher, boot ROM, RAM "
-                   "above 4 GiB; -o cpus=N, -o dbrx=1)",
+                   "above 4 GiB; -o cpus=N, -o dbrx=1, -o altivec=1, -o vlx=1)",
     .build = ppc64_ref_build_clocked,
 };
