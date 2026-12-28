@@ -732,7 +732,10 @@ devices.
   goes in `boards/` and what in `tests/boards/`: the README, "What belongs where".
 - **Multiprocessor machines** (`-o cpus=N` on `rv32-ref`, `mips-ref`/`mipsel-ref`,
   `arm-ref`/`armeb-ref`, `ppc-ref`, `x86_64-ref` and `xtensa-ref`/`xtensaeb-ref`): processors share the
-  bus and the clock and run in deterministic instruction slices (`--quantum`). Every processor
+  bus and the clock and run in deterministic instruction slices (`--quantum`). A reservation
+  ends with its processor's slice, so with `--quantum 1` or `2` a load-reserved /
+  store-conditional loop never succeeds and the guest livelocks (at 3 or 4 it still may,
+  where the loop and the slices keep step). Every processor
   starts at the reset address (a board may give one its own, `uam_hart_set_reset_pc`) and
   firmware tells them apart by its architectural number (the hart's index unless the board
   sets another, `uam_hart_set_arch_id`):

@@ -6135,13 +6135,26 @@ instruction-clock throughput), as measured:
 | JIT, `clock=unit` over `insn`, kernels | 1.012 (C4), 1.008 (C5b); worst 1.09 to 1.11 on 2 ms kernels, 0.98 to 1.01 on recheck | met |
 | JIT, `clock=unit` over `insn`, OS images | 1.020 (C4), 1.019 (C5b); worst 1.029 to 1.034 | met |
 | interpreter, `clock=unit` over `insn` | 1.133 (five kernels and an OS image, worst x86 1.184) | the bar is the JIT's; not met on the interpreter |
-| four harts, `clock=unit` over `insn`, JIT (`bench-*.elf -o cpus=4`) | rv32 1.022, PowerPC 1.033, x86-64 1.041 (the interpreter 1.30, of which 1.22 is its single-hart cycle form) | no bar names several harts |
+| one busy hart and three waiting, `clock=unit` over `insn`, JIT (`bench-*.elf -o cpus=4`; measured again on 2026-12-28, note below) | rv32 1.027, PowerPC 1.032, x86-64 1.043 (the interpreter 1.159, 1.105 and 1.030; with one hart 1.074, 1.058 and 1.003) | no bar names several harts |
 | 8-bit kernels on `clock=cycle` over the default | Z80 1.029 (worst 1.066), AVR 1.013 (1.039), 6502 1.037 (1.080), 65c02 1.022 (1.056); PIC has no kernel variant | met |
 | fuzz, `clock=cycle` over `insn`: 8051 | havoc 0.97 to 1.00, i2s 0.97 to 0.99, trim 0.97 to 0.98 (C5 before C5b: 0.72, 0.74, 0.55) | met |
 | fuzz: AVR | havoc 0.981, i2s 0.992, trim 0.989 | met |
 | fuzz: PIC | 1.008, 0.988, 0.989 | met |
 | fuzz: 6502 | havoc 0.945, i2s 0.939, trim 0.985 at the shipped layout; averaged over eight paddings at the chained exits, havoc 0.963, i2s 0.957 (C7 before C7b: 0.906, 0.938, 0.961) | havoc at the bar within noise; i2s below it |
 | fuzz: Z80 | havoc 0.94 to 0.95, i2s 0.96 to 0.98, trim 0.91 to 0.96 over the sets of C6b and C7b (C6 before C6b: 0.52, 0.82, 0.93) | accepted by the user as they are (19.21) |
+
+*Note on the row of one busy hart and three waiting (step 11's S0, 25.19).* It read "four
+harts": rv32 1.022, PowerPC 1.033, x86-64 1.041, the interpreter 1.30. The rv32 and PowerPC
+images held no hart back, so four harts ran one program on one stack and one set of data
+and computed wrong totals. On x86-64 the other processors wait to be started and the image
+never starts them: that figure was right for what it ran, one busy processor (its image
+prints the host's checksums at `cpus=4`, and S0 left it as it was). The images of the other
+boards now park every processor but one, and the row is of those: JIT medians of 40 runs a
+side, over eight fresh copies of one runner, pinned and interleaved; the interpreter's of
+four. The old interpreter figures, 1.30 and 1.22, did not come back: the row did not say
+which image they were of, the tree has changed since, and it was not looked into. No figure
+for four busy harts stands: it needs an image with a stack and data per hart, which the
+tree does not have.
 
 The Z80 and 6502 targets are dear on a cycle clock because translation is most of an exec
 there and the cycle form's translation is about 3 % dearer (its code 7 % larger), and
@@ -6384,7 +6397,8 @@ The two restore defects `test_cut --ahead` found, and the regions' places, are i
   not look at the stop request).
 - A guest spinning on a jump-to-self that cannot be skipped (a Z80 `JR $`) with no timer
   armed runs until an instruction or time limit; there is no stall to detect.
-- `bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` go wrong, on the default clock too:
+- *(Fixed in step 11's S0, 25.19: the start code parks the other harts.)* `bench-mips.elf`
+  and `bench-arm.elf` at `-o cpus=4` went wrong, on the default clock too:
   with the images of the short check MIPS reports an unexpected exception and runs on to
   the instruction limit, and ARM stops with a wrong total (one hart gives the right one).
   The runner of `3cb9d5c` does the same on ARM. The bench's start code holds no hart back,
@@ -12577,7 +12591,7 @@ sections 21 to 23 do for steps 8 to 10. It was written on 2026-12-28 from the tr
 `6a2d6e7` (ABI 94, snapshot format 6, record log format 3) and a design study of it made by
 reading; one probe was run (25.1). It replaces 5.1's paragraphs on hot-plug and 6.2's rows on
 I2C and SPI wherever they differ (25.15). Its decisions (25.16) were taken by the owner on
-2026-12-28. Nothing of it is built yet.
+2026-12-28. What is built is in 25.19.
 
 Words used throughout: an **occupant** is a device that may sit in a slot; it is **parked**
 while it does not; a **position** is a bus's named place for one target; a **target** is a
@@ -13278,9 +13292,46 @@ The owner took all five on 2026-12-28, each as recommended: 1(a), 2(b), 3(a), 4(
 
 ### 25.18 Open
 
-Nothing yet: what the stages find and leave goes here, each entry saying how it is known (seen,
-read, not re-checked).
+What the stages find and leave, each entry saying how it is known (seen, read, not re-checked).
+
+- **What S1's refusal of a flash device's file looks at** (S0, item 2): the flash is no
+  backend, so it has no store mode; what the core sees of it is the machine's note
+  (`uam_machine_unrestorable`), whose meaning in `machine.h` is host state written through. No
+  flag of its own was added: a device can reach the core only through the public headers, and
+  S0 changes no ABI. S1 refuses on the note, or adds a call with its ABI version. *(read)*
+- **A figure for four busy harts** (19.15's note) needs an image with a stack and data per
+  hart. *(read)*
+- **`--quantum 3` and `4` can livelock a load-reserved / store-conditional loop too**, where
+  the loop and the slices keep step: the RISC-V self-test of several harts ends at 3 and not
+  at 4, the MIPS one at neither. The document says so; nothing was changed. *(seen)*
 
 ### 25.19 As landed
 
-Nothing yet: a part per stage, as 23.19 has them.
+**S0** (2026-12-28, ABI 94 unchanged; commits `fcd28f4` the link delivery, `4e01176` the flash
+note, `6198f09` the removal, `00d3ff4` the floppy warning, `022c0e3` the benches, and this
+section's commit).
+
+1. *The delivery and the entry at one tick.* `delivery_fire` waits for timers of an earlier
+   order class only. Two nodes at one tick are kept in the order bound where the timer is
+   armed, not where it fires: the timer list, and so a snapshot's ranks and the count of
+   timers fired, does not depend on which message was read first. A node's place is set by
+   `uam_link_node_bind`. `test_link` arms a delivery, a second node's, an input entry and an
+   ordinary timer in every order; `record-tick` reaches the state through `uam-run`: the
+   recording's console entry moved to the tick of a message's delivery. Before the fix its
+   replay did not end. The guest that reads the console there is `echotest`, not
+   `pair-test`'s own.
+2. *The flash file.* The setter notes the machine unrestorable, once; the notes in the
+   reference board and the skills' fixture are gone, and the skills' board template, which had
+   none, has it by the setter. There is no mark beside the note (25.18).
+3. *`uam_machine_remove_device`* drops every join that names the device, those recorded in
+   another machine of the world too, its declared stall and its access bits.
+4. *The floppy drive's medium.* One warning a controller, at the first change after sealing.
+5. *The benches' start code.* The images are entered at `_park`, a block under
+   `PARK_SECONDARIES` at the end of each start file, and not at a test inside `_start`: lines
+   added there moved the line numbers in the self-tests' debug information. The 39 images of
+   the firmware tests are the same bytes but for the assembler's temporary file name, which
+   differs in every build. `fbench-ppc.elf`, of the same start code, is parked too. Every
+   `bench-*.elf` prints the host's checksums at `cpus=1` and `cpus=4`, interpreter and JIT.
+6. *The row of 19.15* is measured again and says what it measures; the x86-64 image was not
+   affected.
+7. *`--quantum`* and reservations: `docs/architecture.md`.
