@@ -14,7 +14,8 @@
  * doublewords and floating point, every interrupt's SRR0, SRR1, MSR, DAR and DSISR from
  * both modes and both privilege states, rfid, a system call answered by an exception
  * observer, reservations, branches, traps and interrupts, the MSR, the CPU
- * model's refusals, the "spr" space, a snapshot, and a 64-bit big-endian ELF image.
+ * model's refusals, the "spr" space, a snapshot, a 64-bit big-endian ELF image, and
+ * its function symbols in both versions of the ELF ABI.
  */
 #include <stdio.h>
 #include <string.h>
@@ -1493,6 +1494,68 @@ static void test_elf(void)
     tm_free(m);
 }
 
+/* The function symbols of a 64-bit PowerPC image, by a file with a segment of code at 0x3000,
+ * a .opd and two functions in the sections: `abi` 1, "f" is a descriptor; 2, "f" has its
+ * local entry 8 bytes in. "g" is an assembly label without a type; e_entry names f. */
+static void put64(uint8_t *p, uint64_t v) { be32(p, (uint32_t)(v >> 32)); be32(p + 4, (uint32_t)v); }
+static void test_elf_symbols(unsigned abi, bool broken)
+{
+    enum { CODE_OFF = 0x100, OPD_OFF = 0x140, SYM_OFF = 0x180, STR_OFF = 0x1E0, SH_OFF = 0x200 };
+    uint8_t e[SH_OFF + 5 * 64] = { 0x7F, 'E', 'L', 'F', 2, 2, 1 };
+    e[17] = 2; e[19] = 21; e[23] = 1; e[51] = (uint8_t)abi;
+    put64(e + 24, abi == 1 ? 0x4010 : 0x3000);                  /* e_entry */
+    e[39] = 64; put64(e + 40, SH_OFF); e[53] = 64; e[55] = 56; e[57] = 1;
+    e[59] = 64; e[61] = 5; e[63] = 4;                           /* shentsize, shnum, shstrndx */
+    uint8_t *p = e + 64;
+    p[3] = 1; p[7] = 5; put64(p + 8, CODE_OFF); put64(p + 16, 0x3000); put64(p + 24, 0x3000);
+    put64(p + 32, 0x40); put64(p + 40, 0x40);
+    put64(e + OPD_OFF + 0x10, 0x3004);                          /* f's descriptor */
+    static const char str[] = "\0f\0g\0.opd";                   /* the names, sections' too */
+    memcpy(e + STR_OFF, str, sizeof str);
+    /* sections: 1 code, 2 .opd, 3 symbols, 4 strings */
+    static const struct { uint32_t name, type; uint64_t addr, off, size; uint32_t link; } S[5] = {
+        { 0, 0, 0, 0, 0, 0 }, { 0, 1, 0x3000, CODE_OFF, 0x40, 0 }, { 5, 1, 0x4000, OPD_OFF, 0x28, 0 },
+        { 0, 2, 0, SYM_OFF, 3 * 24, 4 }, { 0, 3, 0, STR_OFF, sizeof str, 0 },
+    };
+    for (unsigned i = 1; i < 5; i++) {
+        uint8_t *h = e + SH_OFF + 64 * i;
+        be32(h, S[i].name); be32(h + 4, S[i].type); put64(h + 16, S[i].addr); put64(h + 24, S[i].off);
+        put64(h + 32, broken && i == 2 ? UINT64_C(0xFFFFFFFFFFFFFFF0) : S[i].size); be32(h + 40, S[i].link);
+        put64(h + 56, 24);
+    }
+    uint8_t *y = e + SYM_OFF + 24;
+    y[3] = 1; y[4] = 0x12; y[5] = abi == 2 ? 3 << 5 : 0; y[7] = abi == 1 ? 2 : 1;
+    put64(y + 8, abi == 1 ? 0x4010 : 0x3000); put64(y + 16, 0x20);
+    y += 24;
+    y[3] = 3; y[4] = 0x10; y[5] = 3 << 5; y[7] = 1; put64(y + 8, 0x3030);
+    char path[] = "test_ppc64_XXXXXX";
+    FILE *f = NULL;
+    int fd = mkstemp(path);
+    if (fd >= 0) f = fdopen(fd, "wb");
+    CHECK(f && fwrite(e, 1, sizeof e, f) == sizeof e, "write the image");
+    if (f) fclose(f);
+
+    uam_machine *m = machine(NULL, 0);
+    uam_image_info info = { 0 };
+    CHECK(uam_load_elf(uam_machine_space(m), uam_machine_hart(m, 0), path, &info) == UAM_OK, "load");
+    const uint64_t code = broken ? 0x4010 : abi == 1 ? 0x3004 : 0x3000;
+    EQ64(info.entry, code, "the entry point, a descriptor's code");
+    uint64_t v = 0, n = 0;
+    CHECK(uam_elf_symbol(path, "f", &v, &n, NULL) == UAM_OK, "f");
+    EQ64(v, abi == 2 ? 0x3008 : code, "where every call of f goes"); EQ64(n, abi == 2 ? 0x18 : 0x20, "its size from there");
+    CHECK(uam_elf_symbol_extent(path, "f", &v, &n, NULL) == UAM_OK, "f's extent");
+    EQ64(v, code, "f's first instruction"); EQ64(n, 0x20, "its size");
+    CHECK(uam_elf_symbol(path, "g", &v, &n, NULL) == UAM_OK, "g");
+    EQ64(v, 0x3030, "a label is what it says");
+    uam_symtab *t = uam_elf_symtab(path);
+    const char *name = "";
+    CHECK(t && uam_symtab_find(t, code + 0x10, &name, &v), "an address in f");
+    EQ64(v, 0x10, "its offset"); CHECK(!strcmp(name, "f"), "named %s", name);
+    uam_symtab_free(t);
+    remove(path);
+    tm_free(m);
+}
+
 int main(void)
 {
     for (int k = 0; k < 2; k++) {
@@ -1535,6 +1598,9 @@ int main(void)
     test_spr_space();
     test_snapshot();
     test_elf();
+    test_elf_symbols(1, false);
+    test_elf_symbols(2, false);
+    test_elf_symbols(1, true);
     printf("test_ppc64: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

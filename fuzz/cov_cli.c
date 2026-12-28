@@ -256,7 +256,7 @@ static bool range_end(const char *t, size_t n, const char *image, uint64_t *v, u
         return true;
     }
     const char *why = "no image";
-    if (!image || uam_elf_symbol(image, buf, v, size, &why) != UAM_OK) {
+    if (!image || uam_elf_symbol_extent(image, buf, v, size, &why) != UAM_OK) {
         snprintf(err, errlen, "symbol '%s': %s", buf, why ? why : "not found");
         return false;
     }

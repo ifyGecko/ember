@@ -13,7 +13,9 @@
 #include "uam/space.h"
 
 typedef struct uam_image_info {
-    uint64_t entry;         /* virtual entry address (image's own address space) */
+    uint64_t entry;         /* virtual entry address (image's own address space); of a 64-bit
+                             * PowerPC image whose entry is a function descriptor (.opd), the
+                             * code's (its r2 is not set: start code does that) */
     uint16_t elf_machine;   /* EM_* for ELF images, 0 for raw */
     uint8_t  elf_class;     /* 32 or 64; 0 for raw */
     uint32_t n_segments;
@@ -60,9 +62,17 @@ uam_status uam_load_file(const char *path, uint8_t **data, size_t *len);
  * address, as the image links it; an ARM Thumb function's has bit 0 set, as ember's pcs
  * do) and size. The first defined symbol of that name wins. UAM_ERR_INVALID: not an ELF
  * file, no symbol table, or no such symbol (*why says which, if given).
+ *
+ * A function of a 64-bit PowerPC image is given by the instruction every call of it runs,
+ * with the size from there: the code its descriptor names (the first ELF ABI, .opd), the
+ * local entry point (the second), 8 bytes or so after the symbol's value.
+ * uam_elf_symbol_extent gives it from its first instruction, for a range of addresses: the
+ * same but for that prologue.
  */
 uam_status uam_elf_symbol(const char *path, const char *name, uint64_t *value, uint64_t *size,
                           const char **why);
+uam_status uam_elf_symbol_extent(const char *path, const char *name, uint64_t *start,
+                                 uint64_t *size, const char **why);
 
 /*
  * The function symbols of an ELF file, for naming addresses (a backtrace). NULL: not an

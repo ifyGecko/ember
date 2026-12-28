@@ -53,6 +53,54 @@ static uint64_t rd(const uint8_t *p, unsigned size, bool be)
 
 #define PT_LOAD 1
 
+/* ---- 64-bit PowerPC function symbols ----------------------------------------
+ * A function's symbol does not name the instruction every call of it runs. In the first
+ * version of the 64-bit ELF ABI it names a descriptor in the section .opd, whose first
+ * doubleword is the code's address (and so does e_entry, when a function is the entry
+ * point). In the second it names the global entry point, where a caller in another module
+ * or through a pointer goes to have r2 set; a call within the module goes to the local
+ * entry point after it, whose distance the symbol's st_other gives, and the global one
+ * runs into it. */
+#define EM_PPC64      21
+#define ELF64_SHDR    64u
+
+/* The code address in the descriptor at *addr, when section `ndx` (0: whichever holds
+ * *addr) is a .opd of the image: true, *addr replaced. */
+static bool ppc64_opd(const uint8_t *d, size_t len, bool be, unsigned ndx, uint64_t *addr)
+{
+    const uint64_t shoff = rd(d + 40, 8, be);
+    const unsigned entsize = (unsigned)rd(d + 58, 2, be), n = (unsigned)rd(d + 60, 2, be),
+                   strndx = (unsigned)rd(d + 62, 2, be);
+    if (entsize < ELF64_SHDR || strndx >= n || shoff > len || (uint64_t)n * entsize > len - shoff)
+        return false;
+    const uint8_t *str = d + shoff + (uint64_t)strndx * entsize;
+    const uint64_t stroff = rd(str + 24, 8, be), strsz = rd(str + 32, 8, be);
+    if (stroff > len || strsz > len - stroff)
+        return false;
+    for (unsigned i = ndx ? ndx : 1; i < (ndx && ndx < n ? ndx + 1 : n); i++) {
+        const uint8_t *sh = d + shoff + (uint64_t)i * entsize;
+        const uint64_t nm = rd(sh, 4, be), at = rd(sh + 16, 8, be), off = rd(sh + 24, 8, be),
+                       sz = rd(sh + 32, 8, be);
+        if (nm >= strsz || strsz - nm < 5 || memcmp(d + stroff + nm, ".opd", 5))
+            continue;
+        if (off > len || sz > len - off || *addr < at || sz < 8 || *addr - at > sz - 8)
+            continue;
+        *addr = rd(d + off + (*addr - at), 8, be);
+        return true;
+    }
+    return false;
+}
+
+static bool is_ppc64(const uint8_t *d, bool be) { return d[4] == 2 && rd(d + 18, 2, be) == EM_PPC64; }
+
+/* How far the local entry point of a function symbol lies after its value (st_other's three
+ * high bits: 2 to 6 are 4 to 64 bytes). */
+static uint64_t ppc64_local_entry(const uint8_t *d, bool be, uint8_t other)
+{
+    const unsigned k = other >> 5;
+    return (rd(d + 48, 4, be) & 3) == 2 && k >= 2 && k <= 6 ? UINT64_C(1) << k : 0;
+}
+
 /*
  * Translate a guest load address to physical through the ISA, if any. An address the
  * reset state cannot translate is taken as physical: a processor whose MMU is always
@@ -105,6 +153,9 @@ static uam_status load_elf_buf(uam_bus *bus, uam_cpu *cpu, const uint8_t *d, siz
     uint64_t phoff = is64 ? rd(d + 32, 8, be) : rd(d + 28, 4, be);
     unsigned phentsize = (unsigned)rd(d + (is64 ? 54 : 42), 2, be);
     unsigned phnum = (unsigned)rd(d + (is64 ? 56 : 44), 2, be);
+
+    if (is_ppc64(d, be))
+        ppc64_opd(d, len, be, 0, &entry);
 
     memset(info, 0, sizeof(*info));
     info->entry = entry;
@@ -277,9 +328,10 @@ void uam_machine_load_images(uam_machine *m)
 #define SHT_SYMTAB 2
 #define SHT_DYNSYM 11
 
-/* The symbol `name` in the symbol table of type `want`: 1 found, 0 not there, -1 bad file. */
+/* The symbol `name` in the symbol table of type `want`: 1 found, 0 not there, -1 bad file.
+ * `whole`: a function from its first instruction, else from the one every call runs. */
 static int find_symbol(const uint8_t *d, size_t len, bool is64, bool be, uint32_t want,
-                       const char *name, uint64_t *value, uint64_t *size)
+                       const char *name, bool whole, uint64_t *value, uint64_t *size)
 {
     const uint64_t shoff = is64 ? rd(d + 40, 8, be) : rd(d + 32, 4, be);
     const unsigned shentsize = (unsigned)rd(d + (is64 ? 58 : 46), 2, be);
@@ -316,14 +368,19 @@ static int find_symbol(const uint8_t *d, size_t len, bool is64, bool be, uint32_
                 continue;
             *value = is64 ? rd(sym + 8, 8, be) : rd(sym + 4, 4, be);
             *size = is64 ? rd(sym + 16, 8, be) : rd(sym + 8, 4, be);
+            if (is_ppc64(d, be) && (sym[4] & 0xF) == 2 && !ppc64_opd(d, len, be, shndx, value) && !whole) {
+                const uint64_t past = ppc64_local_entry(d, be, sym[5]);
+                *value += past;
+                *size -= past < *size ? past : *size;
+            }
             return 1;
         }
     }
     return 0;
 }
 
-uam_status uam_elf_symbol(const char *path, const char *name, uint64_t *value, uint64_t *size,
-                          const char **why)
+static uam_status elf_symbol(const char *path, const char *name, bool whole, uint64_t *value,
+                             uint64_t *size, const char **why)
 {
     const char *w = NULL;
     uint8_t *d;
@@ -338,9 +395,9 @@ uam_status uam_elf_symbol(const char *path, const char *name, uint64_t *value, u
         w = "the image is no ELF file";
     } else {
         const bool is64 = d[4] == 2, be = d[5] == 2;
-        int r = find_symbol(d, len, is64, be, SHT_SYMTAB, name, value, size);
+        int r = find_symbol(d, len, is64, be, SHT_SYMTAB, name, whole, value, size);
         if (r == 0)
-            r = find_symbol(d, len, is64, be, SHT_DYNSYM, name, value, size);
+            r = find_symbol(d, len, is64, be, SHT_DYNSYM, name, whole, value, size);
         if (r < 0)
             w = "the ELF section headers are corrupt";
         else if (r == 0)
@@ -350,6 +407,18 @@ uam_status uam_elf_symbol(const char *path, const char *name, uint64_t *value, u
     if (why)
         *why = w;
     return w ? UAM_ERR_INVALID : UAM_OK;
+}
+
+uam_status uam_elf_symbol(const char *path, const char *name, uint64_t *value, uint64_t *size,
+                          const char **why)
+{
+    return elf_symbol(path, name, false, value, size, why);
+}
+
+uam_status uam_elf_symbol_extent(const char *path, const char *name, uint64_t *start,
+                                 uint64_t *size, const char **why)
+{
+    return elf_symbol(path, name, true, start, size, why);
 }
 
 /* ---- symbols for naming addresses ---------------------------------------- */
@@ -428,6 +497,8 @@ static bool collect_symbols(uam_symtab *t, const uint8_t *d, size_t len, bool is
             uint64_t v = is64 ? rd(sym + 8, 8, be) : rd(sym + 4, 4, be);
             if (arm && type == 2)
                 v &= ~UINT64_C(1);
+            if (type == 2 && is_ppc64(d, be))
+                ppc64_opd(d, len, be, shndx, &v);
             t->e[t->n++] = (sym_ent){ .addr = v, .size = is64 ? rd(sym + 16, 8, be) : rd(sym + 8, 4, be),
                                       .name = nm };
         }
