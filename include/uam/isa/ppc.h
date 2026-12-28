@@ -45,14 +45,24 @@
  *   to, the low 32 bits of an address, which wraps at 4 GiB; LR, SRR0 and DAR are written
  *   with a zero high half; CR0 by Rc and the CA and OV of additions and subtractions are
  *   those of the low word, and branches test the low word of CTR. Interrupts are taken in
- *   64-bit mode.
+ *   64-bit mode, and rfid returns to either.
  *
  *   So far the processor is always in hypervisor state (MSR[HV] reads 1, and gives no
  *   resource of its own), and addresses are real ones: the low 62 bits of the effective
  *   address, HRMOR being zero. An access made with MSR[IR] or MSR[DR] set takes the
- *   instruction or data storage interrupt for "no translation". rfid, the segment
- *   lookaside buffer's instructions and AltiVec are illegal; so are rfi and the segment
- *   register instructions, which a 64-bit processor does not have.
+ *   instruction or data storage interrupt for "no translation", and since MSR[PR] set by
+ *   an instruction brings EE, IR and DR with it, a guest's problem-state code stops there.
+ *   The segment lookaside buffer's instructions and AltiVec are illegal; so are rfi and the
+ *   segment register instructions, which a 64-bit processor does not have.
+ *
+ *   MSR[ME] is changed by rfid alone. A reservation survives an interrupt and rfid. A write
+ *   that sets the sign of a decrementer that was not negative requests its interrupt. ASR
+ *   (SPR 280) is an implementation register like any other the model does not define.
+ *
+ *   sc takes the system call interrupt whatever its LEV. An exception observer
+ *   (uam_machine_add_exc_hook) sees it first, as UAM_EXC_TRAP with the cause UAM_PPC_CAUSE_SC
+ *   and LEV in tval: one that answers calls to a hypervisor stops the run, and whoever
+ *   started it sets the result registers and the pc past the sc and runs on.
  *
  *   Results the architecture leaves undefined: mulhw, mulhwu, divw and divwu clear the
  *   high half of rD; a division by zero gives all ones in the quotient's width, the most
@@ -101,6 +111,10 @@ enum uam_ppc_irq_line {
     UAM_PPC_IRQ_MCP    = 9,   /* machine check, rising edge */
     UAM_PPC_IRQ_CINT   = 10,  /* Book E critical input (IVOR0), level */
 };
+
+/* uam_exception.cause of a system call (UAM_EXC_TRAP), as an exception observer sees it;
+ * tval is the instruction's LEV on uam_isa_ppc64, 0 on uam_isa_ppc32. */
+#define UAM_PPC_CAUSE_SC 4u
 
 typedef enum uam_ppc_model {
     UAM_PPC_MODEL_OEA   = 0,

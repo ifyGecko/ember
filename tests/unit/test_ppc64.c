@@ -10,7 +10,9 @@
  * 64-bit and in 32-bit mode, from the same code addresses, so that translated code is
  * told apart by the mode. Then loads and stores at addresses above 4 GiB, what wraps at
  * 4 GiB in 32-bit mode, mode switches inside and between blocks, the conversions between
- * doublewords and floating point, reservations, branches, traps and interrupts, the MSR, the CPU
+ * doublewords and floating point, every interrupt's SRR0, SRR1, MSR, DAR and DSISR from
+ * both modes and both privilege states, rfid, a system call answered by an exception
+ * observer, reservations, branches, traps and interrupts, the MSR, the CPU
  * model's refusals, the "spr" space, a snapshot, and a 64-bit big-endian ELF image.
  */
 #include <stdio.h>
@@ -677,7 +679,7 @@ static void test_branches(void)
 static void test_illegal(void)
 {
     static const struct { const char *n; uint32_t w; } T[] = {
-        { "rfi", 0x4C000064u }, { "rfid", 0x4C000024u },
+        { "rfi", 0x4C000064u },
         { "mfsr", 0x7C6004A6u }, { "mtsr", 0x7C6001A4u }, { "mfsrin", 0x7C602D26u }, { "mtsrin", 0x7C6029E4u },
         { "slbia", 0x7C0003E4u }, { "ldu r3,8(0)", 0xE8600009u }, { "stdux r3,0,r5", 0x7C60296Au },
         { "58 with 3", 0xE8640003u }, { "62 with 2", 0xF8640002u }, { "30 with 5", 0x78830014u },
@@ -1150,6 +1152,220 @@ static void test_interrupts(void)
     }
 }
 
+#define MSR_FE0 0x800u
+#define MSR_SE 0x400u
+#define MSR_BE 0x200u
+#define RFID 0x4C000024u
+#define SPIN 0x48000000u
+
+/* Every interrupt from 64-bit and 32-bit mode, supervisor and problem state (which a
+ * debugger may set untranslated): SRR0, SRR1, the MSR left, DAR and DSISR. */
+static void test_vectors(void)
+{
+    enum { K_INSN, K_EXT, K_DEC, K_SRESET, K_MCP };
+    enum { S = 1, U = 2, SU = 3 };          /* the states a case is for */
+    static const struct {
+        const char *n; uint32_t w; uint32_t msr; unsigned states, vec, next; uint32_t srr1; uint32_t dsisr; bool dar; int how;
+    } T[] = {
+        { "sc", 0x44000002u, 0, SU, 0xC00, 4, 0, 0, 0, 0 },
+        { "sc 1", 0x44000022u, 0, SU, 0xC00, 4, 0, 0, 0, 0 },
+        { "illegal", 0, 0, SU, 0x700, 0, 0x80000, 0, 0, 0 },
+        { "slbia", 0x7C0003E4u, 0, S, 0x700, 0, 0x80000, 0, 0, 0 },
+        { "tw 31", TRAP_WORD, 0, SU, 0x700, 0, 0x20000, 0, 0, 0 },
+        { "tdi 31", 0x0BE00000u, 0, SU, 0x700, 0, 0x20000, 0, 0, 0 },
+        { "mfmsr", 0x7C6000A6u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
+        { "mtmsr", 0x7C600124u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
+        { "mtmsrd", 0x7C600164u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
+        { "rfid", RFID, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
+        { "mtsrr0", 0x7C7A03A6u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
+        { "mfsprg0", 0x7C7042A6u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
+        { "mtdec", 0x7C7603A6u, 0, U, 0x700, 0, 0x40000, 0, 0, 0 },
+        { "ldarx", 0x7C6020A8u, 0, SU, 0x600, 0, 0, 0x460, 1, 0 },
+        { "stdcx.", 0x7CC021ADu, 0, SU, 0x600, 0, 0, 0x10CC0, 1, 0 },
+        { "lmw", 0xBBC40000u, 0, SU, 0x600, 0, 0, 0x1FC4, 1, 0 },
+        { "ld, MSR[DR]", 0xE8640000u, MSR_DR, SU, 0x300, 0, 0, 0x40000000u, 1, 0 },
+        { "std, MSR[DR]", 0xF8640000u, MSR_DR, SU, 0x300, 0, 0, 0x42000000u, 1, 0 },
+        { "lswx, MSR[DR]", 0x7C642C2Au, MSR_DR, SU, 0x300, 0, 0, 0x40000000u, 1, 5 },
+        { "a fetch, MSR[IR]", NOP, MSR_IR, SU, 0x400, 0, 0x40000000u, 0, 0, 0 },
+        { "fmr without FP", 0xFC200890u, 0, SU, 0x800, 0, 0, 0, 0, 0 },
+        { "fctid of a NaN, VE", 0xFC400E5Cu, MSR_FP | MSR_FE0, SU, 0x700, 0, 0x100000, 0, 0, 0 },
+        { "ld from nothing", 0xE8640000u, 0, SU, 0x200, 0, 0, 0, 0, 6 },
+        { "nop, SE", NOP, MSR_SE, SU, 0xD00, 4, 0, 0, 0, 0 },
+        { "bl, BE", 0x48000005u, MSR_BE, SU, 0xD00, 4, 0, 0, 0, 0 },
+        { "external", NOP, MSR_EE, SU, 0x500, 0, 0, 0, 0, K_EXT },
+        { "decrementer", NOP, MSR_EE, SU, 0x900, 0, 0, 0, 0, K_DEC },
+        { "soft reset", NOP, 0, SU, 0x100, 0, 0, 0, 0, K_SRESET },
+        { "machine check pin", NOP, 0, SU, 0x200, 0, 0, 0, 0, K_MCP },
+    };
+    for (int jit = 0; jit < 2; jit++) {
+        uam_machine *m = machine(NULL, jit);
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) for (int sf = 0; sf < 2; sf++) for (int pr = 0; pr < 2; pr++) {
+            if (!(T[t].states & (pr ? U : S)))
+                continue;
+            const uint64_t at = sf ? HIGH + 0x9400 : 0x9400;
+            const uint64_t msr = MSR_HV | MSR_ME | MSR_RI | (sf ? MSR_SF : 0) | (pr ? MSR_PR : 0) | T[t].msr;
+            /* an address nothing answers at in either mode; or one that is not aligned */
+            const uint64_t ea = T[t].how == 6 ? UINT64_C(0x0000300070000000) : UINT64_C(0xC000000100000802);
+            put(m, at, 4, T[t].w); put(m, at + 4, 4, SPIN);
+            uam_hart_flush(uam_machine_hart(m, 0));
+            c->isa->sysreg_write(c, 22, 0x7FFFFFFF);
+            c->isa->sysreg_write(c, 19, 0x1111); c->isa->sysreg_write(c, 18, 0x2222);
+            for (unsigned g = 3; g < 8; g++) set(m, g, ea);
+            set(m, 5, 0); set(m, R_XER, 4);
+            set(m, R_F + 1, 0x7FF8000000000000); set(m, R_FPSCR, 0x80);
+            if (T[t].how == K_DEC) {
+                set(m, R_MSR, MSR_SF);
+                c->isa->sysreg_write(c, 22, 0xFFFFFFFFu);       /* its sign set by the write */
+            }
+            set(m, R_MSR, msr);
+            c->pc = at;
+            const unsigned line = T[t].how == K_EXT ? UAM_PPC_IRQ_INT(2) : T[t].how == K_SRESET ? UAM_PPC_IRQ_SRESET
+                                                                                               : UAM_PPC_IRQ_MCP;
+            const bool pin = T[t].how == K_EXT || T[t].how == K_SRESET || T[t].how == K_MCP;
+            if (pin)
+                uam_cpu_irq_sink(uam_machine_hart(m, 0), line, 1);
+            uam_machine_run(m, 3);
+            if (pin)
+                uam_cpu_irq_sink(uam_machine_hart(m, 0), line, 0);
+            char what[96];
+            snprintf(what, sizeof what, "%s, %s-bit mode, %s", T[t].n, sf ? "64" : "32", pr ? "problem state" : "supervisor");
+#define W(got, want, x) CHECK((got) == (want), "%s: %s 0x%llx, want 0x%llx", what, x, (unsigned long long)(got), (unsigned long long)(want))
+            W(c->pc, T[t].vec, "vector");
+            W(sysr(m, 26), at + T[t].next, "SRR0");
+            W(sysr(m, 27), msr | T[t].srr1, "SRR1");
+            W(sysr(m, SR_MSR), MSR_SF | MSR_HV | (T[t].vec == 0x200 ? 0 : MSR_ME), "MSR");
+            W(sysr(m, 19), T[t].dar ? (sf ? ea : (uint32_t)ea) : 0x1111, "DAR");
+            W(sysr(m, 18), T[t].dar ? T[t].dsisr : 0x2222u, "DSISR");
+#undef W
+        }
+        tm_free(m);
+    }
+}
+
+static void test_rfid(void)
+{
+    const uint64_t own = 0x783F0000;    /* SRR1's bits that are the interrupt's */
+    static const struct { uint64_t was, srr0, srr1, pc, msr; } T[] = {
+        { MSR_SF | MSR_ME, HIGH + 0x123, MSR_SF | MSR_ME | MSR_RI, HIGH + 0x120, MSR_SF | MSR_ME | MSR_RI },
+        { MSR_SF, HIGH + 0x120, MSR_SF | MSR_ME, HIGH + 0x120, MSR_SF | MSR_ME },              /* ME on ... */
+        { MSR_SF | MSR_ME, 0x120, MSR_SF, 0x120, MSR_SF },                                    /* ... and off */
+        { MSR_SF, HIGH + 0x121, 0, 0x120, 0 },                                                /* to 32-bit mode */
+        { MSR_SF, HIGH + 0x120, MSR_SF >> 1, HIGH + 0x120, MSR_SF },                          /* bit 1 for bit 0 */
+        { 0, HIGH + 0x120, MSR_SF | MSR_FP, HIGH + 0x120, MSR_SF | MSR_FP },                  /* from 32-bit mode */
+        { MSR_SF | MSR_EE | MSR_FP, 0x120, MSR_SF | MSR_PR, 0x120, MSR_SF | MSR_PR | MSR_EE | MSR_IR | MSR_DR },
+        { MSR_SF, 0x120, MSR_PR, 0x120, MSR_PR | MSR_EE | MSR_IR | MSR_DR },
+        { MSR_SF, 0x120, MSR_SF | MSR_DR, 0x120, MSR_SF | MSR_DR },
+    };
+    for (int jit = 0; jit < 2; jit++) {
+        uam_machine *m = machine(NULL, jit);
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        put(m, 0x9500, 4, RFID);
+        for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) for (int k = 0; k < 2; k++) {
+            c->isa->sysreg_write(c, 26, T[t].srr0);
+            c->isa->sysreg_write(c, 27, T[t].srr1 | (k ? own : 0));
+            set(m, R_MSR, T[t].was);
+            c->pc = 0x9500;
+            uam_machine_run(m, 1);
+            EQ64(c->pc, T[t].pc, "rfid: pc");
+            EQ64(sysr(m, SR_MSR), T[t].msr | MSR_HV, "rfid: MSR");
+        }
+        /* a loop above 4 GiB that calls into 32-bit mode by rfid, and is returned to by it */
+        const uint32_t addc = 31u << 26 | 3 << 21 | 4 << 16 | 5 << 11 | 10 << 1, addze = 31u << 26 | 10 << 21 | 10 << 16 | 202 << 1;
+        const uint32_t wide[] = { SPR(467, 6, 26), SPR(467, 7, 27), RFID, addc, addze, 0x42000000u | (0xFFFC & (0u - 20)), SPIN };
+        const uint32_t low[] = { addc, addze, SPR(467, 8, 26), SPR(467, 9, 27), RFID };
+        place(m, HIGH + 0x9600, wide, 7); place(m, 0x9700, low, 5);
+        set(m, 4, 0x80000000u); set(m, 5, 0x80000000u); set(m, 10, 0); set(m, R_CTR, 60);
+        set(m, 6, UINT64_C(0xAAAA000000009700)); set(m, 7, MSR_ME); set(m, 8, HIGH + 0x960C); set(m, 9, MSR_SF | MSR_ME);
+        set(m, R_MSR, MSR_SF);
+        c->pc = HIGH + 0x9600;
+        uam_machine_run(m, 700);
+        EQ64(c->pc, HIGH + 0x9618, "the loop's end"); EQ64(reg(m, R_CTR), 0, "its count");
+        EQ64(reg(m, 10), 60, "a carry in each 32-bit half of it");
+        EQ64(sysr(m, SR_MSR), MSR_SF | MSR_HV | MSR_ME, "its MSR");
+        /* it is not traced; what it returns to is */
+        put(m, 0x9500, 4, RFID); put(m, 0x9800, 4, NOP);
+        c->isa->sysreg_write(c, 26, 0x9800); c->isa->sysreg_write(c, 27, MSR_SF | MSR_SE);
+        set(m, R_MSR, MSR_SF | MSR_SE | MSR_BE);
+        c->pc = 0x9500;
+        uam_machine_run(m, 1);
+        EQ64(c->pc, 0x9800, "rfid is not traced");
+        uam_machine_run(m, 2);
+        EQ64(c->pc, 0xD00, "the next instruction is"); EQ64(sysr(m, 26), 0x9804, "SRR0");
+        /* a reservation lives through an interrupt and rfid */
+        const uint32_t held[] = { 0x7C6020A8u, 0x44000002u, 0x7CC021ADu, SPIN };   /* ldarx sc stdcx. */
+        place(m, 0x9900, held, 4); put(m, 0xC00, 4, RFID); put(m, 0x9A00, 8, 11);
+        uam_hart_flush(uam_machine_hart(m, 0));
+        set(m, 4, 0x9A00); set(m, 6, 12); set(m, R_CR, 0); set(m, R_XER, 0); set(m, R_MSR, MSR_SF);
+        c->pc = 0x9900;
+        uam_machine_run(m, 6);
+        EQ64(reg(m, 3), 11, "ldarx"); EQ64(reg(m, R_CR) >> 28, 2, "stdcx. after the interrupt"); EQ64(get(m, 0x9A00), 12, "stored");
+        tm_free(m);
+    }
+}
+
+/* An observer that answers sc 1 and lets every other exception be taken. */
+typedef struct calls { unsigned n, other; uint64_t lev; } calls;
+static uam_hook_action answer(void *ctx, uam_cpu *c, const uam_exception *e)
+{
+    calls *k = ctx;
+    (void)c;
+    if (e->kind != UAM_EXC_TRAP || e->cause != UAM_PPC_CAUSE_SC || e->tval != 1) {
+        k->other++;
+        k->lev = e->tval;
+        return UAM_HOOK_CONTINUE;
+    }
+    k->n++;
+    return UAM_HOOK_STOP;
+}
+
+static void test_syscall_hook(void)
+{
+    for (int jit = 0; jit < 2; jit++) {
+        uam_machine *m = machine(NULL, jit);
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        calls k = { 0 };
+        CHECK(uam_machine_add_exc_hook(m, answer, &k) >= 0, "hook");
+        const uint32_t p[] = { ADDI(3, 0, 5), 0x44000022u, ADDI(3, 3, 1), 0x44000FE2u };   /* sc 1, sc 127 */
+        place(m, 0x9500, p, 4);
+        c->isa->sysreg_write(c, 26, 0x77);
+        set(m, R_MSR, MSR_SF | MSR_ME);
+        c->pc = 0x9500;
+        CHECK(uam_machine_run(m, 100) == UAM_STOP_EXC_HOOK && k.n == 1, "sc 1 stops the run");
+        EQ64(c->pc, 0x9504, "at the sc"); EQ64(reg(m, 3), 5, "r3"); EQ64(sysr(m, 26), 0x77, "no interrupt was taken");
+        set(m, 3, 40);
+        c->pc += 4;
+        uam_machine_run(m, 4);
+        EQ64(c->pc, 0xC00, "sc 127 is the guest's"); EQ64(k.lev, 127, "its LEV"); EQ64(reg(m, 3), 41, "the answer");
+        EQ64(k.other, 1, "exceptions"); EQ64(sysr(m, 26), 0x9510, "SRR0");
+        tm_free(m);
+    }
+}
+
+static void test_dec_write(void)
+{
+    uam_machine *m = machine(NULL, 0);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    static const struct { uint32_t was, now; bool taken; } T[] = {
+        { 0x7FFFFFFF, 0x80000000u, true }, { 0x7FFFFFFF, 0x7FFFFFF0, false }, { 0xFFFF0000u, 0x80000000u, false },
+        { 0xFFFF0000u, 0x7FFFFFFF, false },
+    };
+    for (size_t t = 0; t < UAM_ARRAY_LEN(T); t++) {
+        set(m, R_MSR, MSR_SF);
+        c->isa->sysreg_write(c, 22, T[t].was);
+        set(m, R_MSR, MSR_SF | MSR_EE);
+        c->pc = 0x1000;
+        uam_machine_run(m, 3);             /* a request the first write made is taken */
+        set(m, R_MSR, MSR_SF);
+        c->isa->sysreg_write(c, 22, T[t].now);
+        set(m, R_MSR, MSR_SF | MSR_EE);
+        c->pc = 0x1000;
+        uam_machine_run(m, 3);
+        EQ64(c->pc, T[t].taken ? 0x900 : 0x1000, "a write of DEC");
+    }
+    tm_free(m);
+}
+
 /* ---- the CPU model, the "spr" space, snapshots, the loader ----------------------- */
 
 static void test_config(void)
@@ -1307,6 +1523,10 @@ int main(void)
         tm_free(M[k].m);
     }
     test_interrupts();
+    test_vectors();
+    test_rfid();
+    test_syscall_hook();
+    test_dec_write();
     test_config();
     test_spr_space();
     test_snapshot();

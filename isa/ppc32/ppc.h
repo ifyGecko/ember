@@ -178,7 +178,7 @@ enum {
     PPC_TRAP_ILLEGAL = 1,   /* program, illegal instruction; tval = the instruction */
     PPC_TRAP_PRIV,          /* program, privileged instruction; tval = the instruction */
     PPC_TRAP_TRAP,          /* program, trap (tw/twi) */
-    PPC_TRAP_SC,            /* system call */
+    PPC_TRAP_SC,            /* system call; tval = its LEV on the 64-bit descriptor (else 0) */
     PPC_TRAP_FPU,           /* floating point unavailable */
 };
 
@@ -191,7 +191,7 @@ enum {
 
 /* Helper ids. */
 enum {
-    PPC_HELPER_RFI = 0,
+    PPC_HELPER_RFI = 0,     /* rfi; rfid on the 64-bit descriptor */
     PPC_HELPER_FP,          /* a floating-point arithmetic, compare or FPSCR instruction */
     PPC_HELPER_SP2DP,       /* single bits -> double bits (lfs) */
     PPC_HELPER_DP2SP,       /* double bits -> single bits (stfs) */

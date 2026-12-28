@@ -24,8 +24,8 @@
  * exception in problem state; cpu->priv carries MSR[PR] and MSR[FP] so that this
  * is decided when the block is lifted. Anything else (64-bit instructions on a
  * 32-bit processor, AltiVec, Book E) is an illegal instruction; so are, on a 64-bit
- * processor, rfi and the segment register instructions, and for now rfid and the
- * segment lookaside buffer's.
+ * processor, rfi and the segment register instructions, and for now the segment
+ * lookaside buffer's.
  *
  * The CPU model decides the rest: the classic MMU instructions (mfsr, mtsr,
  * mfsrin, mtsrin, tlbie, tlbia) exist only in the classic model, and the Book E
@@ -908,8 +908,8 @@ static lift_result lift_op19(pl *L, uint32_t i)
     case 528: return lift_bcreg(L, i, false);    /* bcctr */
     case 33: case 129: case 193: case 225: case 257: case 289: case 417: case 449:
         return lift_cr_logic(L, i, xo);
-    case 50: /* rfi */
-        if (is64(L))
+    case 18: case 50: /* rfid of a 64-bit processor, rfi of a 32-bit one */
+        if (is64(L) != (xo == 18))
             return illegal(L);
         if (privileged(L))
             return LIFT_DONE;
@@ -1410,7 +1410,7 @@ static lift_result lift_insn(pl *L, uint32_t i)
     case 17: /* sc */
         if (!(i & 2))
             return illegal(L);
-        trap(L, NONE, PPC_TRAP_SC, imm(L, 0));
+        trap(L, NONE, PPC_TRAP_SC, imm(L, is64(L) ? (i >> 5) & 0x7F : 0));   /* LEV */
         return LIFT_DONE;
     case 18: return lift_b(L, i);
     case 19: return lift_op19(L, i);
@@ -1502,7 +1502,8 @@ uam_status ppc_lift(uam_lift_ctx *lc)
          * armed before the instruction; an exception it raises disarms it. sc and
          * the returns from interrupts are not traced. */
         if (trace && ((L.priv & PPC_PRIV_SE) || is_branch(i)) && OPCD(i) != 17
-            && !(OPCD(i) == 19 && (XO10(i) == 50 || XO10(i) == 51 || XO10(i) == 38 || XO10(i) == 39)))
+            && !(OPCD(i) == 19 && (XO10(i) == 50 || XO10(i) == 51 || XO10(i) == 38 || XO10(i) == 39
+                                   || (is64(&L) && XO10(i) == 18))))
             helper(&L, PPC_HELPER_TRACE, NONE, NONE);
         if (lift_insn(&L, i) == LIFT_DONE)
             return UAM_OK;

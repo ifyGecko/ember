@@ -327,7 +327,9 @@ enum {
     VEC_TRACE = 0xD00,
 };
 
-/* Enter the interrupt at `vec`: SRR0 = srr0, SRR1 = the MSR's saved bits | extra. */
+/* Enter the interrupt at `vec`: SRR0 = srr0, SRR1 = the MSR's saved bits | extra. A
+ * reservation survives it on a 64-bit processor (the handler's to clear, with a
+ * store-conditional), and rfid too. */
 static void enter(uam_cpu *cpu, uint32_t vec, uint64_t srr0, uint32_t extra)
 {
     ppc_state *s = ppc_st(cpu);
@@ -335,7 +337,8 @@ static void enter(uam_cpu *cpu, uint32_t vec, uint64_t srr0, uint32_t extra)
     s->s.srr0 = srr0;
     s->s.srr1 = (msr & (ppc_is64(s) ? MSR_SRR1_MASK64 : MSR_SRR1_MASK)) | extra;
     s->s.trace_pending = false;
-    cpu->resv.valid = false;
+    if (!ppc_is64(s))
+        cpu->resv.valid = false;
     uint64_t keep = MSR_IP | (vec == VEC_MCHECK ? 0 : MSR_ME);
     cpu->pc = ((msr & MSR_IP) ? 0xFFF00000u : 0) | vec;
     ppc_msr_write(cpu, (msr & keep) | (ppc_is64(s) ? MSR_SF : 0));   /* 64-bit mode, whatever it was */
@@ -696,7 +699,13 @@ static uam_status ppc_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
     switch (id) {
     case SPR_DSISR: s->s.dsisr = w; break;
     case SPR_DAR:   s->s.dar = v; break;
-    case SPR_DEC:   dec_write(cpu, w); break;
+    case SPR_DEC:
+        if (ppc_is64(s) && !(dec_now(cpu) >> 31) && (w >> 31)) {   /* its sign set by software: a request too */
+            s->s.dec_pending = true;
+            uam_cpu_request_exit(cpu);
+        }
+        dec_write(cpu, w);
+        break;
     case SPR_SDR1:
         s->s.sdr1 = v;
         ppc_tlb_flush(s);
@@ -742,6 +751,20 @@ static uint64_t helper_rfi(void *env, uint64_t a, uint64_t b, uint64_t c, uam_st
     else
         ppc_msr_write(cpu, (s->s.msr & ~MSR_SRR1_MASK) | (s->s.srr1 & MSR_SRR1_MASK));
     return s->s.srr0 & ~UINT64_C(3);
+}
+
+/* rfid: SRR1's bits but the interrupt's own (33-36, 42-47: MSR[POW] stays as it is); SF from
+ * bit 0 or bit 1, HV stays 1, and ME comes back, as it does in hypervisor state. The next
+ * instruction is SRR0's, its high half cleared where 32-bit mode begins. */
+static uint64_t helper_rfid(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
+{
+    (void)a; (void)b; (void)c; (void)st;
+    uam_cpu *cpu = env;
+    ppc_state *s = ppc_st(cpu);
+    const uint64_t v = s->s.srr1;
+    ppc_msr_write(cpu, ppc64_msr_guest((s->s.msr & ~MSR_SRR1_MASK64) | (v & MSR_SRR1_MASK64)
+                                       | (v << 1 & MSR_SF)));
+    return ppc_ea_val(s, s->s.srr0) & ~UINT64_C(3);
 }
 
 static uint64_t helper_mfsrin(void *env, uint64_t rb, uint64_t b, uint64_t c, uam_status *st)
@@ -890,10 +913,12 @@ const uam_helper_desc ppc_helpers[PPC_HELPER__COUNT] = {
 };
 
 /*
- * The 64-bit descriptor's: effective addresses 64 bits wide, and none of what its lifter
- * never calls (rfi, the segment registers, Book E).
+ * The 64-bit descriptor's: effective addresses 64 bits wide, rfid in rfi's place, and none
+ * of what its lifter never calls (the segment registers, Book E).
  */
 const uam_helper_desc ppc64_helpers[PPC_HELPER__COUNT] = {
+    [PPC_HELPER_RFI]    = { .name = "ppc_rfid", .n_args = 0, .result_width = 64, .effect = RW,
+                            .fn = helper_rfid },
     [PPC_HELPER_FP]     = { .name = "ppc_fp", .n_args = 1, .arg_width = { 32 }, .result_width = 0,
                             .effect = RW | UAM_HELPER_MAY_FAULT, .fn = ppc_helper_fp },
     [PPC_HELPER_SP2DP]  = { .name = "ppc_sp2dp", .n_args = 1, .arg_width = { 32 }, .result_width = 64,
