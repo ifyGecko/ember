@@ -30,6 +30,14 @@
  * where host timing has them. Refusals: a log not read, the
  * world's brick list, start or script, a tool's write while recording, a write during a
  * replay ends it as diverged, recording on threads.
+ *
+ * The log's formats: logs of formats 1, 2 and 3, written by the embers that wrote them and kept
+ * in unit/record-logs, replayed to their digests; a log of format 4 with a source and an entry
+ * of every kind, put together here byte by byte (nothing records slots, drives or link nodes
+ * yet), read whole and refused at begin by the source's name; every field that can be wrong
+ * wrong, every prefix and every byte changed, refused or read, never worse. Stores: the log
+ * names those a device took, a replay on others is refused, a store that writes through
+ * refuses a recording and a replay.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +46,7 @@
 #include <unistd.h>
 
 #include "test_machine.h"
+#include "uam/blockdev.h"
 #include "uam/chardev.h"
 #include "uam/host.h"
 #include "uam/input.h"
@@ -482,6 +491,8 @@ typedef struct opts {
     const char *script;      /* the scripted stream's text (NULL: "abc") */
     bool        extra;       /* a further device: another brick list */
     bool        input;       /* a live input stream too, taken by the first machine's port */
+    const char *disk;        /* a store "disk" of this image, taken by the port */
+    unsigned    disk_flags;  /* UAM_BLK_* */
     bool        cut;         /* each run cut once more before each pause point, where host
                               * timing has it (run_to) */
     place_kind  place;
@@ -546,6 +557,10 @@ static void machine_make(rig *g, unsigned i, const opts *o)
     CHECK(uam_space_map_device(sp, &q->dev, 0xD010, 0x10, NULL) == UAM_OK, "map the sport");
     if (sleeper_m)
         CHECK(uam_wire_named(m, "port:irq", "hart0:irq0") == UAM_OK, "the sleeper's interrupt");
+    if (o->disk && i == 0) {
+        uam_blockdev *bd = uam_blockdev_open_file(g->w, "disk", o->disk, 512, o->disk_flags);
+        CHECK(bd && uam_backend_take(&bd->backend, &p->dev.brick) == UAM_OK, "the disk");
+    }
     if (o->extra && i == 0)
         CHECK(uam_device_new(m, "extra", sizeof(port), &port_ops) != NULL, "the extra");
     uam_machine_set_reset_pc(m, 0x0400);
@@ -1159,10 +1174,10 @@ static void test_refusals(void)
     /* The file: another format, not a log, truncated. */
     uint8_t *c = malloc(len);
     memcpy(c, data, len);
-    c[8] = 4;
+    c[8] = UAM_RECORD_FORMAT + 1;
     write_all(bad, c, len);
     r.log = bad;
-    CHECK(rig_make(&g, &r) && !g_rep, "a log of format 4 refused");
+    CHECK(rig_make(&g, &r) && !g_rep, "a log of a later format refused");
     rig_free(&g);
     memcpy(c, data, len);
     c[0] = 'X';
@@ -1275,6 +1290,537 @@ static void test_refusals(void)
     free(data);
 }
 
+/* ---- the log's formats ---------------------------------------------------------------- */
+
+/* The logs kept in unit/record-logs: each written by an ember that wrote that format (1 at
+ * 5dbee45, 2 at 230c8f5, 3 at bb997e3) from this test's machines on a cycle clock with the cost
+ * table, the bursts cut to 300 bytes; the state digests at the pause points as it printed
+ * them. They cannot be made again from this tree. A log of format 1 was closed before the
+ * streams' places were state (format 2): from its first entry on, a replay of it has them in
+ * its digests and the recording had not, so it enters every entry, reaches the end and
+ * disagrees there. Its digests here are a replay's (at bb997e3 as now; with the places left
+ * out they are the recording's: 0x31e426e7fc5316fc, 0xad2a8e5b77e084ff, 0x55ee150cc210f8ca). */
+static void test_kept(void)
+{
+    static const struct { const char *name; opts o; uint64_t d[NPAUSE]; } kept[] = {
+        { "format1.log", { .k = CLOCK_CYCLE, .shape = SHAPE_ONE },
+          { 0xb6444f19abbdd736, 0xca04a42ac9b31504, 0x5c2edca1d61d02ee, 0x8f2e43d4c6a61edf } },
+        { "format2.log", { .k = CLOCK_CYCLE, .shape = SHAPE_PAIR },
+          { 0x7fb28f15320db178, 0x6768e9419f50d850, 0x3a891fef1f49174b, 0xe79ebf7f8136035f } },
+        { "format3.log", { .k = CLOCK_CYCLE, .shape = SHAPE_PAIR, .input = true },
+          { 0x57f3c2933042d279, 0x97893295f09f0949, 0x326a0b66ad22f8fd, 0xe103024eed5f0ba8 } },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(kept); i++)
+        for (int how = 0; how < 3; how++) {   /* the interpreter, the JIT, on threads */
+            opts o = kept[i].o;
+            o.jit = how == 1;
+            o.threads = how == 2;
+            if (o.threads && o.shape < SHAPE_PAIR)
+                continue;
+            char buf[200], path[512];
+            set_where(buf, sizeof(buf), &o, kept[i].name);
+            snprintf(path, sizeof(path), "%s/%s", RECORD_LOGS, kept[i].name);
+            uint64_t d[NPAUSE] = { 0 };
+            uam_replay_result res = { 0 };
+            unsigned polls = 0;
+            replay_run(&o, path, d, &res, &polls);
+            if (i == 0) {
+                CHECK(res.reached_end && !res.diverged && res.differs == 0
+                      && res.entered == res.entries, "format 1: entered whole: %s", res.why);
+                for (unsigned k = 0; k < NPAUSE; k++)
+                    CHECK(d[k] == kept[i].d[k], "format 1: pause %u: digest 0x%016llx", k,
+                          ULL(d[k]));
+            } else {
+                check_replay(&res, res.entries, polls, kept[i].d, d, 0, "a kept log");
+            }
+            CHECK(res.entries > 8, "it has entries (%llu)", ULL(res.entries));
+        }
+}
+
+/* A log being put together. */
+typedef struct bytes {
+    uint8_t b[8192];
+    size_t  n;
+} bytes;
+
+static void put(bytes *o, uint64_t v, unsigned n)
+{
+    for (unsigned i = 0; i < n && o->n < sizeof(o->b); i++)
+        o->b[o->n++] = (uint8_t)(v >> (8 * i));
+}
+
+static void put_text(bytes *o, const char *s)
+{
+    put(o, strlen(s), 2);
+    for (; *s; s++)
+        put(o, (uint8_t)*s, 1);
+}
+
+static uint64_t le(const uint8_t *p, unsigned n)
+{
+    uint64_t v = 0;
+    for (unsigned i = 0; i < n; i++)
+        v |= (uint64_t)p[i] << (8 * i);
+    return v;
+}
+
+/* What the made log has wrong. */
+typedef enum {
+    FINE, SLOT_ONLY, DRIVE_ONLY, NODE_ONLY,   /* read whole */
+    CLASS_LOW, CLASS_HIGH, MACHINE_OUT, NODE_SYNC, NODE_PORTS, STORE_THROUGH, STORE_MODE,
+    ENTRY_ON_SLOT, CHANGE_ON_STREAM, CHANGE_ON_NODE, OUT_NAMED, IN_NAMELESS, MSG_ON_SLOT,
+    MSG_IN_TIME, MSG_EARLY, MSG_PORT, MSG_LONG, LINE_ON_DRIVE, LINE_EVENT, NO_SOURCE, NO_TAG,
+    BACK_IN_TIME, END_COUNT, END_HASH, END_SHORT, END_MORE, N_WRONG
+} wrong;
+
+/* One source's place while its entries are written. */
+typedef struct made_src {
+    uint64_t n, h;
+} made_src;
+
+/* The record from `from` on (its source at from + 9, its body after it) enters source s. */
+static void made_entry(const bytes *o, size_t from, made_src *s, unsigned skip)
+{
+    const uint64_t prime = 0x100000001b3u;
+    uint64_t h = s->n ? s->h : 0xcbf29ce484222325u;
+    const size_t body = from + 13 + skip;
+    h = (h ^ le(o->b + from + 1, 8)) * prime;
+    h = (h ^ (o->n - body)) * prime;
+    for (size_t i = body; i < o->n; i++)
+        h = (h ^ o->b[i]) * prime;
+    s->n++;
+    s->h = h;
+}
+
+/* A log of format 4 with a source and an entry of every kind, of the machine list, start and
+ * script of `real` (a log this ember wrote, whose two streams' entries are left out but for
+ * one of the first's), with `w` wrong. false: `real` is not laid out as record.h says. */
+static bool make_log(bytes *o, const uint8_t *real, size_t len, wrong w)
+{
+    static const uint8_t tty[] = { 2, 0, 0, 0, UAM_BACKEND_CHARDEV, 3, 0, 't', 't', 'y' };
+    static const uint8_t net[] = { UAM_BACKEND_NETDEV, 3, 0, 'n', 'e', 't' };
+    memset(o, 0, sizeof(*o));
+    size_t src = 0;
+    while (src + 200 < len && memcmp(real + src, tty, sizeof(tty)))
+        src++;
+    size_t at = src + sizeof(tty) + 4 + 16;
+    if (src + 200 >= len || src > 2000 || memcmp(real + at, net, sizeof(net)))
+        return false;
+    at += sizeof(net) + 4 + 16;
+    const size_t scripts = at;
+    const uint64_t nscripts = le(real + at, 4);
+    at += 4;
+    for (uint64_t i = 0; i < nscripts; i++) {
+        at += 2 + le(real + at, 2);
+        at += 2 + le(real + at, 2) + 8;
+    }
+    const size_t stores = at;
+    if (le(real + at, 4) != 0)
+        return false;
+    at += 4;
+    while (at + 17 < len && real[at] == 1)
+        at += 17 + le(real + at + 13, 4);
+    if (at >= len || real[at] != 2 || len - at < 36)
+        return false;
+    const size_t closing = at, tail = 2 * 16;
+
+    enum { TTY, NET, SLOT, DRIVE, NODE, NSRC };
+    const bool slot = w != DRIVE_ONLY && w != NODE_ONLY, drive = w != SLOT_ONLY && w != NODE_ONLY,
+               node = w != SLOT_ONLY && w != DRIVE_ONLY;
+    memcpy(o->b, real, src);
+    o->n = src;
+    put(o, 2 + slot + drive + node, 4);
+    uint32_t idx[NSRC] = { 0, 1 }, ns = 2;
+    static const uint8_t cls[NSRC] = { UAM_BACKEND_CHARDEV, UAM_BACKEND_NETDEV, 16, 17, 18 };
+    static const char *const name[NSRC] = { "tty", "net", "slot0", "fdc.a", "n0" };
+    const bool have[NSRC] = { true, true, slot, drive, node };
+    for (int k = 0; k < NSRC; k++) {
+        if (!have[k])
+            continue;
+        if (k >= SLOT)
+            idx[k] = ns++;
+        put(o, k == SLOT && w == CLASS_LOW ? 15 : k == NODE && w == CLASS_HIGH ? 19 : cls[k], 1);
+        put_text(o, name[k]);
+        put(o, k == DRIVE && w == MACHINE_OUT ? 1 : 0, 4);
+        put(o, 0, 8);
+        put(o, 0, 8);
+        if (k == NODE) {
+            put(o, w == NODE_SYNC ? 3 : UAM_LINK_EXACT, 1);
+            put(o, 1000000000000u, 8);
+            put(o, 1000000, 8);
+            put(o, 1, 1);
+            put(o, w == NODE_PORTS ? 0xffffffffu : 2, 4);
+            put_text(o, "net0");
+            put_text(o, "lan");
+            put(o, 50000000, 8);
+            put_text(o, "msg0");
+            put_text(o, "");
+            put(o, 0, 8);
+        }
+    }
+    memcpy(o->b + o->n, real + scripts, stores - scripts);
+    o->n += stores - scripts;
+    put(o, 2, 4);
+    put_text(o, "disk");
+    put(o, w == STORE_THROUGH ? UAM_STORE_PERSISTENT : w == STORE_MODE ? 200 : UAM_STORE_VOLATILE, 1);
+    put(o, 512, 4);
+    put(o, 128, 8);
+    put(o, 0x1234, 8);
+    put_text(o, "rom");
+    put(o, UAM_STORE_READ_ONLY, 1);
+    put(o, 2048, 4);
+    put(o, 9, 8);
+    put(o, 0x5678, 8);
+
+    made_src s[NSRC] = { { 0 } };
+    uint64_t t = 100;
+    size_t from = o->n;
+#define HEAD(tag, k) (from = o->n, put(o, (tag), 1), put(o, t++, 8), put(o, idx[k], 4))
+    HEAD(1, w == ENTRY_ON_SLOT ? SLOT : TTY);
+    put(o, 3, 4);
+    put(o, 0x636261, 3);
+    made_entry(o, from, &s[TTY], 4);
+    if (slot) {
+        HEAD(3, w == CHANGE_ON_STREAM ? TTY : w == CHANGE_ON_NODE ? NODE : SLOT);
+        put(o, w == IN_NAMELESS ? 2 : w == OUT_NAMED ? 0 : 1, 4);
+        put_text(o, w == IN_NAMELESS ? "" : "card");
+        made_entry(o, from, &s[SLOT], 0);
+        HEAD(3, SLOT);
+        put(o, 0, 4);
+        put_text(o, "");
+        made_entry(o, from, &s[SLOT], 0);
+    }
+    if (drive) {
+        HEAD(3, DRIVE);
+        put(o, 2, 4);
+        put_text(o, "disk2");
+        made_entry(o, from, &s[DRIVE], 0);
+    }
+    if (node) {
+        HEAD(5, w == LINE_ON_DRIVE ? DRIVE : NODE);
+        put(o, w == LINE_EVENT ? 3 : UAM_LINK_EV_UP, 1);
+        made_entry(o, from, &s[NODE], 0);
+        for (int late = 0; late < 2; late++) {
+            HEAD(4, w == MSG_ON_SLOT ? SLOT : NODE);
+            put(o, w == MSG_IN_TIME ? 2 : !late, 1);
+            put(o, w == MSG_EARLY ? t - 2 : t + 50, 8);
+            put(o, w == MSG_PORT ? 2 : (unsigned)late, 4);
+            put(o, 123456789, 8);           /* time, key, flags, kind, sender, sequence */
+            put(o, 0x1122334455667788u, 8);
+            for (unsigned i = 1; i <= 4; i++)
+                put(o, i, 4);
+            put(o, w == MSG_LONG ? 0xfffffff0u : late ? 0 : 5, 4);
+            for (unsigned i = 0; i < 5 && !late; i++)
+                put(o, 0xA0 + i, 1);
+            made_entry(o, from, &s[NODE], 0);
+        }
+        HEAD(5, NODE);
+        put(o, UAM_LINK_EV_DOWN, 1);
+        made_entry(o, from, &s[NODE], 0);
+    }
+    if (w == NO_SOURCE || w == NO_TAG || w == BACK_IN_TIME) {
+        if (w == BACK_IN_TIME)
+            t = 50;
+        HEAD(w == NO_TAG ? 6 : 1, TTY);
+        if (w == NO_SOURCE)
+            o->b[o->n - 4] = (uint8_t)ns;
+        put(o, 0, 4);
+        made_entry(o, from, &s[TTY], 4);
+    }
+#undef HEAD
+    memcpy(o->b + o->n, real + closing, len - closing - tail);
+    o->n += len - closing - tail;
+    for (int k = 0; k < NSRC; k++)
+        if (have[k]) {
+            put(o, s[k].n + (k == NODE && w == END_COUNT), 8);
+            put(o, s[k].h ^ (k == SLOT && w == END_HASH), 8);
+        }
+    if (w == END_SHORT)
+        o->n -= 16;
+    if (w == END_MORE)
+        put(o, 0, 1);
+    return true;
+}
+
+static FILE *log_file;
+static int   saved_stderr;
+
+/* What is logged from here on (up to `lvl`) goes to a file; log_release gives it. */
+static void log_capture(uam_log_level lvl)
+{
+    fflush(stderr);
+    log_file = tmpfile();
+    saved_stderr = dup(2);
+    dup2(fileno(log_file), 2);
+    uam_log_set_threshold(lvl);
+}
+
+static const char *log_release(void)
+{
+    static char buf[4096];
+    fflush(stderr);
+    uam_log_set_threshold(UAM_LOG_ERROR);
+    dup2(saved_stderr, 2);
+    close(saved_stderr);
+    rewind(log_file);
+    const size_t n = fread(buf, 1, sizeof(buf) - 1, log_file);
+    buf[n] = 0;
+    fclose(log_file);
+    return buf;
+}
+
+/* Whether a replayer takes the log `b` (its reason not to, in *why). */
+static bool readable(const char *path, const uint8_t *b, size_t n, const char **why)
+{
+    write_all(path, b, n);
+    uam_world *w = uam_world_new();
+    log_capture(UAM_LOG_ERROR);
+    const bool ok = uam_world_add_replayer(w, "rep", path) != NULL;
+    *why = log_release();
+    uam_world_free(w);
+    return ok;
+}
+
+static void test_format4(void)
+{
+    where = "format 4";
+    const opts o = { .k = CLOCK_CYCLE, .jit = false };
+    char log[128], bad[128];
+    path_of(log, sizeof(log), "r.log");
+    path_of(bad, sizeof(bad), "bad.log");
+    uint64_t d[NPAUSE];
+    unsigned polls;
+    record_run(&o, log, d, &polls);
+    uint8_t *real = NULL;
+    size_t len = 0;
+    CHECK(read_all(log, &real, &len) && len > 64 && real[8] == 4, "a recording is format 4");
+    bytes b;
+    const char *why;
+    if (!make_log(&b, real, len, FINE)) {
+        CHECK(false, "a recording's log is laid out as record.h says");
+        free(real);
+        return;
+    }
+    static const struct { wrong w; const char *what, *why; } cases[N_WRONG] = {
+        [FINE]             = { FINE, "every source and entry kind", NULL },
+        [SLOT_ONLY]        = { SLOT_ONLY, "a slot", NULL },
+        [DRIVE_ONLY]       = { DRIVE_ONLY, "a drive", NULL },
+        [NODE_ONLY]        = { NODE_ONLY, "a link node", NULL },
+        [CLASS_LOW]        = { CLASS_LOW, "a source of class 15", "its header" },
+        [CLASS_HIGH]       = { CLASS_HIGH, "a source of class 19", "its header" },
+        [MACHINE_OUT]      = { MACHINE_OUT, "a source of no machine", "its header" },
+        [NODE_SYNC]        = { NODE_SYNC, "a hub of no known time", "its header" },
+        [NODE_PORTS]       = { NODE_PORTS, "more ports than the file", "its header" },
+        [STORE_THROUGH]    = { STORE_THROUGH, "a store written through", "its header" },
+        [STORE_MODE]       = { STORE_MODE, "a store of no known mode", "its header" },
+        [ENTRY_ON_SLOT]    = { ENTRY_ON_SLOT, "bytes into a slot", "entry 1 " },
+        [CHANGE_ON_STREAM] = { CHANGE_ON_STREAM, "a change of a stream", "entry 2 " },
+        [CHANGE_ON_NODE]   = { CHANGE_ON_NODE, "a change of a link node", "entry 2 " },
+        [OUT_NAMED]        = { OUT_NAMED, "nothing in, with a name", "entry 2 " },
+        [IN_NAMELESS]      = { IN_NAMELESS, "something in, with none", "entry 2 " },
+        [MSG_ON_SLOT]      = { MSG_ON_SLOT, "a message to a slot", "entry 6 " },
+        [MSG_IN_TIME]      = { MSG_IN_TIME, "neither in time nor at once", "entry 6 " },
+        [MSG_EARLY]        = { MSG_EARLY, "due before it arrived", "entry 6 " },
+        [MSG_PORT]         = { MSG_PORT, "a port the node has not", "entry 6 " },
+        [MSG_LONG]         = { MSG_LONG, "a message longer than the file", "entry 6 " },
+        [LINE_ON_DRIVE]    = { LINE_ON_DRIVE, "a line event of a drive", "entry 5 " },
+        [LINE_EVENT]       = { LINE_EVENT, "an unknown line event", "entry 5 " },
+        [NO_SOURCE]        = { NO_SOURCE, "an entry of no source", "entry 9 " },
+        [NO_TAG]           = { NO_TAG, "a record of tag 6", "tag 6" },
+        [BACK_IN_TIME]     = { BACK_IN_TIME, "an entry before the last", "goes back" },
+        [END_COUNT]        = { END_COUNT, "another count at the end",
+                               "the link node n0's entries are not those of the closing record" },
+        [END_HASH]         = { END_HASH, "another hash at the end",
+                               "the slot slot0's entries are not those of the closing record" },
+        [END_SHORT]        = { END_SHORT, "a source without its end", "truncated closing" },
+        [END_MORE]         = { END_MORE, "a byte more", "bytes after" },
+    };
+    for (int w = 0; w < N_WRONG; w++) {
+        make_log(&b, real, len, (wrong)w);
+        const bool ok = readable(bad, b.b, b.n, &why);
+        CHECK(ok == !cases[w].why && (ok || strstr(why, cases[w].why)), "%s: %s: %s",
+              cases[w].what, ok ? "read" : "refused", why);
+    }
+    /* Format 3 knows no such source and no such entry. */
+    make_log(&b, real, len, FINE);
+    b.b[8] = 3;
+    CHECK(!readable(bad, b.b, b.n, &why) && strstr(why, "corrupt"), "in format 3: %s", why);
+
+    /* Read whole, and refused at begin by the first source nothing replays yet. */
+    static const struct { wrong w; const char *why; unsigned n; } begun[] = {
+        { FINE, "the log records the slot slot0", 8 },
+        { SLOT_ONLY, "the log records the slot slot0", 3 },
+        { DRIVE_ONLY, "the log records the drive fdc.a", 2 },
+        { NODE_ONLY, "the log records the link node n0", 5 },
+    };
+    opts r = o;
+    r.place = PLACE_REPLAYER;
+    r.log = bad;
+    for (size_t i = 0; i < UAM_ARRAY_LEN(begun); i++) {
+        make_log(&b, real, len, begun[i].w);
+        write_all(bad, b.b, b.n);
+        rig g;
+        char text[300] = "";
+        if (!rig_make(&g, &r) || !g_rep) {
+            CHECK(false, "the world with the made log");
+            continue;
+        }
+        uam_replay_result res;
+        uam_replayer_result(g_rep, &res);
+        CHECK(res.entries == begun[i].n, "%llu entries read, %u written", ULL(res.entries),
+              begun[i].n);
+        digest_now(g.w);   /* (a snapshot with such a log placed) */
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, text, sizeof(text))
+              == UAM_ERR_INVALID && strstr(text, begun[i].why), "refused: %s", text);
+        rig_free(&g);
+    }
+
+    /* Cut anywhere it is refused; with any byte changed it is refused or read. */
+    make_log(&b, real, len, FINE);
+    unsigned taken = 0;
+    for (size_t n = 0; n < b.n; n++)
+        taken += readable(bad, b.b, n, &why);
+    CHECK(!taken, "%u of the log's %zu prefixes read as a log", taken, b.n);
+    for (size_t i = 0; i < b.n; i++)
+        for (int k = 0; k < 3; k++) {
+            static const uint8_t x[] = { 0x01, 0x80, 0xFF };
+            b.b[i] ^= x[k];
+            const bool ok = readable(bad, b.b, b.n, &why);
+            CHECK(ok || strstr(why, "bad.log: "), "byte %zu changed: %s", i, why);
+            b.b[i] ^= x[k];
+        }
+    free(real);
+}
+
+/* ---- stores ------------------------------------------------------------------------------ */
+
+/* A store whose backend cannot tell what it held. */
+static uam_status mute_io(uam_blockdev *bd, uint64_t lba, void *buf, uint32_t n)
+{
+    (void)lba;
+    memset(buf, 0, (size_t)n * bd->sector_size);
+    return UAM_OK;
+}
+static const uam_blockdev_ops mute_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "blockdev-test-mute" } },
+    .read = mute_io,
+};
+
+/* Recording on world o: refused at begin, no log made; the line. */
+static void refused_recording(const opts *base, bool flash, bool mute, const char *want)
+{
+    char log[128];
+    path_of(log, sizeof(log), "s.log");
+    unlink(log);
+    opts o = *base;
+    o.place = PLACE_RECORDER;
+    o.log = log;
+    rig g;
+    if (!rig_make(&g, &o)) {
+        CHECK(false, "the world");
+        return;
+    }
+    if (flash)
+        CHECK(uam_machine_note_write_through(g.m[0], "the flash main/rom writes through to its "
+                                             "host file", "keep it") == UAM_OK, "a note");
+    if (mute) {
+        uam_blockdev *bd = uam_blockdev_new(g.w, "mute", sizeof(*bd), &mute_ops,
+                                            UAM_STORE_VOLATILE);
+        CHECK(bd && uam_backend_take(&bd->backend, uam_backend_taker(&g.cd[0]->cd.backend))
+              == UAM_OK, "a mute store");
+    }
+    uam_recorder_watch_all(g_rec);
+    log_capture(UAM_LOG_ERROR);
+    const uam_status st = uam_recorder_begin(g_rec, UAM_RECORD_POWER_ON);
+    const char *line = log_release();
+    CHECK(st == UAM_ERR_INVALID && strstr(line, want), "a recording refused: %s", line);
+    CHECK(access(log, F_OK) != 0, "no log made");
+    rig_free(&g);
+}
+
+static void refused_replay(const opts *base, const char *log, const char *want)
+{
+    opts o = *base;
+    o.place = PLACE_REPLAYER;
+    o.log = log;
+    rig g;
+    char why[600] = "";
+    if (!rig_make(&g, &o) || !g_rep) {
+        CHECK(false, "the world");
+        return;
+    }
+    CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_ERR_INVALID
+          && strstr(why, want), "a replay refused: %s", why);
+    rig_free(&g);
+}
+
+static void test_stores(void)
+{
+    where = "stores";
+    char img[128], other[128], big[128], log[128], none[128];
+    path_of(img, sizeof(img), "disk.img");
+    path_of(other, sizeof(other), "other.img");
+    path_of(big, sizeof(big), "big.img");
+    path_of(log, sizeof(log), "a.log");
+    path_of(none, sizeof(none), "b.log");
+    static uint8_t data[33 * 512];
+    for (size_t i = 0; i < sizeof(data); i++)
+        data[i] = (uint8_t)(i * 7 + i / 512);
+    write_all(img, data, 32 * 512);
+    write_all(big, data, 33 * 512);
+    data[31 * 512 + 500] ^= 1;
+    write_all(other, data, 32 * 512);
+
+    opts o = { .k = CLOCK_CYCLE, .jit = false, .disk = img };
+    uint64_t rd[NPAUSE] = { 0 }, pd[NPAUSE] = { 0 };
+    unsigned polls = 0;
+    const uint64_t entries = record_run(&o, log, rd, &polls);
+    uam_replay_result res = { 0 };
+    replay_run(&o, log, pd, &res, &polls);
+    check_replay(&res, entries, polls, rd, pd, 0, "a replay with a disk");
+    opts x = o;
+    x.disk = other;
+    refused_replay(&x, log, "the store /disk's image differs from the log's (digest 0x");
+    x.disk = big;
+    refused_replay(&x, log, "the store /disk has 32 sectors of 512 bytes in the log, 33 of 512 "
+                            "in the world");
+    x.disk = img;
+    x.disk_flags = UAM_BLK_READONLY;
+    refused_replay(&x, log, "the store /disk is volatile in the log, read-only in the world");
+    x.disk_flags = UAM_BLK_WRITE_THROUGH;
+#define LEFT ": a replay would start from what the recording left there; "
+    refused_replay(&x, log, "writes through to its host file" LEFT "open it volatile (the default)");
+    refused_recording(&x, false, false, "the store /disk (blockdev-file), taken by main/port, "
+                      "writes through to its host file" LEFT "open it volatile (the default)");
+    x.disk = NULL;
+    refused_replay(&x, log, "the log's store /disk is not in the world");
+    refused_recording(&x, true, false, "the flash main/rom writes through to its host file" LEFT
+                      "keep it");
+#undef LEFT
+    refused_recording(&x, false, true, "the store /mute (blockdev-test-mute): its image cannot "
+                      "be named in a log");
+    record_run(&x, none, rd, &polls);
+    refused_replay(&o, none, "the store /disk is not in the log");
+
+    /* A log of an older format names no store: said once at info, nothing compared. */
+    char path[512];
+    snprintf(path, sizeof(path), "%s/format1.log", RECORD_LOGS);
+    o.place = PLACE_REPLAYER;
+    o.log = path;
+    rig g;
+    if (rig_make(&g, &o) && g_rep) {
+        log_capture(UAM_LOG_INFO);
+        const uam_status st = uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, NULL, 0);
+        const char *line = log_release();
+        CHECK(st == UAM_OK && strstr(line, "the log (format 1) names no store"),
+              "a log of format 1 on a world with a disk: %s", line);
+        rig_free(&g);
+    }
+    unlink(img);
+    unlink(other);
+    unlink(big);
+}
+
 /* Recording on threads is refused (decision 9); one recorder or replayer a world. */
 static void test_placing(void)
 {
@@ -1328,6 +1874,9 @@ int main(int argc, char **argv)
         }
     }
     test_refusals();
+    test_kept();
+    test_format4();
+    test_stores();
     test_placing();
     test_loop(rounds);
     const char *names[] = { "a.log", "b.log", "r.log", "bad.log", "n.log", "s.log", "s.log.1",

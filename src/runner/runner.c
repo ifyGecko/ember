@@ -2862,7 +2862,7 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
         }
     }
     if (replayer) {
-        char rwhy[300];
+        char rwhy[600];
         if (uam_replayer_begin(replayer, rec_start, rwhy, sizeof(rwhy)) != UAM_OK) {
             fprintf(stderr, "uam-run: --replay %s: refused: %s\n", o->replay_path, rwhy);
             return 2;
@@ -5215,7 +5215,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
     }
     if (replayer && !monitor_failed) {
-        char rwhy[300];
+        char rwhy[600];
         if (uam_replayer_begin(replayer, rec_start, rwhy, sizeof(rwhy)) != UAM_OK) {
             fprintf(stderr, "uam-run: --replay %s: refused: %s\n", replay_path, rwhy);
             monitor_failed = true;

@@ -755,18 +755,24 @@ static void test_replay_media(void)
                   "agrees (%d): %s", kind, res.why);
         uam_world_free(w);
     }
-    /* A log of format 2 (the one without sinks, its format set to 2 and its closing record
-     * without the sinks' count): replayed as before, refused with the comparison. */
+    /* A log of format 2 (the one without sinks, which has no source, script, store or entry: its
+     * format set to 2, the header without the stores' count, the closing record without the
+     * sinks'): replayed as before, refused with the comparison. */
     FILE *f = fopen(nolog, "rb");
     uint8_t *buf = malloc(1 << 20);
     size_t len = f && buf ? fread(buf, 1, 1 << 20, f) : 0;
     if (f)
         fclose(f);
-    CHECK(len > 16 && buf[8] == 3 && !memcmp(buf + len - 4, "\0\0\0\0", 4), "a format 3 log, no sinks");
+    enum { CLOSE = 64 };   /* the closing record of one machine, nothing pending, no sink */
+    CHECK(len > 16 + CLOSE && buf[8] == 4 && buf[len - CLOSE] == 2
+          && !memcmp(buf + len - CLOSE - 12, (const uint8_t[12]){ 0 }, 12)
+          && !memcmp(buf + len - 4, "\0\0\0\0", 4), "a format 4 log, no sinks");
     char old2[300];
     snprintf(old2, sizeof(old2), "%s/format2.log", tmpdir);
-    if (len > 16) {
+    if (len > 16 + CLOSE) {
         buf[8] = 2;
+        memmove(buf + len - CLOSE - 4, buf + len - CLOSE, CLOSE);
+        len -= 4;
         f = fopen(old2, "wb");
         CHECK(f && fwrite(buf, 1, len - 4, f) == len - 4, "the format 2 log written");
         if (f)

@@ -208,7 +208,9 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
              'backends', 'name',
              'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80',
              'cycles_6502', 'cycles_pic', 'record', 'video', 'bus_offsets', 'code_pages', 'reg_key']
-  test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
+  # (test_record replays the logs of older formats kept in unit/record-logs)
+  test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep,
+      c_args: n == 'record' ? ['-DRECORD_LOGS="' + src_root / 'tests/unit/record-logs' + '"'] : []),
     suite: 'unit', kwargs: std)
 endforeach
 # Remote windows (unit/test_remote.c), with a device of the owner that resets the reader
@@ -937,7 +939,7 @@ if have_x86
   test('bios', python, args: [files('firmware-x86/bios-check.py'), uam_test_run, fw_x86['biosrom']],
     suite: 'x86', kwargs: std)
   # a guest that writes its disk (runner/store-run.py): the image file unchanged by default,
-  # written with -o KEY-mode=rw.
+  # written with -o KEY-mode=rw; recorded and replayed, and what is refused.
   test('store-run', python,
     args: [files('runner/store-run.py'), uam_test_run, fw_x86['biosrom']],
     suite: ['x86', 'runner'], kwargs: std)

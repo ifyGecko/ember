@@ -73,8 +73,8 @@
  * Stores. A store says which it is: read-only, volatile (writes kept in host memory and
  * saved by its controller with its own state) or persistent (writes reach the host file).
  * A persistent store taken by a device is noted with that device's machine
- * (uam_machine_note_write_through), so UAM_NEED_RESTORABLE refuses the machine without the
- * board saying so.
+ * (uam_machine_note_write_through), so UAM_NEED_RESTORABLE, a recorder and a replayer refuse
+ * the machine without the board saying so.
  *
  * Threads. A backend is its world's and is touched by the thread that runs that world:
  * input enters (uam_stream_input), observers are told, and queues are read for the time

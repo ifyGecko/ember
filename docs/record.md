@@ -21,7 +21,7 @@ before, and pays nothing. The design, the measurements and what is open are
 
 Contents: [quick start](#quick-start) · [what a recording is](#what-a-recording-is) ·
 [uam-run](#recording-and-replaying-with-uam-run) · [several harts and worlds](#several-harts-several-machines-threads) ·
-[snapshots](#snapshots-during-a-recording-and-a-replay) · [signals](#stopping-a-recording-sigint) ·
+[disks](#disks-and-flash-files) · [snapshots](#snapshots-during-a-recording-and-a-replay) · [signals](#stopping-a-recording-sigint) ·
 [the log](#what-a-log-holds) · [refusals and exit codes](#refusals-and-exit-codes) ·
 [tools](#the-monitor-gdb-and-the-other-tools) · [fuzzing](#fuzzing-and-recording) ·
 [in a program](#in-a-program) · [video](#video) · [audio](#audio) ·
@@ -212,6 +212,18 @@ status: bound such a run in world time (`--max-time`) to compare them ([`threads
   hub again: it gives the same run each time. Log entries for these ports are step 11's
   (`REDESIGN.md` section 12).
 
+## Disks and flash files
+
+A disk image is opened volatile unless the board is told otherwise (`-o KEY-mode=rw`): what the
+guest writes stays in host memory and in snapshots, and the file is as it was. So a recording
+and its replay start from the same disk, and the log names the image by a digest: a replay on
+another is refused. Working the digest out reads the whole image once, when the recording or the
+replay begins: seconds for a large one.
+
+A run that writes its host file as it goes, a disk with `-o KEY-mode=rw` or a flash with `-o
+persist=1`, is not recorded and not replayed: the replay would start from what the recording
+left in the file, and leave another behind it. Record on the volatile disk.
+
 ## Snapshots during a recording and a replay
 
 The replay's place (the entries each stream has taken, and a hash chained over them) is
@@ -314,28 +326,38 @@ uam-run: state digest 11beb36f58f563ec
 
 The format is written out in `uam/record.h`; in short, integers little-endian:
 
-- a header: the magic `UAMRLOG\0`, the format (3), ember's version (`ABI N`, shown, not
+- a header: the magic `UAMRLOG\0`, the format (4), ember's version (`ABI N`, shown, not
   compared), every machine's brick list as a snapshot writes it, how the run began
-  (power-on or a restored snapshot) with the world's state digest then, the streams (class,
-  name, taking machine, their place at the log's start), the scripted streams (name, spec,
-  digest);
-- the entries: time, stream, length, bytes (a console's bytes, a network frame, an input
+  (power-on or a restored snapshot) with the world's state digest then, the sources (the
+  streams: class, name, taking machine, their place at the log's start), the scripted streams
+  (name, spec, digest), the stores a device took (a disk image: name, mode, sector size,
+  sectors, and a digest of the image as it was opened, whatever the guest wrote since);
+- the entries: time, source, length, bytes (a console's bytes, a network frame, an input
   stream's encoded events);
 - a closing record: the end time, every machine's time and state digest, the world's
   digest, time and last bound, what was armed and not yet entered, and every digest sink's
-  chain (its name, class, count and running digest; none without a digest sink).
+  chain (its name, class, count and running digest; none without a digest sink), and every
+  source's count of entries and hash over them, which reading the log checks.
+
+The format has three more classes of source, a slot, a drive and a link node, and entries for a
+change of either of the first two and for a message or a line event at the third. Nothing
+records them yet; a log that holds one is refused by a replay (`the log records the slot
+slot0, which this ember reads and does not replay yet`).
 
 ```
 $ xxd session.log | head -3
-00000000: 5541 4d52 4c4f 4700 0300 0000 0000 0000  UAMRLOG.........
-00000010: 0600 4142 4920 3838 0100 0000 0400 6d61  ..ABI 88......ma
+00000000: 5541 4d52 4c4f 4700 0400 0000 0000 0000  UAMRLOG.........
+00000010: 0600 4142 4920 3935 0100 0000 0400 6d61  ..ABI 95......ma
 00000020: 696e 0800 0000 0108 0072 7633 3269 6d61  in.......rv32ima
 ```
 
 A log is tied to a board: a changed board, image or option refuses an old log (the
-redesign owes logs no compatibility). Logs of formats 1 and 2 are still read and replay as
-before; they hold no digest sink's chain, so `--replay-media` refuses them (`the log (format
-2) holds none`).
+redesign owes logs no compatibility). Logs of formats 1 to 3 are still read and replay as
+before. They name no store: the replay says so once under `-v` and compares no disk
+image. Those of formats 1 and 2 hold no digest sink's chain, so `--replay-media` refuses them
+(`the log (format 2) holds none`). A log of format 1 with entries enters them all, reaches its
+end and disagrees there (exit 133): its digests are of a time when a stream's place was not
+part of the state.
 
 ## Refusals and exit codes
 
@@ -345,6 +367,8 @@ before; they hold no digest sink's chain, so `--replay-media` refuses them (`the
 | another image, reset entry or option | before the run (exit 2) | `the world's state differs from the log's start (digest 0x..., the log's 0x...: another image, another reset entry, or options that change the machine)` | the recording's command line |
 | another board shape | before the run (exit 2) | `machine main's brick 3 is device uam,test-finisher "test" in the log, hart rv32imac "hart1" in the world` | the recording's `-o` |
 | another script | before the run (exit 2) | `the scripted stream /input differs from the log's (keys.txt): digest 0x..., the log's 0x...` | the recording's script |
+| `--record` or `--replay` with a disk or a flash that writes its host file | before the run (exit 2) | `the store /disk (blockdev-file), taken by main/ahci, writes through to its host file: a replay would start from what the recording left there; open it volatile (the default)`; `the flash main/flash writes through to its host file: ...` | drop `-o KEY-mode=rw`, `-o persist=1` |
+| another disk image, or the disk in another mode | before the run (exit 2) | `the store /disk's image differs from the log's (digest 0x..., the log's 0x...)`; `the store /disk is volatile in the log, read-only in the world`; `the store /disk has 128 sectors of 512 bytes in the log, 129 of 512 in the world` | the recording's image and `-o KEY-mode` |
 | a stream recorded but scripted now, or the reverse | before the run (exit 2) | `/console is recorded in the log, scripted in the world` | a live console spec (`stdio`, `stdout`, `null`, `pty`) |
 | `--record --threads` | before the run (exit 2) | `recording on threads is refused, as live input is (decision 9)` | record without `--threads`, replay with it |
 | `--record` or `--replay` with a `--link` port on a hub that keeps time, or one no recorded stream takes | before the run (exit 2) | `link port net0: a hub that keeps time cannot be replayed from a recording yet` | a hub that keeps no time (`free`), or `none`; see [links](#several-harts-several-machines-threads) |

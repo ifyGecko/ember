@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""store-run.py - a guest that writes its disk, through uam-run (uam/blockdev.h; REDESIGN
-25.6).
+"""store-run.py - a guest that writes its disk, through uam-run (uam/blockdev.h, uam/record.h;
+REDESIGN 25.6, 25.9).
 
     store-run.py UAM_TEST_RUN BIOSROM
 
 x86_64-test boots a floppy whose boot sector writes sector 5 of the IDE disk, reads it back
 and ends the run (status 0) if it holds what was written. A disk opened with no mode is volatile: the
 image file is as it was, on the interpreter and on the JIT; ide0-mode=rw writes
-it to the file.
+it to the file. Recorded and replayed with the volatile disk, the replay agrees; it is refused
+(exit 2, nothing run) with another image, with the disk in another mode, without the disk, and,
+as the recording is, with a disk written through. So is a recording of a board whose flash
+device writes its image file.
 """
 import os
 import subprocess
@@ -79,4 +82,48 @@ with tempfile.TemporaryDirectory() as tmp:
         check(rc == 0 and disk() == written, 'ide0-mode=rw: the write reaches the file' + how,
               f'exit {rc}: {err}')
 
+    put()
+    log, no = os.path.join(tmp, 'r.log'), os.path.join(tmp, 'no.log')
+    rc, err = go('--record', log)
+    check(rc == 0 and os.path.exists(log) and disk() == image, 'recorded', f'exit {rc}: {err}')
+    for jit in ([], ['--jit']):
+        rc, err = go('--replay', log, *jit)
+        check(rc == 0 and disk() == image, 'replayed' + (' (--jit)' if jit else ''),
+              f'exit {rc}: {err}')
+
+    THROUGH = ('writes through to its host file: a replay would start from what the recording '
+               'left there; open it volatile (the default)')
+    rc, err = go('--record', no, disk_opts=RW)
+    check(rc == 2 and 'the store /ide0 ' in err and THROUGH in err and not os.path.exists(no)
+          and disk() == image, 'refused: recording a disk written through', f'exit {rc}: {err}')
+    rc, err = go('--replay', log, disk_opts=RW)
+    check(rc == 2 and 'the store /ide0 ' in err and THROUGH in err and disk() == image,
+          'refused: replaying on a disk written through', f'exit {rc}: {err}')
+    rc, err = go('--replay', log, disk_opts=('-o', 'ide0=' + hd, '-o', 'ide0-mode=ro'))
+    check(rc == 2 and 'the store /ide0 is volatile in the log, read-only in the world' in err,
+          'refused: replaying on a read-only disk', f'exit {rc}: {err}')
+    put(written)
+    rc, err = go('--replay', log)
+    check(rc == 2 and "the store /ide0's image differs from the log's (digest 0x" in err,
+          'refused: replaying on another image', f'exit {rc}: {err}')
+    put(image + bytes(512))
+    rc, err = go('--replay', log)
+    check(rc == 2 and 'the store /ide0 has 128 sectors of 512 bytes in the log, 129 of 512 in '
+          'the world' in err, 'refused: replaying on a larger image', f'exit {rc}: {err}')
+
+    # a flash that writes its file (x86_64-ref -o persist=1) is no store: the device says so
+    flash = os.path.join(tmp, 'flash.bin')
+    with open(rom, 'rb') as f:
+        code = f.read()
+    with open(flash, 'wb') as f:
+        f.write(code.rjust(65536, b'\xFF'))
+    for opts, want in ((['-o', 'persist=1'], 2), ([], 124)):
+        p = subprocess.run([run, '-b', 'x86_64-ref', '--image', 'flash=' + flash, '-n', '100',
+                            '--record', no, *opts], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=60)
+        err = p.stderr.decode(errors='replace')
+        said = 'the flash main/flash writes through to its host file: a replay would' in err
+        check(p.returncode == want and said == bool(opts) and os.path.exists(no) != bool(opts),
+              'refused: recording a flash that writes its file' if opts
+              else 'the same flash without its file: recorded', f'exit {p.returncode}: {err}')
 sys.exit(bad)

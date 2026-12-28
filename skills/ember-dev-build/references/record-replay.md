@@ -99,6 +99,10 @@ A restore while recording (the monitor's `snap load`) closes the log and begins 
 | 133 | the replay diverged (a tool's write) or disagrees (a digest, or a stop by the guest short of the end) | the line names it; a replay run with something the recording did not have |
 | 2 | refused before the run | the recording's board, options, image and scripts |
 
+A disk image is volatile unless `-o KEY-mode=rw`, and the log names it by a digest: a replay on
+another image is refused. A run that writes a host file (`-o KEY-mode=rw`, a flash under `-o
+persist=1`) is refused by `--record` and `--replay` both: drop the option.
+
 `--record --threads` is refused (live input on threads would not replay): record without
 `--threads`, replay with it. With `--link` (`references/links.md`) a console or NIC on a
 `free` hub is recorded; a port on a hub that keeps time (`exact`, `loose`) and a device's own

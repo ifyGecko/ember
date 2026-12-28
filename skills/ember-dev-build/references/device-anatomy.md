@@ -439,8 +439,8 @@ Small flashes are usually **mirrored** across a larger window: map aliases, neve
 copy. The flash contents come from a named image (`--image flash=build/flash.bin`) built by a
 `tools/` script; to persist guest writes, have the device write the backing store back to a
 file in `destroy` (opt-in with a board option), and have the board call
-`uam_machine_note_unrestorable` when that option is on: a restore does not undo the file, so
-the fuzz harness refuses the machine. A snapshot already holds the array, so a device's
+`uam_machine_note_write_through` when that option is on: a restore does not undo the file, so
+the fuzz harness refuses the machine, and `--record` and `--replay` refuse it too. A snapshot already holds the array, so a device's
 `save` stream carries only its command state.
 
 ## DMA engines and network interfaces

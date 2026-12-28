@@ -51,22 +51,34 @@
  *     uam_machine_run(m, 0);                     (stops at the log's end time)
  *     uam_replayer_result(p, &res);              (res.agree: every digest equal)
  *
- * The log, format 3 (integers little-endian; str = u16 length + bytes, no NUL):
- *     "UAMRLOG\0", u32 format (3), u32 flags (0), str ember's version ("ABI N")
+ * The log, format 4 (integers little-endian; str = u16 length + bytes, no NUL):
+ *     "UAMRLOG\0", u32 format (4), u32 flags (0), str ember's version ("ABI N")
  *     u32 machine count, then per machine in the order created: str name, u32 brick count,
  *         per brick: u8 kind, str type, str name; u32 altering instrument count, per
  *         instrument: str type, str name (the brick list as snapshots write it, format 5 on)
  *     u8 start (uam_record_start), u8 has digest, u64 digest of the world's state when
  *         recording began (a restored start: the restored snapshot's digest)
- *     u32 stream count, per stream: u8 class (uam_backend_class), str name, u32 the index
- *         of the machine whose device took it, u64 entries and u64 hash of its place at the
- *         log's start (below; 0, 0 for a stream that entered nothing before)
+ *     u32 source count, per source: u8 class, str name, u32 the index of its machine (a
+ *         stream's: whose device took it), u64 entries and u64 hash of its place at the log's
+ *         start (below; 0, 0 for a source that entered nothing before). A class below 16 is a
+ *         stream's uam_backend_class; 16 is a slot (its brick's name), 17 a drive
+ *         ("DEVICE.DRIVE"), 18 a link node (its name). A link node's is followed by u8 how its
+ *         hub keeps time (uam_link_sync), u64 the hub's unit rate, u64 the node's tick rate,
+ *         u8 line up, u32 port count, per port: str name, str bus, u64 latency
  *     u32 script count, per script: str stream name, str spec, u64 digest
- *     records, each a u8 tag:
- *         1, an entry: u64 time (the taking machine's root ticks), u32 stream index,
- *            u32 length, the bytes (a chardev's bytes as one entry, a netdev's one frame,
- *            an input stream's events encoded as input.h has them, whole events);
- *            each machine's entries in its time order
+ *     u32 store count, per store a device took (blockdev.h), in the order opened: str name,
+ *         u8 mode (uam_store_mode: read-only or volatile), u32 sector size, u64 sectors, u64
+ *         identity (uam_blockdev_identity)
+ *     records, each a u8 tag; an entry (1, 3, 4, 5) goes on with u64 time (its machine's root
+ *     ticks) and u32 source index, and each machine's entries are in the order of that time:
+ *         1, a stream's: u32 length, the bytes (a chardev's bytes as one entry, a netdev's one
+ *            frame, an input stream's events encoded as input.h has them, whole events)
+ *         3, a change of a slot or a drive: u32 index (0: out; k: the k-th declared occupant
+ *            or medium), str its name ("" for 0)
+ *         4, a message at a link node (its time is its arrival): u8 in time (1) or at once (0),
+ *            u64 the tick of its delivery (not before the arrival), u32 port, u64 time, u64 key,
+ *            u32 flags, u32 kind, u32 sender, u32 sequence, u32 length, the payload
+ *         5, a line event at a link node: u8 the event (uam_link_event)
  *         2, the closing record, the last: u64 end time (machine 0's root ticks), u32
  *            machine count, per machine: u64 its root ticks, u8 has digest, u64 digest;
  *            then u8 has the world's digest, u64 the world's state digest (its machines',
@@ -76,20 +88,28 @@
  *            waits (below, "End"); then u32 the world's digest sinks (video.h, audio.h:
  *            an output stream whose ops give a chain, backend.h), in the order opened, per
  *            sink: u8 class, str name, u64 its frames or chunks, u64 an audio sink's sample
- *            frames (0 for video), u64 its running digest (0 sinks without one)
+ *            frames (0 for video), u64 its running digest (0 sinks without one); then per
+ *            source: u64 entries and u64 hash of its place at the log's end
  *     and nothing after the closing record.
- * Formats 1 (stage B1) and 2 are read too: format 1 has no places at the start (0, 0), no
- * world digest, no bound; neither has digest sinks (a replay comparing them refuses it).
+ * Only streams are recorded and replayed so far: a log with a source of class 16 to 18 is read
+ * whole, and uam_replayer_begin refuses it naming the first (REDESIGN 25.13, S3 to S7).
+ * Formats 1 to 3 are read too. 3 has streams alone (classes and tag 1), no stores and no places
+ * at the end: a replay says once, at info, that no disk image is compared. 2 has no digest
+ * sinks either (a replay comparing them refuses it, as one of 1). 1 has no places at the start
+ * (0, 0), no world digest and no bound; its machines' digests are of a time when places were
+ * not state, so a replay of one with entries enters them all, reaches the end and disagrees.
  * A replay refuses (at uam_world_add_replayer) a file that is not a log, of a format it
  * does not read, truncated, or without its closing record; and (at uam_replayer_begin) a
  * world whose machines or brick lists differ from the log's, whose start differs (the kind,
  * or the digest), without a stream the log names (of its class, taken by a device of the
- * machine the log names), whose scripted stream has another digest, or that stands at a
+ * machine the log names), whose scripted stream has another digest, whose stores a device took
+ * are not the log's one for one (by name: the mode, the size, the identity), or that stands at a
  * place not in the log (below): each naming the first difference. ember's version is
  * written and shown, not compared.
  *
  * The place. Each stream a recorder or a replayer takes counts the entries it entered and
- * chains a hash over them (time, length, bytes): its PLACE, state of the taking machine,
+ * chains a hash over them (time, length, bytes; for another source than a stream the bytes are
+ * the entry's after its source index, and their count the length): its PLACE, state of the taking machine,
  * saved in its snapshots as the record "replay/STREAM" (u64 entries, u64 hash; none while
  * it entered nothing). A recorder and a replayer write the same records at the same point of
  * a run, so the state digests of a recording and of its replay are equal at every pause
@@ -156,7 +176,11 @@
  * there in the same state.
  *
  * Refused, with a line rather than run inexactly: recording on the threaded runner (for
- * good with live input, decision 9); and, by uam_recorder_begin (before the log is made) and
+ * good with live input, decision 9); by uam_recorder_begin and uam_replayer_begin, a machine
+ * with something that writes through to a host file as the guest runs (a persistent store a
+ * device took, a flash with a backing file: uam_machine_note_write_through), since a replay
+ * would start from what the recording left there, and by uam_recorder_begin a store whose
+ * backend cannot tell its image (blockdev.h, read_image); and, by uam_recorder_begin (before the log is made) and
  * uam_replayer_begin, a link port of the caller's own node (uam_link_node_bind) connected to a
  * hub outside this process, where the hub keeps time (exact or loose), or where no stream
  * watched or replayed takes the port (a device's own port): what comes over it is, in part
@@ -178,7 +202,7 @@
 typedef struct uam_recorder uam_recorder;
 typedef struct uam_replayer uam_replayer;
 
-#define UAM_RECORD_FORMAT 3u
+#define UAM_RECORD_FORMAT 4u   /* what a recorder writes; 1 to 4 are read */
 
 /* How the recorded run began: from power-on (sealing, an image loaded, a reset), or from a
  * snapshot restored. Written in the log with the state's digest; a replay is begun the same
@@ -210,7 +234,8 @@ unsigned      uam_recorder_watch_all(uam_recorder *r);
  * its digest. Before begin; optional. */
 uam_status    uam_recorder_script_spec(uam_recorder *r, uam_backend *b, const char *spec);
 /* Begin: the world is sealed and stands where the run starts. Writes the log's header
- * (taking a snapshot of the world for the start's digest) and takes the watched streams.
+ * (taking a snapshot of the world for the start's digest, and reading every store's image
+ * once for its identity) and takes the watched streams.
  * UAM_ERR_INVALID with the reason logged (above, or the file). */
 uam_status    uam_recorder_begin(uam_recorder *r, uam_record_start start);
 /* End: the streams are let go (what is kept and not entered is dropped), the closing record

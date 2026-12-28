@@ -537,8 +537,10 @@ extra state; `snapshots.md` has the whole picture. What the board itself must do
   never closes one. A board finds any backend it was not handed by its path:
   `uam_brick_chardev(uam_world_find(w, "/console"))`. A device takes a stream by setting
   its frontend in its seal op; a storage controller takes a store when it is attached, and
-  a persistent (`rw`) one then makes the machine unrestorable by itself (no
-  `uam_machine_note_unrestorable` from the board).
+  one written through to its file then says so to the machine by itself (no
+  `uam_machine_note_write_through` from the board), which fuzzing, `--record` and `--replay`
+  refuse. A disk is volatile unless asked (`-o KEY-mode=rw` writes the file, `ro` refuses
+  writes): the guest's writes last for the run and in its snapshots, the image is never changed.
 - `--mmio-rule` needs nothing from the board; a board that always wants some rules can
   place them itself with `uam_board_add_mmio_rules` (`uam/boards.h`), but prefer a device.
 - **Monitor commands of the board's own** (a button pressed, a strap changed, a device's

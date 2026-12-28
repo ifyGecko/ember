@@ -63,7 +63,20 @@ with tempfile.TemporaryDirectory() as tmp:
     tail = struct.pack('<I', len(TEXT)) + TEXT
     entry = data.find(tail) - 13
     check(data.count(tail) == 1 and data[entry] == 1, 'the log holds one entry', data.hex())
+
+    # the closing record ends with each source's place: its entries, and the hash over them
+    def place(time):
+        h = 0xcbf29ce484222325
+        for v in (time, len(TEXT), *TEXT):
+            h = (h ^ v) * 0x100000001b3 & (1 << 64) - 1
+        return struct.pack('<QQ', 1, h)
+    was = struct.unpack_from('<Q', data, entry + 1)[0]
+    end = data.rfind(place(was))
+    check(end > entry, 'the closing record holds the entry\'s place', data.hex())
+    if bad:
+        sys.exit(1)
     struct.pack_into('<Q', data, entry + 1, at[0] // TICK_PS)
+    data[end:end + 16] = place(at[0] // TICK_PS)
     with open(moved, 'wb') as f:
         f.write(data)
 

@@ -28,6 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "uam/blockdev.h"
 #include "uam/chardev.h"
 #include "uam/input.h"
 #include "uam/instrument.h"
@@ -40,7 +41,9 @@
 #include "uam/state.h"
 
 #define LOG_MAGIC "UAMRLOG"   /* 8 bytes with its NUL */
-enum { TAG_ENTRY = 1, TAG_CLOSE = 2 };
+enum { TAG_ENTRY = 1, TAG_CLOSE = 2, TAG_CHANGE = 3, TAG_MESSAGE = 4, TAG_LINE = 5 };
+/* A source's class (format 4): a stream's uam_backend_class, or one of these. */
+enum { SRC_SLOT = 16, SRC_DRIVE = 17, SRC_NODE = 18 };
 
 /* What a recorder and a replayer begin with: a brick of the world (w->rec). */
 struct uam_record_brick {
@@ -103,6 +106,51 @@ static const char *refused(const uam_world *w, bool replay, char *buf, size_t n)
  * took. */
 static bool taken_port(const struct uam_record_brick *rb, const uam_link_port *p);
 
+/* The first thing of w that writes through to a host file as the guest runs (a persistent
+ * store a device took, a flash's file: uam_machine_note_write_through), as a reason; NULL:
+ * none. A replay would start from the file the recording left, and leave another itself. */
+static const char *refused_store(const uam_world *w, char *buf, size_t n)
+{
+    for (unsigned i = 0; i < w->n; i++) {
+        const uam_machine *m = w->machines[i];
+        for (uint32_t k = 0; k < uam_machine_n_unrestorable(m); k++) {
+            if (!uam_machine_writes_through(m, k))
+                continue;
+            const char *remedy, *what = uam_machine_unrestorable(m, k, &remedy);
+            snprintf(buf, n, "%s: a replay would start from what the recording left there; %s",
+                     what, remedy);
+            return buf;
+        }
+    }
+    return NULL;
+}
+
+/* The store b is, if a device took it: what a log names and a replay compares. */
+static uam_blockdev *taken_store(uam_brick *b)
+{
+    uam_blockdev *bd = uam_brick_blockdev(b);
+    return bd && bd->backend.taker && bd->backend.taker->machine ? bd : NULL;
+}
+
+/* The identity of every such store of w, worked out now (it is kept with the store): NULL,
+ * or why one has none. */
+static const char *unnamed_store(const uam_world *w, char *buf, size_t n)
+{
+    for (uam_brick *b = w->own; b; b = b->next) {
+        uam_blockdev *bd = taken_store(b);
+        uint64_t id;
+        const uam_status st = bd ? uam_blockdev_identity(bd, &id) : UAM_OK;
+        if (st == UAM_OK)
+            continue;
+        snprintf(buf, n, "the store /%s (%s): its image cannot be named in a log: %s", b->name,
+                 b->type->type, st == UAM_ERR_ILLEGAL
+                 ? "the backend cannot tell what it held (blockdev.h, read_image)"
+                 : st == UAM_ERR_NOMEM ? "out of memory" : "reading it failed");
+        return buf;
+    }
+    return NULL;
+}
+
 /* The ports of the caller's nodes on a hub outside this process whose input no log can give
  * back (record.h, "Refused"): any port where the hub keeps time, and one no stream of rb's
  * takes. Known from the node and the port alone, whatever the guest does with them. NULL:
@@ -160,7 +208,8 @@ static bool world_digest(uam_world *w, uint64_t *all, uint64_t *each)
 static const char *class_name(uint8_t cls)
 {
     return cls == UAM_BACKEND_CHARDEV ? "chardev" : cls == UAM_BACKEND_NETDEV ? "netdev"
-           : cls == UAM_BACKEND_INPUT ? "input stream" : "?";
+           : cls == UAM_BACKEND_INPUT ? "input stream" : cls == SRC_SLOT ? "slot"
+           : cls == SRC_DRIVE ? "drive" : cls == SRC_NODE ? "link node" : "?";
 }
 
 /* A digest sink of w (an output stream whose ops give a chain: video.h, audio.h): its chain
@@ -552,8 +601,8 @@ static const char *spec_of(const uam_recorder *r, const uam_backend *b)
     return s;
 }
 
-/* The header: magic, format, version, brick lists, start, streams (with their places at
- * the start), scripts. */
+/* The header: magic, format, version, brick lists, start, sources (streams, with their
+ * places at the start), scripts, stores. */
 static void put_header(uam_recorder *r, uam_record_start start, bool have, uint64_t digest)
 {
     uam_world *w = r->head.w;
@@ -615,6 +664,24 @@ static void put_header(uam_recorder *r, uam_record_start start, bool have, uint6
         put_str(r, spec_of(r, be));
         put_le(r, ops->digest(be), 8);
     }
+    /* The stores a device took, in the order opened (their identities known: begin). */
+    uint32_t nst = 0;
+    for (uam_brick *b = w->own; b; b = b->next)
+        nst += taken_store(b) != NULL;
+    put_le(r, nst, 4);
+    for (uam_brick *b = w->own; b; b = b->next) {
+        uam_blockdev *bd = taken_store(b);
+        uint64_t id = 0;
+        if (!bd)
+            continue;
+        if (uam_blockdev_identity(bd, &id) != UAM_OK)
+            r->io_failed = true;
+        put_str(r, b->name);
+        put_le(r, (uint8_t)bd->backend.mode, 1);
+        put_le(r, bd->sector_size, 4);
+        put_le(r, bd->sectors, 8);
+        put_le(r, id, 8);
+    }
 }
 
 /* Open the current log and write its header (the world's digest now), the streams taken. */
@@ -672,7 +739,7 @@ uam_status uam_recorder_begin(uam_recorder *r, uam_record_start start)
         return UAM_ERR_INVALID;
     uam_world *w = r->head.w;
     const char *nm = r->head.brick.name;
-    char why[300];
+    char why[600];
     if (r->head.begun) {
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: begun already", nm);
         return UAM_ERR_INVALID;
@@ -685,7 +752,8 @@ uam_status uam_recorder_begin(uam_recorder *r, uam_record_start start)
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: %s", nm, why);
         return UAM_ERR_INVALID;
     }
-    if (refused_port(&r->head, why, sizeof(why))) {
+    if (refused_store(w, why, sizeof(why)) || refused_port(&r->head, why, sizeof(why))
+        || unnamed_store(w, why, sizeof(why))) {
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: %s", nm, why);
         return UAM_ERR_INVALID;
     }
@@ -800,6 +868,11 @@ static uam_status rec_close(uam_recorder *r)
         for (int k = 0; k < 3; k++)
             put_le(r, c[k], 8);
     }
+    /* Every source's place at the end: what its entries above come to. */
+    for (uint32_t i = 0; i < r->n; i++) {
+        put_le(r, r->s[i]->at.n, 8);
+        put_le(r, r->s[i]->at.h, 8);
+    }
     free(pend);
     free(waits);
     flush_out(r);
@@ -893,9 +966,11 @@ void uam_gate_poll_(uam_backend *b)
 
 /* ---- the replayer ------------------------------------------------------------------- */
 
+/* A source of the log. Of a class that is no stream's, only its name, its place and its
+ * entries are read: begin refuses the log. */
 typedef struct rep_stream {
     struct uam_stream_gate gate;   /* first: the gate is the stream */
-    uint8_t      cls;
+    uint8_t      cls;              /* a uam_backend_class, or SRC_* (format 4) */
     char        *name;
     uint32_t     machine;
     uam_backend *b;                /* found at begin */
@@ -903,12 +978,22 @@ typedef struct rep_stream {
     place        at;               /* now */
     place        got;              /* a restore's (record "replay/NAME"; none: 0, 0) */
     uint64_t     count;            /* the log's entries of it */
+    uint32_t     nports;           /* a link node's */
 } rep_stream;
+
+/* A store the log names (format 4). */
+typedef struct log_store {
+    char    *name;
+    uint8_t  mode;
+    uint32_t sector_size;
+    uint64_t sectors, identity;
+} log_store;
 
 typedef struct rep_entry {
     uint64_t time;
     uint32_t stream, len;
-    size_t   off;                  /* of its bytes in the file */
+    size_t   off;                  /* of its bytes in the file (a stream's: what enters it;
+                                    * another source's: the record after the source) */
     uint64_t h;                    /* its stream's place hash once it entered */
 } rep_entry;
 
@@ -972,6 +1057,8 @@ struct uam_replayer {
     rep_stream  *s;
     uint32_t     nscripts;
     log_script  *scripts;
+    uint32_t     nstores;       /* format 4 */
+    log_store   *stores;
     rep_entry   *e;
     uint64_t     ne;
     uint64_t     end_time;
@@ -1031,6 +1118,70 @@ static char *get_str(rd *r)
 
 static void replayer_free(uam_replayer *p);
 
+static const uint8_t *skip(rd *r, size_t n)
+{
+    if (r->bad || r->left < n) {
+        r->bad = true;
+        return NULL;
+    }
+    const uint8_t *p = r->p;
+    r->p += n;
+    r->left -= n;
+    r->at += n;
+    return p;
+}
+
+/* Pass over a str; its length. */
+static size_t skip_str(rd *r)
+{
+    const size_t n = (size_t)get_le(r, 2);
+    skip(r, n);
+    return n;
+}
+
+static bool stream_class(uint8_t cls)
+{
+    return cls == UAM_BACKEND_CHARDEV || cls == UAM_BACKEND_NETDEV || cls == UAM_BACKEND_INPUT;
+}
+
+static bool is_stream(const rep_stream *s) { return stream_class(s->cls); }
+
+/* What follows the source in an entry of `tag`, of source s (its fields checked, r past
+ * them): the bytes that enter a stream; else the record's own, which the place hashes. *len:
+ * how many. NULL: truncated, or no such entry. */
+static const uint8_t *entry_body(rd *r, uint8_t tag, const rep_stream *s, uint64_t time,
+                                 uint32_t *len)
+{
+    const uint8_t *body = r->p;
+    const size_t at = r->at;
+    bool ok = false;
+    switch (tag) {
+    case TAG_ENTRY:
+        *len = (uint32_t)get_le(r, 4);
+        return is_stream(s) ? skip(r, *len) : NULL;
+    case TAG_CHANGE: {
+        const uint32_t index = (uint32_t)get_le(r, 4);
+        const size_t name = skip_str(r);
+        ok = (s->cls == SRC_SLOT || s->cls == SRC_DRIVE) && !index == !name;
+        break;
+    }
+    case TAG_MESSAGE: {
+        const uint64_t in_time = get_le(r, 1), due = get_le(r, 8), port = get_le(r, 4);
+        skip(r, 8 + 8 + 4 + 4 + 4 + 4);   /* its time, key, flags, kind, sender, sequence */
+        const uint32_t n = (uint32_t)get_le(r, 4);
+        skip(r, n);
+        ok = s->cls == SRC_NODE && in_time <= 1 && due >= time && port < s->nports
+             && n <= UAM_LINK_MAX_MSG;
+        break;
+    }
+    case TAG_LINE:
+        ok = get_le(r, 1) <= UAM_LINK_EV_REWOUND && s->cls == SRC_NODE;
+        break;
+    }
+    *len = (uint32_t)(r->at - at);
+    return ok && !r->bad ? body : NULL;
+}
+
 /* Read and check the whole log; false with the reason in why. */
 static bool parse(uam_replayer *p, char *why, size_t nwhy)
 {
@@ -1063,8 +1214,10 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
         log_machine *m = &p->ms[i];
         m->name = get_str(&r);
         m->nb = (uint32_t)get_le(&r, 4);
-        if (r.bad || m->nb > r.left / 5)
+        if (r.bad || m->nb > r.left / 5) {
+            r.bad = true;
             break;
+        }
         m->b = calloc(m->nb + 1, sizeof(*m->b));
         if (!m->b) {
             r.bad = true;
@@ -1075,17 +1228,19 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
             m->b[k].type = get_str(&r);
             m->b[k].name = get_str(&r);
         }
-        m->na = (uint32_t)get_le(&r, 4);
-        if (r.bad || m->na > r.left / 4) {
+        const uint32_t na = (uint32_t)get_le(&r, 4);
+        if (r.bad || na > r.left / 4) {
             r.bad = true;
             break;
         }
-        log_brick *nb = realloc(m->b, sizeof(*nb) * (m->nb + m->na + 1));
+        log_brick *nb = realloc(m->b, sizeof(*nb) * ((size_t)m->nb + na + 1));
         if (!nb) {
             r.bad = true;
             break;
         }
+        memset(nb + m->nb, 0, sizeof(*nb) * ((size_t)na + 1));
         m->b = nb;
+        m->na = na;   /* (what replayer_free frees: only now is there room for them) */
         for (uint32_t k = 0; k < m->na && !r.bad; k++) {
             m->b[m->nb + k] = (log_brick){ UAM_KIND_INSTRUMENT, get_str(&r), NULL };
             m->b[m->nb + k].name = get_str(&r);
@@ -1095,7 +1250,7 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
     p->has_start = get_le(&r, 1) != 0;
     p->start_digest = get_le(&r, 8);
     p->ns = (uint32_t)get_le(&r, 4);
-    if (r.bad || p->ns > r.left / 7) {
+    if (r.bad || p->start > UAM_RECORD_RESTORED || p->ns > r.left / (format >= 2 ? 23 : 7)) {
         snprintf(why, nwhy, "truncated or corrupt (its header)");
         return false;
     }
@@ -1114,9 +1269,21 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
             p->s[i].start.h = get_le(&r, 8);
         }
         p->s[i].at = p->s[i].start;
-        if (!r.bad && (p->s[i].machine >= p->nm || (p->s[i].cls != UAM_BACKEND_CHARDEV
-                                                    && p->s[i].cls != UAM_BACKEND_NETDEV
-                                                    && p->s[i].cls != UAM_BACKEND_INPUT)))
+        const uint8_t cls = p->s[i].cls;
+        if (cls == SRC_NODE && format >= 4) {
+            if (get_le(&r, 1) > UAM_LINK_EXACT)   /* how its hub keeps time */
+                r.bad = true;
+            skip(&r, 8 + 8 + 1);                  /* its unit and tick rates, its line up */
+            p->s[i].nports = (uint32_t)get_le(&r, 4);
+            for (uint32_t k = 0; k < p->s[i].nports && !r.bad; k++) {
+                skip_str(&r);                     /* a port's name, its bus, its latency */
+                skip_str(&r);
+                skip(&r, 8);
+            }
+        }
+        if (!r.bad && (p->s[i].machine >= p->nm
+                       || !(stream_class(cls) || (format >= 4 && cls >= SRC_SLOT
+                                                  && cls <= SRC_NODE))))
             r.bad = true;
     }
     p->nscripts = (uint32_t)get_le(&r, 4);
@@ -1134,6 +1301,28 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
         p->scripts[i].spec = get_str(&r);
         p->scripts[i].digest = get_le(&r, 8);
     }
+    if (format >= 4) {
+        const uint32_t n = (uint32_t)get_le(&r, 4);
+        if (r.bad || n > r.left / 23) {
+            snprintf(why, nwhy, "truncated or corrupt (its header)");
+            return false;
+        }
+        p->stores = calloc(n + 1, sizeof(*p->stores));
+        if (!p->stores) {
+            snprintf(why, nwhy, "out of memory");
+            return false;
+        }
+        for (; p->nstores < n && !r.bad; p->nstores++) {
+            log_store *st = &p->stores[p->nstores];
+            st->name = get_str(&r);
+            st->mode = (uint8_t)get_le(&r, 1);
+            st->sector_size = (uint32_t)get_le(&r, 4);
+            st->sectors = get_le(&r, 8);
+            st->identity = get_le(&r, 8);
+            if (st->mode != UAM_STORE_READ_ONLY && st->mode != UAM_STORE_VOLATILE)
+                r.bad = true;   /* (one written through is not recorded) */
+        }
+    }
     if (r.bad) {
         snprintf(why, nwhy, "truncated or corrupt (its header)");
         return false;
@@ -1147,10 +1336,13 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
             return false;
         }
         const uint8_t tag = (uint8_t)get_le(&r, 1);
-        if (tag == TAG_ENTRY) {
+        if (tag == TAG_ENTRY || (format >= 4 && tag >= TAG_CHANGE && tag <= TAG_LINE)) {
             const uint64_t t = get_le(&r, 8);
-            const uint32_t st = (uint32_t)get_le(&r, 4), len = (uint32_t)get_le(&r, 4);
-            if (r.bad || st >= p->ns || len > r.left) {
+            const uint32_t st = (uint32_t)get_le(&r, 4);
+            uint32_t len = 0;
+            const uint8_t *body = !r.bad && st < p->ns
+                                  ? entry_body(&r, tag, &p->s[st], t, &len) : NULL;
+            if (!body) {
                 snprintf(why, nwhy, "truncated or corrupt (entry %llu at byte %zu)",
                          (unsigned long long)p->ne + 1, r.at);
                 return false;
@@ -1172,12 +1364,9 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
                 }
                 p->e = ne;
             }
-            s->at.h = place_mix(s->at.h, t, r.p, len);
+            s->at.h = place_mix(s->at.h, t, body, len);
             s->count++;
-            p->e[p->ne++] = (rep_entry){ t, st, len, r.at, s->at.h };
-            r.p += len;
-            r.left -= len;
-            r.at += len;
+            p->e[p->ne++] = (rep_entry){ t, st, len, (size_t)(body - p->data), s->at.h };
         } else if (tag == TAG_CLOSE) {
             p->end_time = get_le(&r, 8);
             const uint32_t n = (uint32_t)get_le(&r, 4);
@@ -1233,6 +1422,16 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
                     }
                 } else {
                     r.bad = true;
+                }
+            }
+            /* Every source's place at the end: the one its entries came to. */
+            for (uint32_t i = 0; format >= 4 && i < p->ns && !r.bad; i++) {
+                const rep_stream *s = &p->s[i];
+                const uint64_t en = get_le(&r, 8), eh = get_le(&r, 8);
+                if (!r.bad && (en != s->start.n + s->count || eh != s->at.h)) {
+                    snprintf(why, nwhy, "corrupt: the %s %s's entries are not those of the "
+                             "closing record", class_name(s->cls), s->name);
+                    return false;
                 }
             }
             if (r.bad || r.left) {
@@ -1358,6 +1557,54 @@ static bool same_bricks(const log_machine *lm, const uam_machine *m, char *why, 
                  "log, %u in the world)", m->name, (unsigned)lm->na, (unsigned)na);
     free(alt);
     return ok;
+}
+
+/* Whether the stores w's devices took are the log's, by name: each of the same mode, size and
+ * image; the first difference in why. */
+static bool same_stores(const uam_replayer *p, char *why, size_t n)
+{
+    const uam_world *w = p->head.w;
+    char a[300];
+    if (unnamed_store(w, a, sizeof(a))) {
+        snprintf(why, n, "%s", a);
+        return false;
+    }
+    for (uint32_t i = 0; i < p->nstores; i++) {
+        const log_store *st = &p->stores[i];
+        uam_blockdev *bd = NULL;
+        for (uam_brick *b = w->own; b && !bd; b = b->next)
+            bd = !strcmp(b->name, st->name) ? taken_store(b) : NULL;
+        uint64_t id = 0;
+        if (!bd)
+            snprintf(why, n, "the log's store /%s is not in the world (no device took one of "
+                     "that name)", st->name);
+        else if (bd->backend.mode != (uam_store_mode)st->mode)
+            snprintf(why, n, "the store /%s is %s in the log, %s in the world", st->name,
+                     uam_store_mode_name((uam_store_mode)st->mode),
+                     uam_store_mode_name(bd->backend.mode));
+        else if (bd->sectors != st->sectors || bd->sector_size != st->sector_size)
+            snprintf(why, n, "the store /%s has %llu sectors of %u bytes in the log, %llu of %u "
+                     "in the world", st->name, (unsigned long long)st->sectors,
+                     (unsigned)st->sector_size, (unsigned long long)bd->sectors,
+                     (unsigned)bd->sector_size);
+        else if (uam_blockdev_identity(bd, &id) == UAM_OK && id != st->identity)
+            snprintf(why, n, "the store /%s's image differs from the log's (digest 0x%016llx, "
+                     "the log's 0x%016llx)", st->name, (unsigned long long)id,
+                     (unsigned long long)st->identity);
+        else
+            continue;
+        return false;
+    }
+    for (uam_brick *b = w->own; b; b = b->next) {
+        bool in_log = !taken_store(b);
+        for (uint32_t i = 0; i < p->nstores && !in_log; i++)
+            in_log = !strcmp(p->stores[i].name, b->name);
+        if (!in_log) {
+            snprintf(why, n, "the store /%s is not in the log", b->name);
+            return false;
+        }
+    }
+    return true;
 }
 
 static void rep_arm(rep_mach *mm)
@@ -1507,12 +1754,12 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
     if (!p)
         return UAM_ERR_INVALID;
     uam_world *w = p->head.w;
-    char a[300];
+    char a[600];
     if (p->head.begun)
         snprintf(why, n, "begun already");
     else if (w->phase != UAM_SEAL_FIXED)
         snprintf(why, n, "the world is not sealed");
-    else if (refused(w, true, a, sizeof(a)))
+    else if (refused(w, true, a, sizeof(a)) || refused_store(w, a, sizeof(a)))
         snprintf(why, n, "%s", a);
     else if (p->nm != w->n)
         snprintf(why, n, "the log is of %u machines, the world has %u", (unsigned)p->nm, w->n);
@@ -1526,6 +1773,11 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
     }
     for (uint32_t i = 0; !why[0] && i < p->ns; i++) {
         rep_stream *s = &p->s[i];
+        if (!is_stream(s)) {
+            snprintf(why, n, "the log records the %s %s, which this ember reads and does not "
+                     "replay yet", class_name(s->cls), s->name);
+            break;
+        }
         char path[UAM_NAME_MAX + 2];
         snprintf(path, sizeof(path), "/%s", s->name);
         uam_backend *be = uam_brick_backend(uam_world_find(w, path));
@@ -1543,6 +1795,9 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
             snprintf(why, n, "/%s is recorded in the log, scripted in the world", s->name);
         else
             s->b = be;
+        for (uint32_t k = 0; !why[0] && k < i; k++)
+            if (p->s[k].b == be)
+                snprintf(why, n, "/%s is twice in the log", s->name);
     }
     if (!why[0] && refused_port(&p->head, a, sizeof(a)))
         snprintf(why, n, "%s", a);
@@ -1561,6 +1816,13 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
                      "0x%016llx, the log's 0x%016llx", sc->name,
                      *sc->spec ? sc->spec : "spec not named",
                      (unsigned long long)ops->digest(be), (unsigned long long)sc->digest);
+    }
+    /* The stores the devices took: the log's, one for one by name. */
+    if (!why[0] && p->format < 4) {
+        uam_log(UAM_LOG_INFO, "record", "replay /%s: the log (format %u) names no store: no "
+                "disk image is compared", p->head.brick.name, (unsigned)p->format);
+    } else if (!why[0]) {
+        same_stores(p, why, n);
     }
     /* The media digests to compare (uam_replayer_compare_media): the log's digest sinks and
      * the world's, one for one by name and class. */
@@ -1815,6 +2077,9 @@ static void replayer_free(uam_replayer *p)
         free(p->scripts[i].name);
         free(p->scripts[i].spec);
     }
+    for (uint32_t i = 0; p->stores && i <= p->nstores; i++)
+        free(p->stores[i].name);   /* (one more than read whole: the array has a spare) */
+    free(p->stores);
     free(p->ms);
     free(p->s);
     free(p->scripts);
@@ -1863,7 +2128,7 @@ bool uam_record_replays_(const uam_backend *b)
         return false;
     const uam_replayer *p = (const uam_replayer *)(const void *)rb;
     for (uint32_t i = 0; i < p->ns; i++)
-        if (!strcmp(p->s[i].name, b->brick.name))
+        if (is_stream(&p->s[i]) && !strcmp(p->s[i].name, b->brick.name))
             return !rb->begun || p->s[i].b->gate == &p->s[i].gate;
     return false;
 }
@@ -1911,7 +2176,8 @@ void uam_record_save_(const uam_machine *m, uam_state_writer *w)
     const unsigned mi = machine_index(m->world, m);
     for (uint32_t i = 0; i < p->ns; i++) {
         const rep_stream *s = &p->s[i];
-        if (s->machine != mi || mi >= m->world->n || m->world->machines[mi] != m || !s->at.n)
+        if (!is_stream(s) || s->machine != mi || mi >= m->world->n
+            || m->world->machines[mi] != m || !s->at.n)
             continue;
         snprintf(key, sizeof(key), "replay/%s", s->name);
         uam_state_begin(w, key);
@@ -1978,7 +2244,7 @@ void uam_record_place_(uam_machine *m, const char *name, uam_state_reader *r)
     uam_replayer *p = (uam_replayer *)(void *)rb;
     const unsigned mi = machine_index(m->world, m);
     for (uint32_t i = 0; i < p->ns; i++)
-        if (p->s[i].machine == mi && !strcmp(p->s[i].name, name))
+        if (is_stream(&p->s[i]) && p->s[i].machine == mi && !strcmp(p->s[i].name, name))
             p->s[i].got = got;
 }
 
