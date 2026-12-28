@@ -969,21 +969,38 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
                 "world's time", uam_brick_path(&dev->brick, path, sizeof(path)));
         return UAM_ERR_INVALID;
     }
-    /* Its joins not carried out yet go with it, and the one putting it under a reset
-     * domain, which is the record of that. */
-    uint32_t k = 0;
-    for (uint32_t i = 0; i < m->n_joins; i++) {
-        if (m->joins[i].from != &dev->brick
-            || (m->joins[i].done && m->joins[i].kind != UAM_JOIN_DOMAIN))
-            m->joins[k++] = m->joins[i];
-        else {
-            free(m->joins[i].data);
-            free(m->joins[i].name);
-        }
-    }
-    m->n_joins = k;
+    /* Every join that names it goes with it, carried out or not: first its wires and ports,
+     * whose other ends let go of it, then the rest, and those another machine of the world
+     * recorded (which sealing refuses). A device placed later may have its address. */
     uam_machine_wires_drop(m, &dev->brick);
     uam_machine_ports_drop(m, &dev->brick);
+    for (unsigned w = 0; w < m->world->n; w++) {
+        uam_machine *x = m->world->machines[w];
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < x->n_joins; i++) {
+            uam_join *j = &x->joins[i];
+            if (j->from != &dev->brick && !(j->in && j->in->brick == &dev->brick)) {
+                x->joins[k++] = *j;
+                continue;
+            }
+            if (j->kind == UAM_JOIN_CLOCK)
+                x->n_clock_joins--;
+            free(j->data);
+            free(j->name);
+        }
+        x->n_joins = k;
+    }
+    /* Its declared stall and its access bits. */
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < m->n_stall_decl; i++)
+        if (m->stall_decl[i].dev != dev)
+            m->stall_decl[n++] = m->stall_decl[i];
+    m->n_stall_decl = n;
+    n = 0;
+    for (uint32_t i = 0; i < m->n_access_bits; i++)
+        if (m->access_bits[i].dev != dev)
+            m->access_bits[n++] = m->access_bits[i];
+    m->n_access_bits = n;
     unplace(m, &dev->brick);
     device_free(&dev->brick);
     return UAM_OK;

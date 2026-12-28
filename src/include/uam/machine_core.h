@@ -962,8 +962,9 @@ bool       uam_space_refuses_memory(const uam_space *s, const char *what, const 
 void       uam_abi_require(const uam_abi_layout *caller, const char *entry);
 
 /* Take device `dev` out of its machine m and destroy it now, as uam_world_free would
- * (its destroy op, if any, then the machine frees it), leaving the rest of the machine; whoever maps it
- * unmaps it first. For the core's unit tests, which check what one device's destroy
+ * (its destroy op, if any, then the machine frees it), leaving the rest of the machine:
+ * every join that names it, its declared stall and its access bits go with it; whoever
+ * maps it unmaps it first. For the core's unit tests, which check what one device's destroy
  * leaves behind (a timer still armed) on a machine that keeps running. UAM_ERR_INVALID:
  * dev is not one of m's devices. */
 uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev);

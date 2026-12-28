@@ -879,6 +879,84 @@ static void test_byte_order(void)
     tm_free(m);
 }
 
+/* ---- a device removed ----------------------------------------------------------------- */
+
+/* How many joins of machine m name device d, at either end. */
+static unsigned joins_naming(const uam_machine *m, const uam_device *d)
+{
+    unsigned n = 0;
+    for (uint32_t i = 0; i < m->n_joins; i++) {
+        const uam_join *j = &m->joins[i];
+        n += j->from == &d->brick || j->dev == d || (j->in && j->in->brick == &d->brick)
+             || (j->offer && j->offer->brick == &d->brick);
+    }
+    return n;
+}
+
+/* Everything a machine keeps about a device goes with it, sealed or not: its joins of every
+ * form, carried out or not, its declared stall (a sum the allowance is made of) and its access
+ * bits; the same of another device stays. */
+static void test_removed(bool sealed)
+{
+    const char *when = sealed ? "sealed" : "not sealed";
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_space *as = uam_machine_space(m);
+    uam_clock *node = uam_clock_node(m, "n", uam_machine_clock(m), 1, 2);
+    probe *p[2] = { probe_new(m, "gone"), probe_new(m, "stays") };
+    for (unsigned i = 0; i < 2; i++) {
+        uam_device *d = &p[i]->dev;
+        CHECK(uam_space_map_device(as, d, 0x1000 + 0x1000 * i, 0x100, NULL) == UAM_OK
+              && uam_device_set_clock(d, node) == UAM_OK
+              && uam_wire(end(p[i], "line"), end(p[!i], "in0")) == UAM_OK
+              && uam_device_max_stall(d, 5 + i) == UAM_OK
+              && uam_device_set_access_bits(d, UAM_ACC_BOARD) == UAM_OK, "%s: device %u", when, i);
+    }
+    CHECK(uam_space_set_unmapped(as, &p[0]->dev) == UAM_OK, "%s: the fallback", when);
+    if (sealed) {
+        tm_sealed(m);
+        uam_bus_unmap_mmio(uam_machine_bus(m), uam_space_region(as, "gone"));   /* its mapper's */
+        uam_bus_set_unmapped(uam_machine_bus(m), NULL);
+    }
+    CHECK(joins_naming(m, &p[0]->dev) == 5, "%s: %u joins before", when,
+          joins_naming(m, &p[0]->dev));
+    const uam_device *was = &p[0]->dev;   /* compared, not read */
+    CHECK(uam_machine_remove_device(m, &p[0]->dev) == UAM_OK, "%s: removed", when);
+    unsigned left = 0;
+    for (uint32_t i = 0; i < m->n_joins; i++)
+        left += m->joins[i].from == &was->brick || m->joins[i].dev == was;
+    CHECK(!left && m->n_joins == 2, "%s: %u joins still name it, %u in all", when, left,
+          m->n_joins);
+    CHECK(m->n_clock_joins == 1 && uam_device_clock(&p[1]->dev) == (sealed ? node : NULL),
+          "%s: the other device's clock stays", when);
+    CHECK(m->n_stall_decl == 1 && m->stall_decl[0].dev == &p[1]->dev
+          && m->stall_decl[0].cycles == 6, "%s: %u stalls declared", when, m->n_stall_decl);
+    CHECK(m->n_access_bits == 1 && uam_device_access_bits(&p[1]->dev) == UAM_ACC_BOARD,
+          "%s: the access bits, of %u devices", when, m->n_access_bits);
+    if (!sealed)
+        CHECK(tm_seal(m) != NULL, "and the machine seals without it");
+    tm_free(m);
+}
+
+/* Joins recorded in another machine of the world (sealing would refuse them, by its name). */
+static void test_removed_elsewhere(void)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *x = uam_machine_new(w, "x"), *y = uam_machine_new(w, "y");
+    uam_machine_add_hart(x, "hart0", &uam_isa_rv32);
+    uam_machine_add_hart(y, "hart0", &uam_isa_rv32);
+    probe *g = probe_new(x, "gone"), *o = probe_new(y, "other");
+    CHECK(uam_wire(end(o, "line"), end(g, "in1")) == UAM_OK
+          && uam_space_map_device(uam_machine_space(y), &g->dev, 0x1000, 0x100, NULL) == UAM_OK
+          && uam_reset_domain_add(uam_reset_domain(y, "d", NULL), &g->dev.brick) == UAM_OK,
+          "joins recorded in y");
+    CHECK(joins_naming(y, &g->dev) == 3, "three joins of y name it");
+    CHECK(uam_machine_remove_device(x, &g->dev) == UAM_OK && y->n_joins == 0,
+          "removed from x: %u joins left in y", y->n_joins);
+    if (!y->n_joins)
+        CHECK(uam_world_seal(w) == UAM_OK, "the world seals without it");
+    uam_world_free(w);
+}
+
 int main(void)
 {
     test_order();
@@ -891,6 +969,9 @@ int main(void)
     test_unsealed();
     test_joins();
     test_models();
+    test_removed(false);
+    test_removed(true);
+    test_removed_elsewhere();
     printf("test_seal: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }
