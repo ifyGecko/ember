@@ -466,6 +466,8 @@ recording's instead.
 - **Pacing is no concern of the fuzz harness**: `--realtime` only sleeps, and a run
   without live input paced in real time is the run paced virtually (`REDESIGN.md` 23.9,
   decision 11).
+- A stream of 3D calls (`--gfx`, [`gfx.md`](gfx.md#the-capture-stream)) is not in a log: it only leaves.
+  A log made with one replays without, and the other way round.
 - `--audio` and `--video` are refused with fuzzing (every input's run would present to the
   one sink).
 

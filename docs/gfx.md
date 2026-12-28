@@ -15,7 +15,7 @@ Contents: [status](#status) · [quick start](#quick-start) · [memory](#memory-a
 [textures](#textures) · [compressed blocks](#compressed-blocks) · [coverage](#coverage) · [values](#interpolation-and-depth) ·
 [tests and blending](#the-pixels-way-to-memory) ·
 [clears and reading back](#clears-and-reading-back) · [showing a surface](#showing-a-surface) ·
-[a device](#writing-a-device) · [errors](#errors) ·
+[a device](#writing-a-device) · [the capture stream](#the-capture-stream) · [errors](#errors) ·
 [determinism](#determinism) · [snapshots](#snapshots-and-replay) · [limits](#limits) ·
 [later stages](#later-stages) · [tests](#tests)
 
@@ -25,8 +25,8 @@ There now: colour and depth surfaces, linear or swizzled, of 16 bits a pixel and
 streams and index buffers in memory, vertex and fragment programs in a neutral instruction set, clipping,
 viewport, scissor, culling, flat and perspective-correct attributes, a depth offset, the alpha,
 stencil and depth tests, blending, up to four colour targets with masks, textures for fragment
-programs (1D, 2D and cubes, with mip levels, compressed too), reading a surface back. No 3D textures
-yet: see [later stages](#later-stages).
+programs (1D, 2D and cubes, with mip levels, compressed too), reading a surface back, and a stream of all calls for a program that draws them elsewhere.
+No 3D textures yet: see [later stages](#later-stages).
 
 ## Quick start
 
@@ -640,8 +640,146 @@ it is `tests/firmware/gfxtest.c`. What it does, and a front end of a real part h
   a saved timer. The pixels are in memory from the start of that time.
 - **Limits.** The library bounds one draw's sides, not its count: a guest can ask for four thousand
   million vertices. Bound what one command can ask for, or a fuzz input is a hang of the host.
+- **A stream.** A few lines let its calls leave the machine: [the capture stream](#in-a-device).
 - **What is shown** is state of the device, latched when the guest presents, not the target of
   the moment.
+
+## The capture stream
+
+The calls of a device can leave ember as a stream of bytes with everything a renderer needs to draw
+the same frames: memory, state, programs, clears, draws and the surfaces shown
+(`uam/gfx_stream.h`). A program of its own can then draw them with a GPU, which nothing in libuam does.
+
+```sh
+uam-run -b BOARD --gfx file:run.gfx guest.elf
+uam-gfx-replay --ppm frame- run.gfx         # the reference rasteriser: the run's frames, to the bit
+mkfifo calls; viewer calls & uam-run -b BOARD --gfx pipe:calls guest.elf
+```
+
+**Output only.** Nothing returns from the stream. By default the reference rasteriser draws as ever
+and the guest's memory, counts, faults and time are those of a run without a stream, whatever
+reads it or fails to.
+
+| Sink (`uam/gfx_sink.h`) | |
+|---|---|
+| `digest` | counts the bytes and prints one line at exit, to compare runs. The closing record is not in it |
+| `file:PATH` | a file |
+| `pipe:PATH[,timeout=SECONDS]` | a FIFO that a reader opens |
+
+A video frame can be dropped; a call cannot, since every later frame builds on it. So **a slow
+reader is waited for**: the emulation stands still on the host, and no virtual time passes. A
+reader that closes, or takes nothing for `SECONDS` (10), ends the stream with a warning, and the run
+goes on without it. Opening waits as long for a reader to come, and a run whose reader does not come
+does not start. `--gfx` is refused with fuzzing and on a board where no device takes `/gfx`.
+
+### In a device
+
+```c
+uam_gfx_sink *k = uam_brick_gfx_sink(uam_world_find(w, "/gfx"));   /* the board; NULL: no --gfx */
+if (k)
+    uam_gfx_capture_to(gfx, dev, space, k);                         /* uam/dev/gfx_capture.h */
+...
+uam_gfx_capture_present(gfx, &surface, uam_device_now(dev));        /* the guest shows a surface */
+uam_gfx_capture_resync(gfx);                                        /* in the restore op */
+```
+
+`uam_gfx_capture_begin` does the same for a callback of one's own, with no machine. Without a capture
+a call costs one test of a pointer, and so does each write of pixels.
+
+**Restores.** The stream is no state: a snapshot has nothing of it, and one taken with a stream
+restores without. After a restore the next call writes a RESET, and all that it needs again: a reader
+goes on, or begins there.
+
+### Drawing nothing
+
+`uam_gfx_set_capture_only` makes a context check its calls, write them, and touch no memory: the
+frames are the reader's alone. **It is wrong for a guest that reads its pixels back** (a
+screenshot, a picking pass, a copy by the processor), or that counts them: a draw gives 1 sample if it
+has a whole triangle, else 0, and never a fault. Also, in this mode only:
+
+- vertices and indices are taken from the guest's memory, so they cannot be ones that were drawn;
+- a guest that writes into a surface the very byte that was there before anything was drawn is not
+  seen to write;
+- memory that can be read and not written is drawn to by the reader;
+- after a restore, what was drawn before it is gone until the guest draws it again.
+
+So it is never a default. A device that offers it takes it from its board's options (gfxtoy's is
+`-o gfx=capture`), and is a brick of another type then, so that no snapshot or recording passes
+from one kind of run to the other.
+
+### What is sent
+
+Before a call the capture compares every byte the call can read with what the reader has, and sends
+those that differ: whole textures that the fragment program samples, all levels and faces; the
+elements of the streams that the vertex stage reads, from the smallest index to the largest (one by
+one when they lie far apart); the indices; the targets, because blending and partial writes need
+them. What the library then writes the reader's own drawing writes too, so a target is not sent
+again unless something else wrote there. A surface that a clear covers is not sent first. There is no
+hash and no dirty bit to be wrong: a texture that changes is seen whoever changed it.
+
+The price is a copy of all memory the calls name, and a comparison of what each call reads. The
+capture reads through `uam_space_peek_bytes`, so no DMA observer, watch or trace sees it.
+
+One case is not exact: a target that the device can read but not write (ROM). The reader writes it in
+its own memory, and gets the true bytes back before the next call that names it.
+
+### The format
+
+Version 1. Numbers are little-endian, values are their binary32 bits. A header of 16 bytes: `UAMG`, the
+version, flags (bit 0: the run drew nothing itself), 0. Then records: a 32-bit type, the 32-bit length
+of the payload (at most 2^18), the payload. A reader refuses a version, a flag or a type it does not
+know. A change of any of this raises the version.
+
+| Type | Record | Payload |
+|---|---|---|
+| 1 | RESET | none. Forget memory, state, programs and constants |
+| 2 | MEMORY | address (64 bits), 1 to 65536 bytes |
+| 3 | FILL | address, count (32), the byte |
+| 4 | HOLE | address, count (32): no memory there. A read that touches it fails as a whole and gives zeros, a write is lost as a whole |
+| 5 | RASTER | ncolor, scissor_on, cull, front, clip_z, provoking (8 each), flat (32), scissor x y w h (16 each), viewport x y w h zmin zmax |
+| 6 | OUTPUT | depth_test test, write, func; depth_offset slope, steps; alpha_test test, func, ref; stencil_test; for front and back func, ref, mask, keep, fail, zfail, zpass; blend on, op_rgb, op_a, src_rgb, dst_rgb, src_a, dst_a, the constant; color_keep of four targets (8 each but the values) |
+| 7 | SURFACE | which (8; 4 is the depth surface); address (64), pitch (32), w, h (16 each), format, layout, endian (8 each) |
+| 8 | STREAM | which (8); address (64), stride, divisor (32 each), type, ncomp, endian (8 each) |
+| 9 | TEXTURE | which (8); address (64), pitch, face_pitch (32 each), w, h (16 each), format, layout, endian, shape, levels, wrap_s, wrap_t, mag, min, mip, lod_clamp, remap of x y z w (8 each), lod_bias, lod_min, lod_max, the border |
+| 10 | PROGRAM | slot (16, below 256), stage (8), 0 (8), instructions, literals (32 each); 40 bytes an instruction; 16 a literal |
+| 11 | CONSTS | stage (8), 0 (8), first, total (16 each), 0 (16), vectors from `first` on. `total` is how many the stage has now; those not in the record stay, also through a time when there were fewer |
+| 12 | INPUTS | vectors of the next draw's `inputs`, which add up over several records |
+| 13 | CLEAR | what (32), R G B A, zs (32) |
+| 14 | DRAW | vertex and fragment program (16 each: 0, or a slot + 1), prim, ninputs, 1 if `fixed` follows, index type and endian (8 each), three 0, count, first, instance (32 each), the index buffer's address (64); 16 vectors `fixed` |
+| 15 | PRESENT | time (64) on the machine's clock, the surface as in SURFACE without `which` |
+| 16 | END | how many records came before it (64) |
+
+An instruction is, in this order: op, scale (signed), sat, prec, file, mask (8 each), dst (16), cc_write,
+cc_test, cc_reg, cc_swz, unit, target (8 each), jump (16), and for each of three sources index (16), file,
+swz, abs, neg, rel, 0 (8 each). All members and their values are those of `uam/gfx.h` and `uam/gfx_ir.h`.
+
+State and programs hold until they are said again, and are all zero, or absent, at the start and
+after a RESET. Memory comes before the call that needs it. A DRAW's count is that of whole
+triangles. The state is sent as the device gave it, with parts the call does not look at.
+
+The bytes are a function of the calls and of memory at each: **the same on every run and host**, on
+the interpreter and the JIT.
+
+### A reader
+
+`uam_gfx_reader` takes the bytes in pieces of any size and calls a player: `memory`, `program`,
+`clear`, `draw`, `present`, `reset`. `tools/uam-gfx-replay.c` is one over the library itself.
+For one that draws with something else:
+
+- `uam_gfx_program_code` and `uam_gfx_program_ins` give a program to translate. The pointer names it from
+  `made` until it is dropped; a slot used again is another program.
+- `memory` says which bytes the run changed: a texture or a buffer made from them is stale. A
+  surface that such a player drew is stale in the reader's memory instead, unless the player writes it
+  back through `uam_gfx_reader_mem`. A `memory` inside a drawn surface is the guest writing into it.
+- A texture may be a surface that was drawn, in another format or layout too.
+- What the reference gives where hosts differ is in this file: [coverage](#coverage),
+  [the pixel's way](#the-pixels-way-to-memory), [textures](#textures). Compare pictures within a
+  tolerance, and against `uam-gfx-replay` of the same file.
+
+A stream is untrusted input. The reader checks every length and number, refuses with a reason what is
+not a stream, and gives a player only calls the library would take. `max_memory` and
+`max_vertices` bound what it keeps; how long a player draws at a well-formed but absurd draw is the
+player's to bound.
 
 ## Errors
 
@@ -684,7 +822,8 @@ run on AArch64 hardware yet.
 A context holds working memory and nothing to save, and a shader program is made again from the
 guest's microcode. Surfaces are in guest memory, which a
 snapshot has already; the device saves the registers from which it builds `uam_gfx_state`. A
-restored or replayed run draws the same pixels.
+restored or replayed run draws the same pixels. A [capture stream](#the-capture-stream) is in no
+snapshot and no recording.
 
 ## Limits
 
@@ -710,7 +849,7 @@ stage raises `UAM_ABI_VERSION`.
 |---|---|---|
 | More targets | binary16 and one- and two-component formats to draw to, logic operations, equations for each target | `src/gfx/codec.c`, `src/gfx/output.c`; the state. A mask is stored so that zero means "written" |
 | More textures | 3D, the vertex stage's own units, depth textures with a comparison, anisotropy | `uam_gfx_texture`, the state; `src/gfx/tex.c` |
-| Host graphics | a stream of the calls for a separate program that draws with a GPU | output only, outside libuam: nothing of it returns to a guest |
+| Host graphics | a program that reads the [capture stream](#the-capture-stream) and draws with a GPU | outside libuam: nothing of it returns to a guest |
 
 ## Tests
 
@@ -739,6 +878,13 @@ stage raises `UAM_ABI_VERSION`.
 - `gfx-index` (`tests/unit/test_gfx_index.c`): indexed draws against the same corners written out,
   which bytes of the buffer are read, wild indices, faults, refusals, and golden hashes
   (`tests/unit/gfx_index_golden.txt`).
+- `gfx-stream` (`tests/unit/test_gfx_stream.c`): random sessions with a capture, without one, and drawn
+  again from the stream, held against each other after every call; what is sent and what is not;
+  restores, a writer that closes, a context that draws nothing; the hash of the bytes
+  (`tests/unit/gfx_stream_golden.txt`), one for every host; bytes that are no stream.
+- `gfx-sink` (`tests/unit/test_gfx_sink.c`): the sinks, slow, stuck and lost readers, a device's stream
+  across restores.
+- `gfx-stream-run` (`tests/runner/gfx-stream.sh`): `--gfx` and `uam-gfx-replay` with `gfxtest`.
 - `scanout` (`tests/unit/test_scanout.c`): the presenter and the tests' device, driven from
   outside; a snapshot while a draw is under way; random registers and programs.
 - `gfx-run` (`tests/runner/gfx-run.sh`) and the other tests of the suite `gfx` with `rv32-gfx-test`
