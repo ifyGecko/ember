@@ -334,7 +334,8 @@ isa/x86/          x86_decode.c x86_decode.h x86_lift*.[ch] x86_string.c x86_sse*
 devices/          clint.c plic.c gic.c uart16550.c test_finisher.c unknown_mmio.c unimp.c
                   virtio_net.c i8259.c i8254.c mc146818.c lapic.c ioapic.c hpet.c
                   i8042.c acpi_pm.c pc_misc.c pci.c ata_core.c ahci.c ide.c nvme.c cfi_flash.c
-                  ipi.c i8237.c fdc.c vga.c vga_present.c (the VGA presenter) lpt.c gptimer.c
+                  ipi.c i8237.c fdc.c vga.c vga_present.c (the VGA presenter)
+                  scanout_present.c (a presenter of any surface in memory) lpt.c gptimer.c
                   avr32_intc.c mcs51_timer.c
                   mcs51_serial.c mcs51_port.c z80_ctc.c pic32_intc.c ata_core.h (private)
 boards/           rv32_ref.c mips_ref.c arm_ref.c x86_64_ref.c ppc_ref.c avr_ref.c avr32_ref.c
@@ -1385,7 +1386,8 @@ devices.
   (`clock.h`, `uam_clock_arm_passive`: a timer the guest's run never sees, so the guest
   runs exactly as without it and the frames are a function of the run; on several harts on
   cycle clocks a frame is the state at the first point between turns past its tick, up to a
-  round late). `uam-run --video SINK` opens the world's stream `/video` before the board is
+  round late); a display that is a surface in guest memory, with the scan-out presenter
+  (`dev/scanout.h`, `uam_scanout_presenter_create`), by the same rules. `uam-run --video SINK` opens the world's stream `/video` before the board is
   built; a board's presenter takes it, and a board with none is refused (the test boards'
   `-o vga=1`; no reference board).
 - **Audio** leaves a machine as chunks of samples (`audio.h`): a device that makes sound gives

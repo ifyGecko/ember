@@ -14,7 +14,8 @@ Contents: [status](#status) · [quick start](#quick-start) · [memory](#memory-a
 [shader programs](#shader-programs) · [operations](#operations) · [functions](#functions) ·
 [textures](#textures) · [compressed blocks](#compressed-blocks) · [coverage](#coverage) · [values](#interpolation-and-depth) ·
 [tests and blending](#the-pixels-way-to-memory) ·
-[clears and reading back](#clears-and-reading-back) · [errors](#errors) ·
+[clears and reading back](#clears-and-reading-back) · [showing a surface](#showing-a-surface) ·
+[a device](#writing-a-device) · [errors](#errors) ·
 [determinism](#determinism) · [snapshots](#snapshots-and-replay) · [limits](#limits) ·
 [later stages](#later-stages) · [tests](#tests)
 
@@ -583,6 +584,41 @@ blending have no part in it.
 component brought to 8 bits as `v * 255 / m` to nearest, A 255 where there is none, which is a frame for `uam_video_frame`, a depth surface as its words. It is for tests, dumps and
 presenters. A guest reads its memory.
 
+## Showing a surface
+
+`uam_scanout_presenter_create` (`uam/dev/scanout.h`) shows a surface as frames of a video stream
+(`uam/video.h`), so that `uam-run --video` and a recording's `--replay-media` work as they do for
+the VGA. The board gives it a function that says which surface is shown now:
+
+```c
+static bool shown(void *ctx, uam_gfx_surface *s);   /* false: nothing */
+
+uam_scanout_presenter_create(m, NULL, NULL, shown, dev, video, root_hz / 60);
+```
+
+It runs on a passive timer and reads as a debugger does, with a context of its own: the guest's
+run, its counters and its state digest are the same with it, at any rate, as without. It reads RAM
+and ROM only; pixels elsewhere are black. Every colour format that can be drawn to can be shown.
+
+## Writing a device
+
+`tests/boards/gfxtoy.c` is a whole device over the library, with an interface made up for ember's
+tests: registers in a table, two programs, a texture, five commands and an interrupt. A guest for
+it is `tests/firmware/gfxtest.c`. What it does, and a front end of a real part has to do too:
+
+- **State.** Save the registers, the programs' code as the guest gave it, and the timer. A
+  `uam_gfx_program` is made again from the code after a restore, when it is next needed; keep it when
+  the code restored is the same, or each fuzz iteration pays for it.
+- **Memory.** The callbacks are `uam_space_dma_read` and `uam_space_dma_write` with the device as
+  the master, so that watches, coverage of written code and `--trace` see its accesses.
+- **Time.** The library draws at once. The device decides how long the guest sees it busy, from the
+  work alone (vertices, `uam_gfx_counts.samples`), never from the host's clock, and ends it with
+  a saved timer. The pixels are in memory from the start of that time.
+- **Limits.** The library bounds one draw's sides, not its count: a guest can ask for four thousand
+  million vertices. Bound what one command can ask for, or a fuzz input is a hang of the host.
+- **What is shown** is state of the device, latched when the guest presents, not the target of
+  the moment.
+
 ## Errors
 
 | Status | Meaning |
@@ -651,7 +687,6 @@ stage raises `UAM_ABI_VERSION`.
 | More targets | binary16 and one- and two-component formats to draw to, logic operations, equations for each target | `src/gfx/codec.c`, `src/gfx/output.c`; the state. A mask is stored so that zero means "written" |
 | Index buffers | vertices named by numbers in memory | `uam_gfx_draw_info` |
 | More textures | 3D, the vertex stage's own units, depth textures with a comparison, anisotropy | `uam_gfx_texture`, the state; `src/gfx/tex.c` |
-| Presenting | a presenter of a scan-out surface to `uam/video.h` | outside the library |
 | Host graphics | a stream of the calls for a separate program that draws with a GPU | output only, outside libuam: nothing of it returns to a guest |
 
 ## Tests
@@ -678,6 +713,11 @@ stage raises `UAM_ABI_VERSION`.
   blending against a second model, every code of a compressed block by hand, random blocks
   against a second decoder, sizes that are no multiple of 4, hostile descriptions, and golden hashes
   (`tests/unit/gfx_layout_golden.txt`).
+- `scanout` (`tests/unit/test_scanout.c`): the presenter and the tests' device, driven from
+  outside; a snapshot while a draw is under way; random registers and programs.
+- `gfx-run` (`tests/runner/gfx-run.sh`) and the other tests of the suite `gfx` with `rv32-gfx-test`
+  (`tests/boards/gfx_test.c`): a guest that draws, its frames against
+  `tests/runner/gfx_golden.txt`, cuts, a recording, fuzz iterations.
 - `gfx-arith` (`tests/gfx/arith-check.sh`): the library needs no libm name and has no fused
   instruction.
 
