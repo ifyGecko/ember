@@ -680,6 +680,13 @@ cc_cmd = meson.get_compiler('c').cmd_array()
 test('no-host-float', sh, args: [files('fp/no-host-float.sh'), src_root, module_libs['fp'],
     '--object', module_libs['x86'], 'x86_x87.c'] + cc_cmd,
   suite: 'unit', kwargs: std)
+# 3D drawing (uam/gfx.h, docs/gfx.md): exact checks and golden frames, one file for every host
+# (rewritten only by hand: build/tests/test_gfx --write tests/unit/gfx_golden.txt); no libm
+# and no fused multiply-add in the library (tests/gfx/arith-check.sh).
+test('gfx', executable('test_gfx', 'unit/test_gfx.c', dependencies: [uam_dep, m_dep]),
+  args: [files('unit/gfx_golden.txt')], suite: 'unit', kwargs: std)
+test('gfx-arith', sh, args: [files('gfx/arith-check.sh'), module_libs['gfx']] + cc_cmd,
+  suite: 'unit', kwargs: std)
 test('headers', sh, args: [header_check, 'headers', src_root] + cc_cmd, suite: 'unit', kwargs: std)
 test('headers-no-layout', sh, args: [header_check, 'layout', src_root] + cc_cmd,
   should_fail: true, suite: 'unit', kwargs: std)
