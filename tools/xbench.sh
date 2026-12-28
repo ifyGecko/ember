@@ -24,18 +24,19 @@
 #
 # --os runs the operating-system workload instead (tests/bench/os.c: a kernel and user
 # processes, system calls, a timer, page remapping, address-space switches) on mips-ref,
-# x86_64-ref and ppc-ref, each variant checked against its own host build, in the default
-# table: os-mips, os-x86, os-ppc (two processes, a switch every 64 rounds) and, for each
+# x86_64-ref, ppc-ref and ppc64-ref, each variant checked against its own host build, in the
+# default table: os-mips, os-x86, os-ppc, os-ppc64 (two processes, a switch every 64 rounds) and, for each
 # ISA, the variants of REDESIGN 18.5: -m4 (four processes, a switch every 8 rounds), -h4
 # (four, every round), -h8 (eight, every round, smaller working sets), -h4p and -h8p (as
 # -h4 and -h8 with each process's code a private copy at the same address) and on x86-64
 # -kpti (as -m4 with the root reloaded at every kernel entry and exit, the kernel not
 # global); tests/bench/meson.build has their parameters. --os-rounds sets the rounds per
-# process of every variant (default: 10000 for the first three, 5000 for the others).
+# process of every variant (default: 10000 for the first four, 5000 for the others).
 #
 # --float runs the float and vector kernels instead (tests/bench/fbench.c; REDESIGN 20.11
 # and 20.12), each kernel on its own, on x86_64-ref with SSE scalar float (x86) and with the
-# x87 (x87), on ppc-ref (ppc) and on pic32-ref model mz (pic32mz), at fbench.c's full rounds
+# x87 (x87), on ppc-ref (ppc), on pic32-ref model mz (pic32mz) and on ppc64-ref without and
+# with the vector facility (ppc64, ppc64v), at fbench.c's full rounds
 # unless --rounds says otherwise. The runner is copied --copies times (default 4) and the
 # copies run in turn, pinned to one processor (taskset -c 4, where taskset is found); with
 # --ref, as many copies of a second runner (the build to compare with) run interleaved with
@@ -146,12 +147,13 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$variants" ] && [ $float = 1 ]; then
-    variants="x86 x87 ppc pic32mz"
+    variants="x86 x87 ppc pic32mz ppc64 ppc64v"
 elif [ -z "$variants" ]; then
-    variants="rv32 mips mipsel arm thumb thumb-be ppc x86 avr avr32a avr32b pic32mx pic32mm pic32mz lx106 lx6 lx7"
+    variants="rv32 mips mipsel arm thumb thumb-be ppc x86 avr avr32a avr32b pic32mx pic32mm pic32mz lx106 lx6 lx7 ppc64"
     os_all="os-mips os-x86 os-ppc"
     for v in m4 h4 h8 h4p h8p; do os_all="$os_all os-mips-$v os-x86-$v os-ppc-$v"; done
-    os_all="$os_all os-x86-kpti"
+    os_all="$os_all os-x86-kpti os-ppc64"
+    for v in m4 h4 h8 h4p h8p; do os_all="$os_all os-ppc64-$v"; done
     [ $check = 0 ] || variants="$variants mcs51 6502 65c02 z80 $os_all"
     [ $os = 0 ] || variants=$os_all
 fi
@@ -196,6 +198,7 @@ run_all() {
         thumb)    board=arm-ref    img=bench-thumb.elf;;
         thumb-be) board=armeb-ref  img=bench-thumb-be.elf;;
         ppc)      board=ppc-ref    img=bench-ppc.elf;;
+        ppc64)    board=ppc64-ref  img=bench-ppc64.elf;;
         x86)      board=x86_64-ref img=bench-x86.bin extra="--raw-base 0 --entry 0";;
         avr)      board=avr-ref    img=bench-avr.elf extra="--ram 0xFE00";;
         avr32a)   board=avr32-ref  img=bench-avr32a.elf extra="-o model=a";;
@@ -212,6 +215,7 @@ run_all() {
         lx7)      board=xtensa-ref img=bench-lx7.elf extra="-o model=lx7";;
         os-mips*) board=mips-ref   img=$v.elf;;
         os-x86*)  board=x86_64-ref img=$v.bin extra="--raw-base 0 --entry 0";;
+        os-ppc64*) board=ppc64-ref img=$v.elf;;
         os-ppc*)  board=ppc-ref    img=$v.elf;;
         *) echo "xbench.sh: unknown variant $v" >&2; exit 2;;
         esac
@@ -627,8 +631,10 @@ float_kernels() {
             x86)     args="-b x86_64-ref --raw-base 0 --entry 0" img=fbench-x86.bin;;
             x87)     args="-b x86_64-ref --raw-base 0 --entry 0" img=fbench-x87.bin;;
             ppc)     args="-b ppc-ref" img=fbench-ppc.elf;;
+            ppc64)   args="-b ppc64-ref" img=fbench-ppc64.elf;;
+            ppc64v)  args="-b ppc64-ref -o altivec=1" img=fbench-ppc64v.elf;;
             pic32mz) args="-b pic32-ref -o model=mz --ram 0x20000" img=fbench-pic32mz.elf;;
-            *) echo "xbench.sh: no fbench variant $v (x86 x87 ppc pic32mz)" >&2; exit 2;;
+            *) echo "xbench.sh: no fbench variant $v (x86 x87 ppc pic32mz ppc64 ppc64v)" >&2; exit 2;;
             esac
             if [ ! -f "$dir/$img" ]; then
                 echo "xbench.sh: $v skipped (no $img: its toolchain was not found)" >&2

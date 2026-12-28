@@ -53,7 +53,7 @@ static inline void mmu_unmap(volatile uint64_t *pte, uint64_t vsid, uint64_t ea)
 
 /* An empty table, and in it the image's RAM, the devices and the high RAM at their real
  * addresses: segments 0, 15 and 16 with these numbers as VSIDs. */
-static void mmu_table(void)
+static inline void mmu_table(void)
 {
     for (volatile uint64_t *p = (volatile uint64_t *)HTAB; p < (volatile uint64_t *)(HTAB + 0x40000); p++)
         *p = 0;
@@ -64,7 +64,7 @@ static void mmu_table(void)
 }
 
 /* This processor's SDR1 and SLB entries 0, 1 and 2 for them. */
-static void mmu_identity(void)
+static inline void mmu_identity(void)
 {
     __asm__ volatile("ptesync; mtsdr1 %0; isync; slbia; isync" :: "r"(HTAB) : "memory");
     slbmte(0, 0, 0, SLB_L);

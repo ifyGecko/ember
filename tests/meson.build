@@ -1531,8 +1531,8 @@ if have_rv
 endif
 
 # The operating-system images (os_fw above): on each backend, split by snapshots, and in
-# the identity gate's table (decision 2 of REDESIGN 18.11), on x86_64-ref, ppc-ref and
-# mips-ref.
+# the identity gate's table (decision 2 of REDESIGN 18.11), on x86_64-ref, ppc-ref,
+# mips-ref and ppc64-ref.
 OS_SPLITS = ['200000', '2000000', '10000000']   # instructions: all three images run more than 13 M
 foreach name, expect : os_fw_expect
   os_rows = []
@@ -1544,6 +1544,9 @@ foreach name, expect : os_fw_expect
   endif
   if have_mips
     os_rows += [['mips', 'mips-ref', fw_mips[name], []]]
+  endif
+  if have_ppc64
+    os_rows += [['ppc64', 'ppc64-ref', fw_ppc64[name], []]]
   endif
   foreach r : os_rows
     runs += [[r[0], name, uam_run, ['-b', r[1], '--stats'] + r[3], r[2], both]]
@@ -1628,9 +1631,27 @@ if have_pic32
   firmware_all += fb_img
   fb_rows += [['pic32', 'pic32-fbench', 'pic32-ref', fb_img, ['-o', 'model=mz']]]
 endif
+# ppc64-ref: the FPU alone (ppc64-fbench) and with the vector facility (ppc64-fbench-vec),
+# which ends sooner (4.6 million instructions) and so has its own last split.
+if have_ppc64
+  foreach name, v : {
+    'ppc64-fbench': [['-mno-altivec'], [], FB_SPLITS],
+    'ppc64-fbench-vec': [['-maltivec', '-mabi=altivec', '-DBENCH_ALTIVEC', '-ftree-vectorize'], ['-o', 'altivec=1'],
+      ['100000', '1000000', '3000000']],
+  }
+    fb_img = custom_target(name,
+      output: name + '.elf', input: files('firmware-ppc64/start.S', 'bench/fbench.c'),
+      depend_files: files('firmware-ppc64/link.ld'),
+      command: [ppc_gcc, '-m64', '-mbig-endian', '-mabi=elfv2', '-mcmodel=medium', '-mcpu=powerpc64', '-mno-vsx',
+        '-Wa,-mregnames', fb_cflags, v[0],
+        '-Wl,-T,' + src_root / 'tests/firmware-ppc64/link.ld', '@INPUT@', '-o', '@OUTPUT@'])
+    firmware_all += fb_img
+    fb_rows += [['ppc64', name, 'ppc64-ref', fb_img, v[1], v[2]]]
+  endforeach
+endif
 foreach r : fb_rows
   runs += [[r[0], r[1], uam_run, ['-b', r[2]] + r[4], r[3], both]]
-  snapshots += [[r[1], uam_run, r[2], r[3], FB_SPLITS + ['--'] + r[4]]]
+  snapshots += [[r[1], uam_run, r[2], r[3], r.get(5, FB_SPLITS) + ['--'] + r[4]]]
 endforeach
 
 # ---------------------------------------------------------------------------------------

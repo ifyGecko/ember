@@ -117,6 +117,9 @@ exc_common:
     .globl _start
 _start:
     li      r3, 0x2000          /* MSR: FP; no translation */
+#ifdef BENCH_ALTIVEC
+    oris    r3, r3, 0x0200      /* VEC: the benchmarks have no handler that turns it on */
+#endif
     mtmsr   r3
     isync
     mfmsr   r3                  /* and ME, which only rfid sets */
@@ -197,3 +200,23 @@ g_frame:
     .space 320
 g_saved:
     .space 256
+
+#ifdef PARK_SECONDARIES
+/*
+ * The entry point of the benchmarks' images (tests/bench/meson.build defines the name
+ * and links with -e _park): every processor but 0 waits for good, as in
+ * ../firmware-ppc/start.S.
+ */
+    .text
+    .globl _park
+_park:
+    mfspr   r3, 1023            /* PIR: its number */
+    cmpwi   r3, 0
+    beq     2f
+1:  mfmsr   r3
+    oris    r3, r3, 0x0004      /* MSR[POW]: sleep, interrupts off */
+    mtmsrd  r3
+    isync
+    b       1b
+2:  b       _start
+#endif

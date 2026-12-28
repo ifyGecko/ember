@@ -1,9 +1,9 @@
 # The bare-metal 64-bit PowerPC self-test, translation's (mmutest; switch is its two
 # processes alone, for timing), the multiprocessor one (smptest-mmu: with translation on),
 # the vector facility's (../firmware-ppc/vectest.c as 64-bit code) and the fuzz target, below
-# 4 GiB and, but for its vectors, above (fuzztarget-high): big-endian code for the ELFv2 ABI (which has no
-# function descriptors, so that a function's address is its code's), from any 64-bit GCC for
-# PowerPC of either byte order: the one of -Dppc_cross where it makes 64-bit code (the
+# 4 GiB and, but for its vectors, above (fuzztarget-high): big-endian code for the ELFv2 ABI
+# (which has no function descriptors, so that a function's address is its code's), from any
+# 64-bit GCC for PowerPC of either byte order: the one of -Dppc_cross where it makes 64-bit code (the
 # default does), and none otherwise.
 
 have_ppc64 = have_ppc and run_command(ppc_gcc, '-m64', '-mbig-endian', '-mabi=elfv2', '-E', '-x', 'c',
@@ -34,6 +34,17 @@ if have_ppc64
       input: files(v[1], v[0]),
       depend_files: files('link.ld', 'link-high.ld', 'mmu.h', '../smp/smp_test.h', '../fuzz/fuzztarget.h'),
       command: [ppc_gcc, ppc64_flags, v[2], '-Wl,-T,' + ppc64_dir / v.get(3, 'link.ld'), '@INPUT@', '-o', '@OUTPUT@'])}
+  endforeach
+  # The operating-system images (os_fw, tests/meson.build).
+  foreach name, expect : os_fw_expect
+    fw_ppc64 += {name: custom_target('ppc64-' + name,
+      output: name + '.elf',
+      input: [files('../bench/os-ppc64.S', '../bench/os.c'), expect],
+      depend_files: files('../bench/os-ppc64.ld', 'mmu.h'),
+      command: [ppc_gcc, '-m64', '-mbig-endian', '-mabi=elfv2', '-mcmodel=medium', '-mcpu=powerpc64',
+        '-mno-altivec', '-mno-vsx', '-msoft-float', '-Wa,-mregnames', os_fw_cflags, os_fw[name],
+        '-include', '@INPUT2@', '-Wl,-T,' + src_root / 'tests/bench/os-ppc64.ld', '@INPUT0@', '@INPUT1@',
+        '-o', '@OUTPUT@'])}
   endforeach
   # The fuzz target without its ELF wrapper, for the raw-image path (--raw-base, --entry).
   fw_ppc64 += {'fuzztarget.bin': custom_target('ppc64-fuzztarget-bin',

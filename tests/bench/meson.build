@@ -63,6 +63,10 @@ foreach p : arm_prefixes
   endif
 endforeach
 ppc_gcc = find_program(get_option('ppc_cross') + 'gcc', required: false)
+# 64-bit PowerPC, big-endian for the ELFv2 ABI: the same compiler, where it makes such code.
+ppc64_flags = ['-m64', '-mbig-endian', '-mabi=elfv2', '-mcmodel=medium', '-mno-vsx', '-Wa,-mregnames']
+have_ppc64 = ppc_gcc.found() and run_command(ppc_gcc, '-m64', '-mbig-endian', '-mabi=elfv2', '-E', '-x', 'c',
+  '/dev/null', check: false).returncode() == 0
 # Start code of a board that can have several processors: the image is entered at its _park,
 # where all but processor 0 wait (the benchmarks have one stack and one set of data). The
 # self-tests' images, of the same start code, are built without it.
@@ -87,6 +91,10 @@ guests = {
     '-mno-abicalls', '-G0', '-EL'] + common + ldcommon + ['-fno-optimize-sibling-calls'],
     fw + '-pic32/start.S', here / 'pic32.ld'],
 }
+if have_ppc64
+  guests += {'bench-ppc64.elf': [ppc_gcc, ppc64_flags + ['-mcpu=powerpc64', '-mno-altivec'] + park + common + ldcommon,
+    fw + '-ppc64/start.S', fw + '-ppc64/link.ld']}
+endif
 foreach out, v : guests
   if v[0].found()
     custom_target(out,
@@ -130,7 +138,7 @@ if x86_gcc.found()
 endif
 
 # The float and vector kernels (fbench.c; REDESIGN 20.12) on x86_64-ref with SSE scalar
-# float (fbench-x86) and with the x87 (fbench-x87), on ppc-ref with its FPU and on pic32-ref
+# float (fbench-x86) and with the x87 (fbench-x87), on ppc-ref and ppc64-ref with the FPU and on pic32-ref
 # model mz with the FPU and the DSP ASE, and natively for the host (fbench-host: the
 # reference for fbench-x86, whose float is the host's). tools/xbench.sh --float runs them.
 fcommon = ['-O2', '-g', '-std=gnu11', '-Wall', '-Wextra', '-ffreestanding', '-fno-builtin', '-fno-pic',
@@ -148,6 +156,16 @@ fguests = {
     '-mabi=32', '-mno-abicalls', '-G0', '-EL'] + fcommon + ldcommon + ['-fno-optimize-sibling-calls'],
     fw + '-pic32/start.S', here / 'pic32.ld'],
 }
+# On ppc64-ref: the FPU alone, as the others have it, and with the vector facility too
+# (fbench-ppc64v: vcopy, vint and vflt are vector code, and the compiler may use it elsewhere).
+if have_ppc64
+  fguests += {
+    'fbench-ppc64.elf': [ppc_gcc, ppc64_flags + ['-mcpu=powerpc64', '-mno-altivec'] + park + fcommon + ldcommon,
+      fw + '-ppc64/start.S', fw + '-ppc64/link.ld'],
+    'fbench-ppc64v.elf': [ppc_gcc, ppc64_flags + ['-mcpu=powerpc64', '-maltivec', '-mabi=altivec', '-DBENCH_ALTIVEC']
+      + park + fcommon + ['-ftree-vectorize'] + ldcommon, fw + '-ppc64/start.S', fw + '-ppc64/link.ld'],
+  }
+endif
 foreach out, v : fguests
   if v[0].found()
     custom_target(out,
@@ -167,8 +185,8 @@ if x86_gcc.found()
   endforeach
 endif
 
-# The operating-system workload (os.c; docs/jit-perf.md) on mips-ref, x86_64-ref and
-# ppc-ref, and natively for the host, whose output the guests' must equal; one build per
+# The operating-system workload (os.c; docs/jit-perf.md) on mips-ref, x86_64-ref, ppc-ref
+# and ppc64-ref, and natively for the host, whose output the guests' must equal; one build per
 # variant (REDESIGN 18.5): orig, os.c's defaults; m4, four processes yielding every 8th
 # round; h4, four yielding every round; h8, eight yielding every round with 32 user and
 # 16 kernel pages; h4p and h8p, as h4 and h8 with each process's code a copy of its own at
@@ -199,6 +217,10 @@ foreach sfx, vdefs : os_variants
     'os-mips' + sfx + '.elf': [mips_gcc, mips_flags + ['-EB'] + oscommon + ldcommon, 'os-mips'],
     'os-ppc' + sfx + '.elf': [ppc_gcc, ppc_flags + ['-msoft-float'] + oscommon + ldcommon, 'os-ppc'],
   }
+  if have_ppc64
+    os_guests += {'os-ppc64' + sfx + '.elf': [ppc_gcc, ppc64_flags + ['-mcpu=powerpc64', '-mno-altivec', '-msoft-float']
+      + oscommon + ldcommon, 'os-ppc64']}
+  endif
   foreach out, v : os_guests
     if v[0].found() and sfx != '-kpti'
       custom_target(out,
