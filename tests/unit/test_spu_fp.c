@@ -1,7 +1,8 @@
 /*
- * test_spu_fp.c - The SPU's single-precision instructions (isa/spu/spu_fp.c on the core's
- * src/fp/fp_xr.c) on the interpreter and the JIT, with what they leave in the FPSCR.
+ * test_spu_fp.c - The SPU's floating-point instructions (isa/spu/spu_fp.c on the core's
+ * src/fp) on the interpreter and the JIT, with what they leave in the FPSCR.
  *
+ * Single precision:
  *   - against spu_fp_model.h, which computes exactly on wide integers: the arithmetic and the
  *     compares on every pair (the fused ones: triple) of edge values, on random values, on
  *     near-cancelling ones and at both ends of the range; the conversions with every immediate;
@@ -12,6 +13,14 @@
  *     and those around the tables' steps); a digest of all the entries, which are ember's own
  *     definition and must not change unseen
  *   - the FPSCR: which bits exist, that flags stay, which slice sets which
+ * Double precision, against the model too, the two slices on operands and in rounding modes of
+ * their own:
+ *   - every pair (the fused ones: triple) of edge values, zeros, denormals, infinities and
+ *     NaNs of both kinds among them; random, near-cancelling and halfway values; results at
+ *     both ends of the range; in all four modes
+ *   - the conversions around single precision's halfway points and ends
+ *   - the compares and dftsv, and that a model without them stops at them
+ *   - values worked by hand, with their flags
  */
 #include <stdio.h>
 #include <string.h>
@@ -458,6 +467,287 @@ static void test_overlap(void)
     }
 }
 
+/* ---- double precision ---- */
+
+typedef struct two { uint64_t d[2]; } two;     /* slice 0 first */
+
+static four four_of(two v)
+{
+    return (four){ { (uint32_t)(v.d[0] >> 32), (uint32_t)v.d[0], (uint32_t)(v.d[1] >> 32), (uint32_t)v.d[1] } };
+}
+static two two_of(four v)
+{
+    return (two){ { (uint64_t)v.w[0] << 32 | v.w[1], (uint64_t)v.w[2] << 32 | v.w[3] } };
+}
+static two both(uint64_t v) { return (two){ { v, v } }; }
+
+static uint64_t rnd64(void) { return (uint64_t)rnd() << 40 ^ (uint64_t)rnd() << 20 ^ rnd(); }
+
+/* RT, RA, RB are registers 3 to 5; RT's value t is the fused ones' third operand. */
+static void pair(uint32_t w, unsigned mode0, unsigned mode1, two a, two b, two t)
+{
+    const spu_insn i = spu_decode(w);
+    uint32_t fpscr[4] = { mode0 << 10 | mode1 << 8, 0, 0, 0 };
+    four rt = four_of(t);
+    const four x = four_of(a), y = four_of(b);
+    set_r(3, rt);
+    set_r(4, x);
+    set_r(5, y);
+    set_r(FPSCR, (four){ { fpscr[0], 0, 0, 0 } });
+    run(&w, 1);
+    CHECK(m_float(&table, i, x.w, y.w, x.w, rt.w, fpscr), "the model has %s", spu_op_name(i.op));
+    const two got = two_of(get_r(3)), want = two_of(rt);
+    const four f = get_r(FPSCR);
+    for (unsigned k = 0; k < 2; k++)
+        CHECK(got.d[k] == want.d[k] && f.w[1 + k] == fpscr[1 + k] && f.w[3 * k] == fpscr[3 * k],
+              "%s mode %u slice %u of %016llx %016llx %016llx: %016llx, FPSCR %08x; want %016llx, %08x",
+              spu_op_name(i.op), k ? mode1 : mode0, k, (unsigned long long)a.d[k], (unsigned long long)b.d[k],
+              (unsigned long long)t.d[k], (unsigned long long)got.d[k], f.w[1 + k], (unsigned long long)want.d[k],
+              fpscr[1 + k]);
+}
+
+static struct { uint32_t w; two a, b, t; unsigned mode, n; } couple;
+
+static void add_double(uint32_t w, uint64_t a, uint64_t b, uint64_t t)
+{
+    if (couple.w != w)
+        couple.n = 0;                          /* at most one case is left out, of an edge's many */
+    couple.w = w;
+    couple.a.d[couple.n] = a;
+    couple.b.d[couple.n] = b;
+    couple.t.d[couple.n] = t;
+    if (++couple.n == 2) {
+        couple.n = 0;
+        couple.mode = (couple.mode + 1) % 16;
+        pair(w, couple.mode / 4, couple.mode % 4, couple.a, couple.b, couple.t);
+    }
+}
+
+#define F64_ONE UINT64_C(0x3FF0000000000000)
+#define F64_INF UINT64_C(0x7FF0000000000000)
+#define F64_NAN UINT64_C(0x7FF8000000000000)
+#define F64_MAX UINT64_C(0x7FEFFFFFFFFFFFFF)
+#define F64_MIN UINT64_C(0x0010000000000000)
+#define SIGN64  UINT64_C(0x8000000000000000)
+
+static const uint64_t edge64[] = {
+    0, 1, F64_MIN - 1, F64_MIN, F64_MIN + 1, 2 * F64_MIN - 1, 2 * F64_MIN,
+    UINT64_C(0x0360000000000000), UINT64_C(0x1FF0000000000000), UINT64_C(0x1FF8000000000001),
+    UINT64_C(0x3CA0000000000000), UINT64_C(0x3CA0000000000001), UINT64_C(0x3CB0000000000000), UINT64_C(0x3FE0000000000000),
+    F64_ONE - 1, F64_ONE, F64_ONE + 1, 2 * F64_ONE - SIGN64 / 2 - 1, UINT64_C(0x4000000000000000),
+    UINT64_C(0x4330000000000001), UINT64_C(0x5FF0000000000000), UINT64_C(0x7FE0000000000000), F64_MAX,
+    F64_INF, F64_INF + 1, F64_NAN - 1, F64_NAN, F64_NAN + 5, UINT64_MAX >> 1,
+};
+#define N_EDGE64 (sizeof(edge64) / 8)
+
+static uint64_t near64(uint64_t v, unsigned bits) { return v ^ (rnd64() & ((UINT64_C(1) << bits) - 1)); }
+static uint64_t with_exponent(uint64_t v, uint32_t e) { return (v & ~F64_INF) | (uint64_t)(e & 0x7FF) << 52; }
+
+static void test_double_arithmetic(void)
+{
+    const uint32_t ops[] = { spu_dfa(3, 4, 5), spu_dfs(3, 4, 5), spu_dfm(3, 4, 5), spu_dfceq(3, 4, 5),
+                             spu_dfcgt(3, 4, 5), spu_dfcmeq(3, 4, 5), spu_dfcmgt(3, 4, 5) };
+    const uint32_t fused[] = { spu_dfma(3, 4, 5), spu_dfms(3, 4, 5), spu_dfnma(3, 4, 5), spu_dfnms(3, 4, 5) };
+    for (unsigned k = 0; k < sizeof(ops) / 4; k++) {
+        for (unsigned x = 0; x < 2 * N_EDGE64; x++)
+            for (unsigned y = 0; y < 2 * N_EDGE64; y++)
+                for (unsigned mode = 0; mode < (k < 3 ? 4 : 1); mode++)
+                    pair(ops[k], mode, 3 - mode, both(edge64[x / 2] | (uint64_t)x << 63),
+                         both(edge64[y / 2] | (uint64_t)y << 63), both(0));
+        for (unsigned n = 0; n < 4000; n++) {
+            const uint64_t a = rnd64();
+            const uint32_t e = (uint32_t)(a >> 52) & 0x7FF;
+            add_double(ops[k], a, rnd64(), 0);
+            add_double(ops[k], a, near64(a, 4) ^ (uint64_t)n << 63, 0);
+            add_double(ops[k], a, with_exponent(rnd64(), e + rnd() % 120 - 60), 0);
+            /* a few bits only: halfway cases */
+            add_double(ops[k], a & ~UINT64_C(0xFFFFFFF), with_exponent(rnd64() << 50 | (rnd64() & SIGN64), e + rnd() % 110 - 55), 0);
+            /* the top and the bottom of the range, of a product where it is one */
+            const uint32_t top = k == 2 ? 3068 - e : 2044, bottom = k == 2 ? 1023 - e : 0;
+            add_double(ops[k], a, with_exponent(rnd64(), top + n % 4), 0);
+            add_double(ops[k], with_exponent(a, k == 2 ? e : 1 + n % 60), with_exponent(rnd64(), bottom + 1 - n % 56 * (k == 2)), 0);
+        }
+    }
+    for (unsigned k = 0; k < sizeof(fused) / 4; k++) {
+        for (unsigned x = 0; x < N_EDGE64; x++)
+            for (unsigned y = 0; y < N_EDGE64; y++)
+                for (unsigned z = 0; z < 2 * N_EDGE64; z++)
+                    add_double(fused[k], edge64[x] | (uint64_t)(y & 1) << 63, edge64[y], edge64[z / 2] | (uint64_t)z << 63);
+        for (unsigned n = 0; n < 6000; n++) {
+            const uint64_t a = with_exponent(rnd64(), 700 + rnd() % 600), b = with_exponent(rnd64(), 700 + rnd() % 600);
+            uint32_t ignored = 0;
+            uint64_t p;
+            m_slice64(spu_decode(spu_dfm(3, 4, 5)), 0, a, b, 0, &p, &ignored);
+            add_double(fused[k], rnd64(), rnd64(), rnd64());
+            add_double(fused[k], a, b, near64(p, n % 8) ^ (uint64_t)n << 63);        /* cancels */
+            add_double(fused[k], a, b, with_exponent(rnd64(), (uint32_t)(p >> 52) + rnd() % 220 - 110));
+            /* results at the bottom and the top, a third operand there or near */
+            const uint32_t e = 1 + rnd() % 1000;
+            add_double(fused[k], with_exponent(a, e), with_exponent(b, 1023 + rnd() % 60 - 50 - e), with_exponent(rnd64(), rnd() % 4));
+            add_double(fused[k], with_exponent(a, 1100 + e % 900), with_exponent(b, 3069 - 1100 - e % 900 + n % 3 - 1),
+                       with_exponent(rnd64(), 2046 - rnd() % 60));
+        }
+    }
+}
+
+static void test_double_conversions(void)
+{
+    const uint32_t down = spu_frds(3, 4), up = spu_fesd(3, 4);
+    for (unsigned mode = 0; mode < 4; mode++) {
+        for (unsigned x = 0; x < 2 * N_EDGE64; x++)
+            pair(down, mode, 3 - mode, both(edge64[x / 2] | (uint64_t)x << 63), both(0), both(UINT64_MAX));
+        for (unsigned x = 0; x < 2 * N_EDGE; x++)   /* the right word is not looked at */
+            pair(up, mode, 3 - mode, both((uint64_t)(edge[x / 2] | x << 31) << 32 | rnd()), both(0), both(UINT64_MAX));
+    }
+    for (uint32_t e = 1023 - 160; e < 1023 + 135; e++)   /* below its least denormal to above its greatest */
+        for (unsigned n = 0; n < 24; n++) {
+            /* near a number of few bits, and near one halfway between two of them */
+            const uint64_t f = with_exponent(rnd64() >> 28 << (28 + n % 24), e) | (uint64_t)rnd() << 63;
+            add_double(down, f, 0, 0);
+            add_double(down, f + 1, 0, 0);
+            add_double(down, f - 1, 0, 0);
+            add_double(down, rnd64() % F64_MIN | f, 0, 0);
+        }
+    for (unsigned n = 0; n < 4000; n++) {
+        add_double(up, (uint64_t)rnd() << 32 | rnd(), 0, 0);
+        add_double(down, rnd64(), 0, 0);
+    }
+}
+
+static void test_special_values(void)
+{
+    for (unsigned x = 0; x < 2 * N_EDGE64; x++)
+        for (int kinds = 0; kinds < 128; kinds++)
+            pair(spu_dftsv(3, 4, kinds), 0, 0, both(edge64[x / 2] | (uint64_t)x << 63), both(0), both(1));
+}
+
+static void test_double_written_out(void)
+{
+    const uint64_t two_ = UINT64_C(0x4000000000000000), tiny = UINT64_C(0x3CA0000000000000);   /* 2^-53 */
+    const uint32_t A = spu_dfa(3, 4, 5), S = spu_dfs(3, 4, 5), M = spu_dfm(3, 4, 5);
+    enum { DEN = 1, NOT = 2, INV = 4, INX = 8, UNF = 16, OVF = 32 };
+    const struct { const char *name; uint32_t insn; unsigned mode; uint64_t a, b, t, r; uint32_t flags; } v[] = {
+        { "1 + 1", A, 0, F64_ONE, F64_ONE, 0, two_, 0 },
+        { "1 - 1", S, 0, F64_ONE, F64_ONE, 0, 0, 0 },
+        { "1 - 1 toward -inf", S, 3, F64_ONE, F64_ONE, 0, SIGN64, 0 },
+        { "-0 + -0", A, 0, SIGN64, SIGN64, 0, SIGN64, 0 },
+        { "1 + 2^-53, a tie to even", A, 0, F64_ONE, tiny, 0, F64_ONE, INX },
+        { "1 + 2^-53 toward 0", A, 1, F64_ONE, tiny, 0, F64_ONE, INX },
+        { "1 + 2^-53 toward +inf", A, 2, F64_ONE, tiny, 0, F64_ONE + 1, INX },
+        { "-1 - 2^-53 toward -inf", S, 3, F64_ONE | SIGN64, tiny, 0, (F64_ONE + 1) | SIGN64, INX },
+        { "a tie up to even", A, 0, F64_ONE + 1, tiny, 0, F64_ONE + 2, INX },
+        { "Dmax + Dmax", A, 0, F64_MAX, F64_MAX, 0, F64_INF, OVF | INX },
+        { "Dmax + Dmax toward 0", A, 1, F64_MAX, F64_MAX, 0, F64_MAX, OVF | INX },
+        { "-Dmax - Dmax toward +inf", S, 2, F64_MAX | SIGN64, F64_MAX, 0, F64_MAX | SIGN64, OVF | INX },
+        { "inf - inf", S, 0, F64_INF, F64_INF, 0, F64_NAN, INV },
+        { "inf + 1", A, 0, F64_INF, F64_ONE, 0, F64_INF, 0 },
+        { "inf * 0", M, 0, F64_INF, SIGN64, 0, F64_NAN, INV },
+        { "inf * a denormal, a zero", M, 0, F64_INF, 1, 0, F64_NAN, INV | DEN },
+        { "a quiet NaN is not handed on", A, 0, F64_NAN + 5, F64_ONE, 0, F64_NAN, NOT },
+        { "nor its sign", M, 0, F64_ONE, UINT64_MAX, 0, F64_NAN, NOT },
+        { "a signaling one", M, 0, F64_ONE, F64_INF + 1, 0, F64_NAN, INV | NOT },
+        { "a denormal operand is a zero", A, 0, F64_MIN - 1, F64_ONE, 0, F64_ONE, DEN },
+        { "with its sign", A, 0, SIGN64 | 1, SIGN64, 0, SIGN64, DEN },
+        { "two denormals", A, 0, 1, 1, 0, 0, DEN },
+        { "a denormal and a NaN", A, 0, 1, F64_NAN, 0, F64_NAN, NOT | DEN },
+        { "a denormal difference is delivered, exact", S, 0, F64_MIN + 1, F64_MIN, 0, 1, 0 },
+        { "Dmin's half", M, 0, F64_MIN, UINT64_C(0x3FE0000000000000), 0, F64_MIN / 2, 0 },
+        { "a denormal product, rounded", M, 0, F64_MIN + 1, UINT64_C(0x3FE0000000000000), 0, F64_MIN / 2, UNF | INX },
+        { "tiny before it is rounded, not after", M, 2, F64_ONE - 1, F64_MIN, 0, F64_MIN, UNF | INX },
+        { "far too small", M, 0, F64_MIN, F64_MIN, 0, 0, UNF | INX },
+        { "far too small, toward -inf", M, 3, F64_MIN | SIGN64, F64_MIN, 0, SIGN64 | 1, UNF | INX },
+        { "dfma: (1 + u)^2 - (1 + 2u)", spu_dfma(3, 4, 5), 0, F64_ONE + 1, F64_ONE + 1, (F64_ONE + 2) | SIGN64,
+          UINT64_C(0x3970000000000000), 0 },
+        { "dfms: 2 * 1 - 1", spu_dfms(3, 4, 5), 0, two_, F64_ONE, F64_ONE, F64_ONE, 0 },
+        { "dfnms: -(2 * 1 - 1)", spu_dfnms(3, 4, 5), 0, two_, F64_ONE, F64_ONE, F64_ONE | SIGN64, 0 },
+        { "dfnma: -(1 * 1 + 1)", spu_dfnma(3, 4, 5), 0, F64_ONE, F64_ONE, F64_ONE, two_ | SIGN64, 0 },
+        { "dfnms: a zero is negated", spu_dfnms(3, 4, 5), 0, F64_ONE, F64_ONE, F64_ONE, SIGN64, 0 },
+        { "dfnma rounds first, toward +inf", spu_dfnma(3, 4, 5), 2, F64_ONE, tiny, F64_ONE, (F64_ONE + 1) | SIGN64, INX },
+        { "dfnma: a NaN is not", spu_dfnma(3, 4, 5), 0, F64_ONE, F64_NAN, F64_ONE, F64_NAN, NOT },
+        { "dfma: inf * 0 + NaN", spu_dfma(3, 4, 5), 0, F64_INF, 0, F64_NAN, F64_NAN, INV | NOT },
+        { "dfma: Dmax * 2 - Dmax", spu_dfma(3, 4, 5), 0, F64_MAX, two_, F64_MAX | SIGN64, F64_MAX, 0 },
+        { "frds 1", spu_frds(3, 4), 0, F64_ONE, 0, 9, UINT64_C(0x3F80000000000000), 0 },
+        { "frds rounds", spu_frds(3, 4), 0, F64_ONE + 1, 0, 9, UINT64_C(0x3F80000000000000), INX },
+        { "frds, too large", spu_frds(3, 4), 0, F64_MAX, 0, 9, UINT64_C(0x7F80000000000000), OVF | INX },
+        { "frds, too large, toward 0", spu_frds(3, 4), 1, F64_MAX, 0, 9, UINT64_C(0x7F7FFFFF00000000), OVF | INX },
+        { "frds 2^-149, a denormal", spu_frds(3, 4), 0, UINT64_C(0x36A0000000000000), 0, 9, UINT64_C(0x0000000100000000), 0 },
+        { "frds of a denormal", spu_frds(3, 4), 2, SIGN64 | 1, 0, 9, SIGN64, DEN },
+        { "frds of a NaN", spu_frds(3, 4), 0, UINT64_MAX, 0, 9, UINT64_C(0x7FC0000000000000), NOT },
+        { "fesd 1", spu_fesd(3, 4), 0, UINT64_C(0x3F8000007FFFFFFF), 0, 9, F64_ONE, 0 },
+        { "fesd of 2^128's bits: an infinity here", spu_fesd(3, 4), 0, UINT64_C(0xFF80000000000000), 0, 9, F64_INF | SIGN64, 0 },
+        { "fesd of a denormal", spu_fesd(3, 4), 0, UINT64_C(0x807FFFFF00000000), 0, 9, SIGN64, DEN },
+        { "fesd of a signaling NaN", spu_fesd(3, 4), 0, UINT64_C(0x7F80000100000000), 0, 9, F64_NAN, INV | NOT },
+        { "dfceq 0, -0", spu_dfceq(3, 4, 5), 0, 0, SIGN64, 9, UINT64_MAX, 0 },
+        { "dfceq of a NaN", spu_dfceq(3, 4, 5), 0, F64_NAN, F64_NAN, 9, 0, INV },
+        { "dfceq of two denormals", spu_dfceq(3, 4, 5), 0, 1, 2, 9, 0, 0 },
+        { "dfcgt -1, -2", spu_dfcgt(3, 4, 5), 0, F64_ONE | SIGN64, two_ | SIGN64, 9, UINT64_MAX, 0 },
+        { "dfcmgt -1, -2", spu_dfcmgt(3, 4, 5), 0, F64_ONE | SIGN64, two_ | SIGN64, 9, 0, 0 },
+        { "dfcmeq -1, 1", spu_dfcmeq(3, 4, 5), 0, F64_ONE | SIGN64, F64_ONE, 9, UINT64_MAX, 0 },
+        { "dfcgt inf, Dmax", spu_dfcgt(3, 4, 5), 0, F64_INF, F64_MAX, 9, UINT64_MAX, 0 },
+        { "dftsv: a NaN", spu_dftsv(3, 4, 0x40), 0, UINT64_MAX, 0, 9, UINT64_MAX, 0 },
+        { "dftsv: -inf is not +inf", spu_dftsv(3, 4, 0x20), 0, F64_INF | SIGN64, 0, 9, 0, 0 },
+        { "dftsv: -0", spu_dftsv(3, 4, 0x04), 0, SIGN64, 0, 9, UINT64_MAX, 0 },
+        { "dftsv: a negative denormal", spu_dftsv(3, 4, 0x01), 0, SIGN64 | 1, 0, 9, UINT64_MAX, 0 },
+        { "dftsv: Dmin is none", spu_dftsv(3, 4, 0x7F), 0, F64_MIN, 0, 9, 0, 0 },
+    };
+    for (unsigned k = 0; k < sizeof(v) / sizeof(v[0]); k++)
+        for (unsigned s = 0; s < 2; s++) {   /* in one slice; the other adds zeros, in another mode */
+            two a = both(0), b = both(0), t = both(0);
+            a.d[s] = v[k].a;
+            b.d[s] = v[k].b;
+            t.d[s] = v[k].t;
+            const unsigned other = (v[k].mode + 1) % 4;
+            set_r(3, four_of(t));
+            set_r(4, four_of(a));
+            set_r(5, four_of(b));
+            set_r(FPSCR, (four){ { (s ? other : v[k].mode) << 10 | (s ? v[k].mode : other) << 8, 0, 0, 0 } });
+            run(&v[k].insn, 1);
+            const uint64_t r = two_of(get_r(3)).d[s];
+            const four f = get_r(FPSCR);
+            CHECK(r == v[k].r && f.w[1 + s] == v[k].flags << 8 && f.w[2 - s] == 0 && f.w[3] == 0,
+                  "%s, slice %u: %016llx, flags %08x %08x; want %016llx, %x", v[k].name, s, (unsigned long long)r,
+                  f.w[1], f.w[2], (unsigned long long)v[k].r, v[k].flags << 8);
+        }
+    /* the flags stay, beside single precision's, and a write of the register clears them */
+    const uint32_t code[] = {
+        spu_fscrwr(0, 10), spu_dfa(8, 11, 11), spu_fa(8, 12, 12), spu_dfa(8, 13, 13), spu_fscrrd(20),
+        spu_fscrwr(0, 14), spu_fscrrd(21),
+    };
+    set_r(10, (four){ { 0x00000600, 0, 0, 0 } });            /* RN0 01, RN1 10 */
+    set_r(11, four_of((two){ { F64_MAX, F64_NAN } }));
+    set_r(12, all(0x7FFFFFFF));
+    set_r(13, four_of(both(F64_ONE)));
+    set_r(14, all(0));
+    run(code, sizeof(code) / 4);
+    const four want = { { 0x00000605, 0x00002805, 0x00000205, 0x00000005 } }, none = all(0), got = get_r(20), after = get_r(21);
+    CHECK(!memcmp(&got, &want, 16), "FPSCR: %08x %08x %08x %08x", got.w[0], got.w[1], got.w[2], got.w[3]);
+    CHECK(!memcmp(&after, &none, 16), "cleared");
+}
+
+/* The compares and dftsv are the model's to have. */
+static void test_without_option(bool jit)
+{
+    uam_machine *o = tm_new(&uam_isa_spu);
+    CHECK(uam_bus_map_ram(uam_machine_bus(o), "ls", 0, 0x40000) == UAM_OK, "map");
+    static const uam_spu_config bad = { .name = "bad", .ls_size = 0x40000, .options = 2 };
+    CHECK(uam_spu_configure(uam_machine_hart(o, 0), &bad) == UAM_ERR_INVALID, "an option there is not");
+    if (jit)
+        CHECK(uam_machine_set_jit(o, true), "JIT");
+    tm_seal_at(o, 0);
+    const uint32_t w[] = { spu_dfceq(3, 4, 5), spu_dfcgt(3, 4, 5), spu_dfcmeq(3, 4, 5), spu_dfcmgt(3, 4, 5),
+                           spu_dftsv(3, 4, 1) };
+    for (unsigned k = 0; k < 5; k++) {
+        const uint8_t b[4] = { (uint8_t)(w[k] >> 24), (uint8_t)(w[k] >> 16), (uint8_t)(w[k] >> 8), (uint8_t)w[k] };
+        CHECK(uam_bus_load_bytes(uam_machine_bus(o), 0x100 * k, b, 4) == UAM_OK, "load");
+        uam_hart_set_pc(uam_machine_hart(o, 0), 0x100 * k);
+        CHECK(uam_machine_run(o, 10) == UAM_STOP_DEADLOCK, "run");
+        CHECK(uam_spu_status(uam_machine_hart(o, 0)) == UAM_SPU_STATUS_INVALID, "%s without the option",
+              spu_op_name(spu_decode(w[k]).op));
+        CHECK(uam_spu_run(uam_machine_hart(o, 0), 0) == UAM_OK, "on");
+    }
+    tm_free(o);
+}
+
 int main(int argc, char **argv)
 {
     const bool every = argc > 1 && !strcmp(argv[1], "--all");
@@ -468,6 +758,8 @@ int main(int argc, char **argv)
         if (b)
             CHECK(uam_machine_set_jit(m, true), "JIT");
         CHECK(uam_bus_map_ram(uam_machine_bus(m), "ls", 0, 0x40000) == UAM_OK, "map the local store");
+        static const uam_spu_config cfg = { .name = "fp", .ls_size = 0x40000, .options = UAM_SPU_OPT_DFCMP };
+        CHECK(uam_spu_configure(uam_machine_hart(m, 0), &cfg) == UAM_OK, "configure");
         tm_seal_at(m, 0);
         read_tables();
         test_written_out();
@@ -476,6 +768,11 @@ int main(int argc, char **argv)
         test_estimates(every);
         test_fpscr();
         test_overlap();
+        test_double_written_out();
+        test_double_arithmetic();
+        test_double_conversions();
+        test_special_values();
+        test_without_option(b);
         tm_free(m);
         printf("test_spu_fp: %s done, %lu checks, %lu failed\n", b ? "jit" : "interpreter", n_checks, n_failed);
     }

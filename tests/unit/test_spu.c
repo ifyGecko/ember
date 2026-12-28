@@ -93,7 +93,10 @@ static uam_machine *machine_on(bool on_jit, const uam_spu_config *cfg, uint32_t 
     return tm_seal_at(m, 0);
 }
 
-static uam_machine *machine(void) { return machine_on(jit, NULL, LS_SIZE); }
+/* with the optional instructions */
+static const uam_spu_config whole = { .name = "whole", .ls_size = LS_SIZE, .options = UAM_SPU_OPT_DFCMP };
+
+static uam_machine *machine(void) { return machine_on(jit, &whole, LS_SIZE); }
 
 static void put32(uam_machine *m, uint32_t a, uint32_t w)
 {
@@ -419,7 +422,7 @@ static bool model_data(spu_insn i, quad a, quad b, quad c, quad t, quad *out)
 
 static model_table estimates;   /* spu_fp_model.h */
 
-/* A single-precision instruction, on words. */
+/* A floating-point instruction, on words. */
 static bool model_floats(model *M, spu_insn i, quad a, quad b, quad c)
 {
     uint32_t w[4][4];
@@ -924,7 +927,7 @@ static void test_memory(uam_machine *m)
 /* A local store of 32 KiB (ISA Table 3-1), with more memory behind it that no access reaches. */
 static void test_small_store(void)
 {
-    static const uam_spu_config small = { .name = "small", .ls_size = 0x8000 };
+    static const uam_spu_config small = { .name = "small", .ls_size = 0x8000, .options = UAM_SPU_OPT_DFCMP };
     uam_machine *m = machine_on(jit, &small, LS_SIZE);
     CHECK(uam_spu_config_of(hart(m))->ls_size == 0x8000, "the model in effect");
     put_quad(m, 0x100, splat(0x01234567));
@@ -1210,7 +1213,8 @@ static const spu_op any_ops[] = {
 static const spu_op float_ops[] = {
     SPU_OP_fa, SPU_OP_fs, SPU_OP_fm, SPU_OP_fma, SPU_OP_fnms, SPU_OP_fms, SPU_OP_frest, SPU_OP_frsqest, SPU_OP_fi,
     SPU_OP_csflt, SPU_OP_cflts, SPU_OP_cuflt, SPU_OP_cfltu, SPU_OP_fceq, SPU_OP_fcmeq, SPU_OP_fcgt, SPU_OP_fcmgt,
-    SPU_OP_fscrrd, SPU_OP_fscrwr,
+    SPU_OP_fscrrd, SPU_OP_fscrwr, SPU_OP_dfa, SPU_OP_dfs, SPU_OP_dfm, SPU_OP_dfma, SPU_OP_dfms, SPU_OP_dfnma,
+    SPU_OP_dfnms, SPU_OP_frds, SPU_OP_fesd, SPU_OP_dfceq, SPU_OP_dfcmeq, SPU_OP_dfcgt, SPU_OP_dfcmgt, SPU_OP_dftsv,
 };
 #define N_FLOAT (sizeof(float_ops) / sizeof(float_ops[0]))
 
@@ -1359,7 +1363,7 @@ static void test_snapshot(void)
     const uint64_t want = digest(m);
     tm_free(m);
 
-    uam_machine *o = machine_on(!jit, NULL, LS_SIZE);   /* where each cut goes on: the other backend */
+    uam_machine *o = machine_on(!jit, &whole, LS_SIZE);   /* where each cut goes on: the other backend */
     for (unsigned cut = 0; cut <= LOOP_INSNS; cut++) {
         m = machine();
         load_loop(m);
@@ -1390,10 +1394,13 @@ static void test_snapshot(void)
     EQ(uam_machine_run(m, 1000), UAM_STOP_DEADLOCK, "a second time through");
     EQ(uam_hart_icount(hart(m)), 2 * LOOP_INSNS, "its instructions");
     tm_free(m);
-    static const uam_spu_config small = { .name = "small", .ls_size = 0x8000 };
+    static const uam_spu_config small = { .name = "small", .ls_size = 0x8000, .options = UAM_SPU_OPT_DFCMP };
     m = machine_on(jit, &small, LS_SIZE);
-    fprintf(stderr, "test_spu: a refused restore follows\n");
+    fprintf(stderr, "test_spu: two refused restores follow\n");
     CHECK(uam_snapshot_restore(m, s) != UAM_OK, "a local store of another size refuses it");
+    tm_free(m);
+    m = machine_on(jit, NULL, LS_SIZE);
+    CHECK(uam_snapshot_restore(m, s) != UAM_OK, "a model without the optional instructions refuses it");
     tm_free(m);
     uam_snapshot_free(s);
     tm_free(o);
