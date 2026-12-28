@@ -1,7 +1,7 @@
 /*
  * ppc_vec_ops.c - The PowerPC vector facility: the helper that runs the instructions
  * ppc_vec.c does not lift to IR (ppc_vec.h lists them), in plain integer C, the same on
- * every host.
+ * every host. The floating-point ones compute in ppc_vec_fp.c.
  *
  * References are to chapter 6 of the vector facility's Programming Environments Manual
  * (PEM), instruction by instruction.
@@ -62,10 +62,10 @@ INLINE uint64_t rotl(unsigned w, uint64_t a, uint64_t b, bool *sat)
 
 /* ---- whole registers ---------------------------------------------------------- */
 
-/* A register's doublewords, the architecture's doubleword 0 in d[1]. Which end an element
- * is counted from does not matter to an op that stays within it (lanes); the others go
- * through el and put, which count as the architecture does, from the left. */
-typedef struct quad { uint64_t d[2]; } quad;
+/* Which end an element is counted from does not matter to an op that stays within it
+ * (lanes); the others go through el and put, which count as the architecture does, from the
+ * left. */
+typedef ppc_quad quad;
 
 /* Element k of w bits, zero-extended or, if sgn, sign-extended; and OR v into one that is 0. */
 INLINE int64_t el(quad q, unsigned w, unsigned k, bool sgn)
@@ -206,6 +206,7 @@ uint64_t ppc_helper_vec(void *env, uint64_t insn, uint64_t b_, uint64_t c_, uam_
     const uint32_t i = (uint32_t)insn;
     const quad a = get(cpu, ppc_vr_off(lay, PPC_VA(i))), b = get(cpu, ppc_vr_off(lay, PPC_VB(i)));
     quad r = { { 0, 0 } };
+    const bool nj = uam_cpu_reg_read(cpu, lay->vscr, 32) & PPC_VSCR_NJ;
     bool sat = false, record = false;
 
     if (PPC_IS_VA(i)) {
@@ -214,6 +215,11 @@ uint64_t ppc_helper_vec(void *env, uint64_t insn, uint64_t b_, uint64_t c_, uam_
 #define CASE(xo, call) case xo: r = call; break;
         PPC_VEC_VA_OPS(CASE)
 #undef CASE
+#define CASE(xo, call) case xo:
+        PPC_VEC_FLOAT_VA_OPS(CASE)
+#undef CASE
+            r = ppc_vec_fp(i, a, b, c, nj, &sat);
+            break;
         default:
             return 0;   /* ppc_vec_decode lets no other through */
         }
@@ -228,6 +234,17 @@ uint64_t ppc_helper_vec(void *env, uint64_t insn, uint64_t b_, uint64_t c_, uam_
 #define CASE(xo, call) case xo: r = call; break;
     PPC_VEC_WIDE_OPS(CASE)
 #undef CASE
+#define CASE(xo, call) case xo:
+    PPC_VEC_FLOAT_OPS(CASE)
+#undef CASE
+        r = ppc_vec_fp(i, a, b, b, nj, &sat);
+        break;
+#define CASE(xo, call) case xo: case (xo) | PPC_VXR_RC:
+    PPC_VEC_FLOAT_COMPARE_OPS(CASE)
+#undef CASE
+        r = ppc_vec_fp(i, a, b, b, nj, &sat);
+        record = PPC_XO_VX(i) & PPC_VXR_RC;
+        break;
     default:
         return 0;
     }
@@ -237,7 +254,9 @@ uint64_t ppc_helper_vec(void *env, uint64_t insn, uint64_t b_, uint64_t c_, uam_
     uam_cpu_reg_write(cpu, d + 8, 64, r.d[1]);
     if (sat)
         uam_cpu_reg_write(cpu, lay->vscr, 32, uam_cpu_reg_read(cpu, lay->vscr, 32) | PPC_VSCR_SAT);
-    if (record)   /* all elements true, 0, none true, 0 */
+    /* All elements true, 0, none true, 0. A word of vcmpbfp has two bits at most, so its field
+     * is 0, 0, all within bounds, 0. */
+    if (record)
         uam_cpu_reg_write(cpu, ppc_cr_off(lay, 6), 8,
                           ((r.d[0] & r.d[1]) == ~UINT64_C(0) ? CR_LT : 0) | ((r.d[0] | r.d[1]) == 0 ? CR_EQ : 0));
     return 0;

@@ -16,7 +16,8 @@
  * differences, the averages, the compares for equality, and the shifts of the whole
  * register; and what moves elements by fixed distances: vsldoi, the merges, the modulo
  * packs, the unpacks of signed elements. The rest of the integer instructions, vperm among
- * them, is PPC_HELPER_VEC's (ppc_vec.h, ppc_vec_ops.c). The floating-point ones are illegal.
+ * them, and all the floating-point ones are PPC_HELPER_VEC's (ppc_vec.h, ppc_vec_ops.c,
+ * ppc_vec_fp.c).
  *
  * The caller (ppc_lift.c) computes the effective address, so its width is the hart's, and
  * takes the vector-unavailable interrupt.
@@ -79,6 +80,7 @@ ppc_vec_form ppc_vec_decode(uint32_t i, unsigned extras)
         switch (XO_VA(i)) {
         case VA_VSEL: case VA_VSLDOI:
         PPC_VEC_VA_OPS(CASE)
+        PPC_VEC_FLOAT_VA_OPS(CASE)
             return PPC_VEC_REG;
         default:
             return PPC_VEC_NONE;
@@ -101,9 +103,12 @@ ppc_vec_form ppc_vec_decode(uint32_t i, unsigned extras)
     PPC_VEC_LANE_OPS(CASE)
     PPC_VEC_COMPARE_OPS(CASE)
     PPC_VEC_WIDE_OPS(CASE)
+    PPC_VEC_FLOAT_OPS(CASE)
+    PPC_VEC_FLOAT_COMPARE_OPS(CASE)
 #undef CASE
-#define CASE(xo, w, f) case (xo) | PPC_VXR_RC:
+#define CASE(xo, ...) case (xo) | PPC_VXR_RC:
     PPC_VEC_COMPARE_OPS(CASE)
+    PPC_VEC_FLOAT_COMPARE_OPS(CASE)
 #undef CASE
         return PPC_VEC_REG;
     default:

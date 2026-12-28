@@ -1,6 +1,6 @@
 /*
  * ppc_vec.h - The vector instructions that are a helper's, for the decoder and lifter
- * (ppc_vec.c) and the helper (ppc_vec_ops.c). Not part of the public interface.
+ * (ppc_vec.c) and the helper (ppc_vec_ops.c, ppc_vec_fp.c). Not part of the public interface.
  */
 #ifndef UAM_PPC_VEC_H
 #define UAM_PPC_VEC_H
@@ -84,8 +84,38 @@
     X(41, mul_sum(a, b, c, 16, true, true, &sat))   /* vmsumshs */                                  \
     X(43, perm(a, b, c))                        /* vperm */
 
+/*
+ * The floating-point ones. X(extended opcode, function of ppc_vec_fp.c with its arguments):
+ * a word of vD from the same word of vA, vB and vC; `e` is what they compute under.
+ */
+#define PPC_VEC_FLOAT_OPS(X)                                                                        \
+    X(  10, add(e, a, b))        /* vaddfp */     X(  74, sub(e, a, b))        /* vsubfp */         \
+    X( 266, recip(e, b))         /* vrefp */      X( 330, recip_sqrt(e, b))    /* vrsqrtefp */      \
+    X( 394, exp2_of(e, b))       /* vexptefp */   X( 458, log2_of(e, b))       /* vlogefp */        \
+    X( 522, round_to(e, b, UAM_FP_RNE)) /* vrfin */  X( 586, round_to(e, b, UAM_FP_RTZ)) /* vrfiz */ \
+    X( 650, round_to(e, b, UAM_FP_RUP)) /* vrfip */  X( 714, round_to(e, b, UAM_FP_RDN)) /* vrfim */ \
+    X( 778, from_int(e, b, false)) /* vcfux */    X( 842, from_int(e, b, true)) /* vcfsx */         \
+    X( 906, to_int(e, b, false)) /* vctuxs */     X( 970, to_int(e, b, true))  /* vctsxs */         \
+    X(1034, max(e, a, b))        /* vmaxfp */     X(1098, min(e, a, b))        /* vminfp */
+
+/* The same for the compares, which also exist with PPC_VXR_RC. */
+#define PPC_VEC_FLOAT_COMPARE_OPS(X)                                                                \
+    X( 198, cmp_eq(e, a, b))     /* vcmpeqfp */   X( 454, cmp_ge(e, a, b))     /* vcmpgefp */       \
+    X( 710, cmp_gt(e, a, b))     /* vcmpgtfp */   X( 966, bounds(e, a, b))     /* vcmpbfp */
+
+/* The same for the VA forms. */
+#define PPC_VEC_FLOAT_VA_OPS(X)                                                                     \
+    X(46, mul_add(e, a, b, c))   /* vmaddfp */    X(47, neg_mul_sub(e, a, b, c)) /* vnmsubfp */
+
+/* A vector register's doublewords, the architecture's doubleword 0 in d[1]. */
+typedef struct ppc_quad { uint64_t d[2]; } ppc_quad;
+
+/* vD of the floating-point instruction `insn`, one of the above, with VSCR[NJ] = nj; *sat is
+ * set, never cleared, when a conversion saturated. */
+ppc_quad ppc_vec_fp(uint32_t insn, ppc_quad a, ppc_quad b, ppc_quad c, bool nj, bool *sat);
+
 /* PPC_HELPER_VEC: run vector instruction `insn`, one of the above. It reads and writes the
- * vector registers, VSCR[SAT] and CR6 in the register file, and never fails. */
+ * vector registers, the VSCR and CR6 in the register file, and never fails. */
 uint64_t ppc_helper_vec(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
 
 #endif /* UAM_PPC_VEC_H */

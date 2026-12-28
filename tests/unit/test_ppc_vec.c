@@ -22,6 +22,13 @@
  *     the PEM gives them and computes on numbers; every vsldoi count and splat element,
  *     vperm's ignored index bits, the pixel formats bit by bit, where a sum lands, and that
  *     only a whole sum saturates
+ *   - the floating point (PEM 3.2 and 6) with VSCR[NJ] = 0 and 1, against a model that rounds
+ *     on the host's own unit where IEEE 754 defines the result: every pair, and for the
+ *     multiply-adds every triple, of the values where the rules change (zeros, denormals,
+ *     the ends of the normal range, infinities, NaNs with payloads, ties), random ones, the
+ *     conversions at each scale's limits; what the manual's tables say, written out; the
+ *     bounds of the estimates' errors; the FPSCR left alone; and one digest of all results,
+ *     which every host has to give
  *   - the unaligned loads and stores of UAM_PPC_EXTRA_VLX at every offset, the memory they
  *     leave alone, their faults and the access they do not make
  *   - what the vector helper reads and writes, among ops of the same block that touch the
@@ -30,6 +37,7 @@
  *   - snapshots, the debugger view, uam_ppc_configure's refusals, and a hart without the
  *     facility (both descriptors)
  */
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -217,7 +225,10 @@ static uint32_t rnd(void)
  * or the bytes (width 1) that vB's last byte names. */
 enum op_kind { O_ADD, O_SUB, O_ADDS, O_SUBS, O_ADDC, O_SUBC, O_AVG, O_MAX, O_MIN, O_EQ, O_GT, O_SL, O_SR,
                O_RL, O_WSL, O_WSR, O_PERM, O_SLDOI, O_SPLAT, O_MRG, O_PACKM, O_PACK, O_PACKPX, O_UPK, O_UPKPX,
-               O_MUL, O_SUM, O_MSUM, O_HADD, O_LADD };
+               O_MUL, O_SUM, O_MSUM, O_HADD, O_LADD,
+               /* floating point (float_elem); the conversions have a scale where vA is */
+               O_FADD, O_FSUB, O_FMADD, O_FNMSUB, O_FMAX, O_FMIN, O_FEQ, O_FGE, O_FGT, O_FBOUNDS,
+               O_FROUND, O_FROMINT, O_TOINT, O_FRECIP, O_FRSQRT, O_FEXP, O_FLOG };
 static const struct op {
     const char *name; uint32_t insn; enum op_kind kind; unsigned w; bool sgn; unsigned x;
 } ops[] = {
@@ -281,6 +292,19 @@ static const struct op {
     { "vmsumuhs", 0x10411927u, O_MSUM, 16, false, 1 }, { "vmsumshm", 0x10411928u, O_MSUM, 16, true, 0 },
     { "vmsumshs", 0x10411929u, O_MSUM, 16, true, 1 }, { "vmhaddshs", 0x10411920u, O_HADD, 16, true, 0 },
     { "vmhraddshs", 0x10411921u, O_HADD, 16, true, 0x4000 }, { "vmladduhm", 0x10411922u, O_LADD, 16, false, 0 },
+    { "vaddfp", 0x1041180Au, O_FADD, 32, false, 0 }, { "vsubfp", 0x1041184Au, O_FSUB, 32, false, 0 },
+    { "vmaddfp", 0x1041192Eu, O_FMADD, 32, false, 0 }, { "vnmsubfp", 0x1041192Fu, O_FNMSUB, 32, false, 0 },
+    { "vmaxfp", 0x10411C0Au, O_FMAX, 32, false, 0 }, { "vminfp", 0x10411C4Au, O_FMIN, 32, false, 0 },
+    { "vcmpeqfp", 0x104118C6u, O_FEQ, 32, false, 0 }, { "vcmpgefp", 0x104119C6u, O_FGE, 32, false, 0 },
+    { "vcmpgtfp", 0x10411AC6u, O_FGT, 32, false, 0 }, { "vcmpbfp", 0x10411BC6u, O_FBOUNDS, 32, false, 0 },
+    { "vcmpeqfp.", 0x10411CC6u, O_FEQ, 32, false, 0 }, { "vcmpgefp.", 0x10411DC6u, O_FGE, 32, false, 0 },
+    { "vcmpgtfp.", 0x10411EC6u, O_FGT, 32, false, 0 }, { "vcmpbfp.", 0x10411FC6u, O_FBOUNDS, 32, false, 0 },
+    { "vrfin", 0x10401A0Au, O_FROUND, 32, false, 'n' }, { "vrfiz", 0x10401A4Au, O_FROUND, 32, false, 'z' },
+    { "vrfip", 0x10401A8Au, O_FROUND, 32, false, 'p' }, { "vrfim", 0x10401ACAu, O_FROUND, 32, false, 'm' },
+    { "vcfux", 0x10471B0Au, O_FROMINT, 32, false, 0 }, { "vcfsx", 0x10471B4Au, O_FROMINT, 32, true, 0 },
+    { "vctuxs", 0x10471B8Au, O_TOINT, 32, false, 0 }, { "vctsxs", 0x10471BCAu, O_TOINT, 32, true, 0 },
+    { "vrefp", 0x1040190Au, O_FRECIP, 32, false, 0 }, { "vrsqrtefp", 0x1040194Au, O_FRSQRT, 32, false, 0 },
+    { "vexptefp", 0x1040198Au, O_FEXP, 32, false, 0 }, { "vlogefp", 0x104019CAu, O_FLOG, 32, false, 0 },
 };
 #define N_OPS UAM_ARRAY_LEN(ops)
 #define VXR_RC 0x400u
@@ -290,7 +314,11 @@ static bool op_records(const struct op *o) { return op_compares(o) && (o->insn &
 static bool op_saturates(const struct op *o) { return o->kind == O_ADDS || o->kind == O_SUBS; }
 static bool op_in_lanes(const struct op *o) { return o->kind < O_WSL; }   /* element by element */
 static bool op_has_c(const struct op *o) { return o->insn & 0x20u; }      /* a VA form */
-/* c is the third source register, for vsldoi its count; a is a splat's element number. */
+static bool op_float(const struct op *o) { return o->kind >= O_FADD; }
+static bool op_scaled(const struct op *o) { return o->kind == O_FROMINT || o->kind == O_TOINT; }
+static bool op_float_compares(const struct op *o) { return o->kind >= O_FEQ && o->kind <= O_FBOUNDS; }
+/* c is the third source register, for vsldoi its count; a is a splat's element number, a
+ * conversion's scale. */
 static uint32_t enc(const struct op *o, unsigned d, unsigned a, unsigned b, unsigned c)
 {
     return (o->insn & (op_has_c(o) ? 0xFC00003Fu : 0xFC0007FFu)) | d << 21 | a << 16 | b << 11
@@ -440,10 +468,115 @@ static vec wide_model(const struct op *o, uint32_t insn, vec a, vec b, vec c, bo
     return r;
 }
 
+/* ---- the floating point's model: values, on the host's unit in round to nearest ---- */
+
+#define F_SIGN 0x80000000u
+#define F_INF  0x7F800000u
+#define F_DNAN 0x7FC00000u
+
+static float to_f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static uint32_t of_f(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+
+/* What a NaN's class says; the host's comparisons are not asked. */
+static bool f_nan(uint32_t u) { return (u & F_INF) == F_INF && (u & 0x007FFFFFu); }
+
+/* A result that is no operand's NaN: the default NaN for the host's, a zero of its sign when
+ * it is less than 2^-126 before rounding (`tiny`) and NJ is set. */
+static uint32_t f_result(float r, bool tiny, bool nj)
+{
+    if (isnan(r))
+        return F_DNAN;
+    return tiny && nj ? of_f(r) & F_SIGN : of_f(r);
+}
+
+/* x * y + z on the host, one rounding. The product is exact in binary64 and `s` and `rest`
+ * together are the exact sum (Knuth's two-sum), which says whether it is tiny. */
+static float f_fused(float x, float y, float z, bool *tiny)
+{
+    const float r = fmaf(x, y, z);
+    if (!isfinite(r)) {
+        *tiny = false;
+        return r;
+    }
+    const volatile double p = (double)x * y, b = z, s = p + b, b1 = s - p, p1 = s - b1, db = b - b1, dp = p - p1;
+    const double rest = dp + db, least = 0x1p-126, m = fabs(s);
+    *tiny = s != 0 && (m < least || (m == least && rest != 0 && (rest < 0) != (s < 0)));
+    return r;
+}
+
+/* One element. `scale` is a conversion's. */
+static uint32_t float_elem(const struct op *o, unsigned scale, uint32_t a, uint32_t b, uint32_t c, bool nj, bool *sat)
+{
+    const bool two = o->kind <= O_FBOUNDS, three = o->kind == O_FMADD || o->kind == O_FNMSUB;
+    const double pow = (double)(UINT64_C(1) << scale);
+    if (o->kind == O_FROMINT)
+        return of_f((float)((o->sgn ? (double)(int32_t)b : (double)b) / pow));
+    /* NaNs: vA's first, then vB's, then vC's */
+    const uint32_t nan = two && f_nan(a) ? a : f_nan(b) ? b : three && f_nan(c) ? c : 0;
+    if (nan) {
+        switch (o->kind) {
+        case O_FEQ: case O_FGE: case O_FGT: case O_TOINT: return 0;
+        case O_FBOUNDS: return 0xC0000000u;
+        default: return nan | 0x00400000u;
+        }
+    }
+    if (nj) {   /* a denormal operand is a zero */
+        a = a & F_INF ? a : a & F_SIGN;
+        b = b & F_INF ? b : b & F_SIGN;
+        c = c & F_INF ? c : c & F_SIGN;
+    }
+    const float x = to_f(a), y = to_f(b), z = to_f(c);
+    volatile float r;
+    bool tiny = false;
+    switch (o->kind) {
+    /* a sum below 2^-126 is a multiple of 2^-149, so exact: tiny before rounding is after it */
+    case O_FADD: r = x + y; return f_result(r, fabsf(r) < 0x1p-126f, nj);
+    case O_FSUB: r = x - y; return f_result(r, fabsf(r) < 0x1p-126f, nj);
+    case O_FMADD: r = f_fused(x, z, y, &tiny); return f_result(r, tiny, nj);
+    case O_FNMSUB: r = -f_fused(x, z, -y, &tiny); return f_result(r, tiny, nj);
+    case O_FMAX: return x > y ? a : x < y ? b : a == F_SIGN ? b : a;   /* equal: +0 if either is */
+    case O_FMIN: return x < y ? a : x > y ? b : a == F_SIGN ? a : b;
+    case O_FEQ: return x == y ? ~0u : 0;
+    case O_FGE: return x >= y ? ~0u : 0;
+    case O_FGT: return x > y ? ~0u : 0;
+    case O_FBOUNDS: return (x <= y ? 0 : 0x80000000u) + (x >= -y ? 0 : 0x40000000u);
+    case O_FROUND: return of_f(o->x == 'n' ? rintf(y) : o->x == 'z' ? truncf(y) : o->x == 'p' ? ceilf(y) : floorf(y));
+    case O_TOINT: {
+        const double v = trunc((double)y * pow), min = o->sgn ? -0x1p31 : 0, max = o->sgn ? 0x1p31 - 1 : 0x1p32 - 1;
+        *sat = *sat || v < min || v > max;
+        return (uint32_t)(int64_t)(v < min ? min : v > max ? max : v);
+    }
+    case O_FRECIP: r = 1.0f / y; return f_result(r, fabsf(y) > 0x1p126f && isfinite(y), nj);
+    case O_FRSQRT: r = sqrtf(y); r = 1.0f / r; return f_result(r, false, nj);
+    /* binary64's 2^x and log2, whose errors are too small to reach a tie of binary32 */
+    case O_FEXP: r = (float)exp2((double)y); return f_result(r, y < -126 && isfinite(y), nj);
+    default: r = (float)log2((double)y); return f_result(r, false, nj);
+    }
+}
+
+static vec float_model(const struct op *o, uint32_t insn, vec a, vec b, vec c, uint32_t *vscr, unsigned *cr6)
+{
+    vec r;
+    bool sat = false, all_ones = true, all_zeros = true;
+    for (unsigned k = 0; k < 4; k++) {
+        const uint32_t e = float_elem(o, insn >> 16 & 31, (uint32_t)elem(&a, k, 32, false), (uint32_t)elem(&b, k, 32, false),
+                                      (uint32_t)elem(&c, k, 32, false), *vscr >> 16 & 1, &sat);
+        set_elem(&r, k, 32, e);
+        all_ones = all_ones && e == ~0u;
+        all_zeros = all_zeros && e == 0;
+    }
+    *vscr |= sat;
+    if (op_float_compares(o) && (insn & VXR_RC))   /* vcmpbfp.: only "all within bounds" */
+        *cr6 = (o->kind != O_FBOUNDS && all_ones ? 8u : 0) + (all_zeros ? 2u : 0);
+    return r;
+}
+
 /* The result; *vscr gets SAT, *cr6 a record form's field (LT GT EQ SO). */
 static vec op_model(const struct op *o, uint32_t insn, vec a, vec b, vec c, uint32_t *vscr, unsigned *cr6)
 {
     vec r = { { 0 } };
+    if (op_float(o))
+        return float_model(o, insn, a, b, c, vscr, cr6);
     if (o->kind >= O_PERM) {
         bool any = false;
         r = wide_model(o, insn, a, b, c, &any);
@@ -770,7 +903,11 @@ static void again(uam_machine *m, uint32_t at, unsigned n)
     uam_machine_run(m, n + 2);
 }
 
-static vec rnd_vec(void) { return words(rnd(), rnd(), rnd(), rnd()); }
+static vec rnd_vec(void)   /* the draws in order, on every host */
+{
+    const uint32_t a = rnd(), b = rnd(), c = rnd(), d = rnd();
+    return words(a, b, c, d);
+}
 
 /* What an element meets the edges of its range, of a signed one's and of a shift with. */
 static unsigned edges(unsigned w, int64_t *e)
@@ -1037,7 +1174,7 @@ static void test_wide(bool jit)
     uam_machine *m = vec_machine(jit);
     for (unsigned k = 0; k < N_OPS && n_failed <= 20; k++) {
         const struct op *o = &ops[k];
-        if (o->kind < O_PERM)
+        if (o->kind < O_PERM || op_float(o))
             continue;
         const uint32_t at = exec1(m, o->insn);
         const unsigned wb = o->kind == O_SUM ? 32 : o->w;
@@ -1202,6 +1339,291 @@ static void test_wide_written_out(bool jit)
         exec1(m, o->insn);
         eqv(m, 2, words(t[k].r[0], t[k].r[1], t[k].r[2], t[k].r[3]), t[k].name, k);
         EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), t[k].sat, t[k].name);
+    }
+    tm_free(m);
+}
+
+/* ---- floating point ------------------------------------------------------------------ */
+
+/* Where the rules change. */
+static const uint32_t f_edges[] = {
+    0x00000000u, 0x00000001u, 0x00000003u, 0x00400000u, 0x007FFFFFu,   /* 0, denormals */
+    0x00800000u, 0x00800001u, 0x01000000u, 0x0C000000u,                /* 2^-126 .., 2^-103 */
+    0x1F800000u, 0x207FFFFFu, 0x33000000u, 0x33800000u, 0x34000000u,   /* 2^-64, below 2^-62, 2^-25 .. 2^-23 */
+    0x3EFFFFFFu, 0x3F000000u, 0x3F000001u, 0x3F7FFFFFu, 0x3F800000u,   /* about 0.5 and 1 */
+    0x3F800001u, 0x3FC00000u, 0x40200000u, 0x40490FDBu,                /* 1.5, 2.5, pi */
+    0x4AFFFFFFu, 0x4B000001u, 0x4B800000u, 0x4EFFFFFFu, 0x4F000000u,   /* 2^23 - 0.5 .. 2^24, 2^31 */
+    0x4F7FFFFFu, 0x4F800000u, 0x7E800000u, 0x7E800001u, 0x7F000000u,   /* 2^32, 2^126, 2^127 */
+    0x7F7FFFFFu, 0x7F800000u, 0x7F800001u, 0x7FA12345u, 0x7FC00000u,   /* the greatest, infinity, NaNs */
+    0x7FD54321u, 0x7FFFFFFFu,
+};
+#define N_FE (2 * UAM_ARRAY_LEN(f_edges))
+static uint32_t f_edge(unsigned n) { return f_edges[n / 2] | (n & 1 ? F_SIGN : 0); }
+
+/* how 0: any bits; 1: edges; 2: exponents near one another, so that sums cancel and round;
+ * 3: near the ends of the normal range. */
+static vec float_operand(unsigned how)
+{
+    vec v;
+    for (unsigned k = 0; k < 4; k++) {
+        const uint32_t r = rnd(), e = rnd() >> 8;
+        set_elem(&v, k, 32, how == 0 ? r : how == 1 ? f_edge(r % N_FE)
+                            : how == 2 ? (r & 0x807FFFFFu) | (112 + e % 32) << 23
+                                       : (r & 0x807FFFFFu) | (r >> 24 & 1 ? 248 + e % 7 : e % 7) << 23);
+    }
+    return v;
+}
+
+/* Of every result, VSCR and CR6 of test_float. */
+#define F_DIGEST UINT64_C(0x16C7AB64C97FFAD3)
+static uint64_t f_digest;
+static void f_run(uam_machine *m, const struct op *o, uint32_t insn, uint32_t at, vec a, vec b, vec c, bool nj, unsigned arg)
+{
+    const uint32_t before = nj ? 0x10000u : 0;
+    uint32_t vscr = before;
+    unsigned cr6 = 5;
+    set_vr(m, 1, a);
+    set_vr(m, 3, b);
+    set_vr(m, 4, c);
+    uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, before);
+    uam_cpu_reg_write(cpu0(m), OFF_CR(6), 8, 5);
+    again(m, at, 1);
+    const vec want = op_model(o, insn, a, b, c, &vscr, &cr6), got = get_vr(m, 2);
+    if (memcmp(&got, &want, 16))   /* say with what */
+        CHECK(false, "%s, NJ = %d: of %08x %08x %08x %08x, %08x %08x %08x %08x, %08x %08x %08x %08x", o->name, nj,
+              (unsigned)elem(&a, 0, 32, false), (unsigned)elem(&a, 1, 32, false), (unsigned)elem(&a, 2, 32, false),
+              (unsigned)elem(&a, 3, 32, false), (unsigned)elem(&b, 0, 32, false), (unsigned)elem(&b, 1, 32, false),
+              (unsigned)elem(&b, 2, 32, false), (unsigned)elem(&b, 3, 32, false), (unsigned)elem(&c, 0, 32, false),
+              (unsigned)elem(&c, 1, 32, false), (unsigned)elem(&c, 2, 32, false), (unsigned)elem(&c, 3, 32, false));
+    eqv(m, 2, want, o->name, arg);
+    const uint32_t v = (uint32_t)uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), f = (uint32_t)uam_cpu_reg_read(cpu0(m), OFF_CR(6), 8);
+    EQ64(v, vscr, o->name);
+    EQ64(f, cr6, o->name);
+    for (unsigned k = 0; k < 16; k++)
+        f_digest = (f_digest ^ got.b[k]) * UINT64_C(0x100000001B3);
+    f_digest = (f_digest ^ v ^ f) * UINT64_C(0x100000001B3);
+}
+
+#define OFF_FPSCR 136u
+static void test_float(bool jit)
+{
+    uam_machine *m = vec_machine(jit);
+    /* toward minus infinity, every exception enabled, the non-IEEE mode, some already raised:
+     * none of it matters, and none of it changes */
+    const uint32_t fpscr = 0x9A0120FFu;
+    uam_cpu_reg_write(cpu0(m), OFF_FPSCR, 32, fpscr);
+    f_digest = UINT64_C(0xCBF29CE484222325);
+    rng = 0x123456789ABCDEFull;
+    for (unsigned k = 0; k < N_OPS && n_failed <= 20; k++) {
+        const struct op *o = &ops[k];
+        if (!op_float(o))
+            continue;
+        const bool two = o->kind <= O_FBOUNDS, three = op_has_c(o);
+        const unsigned cases = three ? N_FE * N_FE * N_FE : two ? N_FE * N_FE : N_FE;
+        for (unsigned nj = 0; nj < 2; nj++) {
+            for (unsigned u = 0; u < (op_scaled(o) ? 32u : 1u); u++) {
+                const uint32_t insn = op_scaled(o) ? enc(o, 2, u, 3, 0) : o->insn, at = exec1(m, insn);
+                vec a = rnd_vec(), b = rnd_vec(), c = rnd_vec();
+                for (unsigned p = 0; p < cases && n_failed <= 20; p += 4) {
+                    for (unsigned i = 0; i < 4; i++) {
+                        const unsigned q = (p + i) % cases;
+                        set_elem(&b, i, 32, f_edge(q % N_FE));
+                        if (two)
+                            set_elem(&a, i, 32, f_edge(q / N_FE % N_FE));
+                        if (three)
+                            set_elem(&c, i, 32, f_edge(q / N_FE / N_FE));
+                    }
+                    f_run(m, o, insn, at, a, b, c, nj, p);
+                }
+                if (o->kind == O_TOINT)   /* about +-2^31 / 2^u and +-2^32 / 2^u, and 1 / 2^u */
+                    for (unsigned p = 0; p < 6; p++) {
+                        const uint32_t one = 0x3F800000u - (u << 23) + (p % 3 == 0 ? 31u << 23 : p % 3 == 1 ? 32u << 23 : 0);
+                        const uint32_t e = one | (p < 3 ? 0 : F_SIGN);
+                        f_run(m, o, insn, at, a, words(e - 1, e, e + 1, e + 2), c, nj, p);
+                    }
+                for (unsigned p = 0; p < (op_scaled(o) ? 60u : 2000u) && n_failed <= 20; p++) {
+                    a = float_operand(p % 4);
+                    b = float_operand(p % 3 ? p % 4 : 3 - p % 4);
+                    c = float_operand(p / 4 % 4);
+                    f_run(m, o, insn, at, a, b, c, nj, p);
+                }
+            }
+        }
+    }
+    EQ64(uam_cpu_reg_read(cpu0(m), OFF_FPSCR, 32), fpscr, "the FPSCR is as it was");
+    CHECK(!cpu0(m)->fp.acc && !cpu0(m)->fp.last && !cpu0(m)->fp.res, "and nothing waits to be folded into it");
+    /* the same on every host */
+    EQ64(f_digest, F_DIGEST, "digest of the floating-point results");
+    tm_free(m);
+}
+
+/* What the manual says in words and tables, the values worked out by hand. */
+static void test_float_written_out(bool jit)
+{
+    enum { ANY = 2 };   /* with NJ = 0 and with 1 */
+    static const struct { const char *name; uint32_t nj, a, b, c, r; } t[] = {
+        /* rounding: a tie goes to the even neighbour; the greatest number and half its last place */
+        { "vaddfp", ANY, 0x3F800000u, 0x33800000u, 0, 0x3F800000u }, { "vaddfp", ANY, 0x3F800001u, 0x33800000u, 0, 0x3F800002u },
+        { "vaddfp", ANY, 0x7F7FFFFFu, 0x73000000u, 0, 0x7F800000u }, { "vaddfp", ANY, 0x7F7FFFFFu, 0x72FFFFFFu, 0, 0x7F7FFFFFu },
+        { "vaddfp", ANY, 0x80000000u, 0x80000000u, 0, 0x80000000u }, { "vaddfp", ANY, 0x3F800000u, 0xBF800000u, 0, 0x00000000u },
+        /* gradual underflow, and none (3.2.1.2) */
+        { "vaddfp", 0, 0x00000001u, 0x00000001u, 0, 0x00000002u }, { "vaddfp", 1, 0x00000001u, 0x00000001u, 0, 0x00000000u },
+        { "vsubfp", 0, 0x00800000u, 0x00800001u, 0, 0x80000001u }, { "vsubfp", 1, 0x00800000u, 0x00800001u, 0, 0x80000000u },
+        { "vaddfp", 1, 0x80000001u, 0x80000001u, 0, 0x80000000u }, { "vsubfp", 1, 0x3F800000u, 0x007FFFFFu, 0, 0x3F800000u },
+        /* invalid operations (3.2.4.2) */
+        { "vaddfp", ANY, 0x7F800000u, 0xFF800000u, 0, 0x7FC00000u }, { "vsubfp", ANY, 0xFF800000u, 0xFF800000u, 0, 0x7FC00000u },
+        { "vmaddfp", ANY, 0x7F800000u, 0x3F800000u, 0x80000000u, 0x7FC00000u },
+        { "vmaddfp", 1, 0xFF800000u, 0x3F800000u, 0x00000001u, 0x7FC00000u }, /* a zero as it is read */
+        { "vmaddfp", 0, 0xFF800000u, 0x3F800000u, 0x00000001u, 0xFF800000u },
+        /* NaNs: vA, vB, vC, quieted, the sign kept (3.2.4.1); inf * 0 plus a NaN is that NaN */
+        { "vaddfp", ANY, 0xFF812345u, 0x7FC11111u, 0, 0xFFC12345u }, { "vsubfp", ANY, 0x3F800000u, 0x7FA00001u, 0, 0x7FE00001u },
+        { "vmaddfp", ANY, 0x7FC00001u, 0x7FC00002u, 0x7FC00003u, 0x7FC00001u },
+        { "vmaddfp", ANY, 0x3F800000u, 0x7F800002u, 0x7FC00003u, 0x7FC00002u },
+        { "vmaddfp", ANY, 0x3F800000u, 0x3F800000u, 0x7F800003u, 0x7FC00003u },
+        { "vmaddfp", ANY, 0x7F800000u, 0x7FC00002u, 0x00000000u, 0x7FC00002u },
+        { "vnmsubfp", ANY, 0x3F800000u, 0x7F800002u, 0xFFC00003u, 0x7FC00002u }, /* not negated */
+        { "vmaxfp", ANY, 0x7F800000u, 0xFF800007u, 0, 0xFFC00007u }, { "vminfp", ANY, 0x7F800009u, 0xFFC00007u, 0, 0x7FC00009u },
+        /* one rounding: (1 + 2^-12)^2 = 1 + 2^-11 + 2^-24, a tie, which 2^-60 decides and which
+         * two roundings would lose */
+        { "vmaddfp", ANY, 0x3F800800u, 0x21800000u, 0x3F800800u, 0x3F801001u },
+        { "vmaddfp", ANY, 0x3F800800u, 0x80000000u, 0x3F800800u, 0x3F801000u },
+        { "vmaddfp", ANY, 0x3F800800u, 0xBF801000u, 0x3F800800u, 0x33800000u },   /* 2^-24 is left */
+        { "vnmsubfp", ANY, 0x3F800800u, 0x3F801000u, 0x3F800800u, 0xB3800000u },
+        { "vnmsubfp", ANY, 0x40000000u, 0x40C00000u, 0x40400000u, 0x80000000u },   /* -(6 - 6) */
+        { "vmaddfp", ANY, 0x80000000u, 0x80000000u, 0x3F800000u, 0x80000000u },   /* -0 * 1 + -0 */
+        { "vmaddfp", ANY, 0x80000000u, 0x00000000u, 0x3F800000u, 0x00000000u },
+        /* 2^-126 (1 - 2^-46): tiny before it is rounded to 2^-126 (3.2.4.6) */
+        { "vmaddfp", 0, 0x3F800001u, 0x80000000u, 0x007FFFFFu, 0x00800000u },
+        { "vmaddfp", 0, 0x1F800001u, 0x80000000u, 0x207FFFFEu, 0x00800000u },
+        { "vmaddfp", 1, 0x1F800001u, 0x80000000u, 0x207FFFFEu, 0x00000000u },
+        { "vnmsubfp", 1, 0x1F800001u, 0x80000000u, 0x207FFFFEu, 0x80000000u },
+        /* zeros in vmaxfp and vminfp */
+        { "vmaxfp", ANY, 0x80000000u, 0x00000000u, 0, 0x00000000u }, { "vmaxfp", ANY, 0x00000000u, 0x80000000u, 0, 0x00000000u },
+        { "vmaxfp", ANY, 0x80000000u, 0x80000000u, 0, 0x80000000u }, { "vminfp", ANY, 0x00000000u, 0x80000000u, 0, 0x80000000u },
+        { "vminfp", ANY, 0x80000000u, 0x00000000u, 0, 0x80000000u }, { "vminfp", ANY, 0x00000000u, 0x00000000u, 0, 0x00000000u },
+        { "vmaxfp", 0, 0x00000005u, 0x80000000u, 0, 0x00000005u }, { "vmaxfp", 1, 0x80000005u, 0x80000000u, 0, 0x80000000u },
+        { "vminfp", 1, 0x00000005u, 0x80000005u, 0, 0x80000000u }, { "vmaxfp", 1, 0x00000005u, 0xBF800000u, 0, 0x00000000u },
+        /* compares */
+        { "vcmpeqfp", ANY, 0x80000000u, 0x00000000u, 0, 0xFFFFFFFFu }, { "vcmpeqfp", ANY, 0x7FC00000u, 0x7FC00000u, 0, 0 },
+        { "vcmpeqfp", 0, 0x00000001u, 0x80000001u, 0, 0 }, { "vcmpeqfp", 1, 0x00000001u, 0x80000001u, 0, 0xFFFFFFFFu },
+        { "vcmpgtfp", 0, 0x00000001u, 0x00000000u, 0, 0xFFFFFFFFu }, { "vcmpgtfp", 1, 0x00000001u, 0x00000000u, 0, 0 },
+        { "vcmpgefp", ANY, 0x3F800000u, 0x3F800000u, 0, 0xFFFFFFFFu }, { "vcmpgefp", ANY, 0x3F800000u, 0x7FC00000u, 0, 0 },
+        { "vcmpbfp", ANY, 0x3F800000u, 0x3F800000u, 0, 0 }, { "vcmpbfp", ANY, 0xBF800000u, 0x3F800000u, 0, 0 },
+        { "vcmpbfp", ANY, 0x40000000u, 0x3F800000u, 0, 0x80000000u }, { "vcmpbfp", ANY, 0xC0000000u, 0x3F800000u, 0, 0x40000000u },
+        { "vcmpbfp", ANY, 0x00000000u, 0xBF800000u, 0, 0xC0000000u }, { "vcmpbfp", ANY, 0x7FC00000u, 0x3F800000u, 0, 0xC0000000u },
+        { "vcmpbfp", ANY, 0x3F800000u, 0xFFC00000u, 0, 0xC0000000u }, { "vcmpbfp", ANY, 0x00000000u, 0x80000000u, 0, 0 },
+        /* to integers */
+        { "vrfin", ANY, 0, 0x3F000000u, 0, 0x00000000u }, { "vrfin", ANY, 0, 0x3FC00000u, 0, 0x40000000u },
+        { "vrfin", ANY, 0, 0xC0200000u, 0, 0xC0000000u }, { "vrfin", ANY, 0, 0xBF000000u, 0, 0x80000000u },
+        { "vrfiz", ANY, 0, 0xBF7FFFFFu, 0, 0x80000000u }, { "vrfip", ANY, 0, 0xBF7FFFFFu, 0, 0x80000000u },
+        { "vrfim", ANY, 0, 0xBF7FFFFFu, 0, 0xBF800000u }, { "vrfip", ANY, 0, 0x3F800001u, 0, 0x40000000u },
+        { "vrfin", ANY, 0, 0xFF800000u, 0, 0xFF800000u }, { "vrfim", ANY, 0, 0x7F800001u, 0, 0x7FC00001u },
+        { "vrfip", 0, 0, 0x00000001u, 0, 0x3F800000u }, { "vrfip", 1, 0, 0x00000001u, 0, 0x00000000u },
+        { "vrfim", 0, 0, 0x80000001u, 0, 0xBF800000u }, { "vrfim", 1, 0, 0x80000001u, 0, 0x80000000u },
+        /* the estimates' tables 6-5 to 6-8 */
+        { "vrefp", ANY, 0, 0xFF800000u, 0, 0x80000000u }, { "vrefp", ANY, 0, 0x80000000u, 0, 0xFF800000u },
+        { "vrefp", ANY, 0, 0x00000000u, 0, 0x7F800000u }, { "vrefp", ANY, 0, 0x7F800000u, 0, 0x00000000u },
+        { "vrefp", ANY, 0, 0xFFA00000u, 0, 0xFFE00000u }, { "vrefp", ANY, 0, 0x40400000u, 0, 0x3EAAAAABu },
+        { "vrefp", 0, 0, 0x7F000000u, 0, 0x00400000u }, { "vrefp", 1, 0, 0xFF000000u, 0, 0x80000000u },
+        { "vrefp", 0, 0, 0x00400000u, 0, 0x7F000000u }, { "vrefp", 0, 0, 0x00200000u, 0, 0x7F800000u },
+        { "vrefp", 1, 0, 0x80400000u, 0, 0xFF800000u },
+        { "vrsqrtefp", ANY, 0, 0xFF800000u, 0, 0x7FC00000u }, { "vrsqrtefp", ANY, 0, 0xBF800000u, 0, 0x7FC00000u },
+        { "vrsqrtefp", ANY, 0, 0x80000000u, 0, 0xFF800000u }, { "vrsqrtefp", ANY, 0, 0x00000000u, 0, 0x7F800000u },
+        { "vrsqrtefp", ANY, 0, 0x7F800000u, 0, 0x00000000u }, { "vrsqrtefp", ANY, 0, 0x7F812345u, 0, 0x7FC12345u },
+        { "vrsqrtefp", ANY, 0, 0x40800000u, 0, 0x3F000000u }, { "vrsqrtefp", 0, 0, 0x80000001u, 0, 0x7FC00000u },
+        { "vrsqrtefp", 1, 0, 0x80000001u, 0, 0xFF800000u }, { "vrsqrtefp", 0, 0, 0x00080000u, 0, 0x60000000u },
+        { "vexptefp", ANY, 0, 0xFF800000u, 0, 0x00000000u }, { "vexptefp", ANY, 0, 0x80000000u, 0, 0x3F800000u },
+        { "vexptefp", ANY, 0, 0x00000000u, 0, 0x3F800000u }, { "vexptefp", ANY, 0, 0x7F800000u, 0, 0x7F800000u },
+        { "vexptefp", ANY, 0, 0xFF812345u, 0, 0xFFC12345u }, { "vexptefp", ANY, 0, 0x3F000000u, 0, 0x3FB504F3u },
+        { "vexptefp", ANY, 0, 0xC2FC0000u, 0, 0x00800000u }, { "vexptefp", ANY, 0, 0x42FE0000u, 0, 0x7F000000u },
+        { "vexptefp", ANY, 0, 0x43000000u, 0, 0x7F800000u }, { "vexptefp", ANY, 0, 0x7F7FFFFFu, 0, 0x7F800000u },
+        { "vexptefp", ANY, 0, 0xFF7FFFFFu, 0, 0x00000000u }, { "vexptefp", 0, 0, 0xC3150000u, 0, 0x00000001u },
+        { "vexptefp", 1, 0, 0xC2FE0000u, 0, 0x00000000u }, { "vexptefp", 0, 0, 0xC3160000u, 0, 0x00000000u },
+        { "vlogefp", ANY, 0, 0xFF800000u, 0, 0x7FC00000u }, { "vlogefp", ANY, 0, 0xBF800000u, 0, 0x7FC00000u },
+        { "vlogefp", ANY, 0, 0x80000000u, 0, 0xFF800000u }, { "vlogefp", ANY, 0, 0x00000000u, 0, 0xFF800000u },
+        { "vlogefp", ANY, 0, 0x7F800000u, 0, 0x7F800000u }, { "vlogefp", ANY, 0, 0x7F800001u, 0, 0x7FC00001u },
+        { "vlogefp", ANY, 0, 0x3F800000u, 0, 0x00000000u }, { "vlogefp", ANY, 0, 0x41000000u, 0, 0x40400000u },
+        { "vlogefp", 0, 0, 0x00000001u, 0, 0xC3150000u }, { "vlogefp", 1, 0, 0x00000001u, 0, 0xFF800000u },
+        { "vlogefp", 0, 0, 0x80000001u, 0, 0x7FC00000u }, { "vlogefp", 1, 0, 0x80000001u, 0, 0xFF800000u },
+    };
+    /* the conversions, with their scale; the last column says whether SAT is set */
+    static const struct { const char *name; unsigned scale; uint32_t b, r; bool sat; } u[] = {
+        { "vcfux", 0, 0xFFFFFFFFu, 0x4F800000u, false }, { "vcfsx", 0, 0xFFFFFFFFu, 0xBF800000u, false },
+        { "vcfux", 31, 0x80000000u, 0x3F800000u, false }, { "vcfsx", 31, 0x80000000u, 0xBF800000u, false },
+        { "vcfux", 0, 0x01000001u, 0x4B800000u, false }, { "vcfux", 1, 0x01000003u, 0x4B000002u, false },   /* ties */
+        { "vcfux", 7, 0, 0, false }, { "vcfsx", 31, 1, 0x30000000u, false },
+        { "vctsxs", 0, 0x4EFFFFFFu, 0x7FFFFF80u, false }, { "vctsxs", 0, 0x4F000000u, 0x7FFFFFFFu, true },
+        { "vctsxs", 0, 0xCF000000u, 0x80000000u, false }, { "vctsxs", 0, 0xCF000001u, 0x80000000u, true },
+        { "vctsxs", 0, 0xBFC00000u, 0xFFFFFFFFu, false }, { "vctsxs", 1, 0xBFC00000u, 0xFFFFFFFDu, false },
+        { "vctsxs", 31, 0xBF800000u, 0x80000000u, false }, { "vctsxs", 31, 0x3F800000u, 0x7FFFFFFFu, true },
+        { "vctsxs", 31, 0x7F000000u, 0x7FFFFFFFu, true }, { "vctsxs", 5, 0xFF800000u, 0x80000000u, true },
+        { "vctsxs", 5, 0x7F800000u, 0x7FFFFFFFu, true }, { "vctsxs", 5, 0xFFC00000u, 0, false }, { "vctsxs", 5, 0x7F800001u, 0, false },
+        { "vctuxs", 0, 0x4F7FFFFFu, 0xFFFFFF00u, false }, { "vctuxs", 0, 0x4F800000u, 0xFFFFFFFFu, true },
+        { "vctuxs", 0, 0xBF7FFFFFu, 0, false }, { "vctuxs", 0, 0xBF800000u, 0, true }, { "vctuxs", 1, 0xBF000000u, 0, true },
+        { "vctuxs", 4, 0x80000000u, 0, false }, { "vctuxs", 31, 0x007FFFFFu, 0, false }, { "vctuxs", 0, 0x80000001u, 0, false },
+        { "vctuxs", 9, 0xFF800000u, 0, true }, { "vctuxs", 9, 0x7F800000u, 0xFFFFFFFFu, true }, { "vctuxs", 9, 0x7FFFFFFFu, 0, false },
+    };
+    uam_machine *m = vec_machine(jit);
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(t) + UAM_ARRAY_LEN(u); k++) {
+        const bool conv = k >= UAM_ARRAY_LEN(t);
+        const unsigned n = conv ? k - (unsigned)UAM_ARRAY_LEN(t) : k;
+        const char *name = conv ? u[n].name : t[n].name;
+        const struct op *o = ops;
+        while (o < ops + N_OPS && strcmp(o->name, name))
+            o++;
+        CHECK(o < ops + N_OPS, "%s is in the table", name);
+        if (o == ops + N_OPS)
+            continue;
+        const uint32_t a = conv ? 0 : t[n].a, b = conv ? u[n].b : t[n].b, c = conv ? 0 : t[n].c, r = conv ? u[n].r : t[n].r;
+        for (uint32_t nj = 0; nj < 2; nj++) {
+            if (!conv && t[n].nj != ANY && t[n].nj != nj)
+                continue;
+            set_vr(m, 1, words(a, a, a, a));
+            set_vr(m, 3, words(b, b, b, b));
+            set_vr(m, 4, words(c, c, c, c));
+            uam_cpu_reg_write(cpu0(m), OFF_VSCR, 32, nj << 16);
+            exec1(m, conv ? enc(o, 2, u[n].scale, 3, 0) : o->insn);
+            eqv(m, 2, words(r, r, r, r), name, k);
+            EQ64(uam_cpu_reg_read(cpu0(m), OFF_VSCR, 32), nj << 16 | (conv && u[n].sat), name);
+        }
+    }
+
+    /* CR6 of the record forms: each word alone in or out */
+    set_vr(m, 3, words(0x3F800000u, 0x3F800000u, 0x3F800000u, 0x3F800000u));
+    for (unsigned y = 0; y < 16; y++) {
+        const uint32_t in = 0x3F800000u, out = 0xC0000000u;   /* 1; -2: less, not equal, out of bounds */
+        set_vr(m, 1, words(y & 1 ? in : out, y & 2 ? in : out, y & 4 ? in : out, y & 8 ? in : out));
+        for (unsigned k = 0; k < N_OPS; k++) {
+            const struct op *o = &ops[k];
+            if (!op_float_compares(o) || !(o->insn & VXR_RC) || o->kind == O_FGT)
+                continue;
+            exec1(m, o->insn);
+            EQ64(uam_cpu_reg_read(cpu0(m), OFF_CR(6), 8),
+                 o->kind == O_FBOUNDS ? (y == 15 ? 2u : 0u) : y == 15 ? 8u : y == 0 ? 2u : 0u, o->name);
+        }
+    }
+
+    /* how far the estimates may be off (6, vrefp, vrsqrtefp, vexptefp, vlogefp) */
+    const uint32_t est[] = { VX(266, 5, 0, 3), VX(330, 6, 0, 3), VX(394, 7, 0, 3), VX(458, 8, 0, 3) };
+    const uint32_t at = exec(m, est, 4);
+    for (unsigned p = 0; p < 4000; p++) {
+        const uint32_t r = rnd(), x = p & 1 ? (r & 0x007FFFFFu) | (1 + (rnd() >> 8) % 252) << 23
+                                            : of_f((float)(int32_t)r * 0x1p-25f);
+        set_vr(m, 3, words(x, x, x, x));
+        again(m, at, 4);
+        double g[4];
+        for (unsigned i = 0; i < 4; i++) {
+            const vec v = get_vr(m, 5 + i);
+            g[i] = to_f((uint32_t)elem(&v, 0, 32, false));
+        }
+        const double d = to_f(x);
+        if (d == 0)
+            continue;
+        CHECK(fabs(g[0] * d - 1) <= 1.0 / 4096, "vrefp of %08x", x);
+        CHECK(d < 0 || fabs(g[1] * sqrt(d) - 1) <= 1.0 / 4096, "vrsqrtefp of %08x", x);
+        CHECK(fabs(d) > 125 || fabs(g[2] / exp2(d) - 1) <= 1.0 / 16, "vexptefp of %08x", x);
+        CHECK(d < 0 || fabs(g[3] - log2(d)) <= 1.0 / 32, "vlogefp of %08x", x);
+        CHECK(d < 0 || fabs(d - 1) <= 1.0 / 8 || fabs(g[3] / log2(d) - 1) <= 1.0 / 8, "vlogefp of %08x: relative", x);
     }
     tm_free(m);
 }
@@ -1441,8 +1863,9 @@ static uint32_t step(model *s, const uint32_t *offs)
     }
     if (what > 14) {
         const struct op *p = &ops[rnd() % N_OPS];
-        /* a splat's element number is where vA is, vsldoi's count where vC is */
-        const uint32_t insn = enc(p, d, p->kind == O_SPLAT ? rnd() % 32 : a, b, p->kind == O_SLDOI ? rnd() % 16 : c);
+        /* a splat's element number and a conversion's scale are where vA is, vsldoi's count where vC is */
+        const uint32_t insn = enc(p, d, p->kind == O_SPLAT || op_scaled(p) ? rnd() % 32 : a, b,
+                                  p->kind == O_SLDOI ? rnd() % 16 : c);
         s->v[d] = op_model(p, insn, s->v[a], s->v[b], s->v[c], &s->vscr, &s->cr6);
         return insn;
     }
@@ -1465,7 +1888,7 @@ static void test_random(bool jit)
         model s;
         uint32_t offs[8], code[24];
         for (unsigned n = 0; n < NR; n++) {
-            s.v[n] = words(rnd(), rnd(), rnd(), rnd());
+            s.v[n] = round & 1 ? float_operand(rnd() % 4) : rnd_vec();
             set_vr(m, n, s.v[n]);
         }
         for (unsigned k = 0; k < 64; k++)
@@ -1641,6 +2064,8 @@ int main(void)
         test_whole_shifts(jit);
         test_wide(jit);
         test_wide_written_out(jit);
+        test_float(jit);
+        test_float_written_out(jit);
         test_unaligned(jit);
         test_aliases(jit);
         test_helper_state(jit);
@@ -1649,6 +2074,7 @@ int main(void)
         test_config(jit);
     }
     test_debugger();
+    printf("test_ppc_vec: digest of the floating point 0x%016llx\n", (unsigned long long)f_digest);
     printf("test_ppc_vec: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

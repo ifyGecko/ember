@@ -30,9 +30,11 @@
  *
  * The vector facility (AltiVec) is a descriptor of its own, uam_isa_ppc32v: the classic
  * processor with 32 vector registers of 128 bits, the VSCR and VRSAVE (SPR 256), MSR[VEC]
- * and the vector-unavailable interrupt (0xF20). Its instructions are implemented but the
- * floating-point ones, which are illegal so far; the data-stream touches are no-ops. The
- * unaligned loads and stores of some implementations are an extra (uam_ppc_config.extras).
+ * and the vector-unavailable interrupt (0xF20). All its instructions are implemented; the
+ * data-stream touches are no-ops. The unaligned loads and stores of some implementations are
+ * an extra (uam_ppc_config.extras). The floating point is exact and the same on every host,
+ * in both modes of VSCR[NJ]; the estimates are accurate values (docs/uam-isa.md 10c), which
+ * no processor's need equal.
  * What the architecture leaves undefined: the elements an element load does not name become
  * 0, vsl and vsr take their count from vB's last byte alone, the VSCR's reserved bits stay
  * 0, and the VSCR is 0 after reset. On uam_isa_ppc32 every vector instruction is illegal.
