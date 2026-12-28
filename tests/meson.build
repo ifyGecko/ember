@@ -1751,6 +1751,10 @@ if have_rv
     'sym:work', '-b', 'rv32-gfx-test', '--fuzz-input', 'mem:0x80f00000,max=4'],
     suite: ['fuzz', 'gfx'], kwargs: std)
 endif
+# The same streams drawn with the host's GPU, where uam-gfx-view was built.
+if gfx_view_ok
+  subdir('gfx-view')
+endif
 # Harts whose caches are kept, on self-checking images made for it (kept out of the identity
 # gate's table): PAE paging with global pages under three roots (firmware-x86/pae.asm), and
 # four MIPS processors with three address spaces each (firmware-mips/tlbsmp.c; on the
