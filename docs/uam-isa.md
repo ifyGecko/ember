@@ -1071,6 +1071,12 @@ PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32
   and rotates by element. It reads and writes the vector registers, VSCR[SAT] and CR6 in the
   register file itself. For `vsl` and `vsr` the architecture leaves the result undefined
   unless every byte of vB has the same three low bits; here the last byte's always count.
+- **Vector permutes, packs and multiplies: the same rule.** What moves elements by fixed
+  distances is pure ops on the halves: `vsldoi`, `vsplt*`, the merges and the unpacks of signed
+  elements (a word's elements are moved apart by shift-or-mask steps, 16 bits, then 8), the
+  modulo packs (the same steps backwards). The helper has `vperm`, the saturating and pixel
+  packs, the pixel unpacks, the multiplies, multiply-sums and sums across. A sum is exact until
+  it is whole; only then does it saturate or wrap.
 
 ## 10d. Two address spaces and registers in memory (8-bit AVR)
 
