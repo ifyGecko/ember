@@ -1643,7 +1643,7 @@ if have_ppc64
       output: name + '.elf', input: files('firmware-ppc64/start.S', 'bench/fbench.c'),
       depend_files: files('firmware-ppc64/link.ld'),
       command: [ppc_gcc, '-m64', '-mbig-endian', '-mabi=elfv2', '-mcmodel=medium', '-mcpu=powerpc64', '-mno-vsx',
-        '-Wa,-mregnames', fb_cflags, v[0],
+        '-Wa,-mregnames', fb_cflags, '-g0', v[0],   # -g0: -mregnames warns about debug info
         '-Wl,-T,' + src_root / 'tests/firmware-ppc64/link.ld', '@INPUT@', '-o', '@OUTPUT@'])
     firmware_all += fb_img
     fb_rows += [['ppc64', name, 'ppc64-ref', fb_img, v[1], v[2]]]
