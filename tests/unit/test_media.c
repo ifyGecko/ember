@@ -1,14 +1,14 @@
 /*
- * test_media.c - The media base (uam/media.h, REDESIGN 25.6), without a guest. A scripted device with two drives notes every `done` and `changed`: requests
- * that end inside the call and by the timer, at their ticks and in their order, what a read
- * brings and when a write arrives, requests made inside `done`, what is refused at once, what is
- * dropped; a change of medium with requests waiting, by the run and from outside it, over a
- * reset, asked for inside a callback; a device in a slot, whose media change while it is out;
- * what building refuses, each with its line; snapshots with requests in flight, changes to
- * come and media written to, restored over other states, into a fresh machine, partially,
- * refused by a drive of other media; the bytes of a drive at rest. Then the test device
- * (boards/disk.h): its registers, and a script of requests and changes cut by a snapshot at
- * every tick.
+ * test_media.c - The media base (uam/media.h, REDESIGN 25.6), without a guest. A scripted
+ * device with two drives notes every `done` and `changed`: requests that end inside the call
+ * and by the timer, at their ticks and in their order, what a read brings and when a write
+ * arrives, requests made inside `done`, what is refused at once, what is dropped; a change of
+ * medium with requests waiting, by the run and from outside it, over a reset, asked for inside
+ * a callback; a device in a slot, whose media change while it is out; what building refuses,
+ * each with its line; snapshots with requests in flight, changes to come and media written to,
+ * restored over other states, into a fresh machine, partially, refused by a drive of other
+ * media; the bytes of a drive at rest. Then the test device (boards/disk.h): its registers,
+ * and a script of requests and changes cut by a snapshot at every tick.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -91,7 +91,7 @@ static void note(const char *fmt, ...)
 
 #define SS 512u
 
-/* ---- the scripted device ------------------------------------------------------------------ */
+/* ---- the scripted device ------------------------------------------------------------------- */
 
 /* Two drives, "a" and "b"; every callback a note: "a7=OK:31@120;" is request 7 of a, ended well
  * at tick 120 with a sector that begins 0x31; "a!blue@130;" a change. */
@@ -272,7 +272,7 @@ static unsigned held(uam_blockdev *bd, uint64_t lba)
     return s[0];
 }
 
-/* ---- requests -------------------------------------------------------------------------------- */
+/* ---- requests ------------------------------------------------------------------------------ */
 
 static rig *g_r;
 
@@ -389,7 +389,7 @@ static void test_requests(void)
     unlink(path);
 }
 
-/* ---- changes ----------------------------------------------------------------------------------- */
+/* ---- changes ------------------------------------------------------------------------------- */
 
 static void then_change(probe *p, uint32_t tag)
 {
@@ -510,7 +510,7 @@ static void test_outside(void)
     uam_world_free(r.w);
 }
 
-/* ---- in a slot ------------------------------------------------------------------------------------ */
+/* ---- in a slot ----------------------------------------------------------------------------- */
 
 static void test_slot(void)
 {
@@ -542,7 +542,7 @@ static void test_slot(void)
     uam_world_free(r.w);
 }
 
-/* ---- what is refused ---------------------------------------------------------------------------------- */
+/* ---- what is refused ----------------------------------------------------------------------- */
 
 static void test_refusals(void)
 {
@@ -606,7 +606,7 @@ static void test_refusals(void)
     uam_world_free(r.w);
 }
 
-/* ---- snapshots ------------------------------------------------------------------------------------------ */
+/* ---- snapshots ----------------------------------------------------------------------------- */
 
 /* From a state with requests in flight, a change to come and a medium out that was written to,
  * over others, and into a fresh machine: the same digest, and the same events after it. */
@@ -874,7 +874,39 @@ static void test_partial(void)
     uam_world_free(w);
 }
 
-/* ---- the test device --------------------------------------------------------------------------------------- */
+/* A machine asleep with nothing armed, in a world: a change asked of it waits for the world to wake
+ * it, and a restore drops that too. No host loop here: the run wakes it for the change alone, once. */
+static void test_asleep(void)
+{
+    uam_world *w = uam_world_new();
+    rig x = rig_add(w, "x", 30, 0), y = rig_add(w, "y", 30, 0);
+    CHECK(uam_clock_set_hz(uam_machine_clock(x.m), 1000000) == UAM_OK
+          && uam_clock_set_hz(uam_machine_clock(y.m), 1000000) == UAM_OK
+          && uam_world_seal(w) == UAM_OK, "sealed");
+    static const uint32_t sleep[2] = { 0x10500073u, 0xFFDFF06Fu };        /* wfi; j .-4 */
+    CHECK(uam_space_load_bytes(uam_machine_space(x.m), 0x80000000u, sleep, sizeof(sleep)) == UAM_OK,
+          "asleep");
+    CHECK(!uam_world_run(w, uam_machine_world_span(y.m, 50)), "a run");
+    uam_world_snapshot *ws = NULL;
+    CHECK(uam_world_snapshot_take(w, &ws) == UAM_OK, "a world snapshot");
+    uam_media *a = &x.p->a;
+    uam_blockdev *bd = NULL;
+    uint64_t when = 0;
+    for (unsigned k = 0; k < 2; k++) {   /* restored before it enters; then not */
+        CHECK(uam_media_change(a, x.blue) == UAM_OK && uam_media_asked(a, &bd, &when)
+              && bd == x.blue && when == UINT64_MAX, "waits to be woken: %llu", (unsigned long long)when);
+        if (!k)
+            CHECK(uam_world_snapshot_restore(w, ws) == UAM_OK && !uam_media_asked(a, NULL, NULL),
+                  "dropped by a restore");
+        CHECK(!uam_world_run(w, uam_machine_world_span(y.m, 100 * (k + 1))), "a run");
+        CHECK(uam_media_now(a) == (k ? x.blue : x.red) && !uam_media_asked(a, NULL, NULL),
+              "%u: what is in", k);
+    }
+    uam_world_snapshot_free(ws);
+    uam_world_free(w);
+}
+
+/* ---- the test device ----------------------------------------------------------------------- */
 
 #define DISK UINT64_C(0x10000000)
 
@@ -1023,6 +1055,7 @@ int main(void)
     test_other_media();
     test_bare();
     test_partial();
+    test_asleep();
     test_device();
     test_device_cut();
     printf("test_media: %d checks, %d failed\n", n_checks, n_failed);

@@ -7,8 +7,9 @@
 #
 # --medium beside the guest's changes: the same digest on both backends, split by snapshots with
 # requests in flight and around the changes, recorded and replayed. Changes from outside (the
-# monitor's `medium`) recorded and replayed. --plug and --medium in one run. A board of two machines, on one thread and on two, split by a world snapshot. A fuzz
-# run from a kept begin snapshot taken with a request in flight. The refusals.
+# monitor's `medium`) recorded and replayed. --plug and --medium in one run. A board of two
+# machines, on one thread and on two, split by a world snapshot. A fuzz run from a kept begin
+# snapshot taken with a request in flight. The refusals.
 set -u
 run=$1
 elf=$2

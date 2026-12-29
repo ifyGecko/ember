@@ -709,6 +709,14 @@ static bool wake(uam_world *w, uam_runner *r)
             r->n_parked--;
             any = true;
         } else if (woken || t->m->run.host_input) {
+            const bool asked = t->m->run.host_input;
+            if (asked && !t->m->run.host.poll) {
+                /* No poll takes the mark: a change asked for set it (change.h), which enters
+                 * below, or which a restore dropped. */
+                t->m->run.host_input = false;
+                if (!woken && !uam_machine_changes_wait_(t->m))
+                    continue;
+            }
             uint64_t far = 0;
             for (unsigned k = 0; k < r->n_turns; k++) {
                 uint64_t v = uam_machine_world_time(r->turns[k].m);
@@ -730,7 +738,7 @@ static bool wake(uam_world *w, uam_runner *r)
                 at = uam_clock_next(c);
             if (at > uam_clock_now(c) && at != UINT64_MAX)
                 wait_to(t->m, at);
-            if (t->m->run.host_input && uam_machine_changes_wait_(t->m))
+            if (asked && uam_machine_changes_wait_(t->m))
                 uam_machine_changes_woken_(t->m);
             t->now = uam_clock_now(c);
             t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
