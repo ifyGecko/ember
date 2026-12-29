@@ -142,6 +142,9 @@ typedef struct uam_jit_ctx {
      * fn_thunk; NULL: none), placed with the shared stubs. */
     const void             *fthunk[UAM_JIT_FTHUNKS];
     uint32_t                fp_counting;   /* uam_jit_fp_count: the routines count too */
+    /* The constants of the native V ops (jit_x86_vop.c, jit_a64_vop.c). */
+#define UAM_JIT_VCONSTS 32
+    _Alignas(16) uint8_t    vconst[UAM_JIT_VCONSTS][16];
 } uam_jit_ctx;
 
 /* The C bridges native code calls (jc first). Those returning int return 1 on a fault,
@@ -371,6 +374,19 @@ struct uam_jit {
     uint32_t     refill_cap;
     /* A COST folded into the EXIT after it (jit_cost_folds): added there to cp */
     uint32_t     cfold;
+    /* Native V ops (jit_x86_vop.c, jit_a64_vop.c). level: what the code generator may emit
+     * (UAM_JIT_V_*, jit.h). The rest is per compile: active, the block has a V op, so that
+     * jit_host_compile keeps the following true at each op; slot[r], the register file slot
+     * host vector register r equals (0xFFFF: none), held: one does; used[r], the number `now`
+     * of the V op that used r last; halves, a bit a slot: its last write was no whole one. */
+    struct {
+        unsigned  level;
+        bool      active, held;
+        uint16_t  slot[32];
+        uint32_t  now, used[32];
+        uint64_t  halves[4];
+        unsigned long n_native, n_called;   /* V ops compiled each way (uam_jit_vops) */
+    } v;
 };
 
 #define OFF(f)  ((int32_t)offsetof(uam_jit_ctx, f))
@@ -456,6 +472,25 @@ typedef struct jit_fop {
     unsigned    aw, bw;     /* the widths of a and b (c's is the op's) */
 } jit_fop;
 void     jit_fop_args(const uam_block *blk, uint32_t i, jit_fop *f);
+
+/* V ops as host instructions (jit_x86_vop.c, jit_a64_vop.c, for the code generator of the
+ * same host). jit_vop_init: the level and constants, at creation. The others are for blocks
+ * with V ops (j->v.active): _begin before the first op; _native emits V op `in`, its summary
+ * into rd, or returns false, having emitted nothing, where the level has no sequence for it:
+ * then the caller calls the operation's function and says so with _called; _put: something
+ * other than a V op writes `width` bits of the register file at `off` (a PUT, also where it
+ * is deferred); _forget: an op whose code may call C; _refill, where a call's path rejoins
+ * one without it: loads the host registers that hold slots again. */
+void     jit_vop_init(uam_jit *j, bool baseline);
+void     jit_vop_begin(uam_jit *j) __attribute__((cold));
+bool     jit_vop_native(uam_jit *j, const uam_insn *in, int rd) __attribute__((cold));
+void     jit_vop_called(uam_jit *j, const uam_insn *in) __attribute__((cold));
+void     jit_vop_put(uam_jit *j, uint32_t off, unsigned width) __attribute__((cold));
+void     jit_vop_forget(uam_jit *j) __attribute__((cold));
+void     jit_vop_refill(uam_jit *j) __attribute__((cold));
+/* After insn i of a block with V ops, emitted or deferred: the _put or _forget it calls for
+ * (jit.c). */
+void     jit_vop_after(uam_jit *j, const uam_insn *in) __attribute__((cold));
 
 /* Record an IMARK stop stub: the branch at `pos` leaves for it, at insn i of pc `pc`. */
 void     jit_stub_add(uam_jit *j, const uam_block *blk, size_t pos, uint64_t pc, uint32_t i);

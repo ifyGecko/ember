@@ -211,8 +211,11 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
              'backends', 'name',
              'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80',
              'cycles_6502', 'cycles_pic', 'record', 'video', 'bus_offsets', 'code_pages', 'reg_key']
-  test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
-    suite: 'unit', kwargs: std)
+  exe = executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep)
+  test(n, exe, suite: 'unit', kwargs: std)
+  if n == 'ppc_vec'   # its V ops on the least a host has
+    test('ppc_vec-baseline', exe, env: {'UAM_JIT_BASELINE': '1'}, suite: 'unit', kwargs: std)
+  endif
 endforeach
 # Remote windows (unit/test_remote.c), with a device of the owner that resets the reader
 # (boards/reset_peer.c); its -queued and -threaded builds below take the same sources.
@@ -492,8 +495,24 @@ test('fprofile-portable', executable('test_fprofile_portable', 'unit/test_fprofi
 # The V profile (section 7.9): every V op at every lane width against an independent model,
 # on the interpreter and the JIT, as built and optimized; V ops among reads and writes of the
 # slots they name; the IR's rules for them and the fit rule (tests/unit/test_vprofile.c).
-test('vprofile', executable('test_vprofile', 'unit/test_vprofile.c', dependencies: core_dep),
-  suite: 'unit', kwargs: std)
+# Then the same where the JIT may use less of the host: UAM_JIT_VNATIVE's levels below this
+# host's best (0: every V op a call; a host that has less runs its own level again) and the
+# baseline.
+test_vprofile = executable('test_vprofile', 'unit/test_vprofile.c', dependencies: core_dep)
+test('vprofile', test_vprofile, suite: 'unit', kwargs: std)
+vlevels = host_machine.cpu_family() == 'x86_64' ? ['0', '1', '2', '3', '4'] : ['0']
+foreach l : vlevels
+  test('vprofile-level' + l, test_vprofile, env: {'UAM_JIT_VNATIVE': l}, suite: 'unit', kwargs: std)
+endforeach
+test('vprofile-baseline', test_vprofile, env: {'UAM_JIT_BASELINE': '1'}, suite: 'unit', kwargs: std)
+# Every instruction the native V ops are made of, as a disassembler reads what the code
+# generator's encoder writes (tests/unit/vop_enc.py; no host of that kind is needed).
+objdumps = {'x86': ['objdump', 'x86_64-linux-gnu-objdump']}
+foreach a, names : objdumps
+  test('vop-enc-' + a, python, args: ['-B', files('unit/vop_enc.py'), a,
+      executable('vop_enc_' + a, 'unit/vop_enc_' + a + '.c', dependencies: core_dep), names],
+    suite: 'unit', kwargs: std)
+endforeach
 # The x86-64 JIT's native F ops (REDESIGN 20.4, 20.8) against the core: every op the native
 # path may take over aimed operands, every rule set and environment, and the cold path's
 # count where the rules send an op to the core (tests/unit/test_fp_host.c). Longer:
@@ -683,6 +702,12 @@ test('jitdiff-baseline', test_jitdiff, args: ['1000', '2'], env: {'UAM_JIT_BASEL
   suite: 'unit', kwargs: std)
 test('jitdiff-regs', test_jitdiff, args: ['1000', '3'], env: {'UAM_JIT_REGS': '1'},
   suite: 'unit', kwargs: std)
+foreach l : vlevels
+  if l != '1'   # what jitdiff-baseline runs
+    test('jitdiff-vlevel' + l, test_jitdiff, args: ['600', '1' + l], env: {'UAM_JIT_VNATIVE': l},
+      suite: 'unit', kwargs: std)
+  endif
+endforeach
 
 # test_cov_formats: the site-list and boundary readers, the coverage region's ownership and
 # the coverage formula's golden maps (tests/unit/cov_golden.txt) on every backend. With it,
@@ -1989,4 +2014,5 @@ run_target('jitdiff-soak',
     "$t" "$n" 3
     UAM_JIT_REGS=1 "$t" "$n" 4
     UAM_JIT_REGS=2 "$t" "$n" 5
+    for l in 0 1 2 3 4; do UAM_JIT_VNATIVE=$l "$t" "$n" 1$l; done
     ''', 'sh', test_jitdiff, get_option('jitdiff_blocks').to_string()])

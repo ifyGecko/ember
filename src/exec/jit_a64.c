@@ -978,6 +978,7 @@ static __attribute__((noinline, cold)) void emit_vop(uam_jit *j, const uam_insn 
     if (vi->imm != UAM_VI_NONE)
         mov_imm(j, X4, uam_vop_imm(in));
     call_bridge_(j, (const void *)e->fn, e->name);
+    j->v.n_called++;
     jit_ra_save(j, true);
     if (!uam_ref_is_none(in->dst))
         mov_rr32(j, rd, X0);

@@ -8,14 +8,15 @@
  *      slot as sixteen bytes, the most significant first, and computes each lane from its
  *      bits: edge and random lanes, every immediate, a destination that is a source,
  *      sources that are one slot, with and without the summary;
- *   3. operations among reads and writes of the slots they name, whole and in part, in the
- *      shapes in which the optimizer and the JIT move or drop register accesses, also where
- *      a run stops between them: an op they took for one that leaves the register file
- *      alone would show here;
+ *   3. every operation among reads and writes of the slots they name, whole and in part, in
+ *      the shapes in which the optimizer and the JIT move or drop register accesses and keep
+ *      slots in host registers, also where a run stops between them: an op they took for one
+ *      that leaves the register file alone would show here;
  *   4. sealing: a pass that does not know the profile is refused.
  *
  * Every block runs on the interpreter and on the JIT, as built and optimized, and the whole
- * register file is compared.
+ * register file is compared. Which operations the JIT must run as host instructions at the level it
+ * has (jit.h, UAM_JIT_V_*; UAM_JIT_VNATIVE and UAM_JIT_BASELINE lower it) is checked too.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,13 +50,13 @@ static int n_checks, n_failed;
 #define NONE UAM_REF_NONE
 #define PC0  0x1000u
 
-/* The register file: slots 0 to 7, words the blocks use beside them, and as the last slot one
+/* The register file: slots 0 to 15, words the blocks use beside them, and as the last slot one
  * at the end of what a slot number reaches. */
 #define REGFILE 4096u
 #define SLOT(n) (16u * (n))
-#define N_SLOTS 8u
-#define OFF_SUM 128u
-#define OFF_T   136u     /* eight 64-bit results of section 3 */
+#define N_SLOTS 16u
+#define OFF_T   256u     /* eight 64-bit results of section 3 */
+#define OFF_SUM 320u     /* and its summaries */
 #define LAST    255u
 
 static const uam_isa v_isa = {
@@ -453,16 +454,29 @@ static void set_slot(uint8_t *rf, unsigned n, vec v)
         rf[SLOT(n) + 15 - k] = v.b[k];
 }
 
+#define N_EDGES 12u
+static uint64_t edge(unsigned w, unsigned n)
+{
+    const uint64_t top = UINT64_C(1) << (w - 1), all = top | (top - 1);
+    const uint64_t e[N_EDGES] = { 0, 1, 2, top - 1, top, top + 1, all - 1, all, w - 1, w, w + 1, top >> (w / 2) };
+    return e[n];
+}
+static vec every(unsigned w, uint64_t x)
+{
+    vec v;
+    for (unsigned k = 0; k < 128 / w; k++)
+        set_lane(&v, w, k, (wide)x);
+    return v;
+}
+
 /* Operand kinds: lanes of edge values, of small counts, of random bits; every lane alike. */
 static vec operand(unsigned w, unsigned kind)
 {
     vec v;
     for (unsigned k = 0; k < 128 / w; k++) {
-        const uint64_t top = UINT64_C(1) << (w - 1), all = top | (top - 1);
-        const uint64_t e[] = { 0, 1, 2, top - 1, top, top + 1, all - 1, all, w - 1, w, w + 1, top >> (w / 2) };
         uint64_t x = rnd();
         if (kind == 0 || (kind == 2 && x & 0x100000))
-            x = e[(x >> 32) % UAM_ARRAY_LEN(e)];
+            x = edge(w, (x >> 32) % N_EDGES);
         else if (kind == 1)
             x = (x >> 40) % (2 * w);
         if (kind == 3 && k)
@@ -474,7 +488,29 @@ static vec operand(unsigned w, unsigned kind)
 
 static unsigned long n_runs;
 
-/* `rounds` operand sets through one operation, width and immediate. */
+/* Has the JIT host instructions for this operation at its level (docs/uam-isa.md 7.9)? */
+static bool native_here(unsigned op, unsigned w, unsigned imm)
+{
+    const unsigned level = uam_jit_vlevel(ex.jit);
+    unsigned from = 1;   /* SSE2, NEON */
+#if defined(__x86_64__)
+    if (op == UAM_V_SHL || op == UAM_V_SHR || op == UAM_V_SAR || op == UAM_V_ROTL)
+        from = w <= 16 ? UAM_JIT_V_SSSE3 : UAM_JIT_V_AVX2;
+    else if (op == UAM_V_PERM)
+        from = UAM_JIT_V_SSSE3;
+    else if (op == UAM_V_MSUM && (w == 8 ? imm == 6 : (imm & 3) == 1 || (imm & 3) == 2))
+        from = UAM_JIT_V_NEVER;
+#else
+    (void)op;
+    (void)w;
+    (void)imm;
+#endif
+    return level >= from;
+}
+
+/* `rounds` operand sets through one operation, width and immediate; with two sources, then
+ * every pair of edge values in all lanes at once (a multiply-sum's with every edge c: all its
+ * products at their extreme is a case of its own). */
 static void check_op(uam_builder *b, unsigned op, unsigned w, unsigned imm, unsigned rounds)
 {
     const uam_vopinfo *info = &uam_vopinfo_table[op];
@@ -482,6 +518,7 @@ static void check_op(uam_builder *b, unsigned op, unsigned w, unsigned imm, unsi
     static const uint8_t shapes[][4] = {
         { 0, 1, 2, 3 }, { 1, 1, 2, 3 }, { 2, 1, 2, 3 }, { 3, 1, 2, 3 }, { 4, 1, 1, 1 }, { 1, 1, 1, 1 },
         { LAST, 5, 6, 7 }, { 7, LAST, 6, LAST },
+        { 4, 1, 1, 3 }, { 4, 1, 2, 1 }, { 4, 1, 2, 2 }, { 1, 1, 1, 3 }, { 2, 1, 2, 2 }, { 3, 1, 1, 3 },
     };
     char what[96];
     snprintf(what, sizeof(what), "%s.%u imm %u", info->name, w, imm);
@@ -497,9 +534,16 @@ static void check_op(uam_builder *b, unsigned op, unsigned w, unsigned imm, unsi
             uam_put(b, 32, OFF_SUM, sum, NONE);
         uam_exit(b, NONE, uam_imm(b, PC0 + 4), UAM_EXIT_JUMP);
         code c;
+        unsigned long nat0, call0, nat, call;
+        uam_jit_vops(ex.jit, &nat0, &call0);
         if (!code_make(b, &c, what))
             return;
-        for (unsigned r = 0; r < rounds; r++) {
+        uam_jit_vops(ex.jit, &nat, &call);
+        if (have_jit)
+            CHECK(native_here(op, w, imm) ? nat == nat0 + 2 && call == call0 : nat == nat0 && call == call0 + 2,
+                  "%s: %lu native, %lu called", what, nat - nat0, call - call0);
+        const unsigned pairs = s || info->n_src < 2 ? 0 : N_EDGES * N_EDGES * (op == UAM_V_MSUM ? N_EDGES : 1);
+        for (unsigned r = 0; r < rounds + pairs; r++) {
             static uint8_t start[REGFILE], want[REGFILE];
             for (unsigned k = 0; k < REGFILE; k += 8) {
                 const uint64_t x = rnd();
@@ -511,6 +555,13 @@ static void check_op(uam_builder *b, unsigned op, unsigned w, unsigned imm, unsi
                 set_slot(start, qb, r % 5 == 4 ? slot_of(start, qa) : operand(w, kind >> 1));
             if (info->n_src > 2 && qc != qa && qc != qb)
                 set_slot(start, qc, operand(op == UAM_V_MSUM ? 32 : w, kind & 4 ? 0 : 2));
+            if (r >= rounds) {
+                const unsigned e = r - rounds;
+                set_slot(start, qa, every(w, edge(w, e % N_EDGES)));
+                set_slot(start, qb, every(w, edge(w, e / N_EDGES % N_EDGES)));
+                if (op == UAM_V_MSUM)
+                    set_slot(start, qc, every(32, edge(32, e / N_EDGES / N_EDGES)));
+            }
             uint32_t ws = 0;
             const vec v = model(op, w, imm, slot_of(start, qa), slot_of(start, qb), slot_of(start, qc), &ws);
             memcpy(want, start, REGFILE);
@@ -582,23 +633,27 @@ static void wr(uint8_t *p, unsigned n, uint64_t v) { for (unsigned k = 0; k < n;
 
 /*
  * Programs of a few instructions, each step a PUT of 1 to 8 bytes, a GET (its value kept to
- * the end and PUT in OFF_T then), or an operation, all on slots 0 to 2, so that most touch
- * bytes another did. They run whole and with every deadline, on every backend, against the
- * steps carried out one by one here: the values each GET saw and the file at the stop.
+ * the end and PUT in OFF_T then), or an operation (any, half of the time one of five; its
+ * summary PUT too, now and then), all on slots 0 to 2, so that most touch bytes another did,
+ * or in every fourth on slots 0 to 15, more than a JIT keeps in host registers. They run
+ * whole and with every deadline, on every backend, against the steps carried out one by one
+ * here: the values each GET saw and the file at the stop.
  */
 static void check_among(void)
 {
-    enum { MAX = 24 };
-    struct step { uint8_t kind, w; uint32_t off, a, b, c; uint8_t op, imm; uint64_t v; bool begins; } p[MAX];
+    enum { MAX = 40 };
+    struct step { uint8_t kind, w; uint32_t off, a, b, c; uint8_t op, imm; uint64_t v; bool begins, sum; } p[MAX];
     uam_builder b;
     uam_builder_init(&b, 64);
     unsigned stops = 0;
     for (unsigned round = 0; round < 3000; round++) {
-        const unsigned n = 4 + (unsigned)(rnd() >> 40) % (MAX - 4);
+        const bool many = round % 4 == 3;
+        const unsigned slots = many ? N_SLOTS : 3;
+        const unsigned n = many ? MAX : 4 + (unsigned)(rnd() >> 40) % 20;
         unsigned gets = 0, insns = 0;
         uam_ref got[8];
         static uint8_t start[REGFILE], want[REGFILE];
-        for (unsigned k = 0; k < 256; k += 8)
+        for (unsigned k = 0; k < OFF_SUM + 8; k += 8)
             wr(start + k, 8, rnd());
         uam_builder_begin(&b, PC0);
         for (unsigned i = 0; i < n; i++) {
@@ -610,9 +665,9 @@ static void check_among(void)
                 insns++;
             }
             s->w = (uint8_t)(8u << (r >> 8) % 4);
-            s->off = (uint32_t)(r >> 16) % 48 / (s->w / 8) * (s->w / 8);
+            s->off = (uint32_t)(r >> 16) % (16 * slots) / (s->w / 8) * (s->w / 8);
             s->v = rnd();
-            s->kind = (uint8_t)((r >> 32) % 10 < 5 ? 0 : (r >> 32) % 10 < 7 && gets < 8 ? 1 : 2);
+            s->kind = (uint8_t)((r >> 32) % 10 < (many ? 1 : 5) ? 0 : (r >> 32) % 10 < (many ? 2 : 7) && gets < 8 ? 1 : 2);
             if (s->kind == 0) {
                 uam_put(&b, s->w, s->off, uam_imm(&b, s->v & uam_mask(s->w)), NONE);
             } else if (s->kind == 1) {
@@ -621,13 +676,27 @@ static void check_among(void)
                 got[gets++] = uam_get(&b, 64, s->off);
             } else {
                 static const uint8_t ops[] = { UAM_V_ADD, UAM_V_XOR, UAM_V_SPLAT, UAM_V_SEL, UAM_V_PERM };
-                s->op = ops[(r >> 40) % UAM_ARRAY_LEN(ops)];
-                s->w = s->op == UAM_V_ADD || s->op == UAM_V_SPLAT ? 32 : s->op == UAM_V_PERM ? 8 : 64;
-                s->off = SLOT((r >> 48) % 3);
-                s->a = SLOT((r >> 50) % 3);
-                s->b = uam_vopinfo_table[s->op].n_src > 1 ? SLOT((r >> 52) % 3) : 0;
-                s->c = uam_vopinfo_table[s->op].n_src > 2 ? SLOT((r >> 54) % 3) : 0;
-                uam_vop(&b, (uam_vop_op)s->op, s->w, 0, s->off, s->a, s->b, s->c, false);
+                const uint64_t q = rnd();
+                if (q & 1) {
+                    s->op = ops[(r >> 40) % UAM_ARRAY_LEN(ops)];
+                    s->w = s->op == UAM_V_ADD || s->op == UAM_V_SPLAT ? 32 : s->op == UAM_V_PERM ? 8 : 64;
+                } else {
+                    do {
+                        s->op = (uint8_t)((rnd() >> 24) % UAM_V__COUNT);
+                        s->w = (uint8_t)(8u << (rnd() >> 24) % 4);
+                    } while (!(uam_vopinfo_table[s->op].widths & s->w / 8));
+                    do
+                        s->imm = (uint8_t)((rnd() >> 24) % 64);
+                    while (!uam_vop_imm_ok((uam_vop_op)s->op, s->w, s->imm));
+                }
+                s->sum = uam_vopinfo_table[s->op].summary && q & 2;
+                s->off = SLOT((q >> 8 & 0xFF) % slots);
+                s->a = SLOT((q >> 16 & 0xFF) % slots);
+                s->b = uam_vopinfo_table[s->op].n_src > 1 ? SLOT((q >> 24 & 0xFF) % slots) : 0;
+                s->c = uam_vopinfo_table[s->op].n_src > 2 ? SLOT((q >> 32 & 0xFF) % slots) : 0;
+                uam_ref sum = uam_vop(&b, (uam_vop_op)s->op, s->w, s->imm, s->off, s->a, s->b, s->c, s->sum);
+                if (s->sum)
+                    uam_put(&b, 32, OFF_SUM, sum, NONE);
             }
         }
         uam_imark(&b, PC0 + 4 * insns, 4);
@@ -651,8 +720,10 @@ static void check_among(void)
                     seen[g++] = rd64(want + s->off);
                 } else {
                     uint32_t sum;
-                    set_slot(want, s->off / 16, model(s->op, s->w, 0, slot_of(want, s->a / 16),
+                    set_slot(want, s->off / 16, model(s->op, s->w, s->imm, slot_of(want, s->a / 16),
                                                       slot_of(want, s->b / 16), slot_of(want, s->c / 16), &sum));
+                    if (s->sum)
+                        wr(want + OFF_SUM, 4, sum);
                 }
             }
             if (stop > insns)
@@ -727,7 +798,11 @@ int main(void)
     check_ops();
     check_among();
     check_seal();
+    unsigned long nat, call;
+    uam_jit_vops(ex.jit, &nat, &call);
     printf("test_vprofile: %lu runs%s, %d checks, %d failed\n", n_runs, have_jit ? " with the JIT" : "",
            n_checks, n_failed);
+    printf("test_vprofile: native level %u: %lu V ops compiled to host instructions, %lu to calls\n",
+           uam_jit_vlevel(ex.jit), nat, call);
     return n_failed ? 1 : 0;
 }

@@ -91,6 +91,7 @@ core_src = files('src/core/common.c', 'src/core/bus.c', 'src/core/sched.c', 'src
   'src/core/hostwait.c')
 exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'src/exec/cpu.c',
   'src/exec/jit.c', 'src/exec/jit_x86.c', 'src/exec/jit_a64.c', 'src/exec/coverage.c',
+  'src/exec/jit_x86_vop.c',
   'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/vop.c', 'src/exec/spin.c', 'src/exec/interp_cycles.c',
   'src/exec/run_cycles.c', 'src/exec/interp_bus.c',
   'src/exec/bus_timing.c', 'src/exec/stepped.c')

@@ -32,7 +32,8 @@
  * (cpu->fp.acc, last, res) must agree too.
  * Level V runs level B's blocks with V-profile ops among them (section 7.9): every
  * operation on the slots the other register accesses use, so that deferred and
- * overwritten PUTs and forwarded GETs meet them.
+ * overwritten PUTs and forwarded GETs meet them, and what calls C (which spoils the host's
+ * vector registers, spoil_vectors) comes between two uses of a slot.
  *
  *   test_jitdiff [blocks [seed]]     (default 3000 blocks, seed 1; meson compile -C build jitdiff-soak
  *                                     runs many more)
@@ -130,8 +131,29 @@ typedef struct ev { uint32_t kind, id; uint64_t a, b, h, t; } ev;   /* t: the cl
 static ev       events[MAX_EV];
 static unsigned n_ev;
 
+/* What any C function may do to the host's vector registers, and few do: other values in every
+ * one a call does not keep. Native V ops hold register file slots there. */
+static void spoil_vectors(void)
+{
+#if defined(__x86_64__)
+#define R(n) "pcmpeqd %%xmm" #n ", %%xmm" #n "\n\t"
+    __asm__ volatile(R(0) R(1) R(2) R(3) R(4) R(5) R(6) R(7) R(8) R(9) R(10) R(11) R(12) R(13) R(14) R(15)
+                     ::: "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9",
+                     "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+#undef R
+#elif defined(__aarch64__)
+#define R(n) "movi v" #n ".16b, #255\n\t"
+    __asm__ volatile(R(0) R(1) R(2) R(3) R(4) R(5) R(6) R(7) R(16) R(17) R(18) R(19) R(20) R(21) R(22) R(23)
+                     R(24) R(25) R(26) R(27) R(28) R(29) R(30) R(31)
+                     ::: "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20",
+                     "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+#undef R
+#endif
+}
+
 static void log_ev(uint32_t kind, uint32_t id, uint64_t a, uint64_t b)
 {
+    spoil_vectors();
     /* the time as a reader in the core sees it: a shadow brought up to the hart's cycles
      * first (native code leaves it behind, sched.h; uam_machine_time_sync) */
     if (cnode.cycles)
@@ -181,6 +203,7 @@ static const uam_device_ops dev_ops = {
 static uint64_t h_pure(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)env; (void)c; (void)st;
+    spoil_vectors();
     return a * 3 + b;
 }
 static uint64_t h_reads(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
@@ -1271,7 +1294,7 @@ static void gen_safe(gen *g)
         gen_fop(g);
         return;
     }
-    if (vops && chance(30)) {
+    if (vops && chance(45)) {
         gen_vop(g);
         return;
     }
