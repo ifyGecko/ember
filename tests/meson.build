@@ -11,7 +11,7 @@
 #                 step 9's bench shapes (world-threads-shapes), the determinism tester's
 #                 short mode (tester-*), a stop asked while the harts wait (stop-wait*)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
-#   mips arm x86 ppc ppc64 avr avr32 pic mcs51 pic32 6502 z80 xtensa
+#   mips arm x86 ppc ppc64 avr avr32 pic mcs51 pic32 6502 z80 xtensa spu
 #                 each ISA's firmware self-test on its reference board, every model,
 #                 interpreter and JIT
 #   mixed         an RV32 and a big-endian MIPS32 hart in one machine (tests/mixed),
@@ -141,6 +141,7 @@ subdir('firmware-mcs51')
 subdir('firmware-6502')
 subdir('firmware-z80')
 subdir('firmware-xtensa')
+subdir('firmware-spu')
 subdir('mixed')
 # alias_target needs at least one target: with no guest toolchain at all, `firmware` builds nothing.
 if firmware_all.length() > 0
@@ -185,6 +186,7 @@ summary({
   '6502 (sdas6500)': have_6502,
   'Z80 (sdasz80)': have_z80,
   'SDCC fuzz targets': sdcc.found(),
+  'SPU (spuasm)': have_spu,
   'Xtensa models': xtensa_models.length() > 0 ? ' '.join(xtensa_models) : 'none',
 }, section: 'Test firmware (a missing toolchain leaves its tests out)', bool_yn: true)
 
@@ -721,7 +723,7 @@ snapshots = []
 covs = []
 # [name, board, images (ELF, raw), environment, targets to build that are not among the images] (fuzz-check.sh)
 fuzzes = []
-# [name, board, image]: the fuzz target for the fuzz-lists checks named
+# [name, board, image[, environment]]: the fuzz target for the fuzz-lists checks named
 lists = {'formats': [], 'gen': [], 'brain': [], 'fuzz-net': [], 'parallel': [], 'uninit-net': [], 'llm': []}
 both = ['interp', 'jit']
 raw0 = ['--raw-base', '0', '--entry', '0']
@@ -1447,6 +1449,63 @@ if have_xtensa
     suite: 'xtensa', kwargs: std)
 endif
 
+# The SPU's self-test on spu-ref, with the optional compares too; four SPUs that pass a token
+# round; the kernels that time the module, a few rounds; every way to stop and its exit
+# status; gdb at the protocol, since no gdb knows the architecture.
+if have_spu
+  spu_dfcmp = ['-o', 'dfcmp=1']
+  spu_four = ['-o', 'cpus=4', '--image', 'spu=' + fw_spu['smptest.elf'].full_path()]
+  spu_unit = ['-o', 'clock=unit']
+  runs += [
+    ['spu', 'selftest', uam_run, ['-b', 'spu-ref', '--stats'], fw_spu['selftest.elf'], both],
+    ['spu', 'selftest-dfcmp', uam_run, ['-b', 'spu-ref', '--stats'] + spu_dfcmp, fw_spu['selftest-dfcmp.elf'], both],
+    ['spu', 'smptest', uam_run, ['-b', 'spu-ref'] + spu_four, fw_spu['smptest.elf'], both],
+    ['spu', 'smptest-unit', uam_run, ['-b', 'spu-ref'] + spu_four + spu_unit, fw_spu['smptest.elf'], both],
+  ]
+  snapshots += [
+    ['spu-selftest', uam_run, 'spu-ref', fw_spu['selftest.elf'], ['1', '700', '1400', '1700', '1760', '1900']],
+    ['spu-selftest-dfcmp', uam_run, 'spu-ref', fw_spu['selftest-dfcmp.elf'], ['777', '1300', '--'] + spu_dfcmp],
+    ['spu-smptest', uam_run, 'spu-ref', fw_spu['smptest.elf'],
+     ['1', '50000', '120001', '--'] + spu_four + ['--quantum', '97']],
+    ['spu-smptest-unit', uam_run, 'spu-ref', fw_spu['smptest.elf'],
+     ['50000', '120001', '--'] + spu_four + ['--quantum', '97'] + spu_unit],
+  ]
+  foreach k : ['int', 'shuffle', 'float']
+    image = fw_spu['bench-' + k + '.elf']
+    runs += [['spu', 'bench-' + k, uam_run, ['-b', 'spu-ref', '--stats'], image, both]]
+    snapshots += [['spu-bench-' + k, uam_run, 'spu-ref', image, ['3000', '40001']]]
+  endforeach
+  foreach n, e : spu_exits
+    foreach mode : both
+      test('exit-' + n + '-' + mode, sh,
+        args: [files('expect-exit.sh'), e[1], uam_run, '-b', 'spu-ref'] + (mode == 'jit' ? ['--jit'] : [])
+          + [fw_spu['exit-' + n + '.elf']], suite: 'spu', kwargs: std)
+    endforeach
+  endforeach
+  test('gdb-spu', python,
+    args: [files('gdb/spu-gdb-check.py'), uam_run, fw_spu['selftest.elf'], fw_spu['smptest.elf']],
+    suite: 'gdb', kwargs: std)
+  test('spu-tools', python,
+    args: [files('runner/spu-tools-check.py'), uam_run, uam_mon, fw_spu['selftest.elf'], fw_spu['fuzztarget.elf']],
+    suite: 'runner', kwargs: std)
+  test('insn-limit-spu', sh,
+    args: [files('runner/insn-limit-check.sh'), uam_run, 'spu-ref', fw_spu['smptest.elf'], '0',
+      '--image', 'spu=' + fw_spu['smptest.elf'].full_path()],
+    suite: 'runner', kwargs: std)
+  covs += [
+    ['spu-selftest', 'spu-ref', fw_spu['selftest.elf'], []],
+    ['spu-smptest', 'spu-ref', fw_spu['smptest.elf'], ['--'] + spu_four],
+  ]
+  # The planted bugs end in halts, which are traps; there is no handler behind them.
+  spu_fuzz_env = no_traps + {'FUZZ_CHECK_ARGS': '--fuzz-crash-exc trap', 'FUZZ_CHECK_FAULT': 'trap'}
+  fuzzes += [['spu', 'spu-ref', [fw_spu['fuzztarget.elf'], fw_spu['fuzztarget.bin']], spu_fuzz_env, []]]
+  test('uninit-spu', sh, args: [uninit_check, uam_run, 'spu-ref', fw_spu['fuzztarget.elf'], '0x20000'],
+    suite: 'fuzz', kwargs: std)
+  foreach k : ['formats', 'brain', 'fuzz-net', 'llm']
+    lists += {k: lists[k] + [['spu', 'spu-ref', fw_spu['fuzztarget.elf'], spu_fuzz_env]]}
+  endforeach
+endif
+
 # The out-of-tree example board (examples/external-board), configured and built as an
 # external project would (build-external.sh): with ember as its subproject, the layout
 # every board project uses, and against this build's ember through pkg-config, as with an
@@ -1890,7 +1949,7 @@ foreach kind, rows : lists
   foreach l : rows
     test(kind + '-' + l[0], sh,
       args: [files('fuzz/' + kind + '-check.sh'), uam_run, l[1], l[2]],
-      suite: 'fuzz-lists',
+      env: l.get(3, {}), suite: 'fuzz-lists',
       kwargs: kind == 'formats' or kind == 'gen' ? std : alone)
   endforeach
 endforeach
