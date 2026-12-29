@@ -81,20 +81,6 @@
         if (uam_sched_now(x->sched) >= tlimit)
             return UAM_STOP_TIME_LIMIT;
 
-        /* Keep the JIT data-TLB coherent with the bus: any mapping, code-page or
-         * ROMD change bumps bus->direct_gen. (A translation change drops what it must
-         * itself: uam_cpu_xlate_changed all of it, uam_cpu_xlate_changed_page a page.) */
-        if (x->jit && cpu->bus->direct_gen != x->seen_dgen) {
-            uam_cpu_dtlb_flush(cpu);
-            x->seen_dgen = cpu->bus->direct_gen;
-            x->seen_wgen = cpu->bus->write_gen;
-        } else if (x->jit && cpu->bus->write_gen != x->seen_wgen) {
-            /* Direct write access was withdrawn (dirty tracking starts over: a snapshot
-             * taken or restored); what is mapped where did not change, loads keep theirs. */
-            uam_cpu_dtlb_flush_writes(cpu);
-            x->seen_wgen = cpu->bus->write_gen;
-        }
-
         /* 1. Time: fire due timers. Host input is polled periodically. A timer
          * that keeps re-arming itself in the past fills the firing budget:
          * go round again, so that stop requests (signals) are still seen. (Several harts on
@@ -228,6 +214,22 @@
             if (cpu->pc != pc || uam_run_stop_asked(c) || c->reset_request || c->smp_resync
                 || x->fault_stop)
                 continue;
+        }
+
+        /* Keep the JIT data-TLB coherent with the bus: any mapping, code-page or
+         * ROMD change bumps bus->direct_gen. Here, after everything above that may make
+         * one (a timer that switches a region, the host poll, a hook), and before native
+         * code runs. (A translation change drops what it must
+         * itself: uam_cpu_xlate_changed all of it, uam_cpu_xlate_changed_page a page.) */
+        if (x->jit && cpu->bus->direct_gen != x->seen_dgen) {
+            uam_cpu_dtlb_flush(cpu);
+            x->seen_dgen = cpu->bus->direct_gen;
+            x->seen_wgen = cpu->bus->write_gen;
+        } else if (x->jit && cpu->bus->write_gen != x->seen_wgen) {
+            /* Direct write access was withdrawn (dirty tracking starts over: a snapshot
+             * taken or restored); what is mapped where did not change, loads keep theirs. */
+            uam_cpu_dtlb_flush_writes(cpu);
+            x->seen_wgen = cpu->bus->write_gen;
         }
 
         /* 5. Find or translate the block. */

@@ -11,7 +11,8 @@
  * re-enables (DI/EI) while a CP0 timer fires, and an MMIO device. Between runs the
  * host rewrites code, adds and removes PC hooks, and takes and restores snapshots.
  * A last check stores into the page of the block being run just after that page
- * became a code page. And a stop requested from a signal handler must end a run of
+ * became a code page. A region switched between two blocks (by a timer, by a pc hook) is
+ * what the next access sees. And a stop requested from a signal handler must end a run of
  * native code that never calls out of it, and a code arena recycled many times while
  * blocks are linked must change nothing.
  */
@@ -544,6 +545,92 @@ static void test_store_to_new_code_page(void)
 }
 
 /*
+ * A RAM switched on and off over another between blocks, by a timer every `period` ticks or
+ * by a pc hook at the loop's head: the loop counts in a word of whichever is there, and the
+ * data TLB must not serve one more pass from the one that was. (The run loop makes it
+ * coherent after the timers, the host poll and the hooks, not before them.)
+ */
+typedef struct switcher {
+    uam_machine *m;
+    uam_region  *top;
+    uam_timer    t;
+    uint32_t     period, n;
+} switcher;
+
+static void switch_now(switcher *s)
+{
+    uam_space_region_enable(uam_machine_space(s->m), s->top, s->top->disabled);
+    s->n++;
+}
+
+static void switch_timer(void *ctx)
+{
+    switcher *s = ctx;
+    uam_clock *c = uam_machine_clock(s->m);
+    switch_now(s);
+    uam_clock_arm(c, &s->t, uam_clock_now(c) + s->period);
+}
+
+static uam_hook_action switch_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    (void)cpu; (void)pc;
+    switcher *s = ctx;
+    if (++s->period % 7 == 0)
+        switch_now(s);
+    return UAM_HOOK_CONTINUE;
+}
+
+static void test_switched_region(void)
+{
+    const uint32_t B = 0x80000000u, W = 0x40000u;
+    const uint32_t prog[] = {
+        LUI(S0, 0x8004),
+        LW(T1, 0x100, S0), ADDIU(T1, T1, 1), SW(T1, 0x100, S0),   /* B+4 */
+        ADDU(T2, T2, T1), BEQ(ZERO, ZERO, B + 20, B + 4), 0,
+    };
+    for (uint32_t period = 0; period < 40; period++) {   /* 0: the hook */
+        uint64_t want[3] = { 0 };
+        for (mode md = INTERP; md <= JIT_CHAIN; md++) {
+            uam_machine *m = tm_new_order(&uam_isa_mips32, true);
+            if (!m)
+                exit(1);
+            uam_space *sp = uam_machine_space(m);
+            switcher s = { .m = m, .period = period };
+            CHECK(uam_space_map_ram(sp, "ram", 0, 0x10000) == UAM_OK
+                  && uam_space_map_ram_ex(sp, "under", W, 0x1000, &(uam_map_attrs){ .prio = -1 },
+                                          NULL) == UAM_OK
+                  && uam_space_map_ram_ex(sp, "top", W, 0x1000, &(uam_map_attrs){ .disabled = true },
+                                          &s.top) == UAM_OK, "map");
+            put_prog(m, 0, prog, UAM_ARRAY_LEN(prog));
+            tm_seal_at(m, B);
+            if (md != INTERP)
+                CHECK(uam_machine_set_jit(m, true), "jit");
+            uam_machine_set_chain(m, md == JIT_CHAIN);
+            uam_timer_init(&s.t, switch_timer, &s);
+            if (period)
+                uam_clock_arm(uam_machine_clock(m), &s.t, 100 + period);
+            else
+                uam_exec_add_pc_hook(uam_machine_exec(m, 0), B + 4, switch_hook, &s);
+            uam_machine_run(m, 3001);
+            uint64_t got[3] = { gpr(m, T2), 0, 0 };
+            for (unsigned k = 1; k <= 2; k++) {
+                uam_space_region_enable(sp, s.top, k == 2);
+                uam_space_read(sp, W + 0x100, 4, UAM_ACC_BE, &got[k]);
+            }
+            if (md == INTERP)
+                memcpy(want, got, sizeof(want));
+            CHECK(s.n > 10 && !memcmp(want, got, sizeof(want)), "%s, switched every %u: %llu %llu "
+                  "%llu, the interpreter's %llu %llu %llu", mode_name[md], period,
+                  (unsigned long long)got[0], (unsigned long long)got[1],
+                  (unsigned long long)got[2], (unsigned long long)want[0],
+                  (unsigned long long)want[1], (unsigned long long)want[2]);
+            uam_clock_cancel(uam_machine_clock(m), &s.t);
+            tm_free(m);
+        }
+    }
+}
+
+/*
  * uam_machine_stop from a signal handler. The guest is a loop that counts in a register:
  * no device, no timer, no instruction limit, so nothing but the request brings native
  * code back to the run loop - which the JIT guarantees by bounding its chains. The
@@ -639,6 +726,7 @@ int main(void)
     test_trace_disables();
     test_stop_in_chain();
     test_store_to_new_code_page();
+    test_switched_region();
     test_async_stop();
     test_arena_recycle();
     printf("test_jit: %d/%d checks passed\n", n_checks - n_failed, n_checks);
