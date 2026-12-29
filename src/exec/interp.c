@@ -49,18 +49,6 @@ static uint64_t eval_pure(const uam_insn *in, uint64_t x, uint64_t y, uint64_t z
     abort();
 }
 
-/* A V op (docs/uam-isa.md section 7.9): its function in vop.c, on the slots; its summary, if
- * it has one. Out of line as an F op is. */
-static __attribute__((noinline)) void exec_vop(uam_cpu *cpu, const uam_insn *in, uint64_t *t)
-{
-    uint8_t *rf = cpu->regfile;
-    const uint32_t s = uam_vop_entry_of(in)->fn(rf + uam_vop_slot(in, 0), rf + uam_vop_slot(in, 1),
-                                                rf + uam_vop_slot(in, 2), rf + uam_vop_slot(in, 3),
-                                                uam_vop_imm(in));
-    if (!uam_ref_is_none(in->dst))
-        t[in->dst] = s;
-}
-
 /* An F op (docs/uam-isa.md section 7.8), insn i of the block: a call of the core's entry
  * point (uam/fp_call.h) with the hart's float context; its result. An FMA's environment is
  * the operand of the FENV right before it. Out of line: no ISA a default board runs emits
@@ -84,6 +72,31 @@ static __attribute__((noinline)) uint64_t exec_fop(uam_cpu *cpu, const uam_block
     if (!uam_ref_is_none(in->b))
         b = opnd(blk, t, in->b, op == UAM_OP_FTOI ? uam_fop_dst_width(op, W, in->aux) : W);
     return uam_fpj_entry(op, W, in->aux)(&cpu->fp, env, a, b, c, in->aux);
+}
+
+/* A V op (docs/uam-isa.md section 7.9): its function in vop.c, on the slots; its summary, if
+ * it has one. */
+static void exec_vop(uam_cpu *cpu, const uam_insn *in, uint64_t *t)
+{
+    uint8_t *rf = cpu->regfile;
+    const uint32_t s = uam_vop_entry_of(in)->fn(rf + uam_vop_slot(in, 0), rf + uam_vop_slot(in, 1),
+                                                rf + uam_vop_slot(in, 2), rf + uam_vop_slot(in, 3),
+                                                uam_vop_imm(in));
+    if (!uam_ref_is_none(in->dst))
+        t[in->dst] = s;
+}
+
+/* An op of a profile, F or V. One case of the interpreter's switch and one call for both: a
+ * second one made the compiler lay out the whole loop differently, which cost every guest
+ * 9 to 15 % (x86-64, GCC 14.2; time it before changing this or exec_fop). */
+static __attribute__((noinline)) void exec_profile_op(uam_cpu *cpu, const uam_block *blk, uint64_t *t,
+                                                      uint32_t i)
+{
+    const uam_insn *in = &blk->insn[i];
+    if (in->op == UAM_OP_VOP)
+        exec_vop(cpu, in, t);
+    else
+        t[in->dst] = exec_fop(cpu, blk, t, i);
 }
 
 /* Where the current guest instruction stands, for precise exception reports. */
@@ -424,11 +437,8 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
 
         case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
         case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
-        case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS:
-            t[in->dst] = exec_fop(cpu, blk, t, i);
-            break;
-        case UAM_OP_VOP:
-            exec_vop(cpu, in, t);
+        case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS: case UAM_OP_VOP:
+            exec_profile_op(cpu, blk, t, i);
             break;
         case UAM_OP_FENV:   /* its FMA, right after it, reads its operand */
             break;
