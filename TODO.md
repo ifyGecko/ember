@@ -207,11 +207,9 @@ replayer or media stream.
 - **`--on` and `--log-pc` hit counts are machine state**, so they change a replay's digest.
   Kept (2026-12-25): an instrument a run adds is part of it. *(seen)*
 - **Open:** per-machine `--audio`, `--video` and `--input` (23.17). *(read)*
-- **`--record` and `--replay` refuse a `--link` port of an outside hub that keeps time (exact
-  or loose), and one no recorded stream takes** (a device's own, `rv32-test`'s `msg0`): what
-  comes over it is not, or not whole, in the log (`docs/record.md` "Links and host
-  networks"). Recording them needs log entries for a port's messages, for a delivery's idle
-  round and for a message under way at a cut: step 11, stage S7 (`REDESIGN.md` 25.7). *(seen)*
+- **A link node on an outside hub that keeps time is not recorded** where its machine has several
+  harts on cycle clocks or is one of several of a world (`REDESIGN.md` 25.19, S7): refused by
+  name. Recording such a run needs the waits for grants out of the harts' turns. *(read)*
 - **Not tested:** a big-endian host; a WAV past 4 GiB; the tone device on two-hart cycle
   clocks. *(read)*
 
@@ -255,8 +253,8 @@ Next is step 11, specified in `REDESIGN.md` section 25 (2026-12-28, stages S0 to
 S0, defects first, S1, the log's format 4 and stores volatile by default, S2, slots changed
 by the run itself, S3, slots changed from outside as input a recording logs, S4, the I2C
 bus, S5, the SPI bus, S6, the media base for storage with a generic test device, and S6b, the
-floppy controller and the flash file on stores, are done, 25.19): the recording of link ports
-on a hub outside the process, which `--record` refuses until then.
+floppy controller and the flash file on stores, and S7, link nodes on a hub outside the process
+recorded and replayed without it, are done, 25.19): S8, the guides and the skills.
 
 Deferred by the owner: steps 12, 13 and 14 and the V profile until a real need; a hold per
 interrupt line and the 6502's and Z80's chip-exact items until a board depends on one; a

@@ -195,30 +195,36 @@ status: bound such a run in world time (`--max-time`) to compare them ([`threads
   the replay and sends its messages again, on the turn runner and on threads.
 - *A host network port* (`--nic net0=udp:...`, `tap:`): each frame that came is an entry. The
   replay needs the port, not the socket: `--nic net0=null`.
-- *A console or network port on a `--link` port of an outside hub that keeps no time*
-  (`free`): its bytes or frames are entries too. The replay needs a hub to connect to (the
-  port's state is part of the machine's), with nobody else on it.
-- *Refused, as the recording begins and before anything runs* (exit 2, no log made): a port
-  whose input no log can give back yet, decided from the port and its hub alone, whatever
-  the guest does:
-  - **any port on an outside hub that keeps time** (`exact` or `loose`), a console's or a
-    network port's too (`link port net0: a hub that keeps time cannot be replayed from a
-    recording yet`). Such a hub's message waits in the machine's link node for its tick, and
-    two things of that wait are state no entry holds: while the guest sleeps, each delivery is
-    an idle round more than the replay has (the stall count of the machine's snapshot); and
-    a message under way where the recording ends stands in the node's queue, in the closing
-    digest. A guest that polls, stopped with nothing under way, would replay; nothing known
-    when the recording begins tells it from the others;
-  - **a port no recorded stream takes** on an outside hub of any kind: a device's own (`msg0`
-    of `rv32-test`), or one nothing uses (`link port msg0: what a hub sends to a port no
-    recorded stream takes cannot be replayed from a recording yet`). What comes over it
-    enters the machine and is in no log.
+- *A `--link` port of an outside hub*, whatever sits on it (a console, a network port, a device's
+  own port such as `msg0` of `rv32-test`) and however the hub keeps time (`free`, `loose`,
+  `exact`): what the hub sends is recorded at the machine's link node, each message whole with
+  the tick it came and the tick it is due, and so is the hub's loss. A console or network port
+  there is fed by the node and has no entries of its own. **The replay needs no hub**: name the
+  port with the recording's bus and latency and `none` for the hub, and give the recording's
+  `--link-name`:
 
-  A replay with such a port is refused in the same words (a log an older ember recorded so, or
-  any log replayed on a hub that keeps time: use one that keeps none). A port on no hub
-  (`--link msg0=none`) is taken. Instead of a recording, run the emulations on an `exact`
-  hub again: it gives the same run each time. Log entries for these ports are step 11's
-  (`REDESIGN.md` section 12).
+  ```sh
+  uam-run -b rv32-test --link net0=unix:/tmp/hub,bus=lan,latency=50us --nic net0=link:net0 \
+      --link-name q --record session.log fw.elf
+  uam-run -b rv32-test --link net0=none,bus=lan,latency=50us --nic net0=link:net0 \
+      --link-name q --replay session.log fw.elf
+  ```
+
+  A hub named in a replay is not contacted. What the guest sends goes nowhere. A recording that
+  ended as its hub went away (exit 132) replays to the same end and the same status; one that
+  ended at `--link-stop-at` (exit 0) replays to a time limit there (124).
+- *A log an older ember made* of a console or network port on a `free` hub has those streams'
+  bytes, not the node's messages: its replay needs a hub to connect to, with nobody else on it.
+- *What a recording does to a message that has no tick of its own to wait for* (a `free` hub's,
+  or a late one on a `loose` hub): it reaches the port at the tick after the one it came in, as
+  a console's bytes do under a recorder. A message for a later tick keeps its tick.
+- *Refused, as the recording begins* (exit 2, no log made): a node on a hub that keeps time
+  whose machine has several harts on cycle clocks, or is one of several machines of a world
+  (a program's own; `uam-run` has no such run). A hub that keeps no time is taken there.
+- *A snapshot while recording* holds the messages that had come, due or not. One read after a
+  snapshot at the same tick counts as come a little later, when the clock has moved: only a
+  second snapshot taken in between is without it. A replay from that one is right; do not resume
+  a live run on a hub from it.
 
 ## Disks and flash files
 
@@ -356,9 +362,10 @@ A slot is a source of a class of its own, after the streams, and a change of one
 its own kind: time, source, the occupant's number in the order the board declares them (0:
 taken out) and its name. A drive is one too, by the name `DEVICE.DRIVE` (`disk0.a`), its entries
 of the same form: the medium's number in the order declared, and its store's name. The format
-has one more class of source, a link node, and entries for a message or a line event at it.
-Nothing records them yet; a log that holds one is refused by a replay (`the log records the
-link node n0, which this ember reads and does not replay yet`).
+has one more class of source, a link node on an outside hub (its ports with their buses and
+latencies, how the hub keeps time), and entries of two kinds for it: a message (the tick it came,
+the tick it is due, the port, its header and bytes) and a line event (the hub's loss, or a
+restore under a connected node).
 
 ```
 $ xxd session.log | head -3
@@ -389,7 +396,8 @@ part of the state.
 | a slot whose occupants the board declares otherwise | before the run (exit 2) | `the slot slot0's occupant 2 is card2 in the log, card3 in the world` (or the board's shape, above, where the bricks differ) | the recording's board and `-o` |
 | a drive whose media the board declares otherwise | before the run (exit 2) | `the drive disk0.a's medium 2 is blue in the log, green in the world`; `the log's drive disk0.a is no drive of machine main` | the recording's board and `-o` |
 | `--record --threads` | before the run (exit 2) | `recording on threads is refused, as live input is (decision 9)` | record without `--threads`, replay with it |
-| `--record` or `--replay` with a `--link` port on a hub that keeps time, or one no recorded stream takes | before the run (exit 2) | `link port net0: a hub that keeps time cannot be replayed from a recording yet` | a hub that keeps no time (`free`), or `none`; see [links](#several-harts-several-machines-threads) |
+| `--replay` with a `--link` port that is not the log's | before the run (exit 2) | `the link node q's port net0 has latency 50 us in the log, 20 us in the world`; `the log's link node q is no node of machine main`; `the link node q of machine main, on a hub, is not in the log` | the recording's `--link` options with `none` for the hub, and its `--link-name`; see [links](#several-harts-several-machines-threads) |
+| `--record` with a node on a hub that keeps time, of several harts on cycle clocks or in a world of several machines | before the run (exit 2) | `the link node q is on a hub that keeps time, and machine main has several harts on cycle clocks: such a run is not recorded (a hub that keeps no time is)` | a hub that keeps no time (`free`) |
 | `--record` or `--replay` with fuzzing | before the run (exit 2) | `a fuzz input changes the run, which then leaves the log's` | see [fuzzing](#fuzzing-and-recording) |
 | a tool's write during a replay | at the write; **exit 133** | `replay of session.log diverged: write: a memory write by the monitor` | none: the run is not the recording's from there on |
 | a digest that differs, or a stop by the guest short of the log's end (its status, a deadlock, a livelock) | at the end; **exit 133** | `replay of x.log disagrees: machine main's state digest 0x... differs from the log's 0x...`; `... stands at time 234, short of the log's end at 902` | the replay ran with something the recording did not have: an `--on` rule or a `--log-pc` (their counts are state), another option |
@@ -565,10 +573,15 @@ uam_host_destroy(host);
   snapshot; the replay begins the same way, or at a snapshot taken during the recording or a
   replay (its places put it in the middle of the log).
 - **What is watched:** `uam_recorder_watch_all` takes every stream a device took that is not
-  scripted nor on a link port of the world's own; `uam_recorder_watch` one;
+  scripted nor on a link port, and every link node on an outside hub (`uam_recorder_watch_node`
+  one; begin takes those left out); `uam_recorder_watch` one stream;
   `uam_recorder_script_spec` writes a scripted stream's spec beside its digest.
+- **A replay's link nodes:** `uam_replayer_connect(p, node)` in the place where the recording's
+  program connected the node to its hub, before the consoles, network ports and devices on its
+  ports are made. So the replayer is placed before them.
 - **The end:** a world of one machine stops at the log's end by itself (begin sets its time
-  limit unless it has an earlier one). A world of several machines is run by the caller to
+  limit unless it has an earlier one; where the recording stopped as its last entry entered, a
+  lost hub's handler asking for it, the replay stops there with `UAM_STOP_REQUEST`). A world of several machines is run by the caller to
   `uam_replayer_until(p)`, the recording's last bound, or unbounded when it ended at a stop.
 - **The result** (`uam_replay_result`): `agree`, `diverged`, `reached_end`, `ahead` (on
   threads, ended at a stop with machines ahead), `world_differs`, `differs` (the first
@@ -583,8 +596,8 @@ uam_host_destroy(host);
   `uam_host_add_input`; a recorder records it as it records a console.
 
 Refused, a `fit:` line at sealing: a recorder with the threaded runner; by
-`uam_recorder_begin` and `uam_replayer_begin`: a port on an outside hub whose input no log
-can give back ([links](#several-harts-several-machines-threads)). `UAM_NEED_RESTORABLE`
+`uam_recorder_begin`: a node on an outside hub that keeps time, of several harts on cycle
+clocks or in a world of several machines ([links](#several-harts-several-machines-threads)). `UAM_NEED_RESTORABLE`
 and the snapshot code take a world with either placed.
 
 ## Video

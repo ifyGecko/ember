@@ -12941,17 +12941,16 @@ once a message). A message is recorded whole, with its arrival and its delivery 
 | Case | Recording | Replay |
 |---|---|---|
 | **in time:** the hub keeps time and the message is due at or after now | goes into the node's queue as without a recorder; the recorder writes an entry | the message stands in the node's queue before its tick, so `deliver_t` fires at the same tick, in the same class, in the same order of ties |
-| **at once:** the hub keeps no time, or the message is late on a loose hub | kept, and handed to the port at the poll's tick plus one from an INPUT timer; the late flag kept | the same, from the log |
+| **at once:** the hub keeps no time, or the message is late on a loose hub | goes into the node's queue for the arrival's tick plus one, behind what is due there by its time, in the order it came; the late flag kept (*as landed*: 25.19, S7; not an INPUT timer) | the same, from the log |
 | **the hub is lost** | the event is handed to the ports the same way, at the next tick | the same |
 
 - **Why the idle rounds agree:** the round is counted when `deliver_t` fires while the harts
   wait. In the replay the same timer fires at the same tick. Waiting for a grant counts
   nothing in either.
-- **Arrived and not arrived.** The replay puts a message into the queue ahead of its
-  arrival; the guest cannot tell, but a snapshot could. Such a message is marked, its timer
-  is a host's (`uam_timer.host`), and a save writes only what had arrived by now. At the log's
-  end the closing record's count decides, so that the message under way at the cut is in
-  both closing digests.
+- **Arrived and not arrived** (*as landed*). The replay's queue is always a prefix of the log. A
+  host timer, in an order class of its own before the deliveries, brings the messages at the tick
+  the next is due; a save first brings those that had arrived by now, and at the log's end
+  all, so that a message under way at the cut is in both closing digests.
 - **The place** of a node is the count of messages arrived and the hash chained over them, in
   the record `replay/node:NAME`. It is the only new record, and only a recorded or replayed
   run writes it.
@@ -12963,7 +12962,8 @@ once a message). A message is recorded whole, with its arrival and its delivery 
   as well: its bytes are in the log once, as messages. So a console on a free hub is recorded
   by its node too.
 - **Not covered, still refused:** nothing by the kind of hub or port. Recording on the threaded
-  runner stays refused (23.16 decision 9).
+  runner stays refused (23.16 decision 9). *As landed*, so is a hub that keeps time where the
+  machine has several harts on cycle clocks, or is one of several machines (25.9).
 - A restore of an earlier snapshot while recording ends the log and begins the next, as now;
   the hub outside does not go back, which `docs/link.md` says already.
 
@@ -12972,6 +12972,8 @@ once a message). A message is recorded whole, with its arrival and its delivery 
 /* Record what the hub outside sends node n (bound to a machine of r's world). Before begin.
  * uam_recorder_watch_all takes every such node beside the streams. */
 uam_status uam_recorder_watch_node(uam_recorder *r, uam_link_node *n);
+/* Connect n to the replay in its hub's stead (as landed). Before what sits on its ports is made. */
+uam_status uam_replayer_connect(uam_replayer *p, uam_link_node *n);
 ```
 
 ### 25.8 The record log, format 4
@@ -13032,6 +13034,7 @@ Each names what it refuses; the text in quotes is what S8's documents show.
 | `--record` or `--replay` with a write-through store (decision 3) | before the run (exit 2) | `the store /disk writes through to its host file: a replay would start from what the recording left there; open it volatile (the default)` |
 | a replay on another image | before the run (exit 2) | `the store /disk's image differs from the log's (digest 0x..., the log's 0x...)` |
 | a replay on another node | before the run (exit 2) | `the link node n0's port net0 has latency 50 us in the log, 20 us in the world` |
+| `--record` with a node on a hub that keeps time, of several harts on cycle clocks or in a world of several machines | begin (exit 2) | `the link node n0 is on a hub that keeps time, and machine main has several harts on cycle clocks: such a run is not recorded (a hub that keeps no time is)` |
 
 ### 25.10 What is ember's and what is the board's
 
@@ -13198,11 +13201,12 @@ NVMe and IDE stay as they are.
   digest on an exact hub is the same in every run; that is argued for `--link-stop-at`, where
   everything sent has been handed over, and by reading not for a run ended by `-n` or
   `--max-time`. S7 measures it first, and corrects the document or the save. 25.7 does not
-  rest on it: the log holds the count.
+  rest on it: the log holds the count. *(Measured: it does. The document was corrected, 25.19.)*
 - **A message that arrives in the very tick of a pause.** The replay counts as arrived what the
   log has at or before now. A snapshot taken by the recording in that tick, before the message
   was read, and one taken by the replay there may differ in the queue though the runs do not.
-  Only the log's end is exact, by the closing record's count. S7 says it in `docs/record.md`.
+  *(As landed the recorder keeps what comes after a save at a tick apart until the clock has gone
+  on; what is left is in 25.18.)*
 - **Several harts in rounds on a hub that keeps time** were not studied for recording. S7 tests
   them; if a case fails and has no small fix, it is refused by name rather than run inexactly.
 - **Two frames in one poll on a free hub.** A suspicion from the clean-up stage, not confirmed:
@@ -13302,9 +13306,17 @@ What the stages find and leave, each entry saying how it is known (seen, read, n
   digests hold them and the log's do not; with the places left out they are equal. The same at
   `bb997e3`: older than S1, found by its kept logs. The document says it; nothing was changed.
   *(seen)*
-- **A message's time in a log is its arrival,** and a log's entries of one machine must not go
-  back in time: S7 writes a message handed over at once when it arrives, not when it is handed
-  over, or a console entry between the two makes the log unreadable. *(read)*
+- **A second snapshot of a recording can lack a message** (S7): one read from the hub after a snapshot
+  at the same tick, until the clock has gone on and the hub was polled again. A replay from it is right (the
+  log has the message to come); a run resumed from it on a live exact hub would miss it. *(read)*
+- **The message bar of 25.11 is missed** (S7, item 10 of its entry): the place's hash goes byte by byte,
+  which is format 4's. A hash by words would need format 5. *(seen)*
+- **A node on a hub that keeps time is not recorded** with several harts on cycle clocks, or in a world
+  of several machines. The first needs the waits for grants out of the ends of the harts'
+  turns, the second a rule for two keepers of one machine's time. *(read)*
+- **A program that runs a timed node with no host loop** gets no stall count reset at the grants a
+  replay skips over; only a recording with `uam_machine_set_max_stall` near its limit could tell.
+  *(read)*
 - **A recording of a world ended by the monitor's `quit` has no bound,** where SIGINT gives it one:
   its machines stand where host timing left them and the log closes at the earliest's time. The
   replay of a world with a busy machine then does not end by itself. No slot is needed, nor an
@@ -13714,3 +13726,79 @@ place, `15c6eef` drives at rest, `0134582` the floppy controller, `8ae5875` the 
    touched clean under the address and undefined-behaviour sanitizers, `test_record` and
    `floppy-run` under the thread sanitizer, which found a race in the first one's new device.
    Eleven planted faults were each caught.
+
+**S7** (2026-12-29, ABI 102, snapshot format 6, record log format 4; commits `f9d7742`, `9f6cdc9`,
+`7c59481`, `22e8493`, `e8b21c6`, `d147339`, `11032b6`, `5cc7ac8`,
+and this section's commit).
+
+1. *The measurement of 25.14, first.* Two `linktest` guests on an exact hub, 12 cuts, six runs of
+   each: where the guest sleeps no cut differed; where it polls frames 5 of 12 by `--max-time` and 3
+   of 12 by `-n`, where it polls words 5 and 8. What differs is the node's queue: messages come and
+   not yet due. They have to be saved, or a run resumed from there would lose them. So the document
+   was wrong and not the save: `docs/link.md` promises one digest at `--link-stop-at` (12 cuts,
+   twelve runs each, none differed) and where the guest ended its run.
+2. *The gate.* `struct uam_link_gate` (`link_route.h`), one pointer of the node, tested once in
+   `uam_link_node_input`. Under it every message goes into the node's queue, at once meaning the
+   arrival's tick plus one, not by an INPUT timer as 25.7 had it: so a snapshot of a recording holds
+   what had come, handed over or not, and the place counts what came. On a loose hub a message for
+   the very tick it comes in goes at once too, without the late flag: whether that tick's timers
+   have fired is the host's timing.
+3. *The log's order.* A message is written as it comes. The hub is not read while an entry of the
+   machine is to come at a tick already past (harts in rounds enter between turns). What is read
+   while the clock stands where the machine was just saved is kept apart and counts as come at the
+   next poll once the clock has gone on, or as it falls due. So a time in the log tells what a
+   snapshot had of what it had not. Two earlier forms, a later time given to such a message and a
+   record held back from the file, made logs the reader refuses; `test_record`'s hub, granting to
+   the very tick of a pause, found it.
+4. *The replay.* `uam_replayer_connect(p, node)`, which 25.7 did not name: a port's consoles and
+   devices read its line as they are made, before begin. The transport `"replay"` takes what is
+   sent. The queue is always a prefix of the log, brought by a host timer of the new order class
+   `UAM_TIMER_ORDER_FEED`, before the deliveries of its tick; a save first brings what had come by
+   then. A waiting machine passes over the ticks its hub had granted (`uam_run.hub_until`), as it
+   did. A log made before nodes were recorded replays on a free hub as before.
+5. *An end in an entry's tick.* The loss of a hub stops the machine as the event enters, so the log
+   ends in its last entry's tick, and a replay stopped by a time limit there never entered it. Now
+   the limit is a tick later and the replay asks for the stop as that entry enters. It holds for
+   every source.
+6. *The runner.* `--replay` contacts no hub, whatever `--link` names; `--link PORT=none` is the way
+   to write it. A lost hub gives 132 in the replay too; a recording ended by `--link-stop-at` (0)
+   replays to its time limit (124). `refused_port` and its two lines are gone.
+7. *Refused by name:* the second new row of 25.9. Several harts in rounds on instruction clocks are
+   recorded on a hub that keeps time, and are in `test_record`'s rounds; on cycle clocks their turns
+   end at every armed timer, the wait for a grant among them.
+8. *A delivery and a grant.* Where an instruction ran over both, the delivery stepped behind the
+   grant's timer, and so behind the input entries between the two; the replay, which waits for no
+   grant, handed it over first. The wait is made in the delivery's place now. Behind the guest's own
+   timers of an earlier tick it steps as before, in both runs.
+9. *Found on the way, fixed* (`f9d7742`, `9f6cdc9`): a node left alone on an exact hub never came to
+   its `--max-time`, once every other had gone; and a wait for a grant counted as a stall round, so
+   that a sleeping machine's saved state depended on the host. In a world of several machines the
+   host loop read a node from whichever machine ran; it reads it from its own machine's run, as it
+   does a console.
+10. *Figures.* `recbench --message BYTES`, best of 7 of a million, load 1.5, a message over the
+   unrecorded node, recorded and replayed: no payload 72 and 34 ns on a free hub, 61 and 22 on an
+   exact one; 64 bytes 141 and 34, 125 and 22; 1500 bytes 1623 and 110, 1603 and 85. The bar of
+   25.11 (30 ns and the copy) is missed by the place's hash: 49 bytes of the entry before the
+   payload and then the payload, about 1 ns a byte, one at a time as the format has it. Without a
+   recorder, old and new binaries side by side: a free hub 23.3 and 21.9 ns a message, an exact one
+   32.3 and 32.9 (1500 bytes: 36.5 and 35.8, 55.3 and 49.3).
+11. *Tests.* `record-link` turned from refusals into round trips: a guest that sleeps, one that
+   polls, a console and `msg0`, on a free, a loose and an exact hub, whole and cut at four times,
+   the hub killed, all replayed with no hub on both engines. `test_record` has a hub of its own in
+   its random rounds: free, loose, exact, one that goes away, beside slots, drives, harts in rounds,
+   worlds and threads, and in the snapshot and stop cases. `test_link`: the feed in the order cases,
+   and the gate alone, with two messages in one poll of a free hub (25.14's suspicion: no timer of
+   the port's is left behind), the grant run over and the messages kept. Each new piece was broken
+   on purpose and a test failed, but one: the recorder's rule for when the hub is not read, with
+   harts in rounds, whose fault no round of a thousand showed (that the node keeps to the rule is
+   tested).
+12. *Gates.* The suite 897 passed and the one expected failure; ten rounds of the world suite 90,
+   three of the cut suite 735, ten of the kept suite 180, the fuzz suite 37, the long thread suite
+   21, slot, i2c, spi and disk 38; `test_record 1000` three times and `1500` once, no failure;
+   `record-link` and `record-tick` twenty times each, and the first 120 times more, twelve at once
+   (before, one run in some forty could not connect: the script's hubs shared a socket path, and one
+   just killed removed the next one's). Every kind of hub in the snapshot cases 33000 times, no
+   failure. The world and link suites, `test_link`, `test_record` and the record scripts clean under
+   the address and undefined-behaviour sanitizers and under the thread sanitizer. Identity against
+   `3cb9d5c`: the generated code identical but for the four new rows, the base set's differences
+   those of S6b (14). Skills 198.

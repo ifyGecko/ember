@@ -104,10 +104,9 @@ another image is refused. A run that writes a host file (`-o KEY-mode=rw`, a fla
 persist=1`) is refused by `--record` and `--replay` both: drop the option.
 
 `--record --threads` is refused (live input on threads would not replay): record without
-`--threads`, replay with it. With `--link` (`references/links.md`) a console or NIC on a
-`free` hub is recorded; a port on a hub that keeps time (`exact`, `loose`) and a device's own
-port on any hub are refused, naming the port, by `--record` and `--replay` both: run the pair
-on an `exact` hub again instead, which gives the same run, or leave the port on `none`. `--record` and `--replay` are refused with fuzzing (ember-fuzz's
+`--threads`, replay with it. With `--link` (`references/links.md`) what the hub sends is
+recorded, for a console, a NIC or a device's own port, on a hub of any `--sync`. The replay needs
+no hub: the same `--link` options with `none` in the hub's place, and the same `--link-name`. `--record` and `--replay` are refused with fuzzing (ember-fuzz's
 `references/harness.md`, "Reaching the handler", has the session-to-snapshot route).
 
 ## Keys, pointer, sound and display: `--input`, `--audio` and `--video`

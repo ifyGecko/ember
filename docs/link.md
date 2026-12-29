@@ -292,8 +292,13 @@ Rules:
   restore puts it back. One machine of such a world restored alone is refused.
 - **What a node saves holds nothing of its hub's progress** (the grant it had
   reached, which on a hub of other processes the host's timing decides): a
-  restored node waits for its hub's next grant, and `--state-digest` on an
-  `exact` hub is the same in every run.
+  restored node waits for its hub's next grant. What it does hold is the messages that have
+  come and are not due yet, and how many had come when a run was cut anywhere (`-n`,
+  `--max-time`) is the host's timing: **the `--state-digest` of an `exact` hub's node is the
+  same in every run at `--link-stop-at`, and where the guest ended its run, not at any other
+  cut**. What the guest saw by then is the same at each. (Measured on two `linktest` guests: of
+  12 cuts, six runs each, 3 to 8 differed where the guest polls; none of 12 at `--link-stop-at`,
+  twelve runs each.) A recording fixes it: a replay ends in the recording's digest.
 - **Connected to an `exact` hub**: take one consistent snapshot of every node
   by stopping them all at the same link time:
 
@@ -308,17 +313,12 @@ Rules:
   exactly as the uninterrupted one would have. The hub needs no file.
 
 **Recording** (`uam-run --record`, [`record.md`](record.md#several-harts-several-machines-threads)).
-A console or network port on a `free` hub of another process is recorded and replayed.
-Refused before the run, by `--record` and `--replay` alike, naming the port:
-
-- any port on an `exact` or `loose` hub: a message waits in the node for its tick, which adds
-  an idle round where the guest sleeps, and one under way where the recording ends stands
-  in the node's queue. Both are in the machine's saved state, and in no log;
-- a port no console or network port sits on (a device's own, or one nothing takes), on any
-  hub: what it hears is in no log.
-
-A port on no hub, and the ports of a world's own machines, are not touched by this. An
-`exact` hub gives the same run again without a recording.
+What an outside hub sends a node, on whichever port and however it keeps time, is recorded at
+the node and replayed without a hub (`--link PORT=none` with the same bus, latency and
+`--link-name`): each message arrives and is delivered at the ticks it had, and the hub's loss
+too. Not taken, naming the node: a hub that keeps time where the machine has several harts on
+cycle clocks or is one of several of a world. A port on no hub, and the ports of a world's own
+machines, need nothing: what they carry the run makes again.
 
 ## Fuzzing
 
