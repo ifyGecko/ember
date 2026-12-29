@@ -65,16 +65,17 @@ own test firmware (`build/tests/firmware/`); every output shown is a real run's.
   at the monitor (`slot`), a tool or the host program (`uam_slot_change`), is input too: its
   entry is the slot, the tick it was made at and what was put in. Every slot of the board
   is recorded, nothing has to be asked for. A change the run makes itself (a device's
-  request, a rule, `--plug`) is in no log: the replay's run makes it again. A change of
+  request, a hook, `--plug`) is in no log: the replay's run makes it again. A change of
   the medium in a drive (`uam/media.h`) is treated alike: from outside (the monitor's
   `medium`, `uam_media_change`) it is an entry of the drive, by the run (`--medium`) none.
+  The guide to both is [`slots-buses-media.md`](slots-buses-media.md).
 - **How live input enters under a recorder.** Not at the host poll that read it, as without
   one, but from a timer of the taking machine one tick later, after every other timer of
   that tick, as much as the stream has room for (a console's ring, a network queue, an
   input queue); the rest is kept and the host is read no more until it has entered. So live
   input under a recorder enters a tick later than without one, which only a live run can
-  see. (A slot's change from outside enters a tick after it was asked for with a recorder and
-  without one alike.) The replay enters each entry from the same kind of timer at the same time, so the
+  see. (A change from outside of what is in a slot or a drive enters a tick after it was asked
+  for with a recorder and without one alike.) The replay enters each entry from the same kind of timer at the same time, so the
   machine meets the same input at the same point of its run on one hart, on several harts
   in rounds and on a world of several machines. On a bus-timed hart (`docs/clock.md`, "Bus
   timing") that timer, like every other, fires at the first device access at or past its
@@ -87,7 +88,8 @@ own test firmware (`build/tests/firmware/`); every output shown is a real run's.
   records on the turn runner and replays on it or on the threaded runner.
 - **What it does not.** Output is not in the log: a console's output, frames and samples
   are what the replayed run makes (the same, since the run is). A tool's write (the monitor,
-  gdb) is not in the log: refused while recording, and it ends a replay. A recording made
+  gdb) is not in the log: refused while recording, and it ends a replay. (The monitor's `slot`
+  and `medium` are no writes but input: above.) A recording made
   with one set of options replays only with options that build the same machine.
 
 ## Recording and replaying with uam-run
@@ -127,7 +129,7 @@ agrees. Typed by hand at a terminal, the session is recorded the same way: `--re
 with the default console (stdio).
 
 **What the replay needs.** The board, the options that build the machine (`-o`, `--ram`,
-`--entry`, `--mmio-rule`), the image (or `--load-snapshot` of the snapshot the log
+`--entry`, `--mmio-rule`, `--plug`, `--medium`), the image (or `--load-snapshot` of the snapshot the log
 begins from), and the same scripted consoles and input scripts. It does not need the same
 console for output: a recorded console replays on `stdio`, `stdout`, `null` or `pty`, since
 only its output goes there (`file:OUT` is a scripted console, with or without `in=`, and is
@@ -247,7 +249,8 @@ left in the file, and leave another behind it. Record on the volatile disk.
 
 The replay's place (the entries each stream has taken, and a hash chained over them) is
 state of the machine that took the stream, saved in its snapshots as `replay/NAME` by the
-recorder and the replayer alike. So a snapshot taken while recording or replaying replays
+recorder and the replayer alike (`replay/slot:NAME`, `replay/media:DEVICE.DRIVE` and
+`replay/node:NAME` for a slot, a drive and a link node). So a snapshot taken while recording or replaying replays
 from the middle of the log, and a replay can be cut, saved and run on:
 
 ```
@@ -370,8 +373,8 @@ restore under a connected node).
 ```
 $ xxd session.log | head -3
 00000000: 5541 4d52 4c4f 4700 0400 0000 0000 0000  UAMRLOG.........
-00000010: 0600 4142 4920 3935 0100 0000 0400 6d61  ..ABI 95......ma
-00000020: 696e 0800 0000 0108 0072 7633 3269 6d61  in.......rv32ima
+00000010: 0700 4142 4920 3130 3501 0000 0004 006d  ..ABI 105......m
+00000020: 6169 6e08 0000 0001 0800 7276 3332 696d  ain.......rv32im
 ```
 
 A log is tied to a board: a changed board, image or option refuses an old log (the
@@ -389,6 +392,7 @@ part of the state.
 | a log cut short or not a log | `--replay`, before the run (exit 2) | `the log short.log: truncated or corrupt (its header)` | the recording did not close it (a crash, a kill -9): record again |
 | another image, reset entry or option | before the run (exit 2) | `the world's state differs from the log's start (digest 0x..., the log's 0x...: another image, another reset entry, or options that change the machine)` | the recording's command line |
 | another board shape | before the run (exit 2) | `machine main's brick 3 is device uam,test-finisher "test" in the log, hart rv32imac "hart1" in the world` | the recording's `-o` |
+| other `--plug` or `--medium` options, or none | before the run (exit 2) | `machine main's altering instruments differ from the log's` | the recording's |
 | another script | before the run (exit 2) | `the scripted stream /input differs from the log's (keys.txt): digest 0x..., the log's 0x...` | the recording's script |
 | `--record` or `--replay` with a disk or a flash that writes its host file | before the run (exit 2) | `the store /disk (blockdev-file), taken by main/ahci, writes through to its host file: a replay would start from what the recording left there; open it volatile (the default)`; `the store /flash (blockdev-file), taken by main/flash, ...` | drop `-o KEY-mode=rw`, `-o persist=1` |
 | another disk image, or the disk in another mode | before the run (exit 2) | `the store /disk's image differs from the log's (digest 0x..., the log's 0x...)`; `the store /disk is volatile in the log, read-only in the world`; `the store /disk has 128 sectors of 512 bytes in the log, 129 of 512 in the world` | the recording's image and `-o KEY-mode` |
@@ -591,7 +595,9 @@ uam_host_destroy(host);
   `uam_replayer_compare_media(p, true)` before begin), `entries`, `entered`, `why`.
 - **A signal:** `uam_recorder_stop_input`, run on to a bound of the caller's choosing, then
   `uam_recorder_end`.
-- **Tools of a program's own** that write to a machine call `uam_record_tool_write` first.
+- **Tools of a program's own** that write to a machine call `uam_record_tool_write` first; one
+  that changes what is in a slot or a drive (`uam_slot_change`, `uam_media_change`) calls
+  `uam_record_tool_input`, which ends a replay so that the change is taken.
 - **A live source of a program's own** (a window's keys, a controller): an input stream type
   (`uam_input_new` with its ops, flagged `UAM_BRICK_NONDETERMINISTIC` or with a `live` op)
   whose poll passes events with `uam_input_push`, placed on the host loop with
@@ -946,7 +952,7 @@ the restore follow it.
 
 | Header | What |
 |---|---|
-| `uam/record.h` | `uam_world_add_recorder`, `uam_recorder_watch`, `_watch_all`, `_script_spec`, `_begin`, `_end`, `_entries`, `_log`, `_stop_input`; `uam_world_add_replayer`, `uam_replayer_begin`, `_until`, `_compare_media`, `_result`, `uam_replay_result`; `uam_record_tool_write`; the log's format |
+| `uam/record.h` | `uam_world_add_recorder`, `uam_recorder_watch`, `_watch_all`, `_watch_node`, `_script_spec`, `_begin`, `_end`, `_entries`, `_log`, `_stop_input`; `uam_world_add_replayer`, `uam_replayer_connect`, `_begin`, `_until`, `_compare_media`, `_result`, `uam_replay_result`; `uam_record_tool_write`, `uam_record_tool_input`; the log's format |
 | `uam/video.h` | `uam_video_frame`, `uam_video_frames`, `_dropped`, `uam_video_frame_digest`, `uam_video_open` and the sinks' constructors, `uam_video_digest_get`, `_marks`, `uam_video_new` for a sink of one's own |
 | `uam/dev/vga.h` | `uam_vga_presenter_create`, `uam_vga_presenter_skipped`: the VGA presenter |
 | `uam/dev/scanout.h` | `uam_scanout_presenter_create`, `uam_scanout_presenter_skipped`: a presenter of any surface in memory |
@@ -956,3 +962,4 @@ the restore follow it.
 | `uam/dev/i8042.h` | `uam_i8042_take_input` |
 | `uam/host.h` | `uam_host_add_input`, the host loop that polls live streams |
 | `uam/clock.h` | `UAM_TIMER_ORDER_INPUT`, the order class of a recorded or replayed entry's timer |
+| `uam/slot.h`, `uam/media.h` | `uam_slot_change`, `uam_media_change`: the changes a log holds |

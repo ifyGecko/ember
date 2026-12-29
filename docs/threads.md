@@ -173,6 +173,7 @@ the turn runner with the same result.
 | a live backend (a console or network port read from the host as the machine runs) taken by a device | sealing | host input arrives at host timing; scripted input (`string:`, `script:`, `file:OUT,in=FILE`) is taken, and so is a live stream a replayer replays (its input is the log's, entered by a timer of the taking machine, fired by that machine's worker) |
 | a recorder (`uam_world_add_recorder`, `uam-run --record`) | sealing | it logs host input where host timing has it enter (decision 9): record on the turn runner, replay with `--threads` |
 | the fuzz harness, the monitor, the gdb stub, the host loop (`uam_host_attach`) | when made or attached | each runs a world from one thread and stops it there; all-stop on threads is not built |
+| a change from outside of what is in a slot or a drive (`uam_slot_change`, `uam_media_change`; [`slots-buses-media.md`](slots-buses-media.md)) | the call, with a line | it enters at the time the host asks. A request of the run (`--plug`, `--medium`, a device's) is taken |
 | `uam_world_step`, `_step_until`, `_resume` | the call, with a line | the tools' calls of the turn runner |
 
 ## Running it: `uam-run --threads`

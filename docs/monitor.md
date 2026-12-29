@@ -134,7 +134,8 @@ those its board offered, run in that machine:
 
 - A command acting in a machine names it: `hart=MACHINE/HART`, `space=MACHINE/SPACE`
   (also as an item of a comma list, `guard add 0x80F00000+4:w,hart=a/hart0`), or a first
-  argument `MACHINE/NAME` of `bricks`, `dev`, `lines`, `ports`, `irq`, `reset` and of
+  argument `MACHINE/NAME` of `bricks`, `dev`, `lines`, `ports`, `irq`, `reset`, `slot`,
+  `medium` (`medium a/disk0.a -`) and of
   `send`, `expect`, `tap`, `input` (`send b/console hi`: the machine's console). Without
   one it acts in the machine of the hart the client selected (`hart b/hart0`); with
   neither, or naming two machines or one not there, it is refused with the machines:
@@ -243,7 +244,7 @@ uam-run -b BOARD --monitor-script session.log fw.bin                         # t
 ```
 
 What the log holds: `reg` and `write`, `load`, `snap`, `reset`, `irq`, `input`, `send`,
-`slot`, `link`, `rule`, `mmio-rule`, and a board's commands that say they change the
+`slot`, `medium`, `link`, `rule`, `mmio-rule`, and a board's commands that say they change the
 machine (`UAM_MONITOR_CHANGES`); before a command for another hart than the last one, a line
 `hart NAME` that selects it. Run control is not in it: the instruction counts are the
 timeline. A run that depends on the host clock (`--realtime`, a host network) does not
@@ -255,7 +256,7 @@ replay the same.
   whenever the guest idles. Commands that read or change the machine's state (registers,
   memory, `step`, `history`, `bt`, `break`, `guard`, `watch`, `rule`, `mmio-rule`) need it
   stopped and say so otherwise. `map`, `status`, `hart`, `wait`, `send`, `expect`, `tap`,
-  `slot`, `link`, `trace` (but `blocks` and `ir`) and `help` work at any time. A command sent while
+  `slot`, `medium`, `link`, `trace` (but `blocks` and `ir`) and `help` work at any time. A command sent while
   the machine runs takes effect between blocks, not at an exact instruction: `break`,
   `until` and `step` are exact.
 - **What the monitor adds stops into the monitor.** A breakpoint, guard or rule added

@@ -245,6 +245,15 @@ string:...`, `script:FILE`, `file:PATH,in=FILE`, `--input FILE`; so are `null`, 
 UAM_NEED_DETERMINISTIC, "fuzzing")` once the run is set up, so a program of its own that
 fuzzes makes the same one.
 
+**What is in a slot, a drive, a store** ([`slots-buses-media.md`](slots-buses-media.md)) goes
+back with every restore: the occupancy, the medium, the requests under way and what the guest
+wrote to a volatile store. A change the run asks for (a guest's register write, `--plug`,
+`--medium`) is part of each input it comes in: `--plug slot0=@TICK` with TICK after the begin is
+made again in every one that runs that long. A change from outside has no way in, the monitor not
+combining with fuzzing. A store that writes through to its file is refused (exit 2), since no
+restore undoes the file: `fit: main (machine) and the fuzz harness: ...`; open it volatile, as
+every store is unless asked otherwise (`-o KEY-mode=volatile`).
+
 The harness never names a device: boards publish inputs, the harness picks one by name.
 A route that cannot deliver a particular input (too long for its buffer, not in the shape
 it needs) returns `UAM_ERR_REJECTED`: that input's verdict is *rejected*, nothing runs, and

@@ -280,7 +280,8 @@ Rules:
   and each port's name is checked. Create ports before the first snapshot.
 - A machine without link ports is unchanged: its snapshots are byte for byte
   what they were.
-- **Not connected** (`none`): a snapshot is complete.
+- **Not connected** (`none`), or connected to a replay in the hub's place: a snapshot is
+  complete.
 - **Connected to a `free` or `loose` hub** of another process: a
   snapshot holds this node only. What is at the far end does not go back with
   it. On restore the device models get `UAM_LINK_EV_REWOUND` (a network port

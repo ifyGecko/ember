@@ -13,6 +13,7 @@ with one module per concern.
 - [docs/world.md](docs/world.md): boards of several machines (one process, exact time, link buses, cross wires, remote windows; `uam-run`, snapshots, the monitor, gdb and fuzzing on them; on one host thread or several)
 - [docs/clock.md](docs/clock.md): clocks: the instruction clock, cycle clocks with cost tables (`-o clock=cycle|unit`), clock nodes and rate changes, and bus timing on the 6502 and the Z80 (each device access at its cycle, wait states, DMA steals)
 - [docs/record.md](docs/record.md): recording a run's live input and replaying it (`--record`, `--replay`), and the media streams: video (`--video`, the VGA presenter), audio (`--audio`) and scripted input (`--input`)
+- [docs/slots-buses-media.md](docs/slots-buses-media.md): devices put in and taken out while the machine runs (`--plug`), I2C and SPI buses, disks whose medium is changed (`--medium`) and how a store keeps what is written
 - [docs/spu.md](docs/spu.md): the SPU and its memory flow controller: putting one in a machine, what is modelled
 - [docs/gfx.md](docs/gfx.md): 3D drawing for device models, the capture stream (`--gfx`, `uam-gfx-replay`), showing a surface;
   [docs/gfx-view.md](docs/gfx-view.md): `uam-gfx-view`, a stream drawn with the host's GPU
@@ -525,7 +526,9 @@ ones a bring-up step needs, all on stderr:
 | `console` | each line the guest prints, with the icount and pc of its first byte | lining console output up with `--trace-after`, `--snapshot-at`, `-n N -d` |
 | `dma` | every DMA transfer a device makes: `dma: r 16 0x80001720 dram+0x1720 pc=.. icount=N` | descriptor rings and buffers of network, storage and DMA engines |
 | `link` | every message a link port sends or hands to its device: `link p0 rx time=5003000 key=0x0 flags=0x0 kind=0 len=17 data=.. at=5003000 pc=.. icount=N` (times in the hub's unit: picoseconds) | what two emulations said to each other, and when (`docs/link.md`) |
-| `all` | `exc,mmio,sysreg,irq,console,dma,link` | a first look at a short run |
+| `slot` | every change of what is in a slot: `slot: slot0: card out, card2 in at tick 7000 icount=N ...` | was the card there when the driver looked (`docs/slots-buses-media.md`) |
+| `i2c`, `spi` | every start, byte and stop on an I2C bus, every select and word on an SPI bus, with the positions that answered: `i2c: i2c0: start 0x51 write: ack t1 at tick N` | a driver's transactions; an address nobody answers |
+| `all` | `exc,mmio,sysreg,irq,console,dma,link,slot,i2c,spi` | a first look at a short run |
 
 `--trace-mmio-range LO:HI` limits the `mmio` trace (and its summary) to physical addresses in
 [LO, HI); with `-t mmio-summary` it gives the summary of that range without the per-access
@@ -598,6 +601,9 @@ build/uam-run --video file:frame- fw.elf      # the board's display (a VGA prese
                                               # frame; --audio wav:out.wav its sound (docs/record.md)
 build/uam-run --record s.log fw.elf           # record the console typed (live input) to s.log, then
 build/uam-run --replay s.log fw.elf           # run it again from the log (docs/record.md)
+build/uam-run --plug slot0=card@5000 fw.elf   # put a card into the board's slot at tick 5000;
+                                              # --medium disk0.a=STORE@TICK changes a drive's
+                                              # medium (docs/slots-buses-media.md)
 build/uam-run --realtime fw.elf               # pace virtual time to the host clock
 build/uam-run --map -n 1 -b mips-ref fw.elf   # print the bus map on stderr, then run: -n 1 stops at
                                               # once (--map alone goes on; with no image the board
@@ -751,7 +757,8 @@ with fuzzing as a console script is (no board of several machines in the tree ha
 take it, so `--threads` has none to run it on). The guide is [`docs/record.md`](docs/record.md).
 
 The console and each `--nic` port are backends: bricks of the world rather than of the machine,
-named `/console` and `/PORT` (a board's disks `/KEY`), freed after the machine and in no
+named `/console` and `/PORT` (a board's disks `/KEY`, whose image files are not changed unless
+`-o KEY-mode=rw` asks for it), freed after the machine and in no
 snapshot's brick list; what a stream a device took holds undelivered is the machine's state, and a
 snapshot keeps it (the record `backend/NAME`).
 A stream whose input comes from the host as the guest runs (stdio, a pty, a socket, tap, tun, UDP,
@@ -1119,7 +1126,7 @@ architecture maps, then describe your hardware. `examples/external-board/emulati
 3. **One hardware component, one file.** Each device is a `.c` with a `.h` for its create
    function and its lines. A device includes only ember's device-side interfaces
    (`uam/common.h access.h device.h signal.h wire.h port.h clock.h backend.h chardev.h netdev.h
-   blockdev.h state.h space.h`, stock device headers `uam/dev/*.h`): never the CPU, an ISA,
+   blockdev.h media.h i2c.h spi.h state.h space.h`, stock device headers `uam/dev/*.h`): never the CPU, an ISA,
    the machine or the board. What it needs from them the board passes to its create
    function (the machine's clock, its address space for DMA, a character device, a
    callback), wires to one of its lines, or joins to one of its ports (a call with a
@@ -1188,7 +1195,8 @@ into Claude Code and Qwen Code (`--claude`, `--qwen`, or `--agents` for `~/.agen
 ```
 include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h name.h device.h signal.h
                    wire.h port.h clock.h space.h hart.h cpu.h loader.h machine.h world.h state.h
-                   snapshot.h backend.h chardev.h netdev.h link.h blockdev.h host.h debug.h
+                   snapshot.h backend.h chardev.h netdev.h link.h blockdev.h media.h slot.h
+                   i2c.h spi.h video.h audio.h input.h record.h host.h debug.h
                    gdbstub.h monitor.h runner.h boards.h pass.h instrument.h cov.h coverage.h
                    cmp.h guard.h rules.h mmio_rule.h frames.h heap.h uninit.h fuzz.h
                    fuzz_campaign.h fuzz_mutate.h fuzz_i2s.h fp.h gfx.h gfx_ir.h gfx_sink.h gfx_stream.h
@@ -1396,6 +1404,8 @@ tests/gdb/         gdb-check.py: the gdb stub over the remote protocol
 tests/monitor/     monitor-check.py and its companions: the monitor's commands, names and reset domains
 tests/mixed/       an RV32 and a big-endian MIPS32 hart in one machine (rv32-mips-test)
 tests/headers/     what the installed headers show a board outside the core
+tests/guide-check.sh  builds and runs the examples of docs/slots-buses-media.md, compares their
+                   output with the text's
 tests/runner/      runner-check.sh: --log-pc, --dump-mem, --trace-after, --guard/--watch;
                    trace-check.sh: --trace exc/mmio/mmio-summary/sysreg/irq/console/dma,
                    --history, --trace-file, --log-pc registers, --unknown-mmio stop, --log-stamp;
