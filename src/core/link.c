@@ -247,20 +247,19 @@ static void delivery_fire(void *ctx)
 {
     uam_link_node *n = ctx;
     uint64_t now = uam_sched_due_now(uam_clock_sched(n->clock), uam_clock_now(n->clock));
-    uam_timer *t = uam_clock_sched(n->clock)->head;
-    while (t && t->when <= now) {
-        if (t->fn == grant_fire) {
-            uam_clock_cancel(n->clock, t);
-            grant_fire(t->ctx);          /* armed past the clock's time again, if at all */
-            t = uam_clock_sched(n->clock)->head;
-        } else if (t->order < UAM_TIMER_ORDER_DELIVERY) {
+    for (uam_timer *t = uam_clock_sched(n->clock)->head, *next; t && t->when <= now; t = next) {
+        next = t->next;
+        if (t->order >= UAM_TIMER_ORDER_DELIVERY)
+            continue;
+        if (t->fn != grant_fire) {
             arm_at(n, t->when);
             return;
-        } else {
-            t = t->next;
         }
+        uam_clock_cancel(n->clock, t);
+        grant_fire(t->ctx);              /* armed past the clock's time again, if at all */
+        uam_clock_cancel(n->clock, &n->deliver_t);   /* (what came in the wait armed it) */
+        next = uam_clock_sched(n->clock)->head;
     }
-    uam_clock_cancel(n->clock, &n->deliver_t);   /* (armed by what came in the wait) */
     size_t due = 0;
     while (due < n->n_pend && n->pend[due].tick <= now) {
         qmsg q = n->pend[due++];
