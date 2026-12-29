@@ -54,6 +54,7 @@
  * names those a device took, a replay on others is refused, a store that writes through
  * refuses a recording and a replay.
  */
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -530,18 +531,22 @@ typedef struct pilot {
 
 static pilot *pilot_of(uam_brick *b) { return UAM_CONTAINER_OF(uam_device_of(b), pilot, dev); }
 
+static atomic_bool fdc_refused;   /* an access of a pilot's, on whichever thread runs its machine */
+
 static uint8_t fdc_rd(pilot *p, unsigned at)
 {
     uint64_t v = 0;
-    CHECK(uam_space_read(uam_machine_space(p->dev.brick.machine), FDC_BASE + at, 1, UAM_ACC_LE, &v)
-          == UAM_OK, "a read of the controller");
+    if (uam_space_read(uam_machine_space(p->dev.brick.machine), FDC_BASE + at, 1, UAM_ACC_LE, &v)
+        != UAM_OK)
+        atomic_store(&fdc_refused, true);
     p->sum = (p->sum ^ v ^ at << 8) * UINT64_C(0x100000001b3);
     return (uint8_t)v;
 }
 static void fdc_wr(pilot *p, unsigned at, uint8_t v)
 {
-    CHECK(uam_space_write(uam_machine_space(p->dev.brick.machine), FDC_BASE + at, 1, UAM_ACC_LE, v)
-          == UAM_OK, "a write to it");
+    if (uam_space_write(uam_machine_space(p->dev.brick.machine), FDC_BASE + at, 1, UAM_ACC_LE, v)
+        != UAM_OK)
+        atomic_store(&fdc_refused, true);
 }
 
 static void pilot_fire(void *ctx)
@@ -2590,6 +2595,7 @@ int main(int argc, char **argv)
     test_stores();
     test_placing();
     test_loop(rounds);
+    CHECK(!atomic_load(&fdc_refused), "every access of a floppy controller taken");
     const char *names[] = { "a.log", "b.log", "r.log", "bad.log", "n.log", "s.log", "s.log.1",
                             "s.snap", "s2.snap", "h.log", "c.log" };
     for (size_t i = 0; i < UAM_ARRAY_LEN(names); i++) {
