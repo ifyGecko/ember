@@ -190,6 +190,34 @@ static sv sv_greater_s(sl *L, unsigned w, sv a, sv b)
     return sv_greater_u(L, w, sv_bitop(L, UAM_OP_XOR, a, t), sv_bitop(L, UAM_OP_XOR, b, t));
 }
 
+/* Words are compared one by one in the left half: no more operations than the above, and a
+ * program's scalar compares, which are these in the preferred slot, are compares for the pass
+ * that logs them (uam/cmp.h) as well. op is EQ, or ULT or SLT with the operands exchanged. */
+static sv sv_compare_words(sl *L, uam_opcode op, sv a, sv b)
+{
+    if (op != UAM_OP_EQ) {
+        sv t = a;
+        a = b;
+        b = t;
+    }
+    uam_ref mask[2];
+    for (unsigned k = 0; k < 2; k++) {
+        const unsigned at = k ? 0 : 32;
+        uam_ref x = op64(L, UAM_OP_LSHR, a.hi, imm(L, at)), y = op64(L, UAM_OP_LSHR, b.hi, imm(L, at));
+        uam_ref c = op32(L, op, uam_unop(L->b, UAM_OP_TRUNC, 32, x), uam_unop(L->b, UAM_OP_TRUNC, 32, y));
+        mask[k] = uam_select(L->b, 64, c, imm(L, (uint64_t)UINT32_MAX << at), imm(L, 0));
+    }
+    const uam_ref hi = op64(L, UAM_OP_OR, mask[0], mask[1]);
+    if (op == UAM_OP_EQ)
+        return (sv){ hi, equal_half(L, 32, a.lo, b.lo) };
+    if (op == UAM_OP_SLT) {
+        const uam_ref top = imm(L, UINT64_C(0x8000000080000000));
+        a.lo = op64(L, UAM_OP_XOR, a.lo, top);
+        b.lo = op64(L, UAM_OP_XOR, b.lo, top);
+    }
+    return (sv){ hi, greater_half(L, 32, b.lo, a.lo) };
+}
+
 /* ---- shifts and rotates of elements ---- */
 
 typedef enum { LEFT, RIGHT, RIGHT_SIGN, ROTATE } shift_kind;   /* ROTATE: to the left, n < w */
@@ -774,20 +802,20 @@ static lift_result lift_insn(sl *L, uint32_t word)
     case SPU_OP_ceqbi:  RT(sv_equal(L, 8, RA, sv_splat(L, 8, uimm)));
     case SPU_OP_ceqh:   RT(sv_equal(L, 16, RA, RB));
     case SPU_OP_ceqhi:  RT(sv_equal(L, 16, RA, sv_splat(L, 16, uimm)));
-    case SPU_OP_ceq:    RT(sv_equal(L, 32, RA, RB));
-    case SPU_OP_ceqi:   RT(sv_equal(L, 32, RA, sv_splat(L, 32, uimm)));
+    case SPU_OP_ceq:    RT(sv_compare_words(L, UAM_OP_EQ, RA, RB));
+    case SPU_OP_ceqi:   RT(sv_compare_words(L, UAM_OP_EQ, RA, sv_splat(L, 32, uimm)));
     case SPU_OP_cgtb:   RT(sv_greater_s(L, 8, RA, RB));
     case SPU_OP_cgtbi:  RT(sv_greater_s(L, 8, RA, sv_splat(L, 8, uimm)));
     case SPU_OP_cgth:   RT(sv_greater_s(L, 16, RA, RB));
     case SPU_OP_cgthi:  RT(sv_greater_s(L, 16, RA, sv_splat(L, 16, uimm)));
-    case SPU_OP_cgt:    RT(sv_greater_s(L, 32, RA, RB));
-    case SPU_OP_cgti:   RT(sv_greater_s(L, 32, RA, sv_splat(L, 32, uimm)));
+    case SPU_OP_cgt:    RT(sv_compare_words(L, UAM_OP_SLT, RA, RB));
+    case SPU_OP_cgti:   RT(sv_compare_words(L, UAM_OP_SLT, RA, sv_splat(L, 32, uimm)));
     case SPU_OP_clgtb:  RT(sv_greater_u(L, 8, RA, RB));
     case SPU_OP_clgtbi: RT(sv_greater_u(L, 8, RA, sv_splat(L, 8, uimm)));
     case SPU_OP_clgth:  RT(sv_greater_u(L, 16, RA, RB));
     case SPU_OP_clgthi: RT(sv_greater_u(L, 16, RA, sv_splat(L, 16, uimm)));
-    case SPU_OP_clgt:   RT(sv_greater_u(L, 32, RA, RB));
-    case SPU_OP_clgti:  RT(sv_greater_u(L, 32, RA, sv_splat(L, 32, uimm)));
+    case SPU_OP_clgt:   RT(sv_compare_words(L, UAM_OP_ULT, RA, RB));
+    case SPU_OP_clgti:  RT(sv_compare_words(L, UAM_OP_ULT, RA, sv_splat(L, 32, uimm)));
 
     /* floating point (9), and the FPSCR, whose write has a false target */
     case SPU_OP_fa: case SPU_OP_fs: case SPU_OP_fm: case SPU_OP_fma: case SPU_OP_fnms: case SPU_OP_fms:

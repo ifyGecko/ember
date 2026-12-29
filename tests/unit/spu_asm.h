@@ -23,7 +23,7 @@
 #ifndef TEST_SPU_ASM_H
 #define TEST_SPU_ASM_H
 
-#include "spu_opc.h"
+#include "../../isa/spu/spu_opc.h"
 
 /* v's low `width` bits, `up` bits up */
 static inline uint32_t spu_bits(int32_t v, unsigned width, unsigned up)
