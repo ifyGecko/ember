@@ -556,7 +556,9 @@ static void fdc_restore(uam_brick *brick, uam_state_reader *r)
     f->d[1].pcn = b[29]; f->d[1].head = b[30]; f->d[1].changed = b[31];
     uam_state_get_bytes(r, f->cmd, sizeof(f->cmd));
     uam_state_get_bytes(r, f->res, sizeof(f->res));
-    f->bpos = uam_state_get_u32(r) % 512;
+    f->bpos = uam_state_get_u32(r);   /* 512: the last transfer moved a whole sector */
+    if (f->bpos > 512 || (f->bpos == 512 && (f->phase == PH_PIO_IN || f->phase == PH_PIO_OUT)))
+        f->bpos = 0;
     uam_state_get_bytes(r, f->buf, sizeof(f->buf));
     uam_state_get_signal(r, &f->irq);
     for (unsigned i = 0; i < 2; i++)
