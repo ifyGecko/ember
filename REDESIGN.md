@@ -12920,7 +12920,8 @@ void       uam_media_restore(uam_media *d, uam_state_reader *r);
   completion. A medium taken out fails what is still waiting, in order, at the tick of the
   change.
 - **State:** the medium's index and the requests waiting (a write's data among them), written
-  only when the medium is not the one of sealing or something waits, then the overlay of every
+  only when the medium is not the one of sealing or something waits (as landed: always by a drive
+  that declares several, 25.19), then the overlay of every
   declared medium by `uam_blockdev_save`, as today's controllers write theirs. A drive with
   one medium and nothing waiting saves the bytes a hand-written controller saves.
 - **A restore** with nothing written since the snapshot costs what it does today (the store's
@@ -13300,8 +13301,6 @@ What the stages find and leave, each entry saying how it is known (seen, read, n
   digests hold them and the log's do not; with the places left out they are equal. The same at
   `bb997e3`: older than S1, found by its kept logs. The document says it; nothing was changed.
   *(seen)*
-- **`uam_blockdev_create_memory`** is in 25.6's interface and not in S1's row: S6 writes it with
-  the base that uses it. *(read)*
 - **A message's time in a log is its arrival,** and a log's entries of one machine must not go
   back in time: S7 writes a message handed over at once when it arrives, not when it is handed
   over, or a console entry between the two makes the log unreadable. *(read)*
@@ -13596,3 +13595,66 @@ the bench, and this section's commit).
    Thirteen planted faults were each caught, among them the selects not saved, a word handed to a
    target not selected, a target still reachable after its slot emptied, one put in under a select
    and not told, and the reset rule broken four ways.
+
+**S6** (2026-12-29, ABI 100, snapshot format 6, record log format 4; commits `e46c3e0` one request
+code for a slot and a drive, `4cdac1c` the memory store, `8817c75` the base, its test device and
+rows, `ef26609` the monitor's `medium`, `fb6c298` `--medium`, `3561262` the recorder's test,
+`ca76354` the bench, `d7bf1fc` a sleeping machine woken once, and this section's commit).
+
+1. *The interface* is 25.6's, in `include/uam/media.h` and `blockdev.h`. Beside it, for tools:
+   `uam_media_name`, `_count`, `_at`, `_find`, `_waiting`, `_pending`, `_asked`,
+   `uam_machine_next_media` and `uam_machine_find_media`. The struct's one field points to the
+   library's part, which the machine lists and frees; `uam_machine_remove_device` refuses a device
+   with a drive.
+2. *One request code.* `src/machine/change.c` holds what 25.8 rules for a change, the run's and
+   the one from outside; `slot.c` and `media.c` give it the switching. The recorder, the replayer
+   and the turn runner know neither slot nor drive, only a change of a class; `--plug` and
+   `--medium` are one instrument, and a snapshot is resumed with the same ones of both.
+3. *What 25.6 left open about a request*, settled so. A refusal is the call's status, and `done`
+   is not called for it: nothing in (`UAM_ERR_FAULT`), no sectors or some beyond the medium
+   (`UAM_ERR_INVALID`), a write to a read-only medium (`UAM_ERR_ILLEGAL`). One accepted completes
+   once, at the later of its own latency and the request before it. All due at a tick complete in
+   one firing, so no change falls between them. A reset cancels requests by the device's own reset
+   (`uam_media_cancel`) and leaves the medium and a change asked for as they are.
+4. *A change:* the medium comes out, what waits fails in order with nothing in, the new one goes
+   in, `changed` is called. To the medium already in: nothing at all. A device parked in a slot
+   has its media changed and is not told; an occupant whose `detach` leaves a request waiting is
+   named as one that leaves a timer is.
+5. *The record* differs from 25.6 in one point: a drive that declares several media always writes
+   which is in, not only when it is not the one of sealing. A reader could not tell the two forms
+   apart otherwise, and nothing is bound to such a record. With one medium, in, and nothing
+   waiting, it is the store's own bytes, as specified. A restore refuses media of other names or
+   order.
+6. *The log:* a drive is a source of class 17, `DEVICE.DRIVE`. A drive is no brick, so the brick
+   lists do not show one added: a replay of a log of format 4 refuses a world with a slot or a
+   drive that the log does not name (`the drive disk0.a of machine main is not in the log`).
+7. *Tests.* `test_media`; `disktest.c` on `rv32-test -o disk=1` (`pair-test` takes `-o M/disk=1`):
+   rows in the snapshot, identity, cut and cycle tables, the suite `disk`, `restore-repeat-disk`
+   begun at rest and with a request under way, `disk-run`; `test_record`'s worlds have drives;
+   `record-tools` and `world-monitor` change a medium. No trace: 25.13 names none.
+8. *A defect found on the way*, S3's: a change asked of a sleeping machine in a world run without
+   a host loop marked the machine's run, and only a host poll took the mark, so the runner woke it
+   without end. The runner takes it now where no poll does (`d7bf1fc`).
+9. *Figures.* `regbench`, a request at latency 0 made in the write of a command register, to a
+   store in host memory, best of ten at a load of 0.4, three rounds: a sector read costs 23.3 to
+   24.2 ns through the base, and 24.9 to 25.4 by a device's own call into a buffer and on from
+   there; a sector written 20.0 to 20.2 and 17.8 to 18.2; four sectors read 52.5 to 53.0 and 52.3
+   to 57.0, written 41.6 to 44.3 and 38.1 to 51.1. So a read is within the bar on its own and a
+   write is 2 ns, 11 to 13 %, over the bare call. **The bar** is set against the device S6b
+   converts: its sector goes through the DMA controller a byte at a time, which with the store's
+   call costs 4.1 to 4.3 us, and 2 ns of that is 0.05 %. A device that reads straight from the
+   store into its own window saves the base's buffer: 16.7 ns against 23.3. *S6b measures the
+   converted controller itself.*
+10. *Gates.* The full suite 895 (15 new rows) and the one expected failure; the repeat sets with
+   the disk rows, `slot`, `i2c`, `spi`, `world`, `cut`, `kept`, `places`, `threads-long`, `fuzz`
+   and `test_record 1000` without a failure; the generated code identical to `3cb9d5c`'s but for
+   the new rows, `rv32-disk` the fourth; the base set's differences the 14 files of before beside
+   those four rows; skills 198; no bar of the world bench missed. Fuzz throughput without a disk
+   level with a binary built before S6 run in turn with it (medians of eight, within 1.1 % and
+   inside that binary's spread against itself); a disk placed and not written to costs 0.1 to 0.2
+   us an execution. The recorder's cost an entry 21.2 ns (bar 30), as before. An image file's read
+   of eight sectors measured 1.9 % slower (503 ns against 494, most of it the host's call), the
+   overlay's level. gcc and clang build without a compiler warning; the tests added and touched
+   clean under the address and undefined-behaviour sanitizers, `disk-run` with its threaded world
+   among the seven run under the thread sanitizer. Twelve planted faults were each caught, one of
+   them only after a test was added for it, which found the defect of 8.

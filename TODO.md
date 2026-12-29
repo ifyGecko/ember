@@ -1,7 +1,7 @@
 # TODO
 
 What is left after step 10 of the redesign and the clean-up stage that followed it
-(2026-12-29, ABI 99). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
+(2026-12-29, ABI 100). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
 20.13, 21.12, 22.13 and 23.19 for steps 3 and 5 to 10, 12.1 for the clean-up stage;
 measurements in `docs/jit-perf.md`. The design work is in `REDESIGN.md`.
 
@@ -261,9 +261,9 @@ step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22
 Next is step 11, specified in `REDESIGN.md` section 25 (2026-12-28, stages S0 to S8;
 S0, defects first, S1, the log's format 4 and stores volatile by default, S2, slots changed
 by the run itself, S3, slots changed from outside as input a recording logs, S4, the I2C
-bus, and S5, the SPI bus, are done, 25.19): a media base for storage, with a generic test
-device; and the recording of link ports on a hub outside the process, which `--record`
-refuses until then.
+bus, S5, the SPI bus, and S6, the media base for storage with a generic test device, are done,
+25.19): the floppy controller and the flash file on that base (S6b); and the recording of link
+ports on a hub outside the process, which `--record` refuses until then.
 
 Deferred by the owner: steps 12, 13 and 14 and the V profile until a real need; a hold per
 interrupt line and the 6502's and Z80's chip-exact items until a board depends on one; a

@@ -65,7 +65,9 @@ own test firmware (`build/tests/firmware/`); every output shown is a real run's.
   at the monitor (`slot`), a tool or the host program (`uam_slot_change`), is input too: its
   entry is the slot, the tick it was made at and what was put in. Every slot of the board
   is recorded, nothing has to be asked for. A change the run makes itself (a device's
-  request, a rule, `--plug`) is in no log: the replay's run makes it again.
+  request, a rule, `--plug`) is in no log: the replay's run makes it again. A change of
+  the medium in a drive (`uam/media.h`) is treated alike: from outside (the monitor's
+  `medium`, `uam_media_change`) it is an entry of the drive, by the run (`--medium`) none.
 - **How live input enters under a recorder.** Not at the host poll that read it, as without
   one, but from a timer of the taking machine one tick later, after every other timer of
   that tick, as much as the stream has room for (a console's ring, a network queue, an
@@ -347,10 +349,11 @@ The format is written out in `uam/record.h`; in short, integers little-endian:
 
 A slot is a source of a class of its own, after the streams, and a change of one an entry of
 its own kind: time, source, the occupant's number in the order the board declares them (0:
-taken out) and its name. The format has two more classes of source, a drive and a link node,
-and entries for a change of the first and for a message or a line event at the second. Nothing
-records them yet; a log that holds one is refused by a replay (`the log records the drive
-fdc0, which this ember reads and does not replay yet`).
+taken out) and its name. A drive is one too, by the name `DEVICE.DRIVE` (`disk0.a`), its entries
+of the same form: the medium's number in the order declared, and its store's name. The format
+has one more class of source, a link node, and entries for a message or a line event at it.
+Nothing records them yet; a log that holds one is refused by a replay (`the log records the
+link node n0, which this ember reads and does not replay yet`).
 
 ```
 $ xxd session.log | head -3
@@ -379,6 +382,7 @@ part of the state.
 | another disk image, or the disk in another mode | before the run (exit 2) | `the store /disk's image differs from the log's (digest 0x..., the log's 0x...)`; `the store /disk is volatile in the log, read-only in the world`; `the store /disk has 128 sectors of 512 bytes in the log, 129 of 512 in the world` | the recording's image and `-o KEY-mode` |
 | a stream recorded but scripted now, or the reverse | before the run (exit 2) | `/console is recorded in the log, scripted in the world` | a live console spec (`stdio`, `stdout`, `null`, `pty`) |
 | a slot whose occupants the board declares otherwise | before the run (exit 2) | `the slot slot0's occupant 2 is card2 in the log, card3 in the world` (or the board's shape, above, where the bricks differ) | the recording's board and `-o` |
+| a drive whose media the board declares otherwise | before the run (exit 2) | `the drive disk0.a's medium 2 is blue in the log, green in the world`; `the log's drive disk0.a is no drive of machine main` | the recording's board and `-o` |
 | `--record --threads` | before the run (exit 2) | `recording on threads is refused, as live input is (decision 9)` | record without `--threads`, replay with it |
 | `--record` or `--replay` with a `--link` port on a hub that keeps time, or one no recorded stream takes | before the run (exit 2) | `link port net0: a hub that keeps time cannot be replayed from a recording yet` | a hub that keeps no time (`free`), or `none`; see [links](#several-harts-several-machines-threads) |
 | `--record` or `--replay` with fuzzing | before the run (exit 2) | `a fuzz input changes the run, which then leaves the log's` | see [fuzzing](#fuzzing-and-recording) |
@@ -416,8 +420,9 @@ uam-run: replay of session.log diverged: write: a memory write by the monitor
 The monitor's `snap save` and `snap load` are taken (above). So is its `slot`, which changes what
 is in a slot: that is input, which a log holds. While recording it is made and logged; during
 a replay it ends the replay as diverged, as a write does, and is made (`replay of session.log
-diverged: slot by the monitor`). A program's own `uam_slot_change` is refused while a replay
-follows its log.
+diverged: slot by the monitor`). Its `medium`, which changes what is in a drive, is taken the same
+way. A program's own `uam_slot_change` or `uam_media_change` is refused while a replay follows its
+log.
 
 **Observing tools** change nothing a replay compares: traces (`-t`), `--history`, `--watch`,
 a `--guard` that does not fire, `--stats` and `--jit` all replay to the log's digests. Not

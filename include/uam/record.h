@@ -26,7 +26,10 @@
  * a tick after it was asked for, with a recorder or without one; a recorder writes an entry,
  * and a replay makes the change at the entry's tick. A change made in the run (a device's
  * request, a rule, uam-run's --plug) is no entry: the replay's run makes it again. Every slot
- * of the world is taken, with no call to watch it.
+ * of the world is taken, with no call to watch it. So is every drive (media.h): a change of its
+ * medium from outside (uam_media_change) is an entry, one the run asks for (uam_media_request,
+ * uam-run's --medium) is not. What a guest reads from a store is in no entry: the replay's
+ * world has the same image (the store list, below).
  *
  * Without a recorder or a replayer nothing of this runs: a stream enters its input at the
  * poll that read it, as always, and a world pays nothing.
