@@ -1,8 +1,8 @@
 # TODO
 
-What is left after step 10 of the redesign and the clean-up stage that followed it
-(2026-12-29, ABI 105). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
-20.13, 21.12, 22.13 and 23.19 for steps 3 and 5 to 10, 12.1 for the clean-up stage;
+What is left after step 11 of the redesign (2026-12-29, ABI 105). What was closed, and how, is
+in `REDESIGN.md`: 16.12, 18.7, 19.17, 20.13, 21.12, 22.13, 23.19 and 25.19 for steps 3 and 5 to
+11, 12.1 for the clean-up stage between steps 10 and 11;
 measurements in `docs/jit-perf.md`. The design work is in `REDESIGN.md`.
 
 Every item says how it is known:
@@ -213,6 +213,27 @@ replayer or media stream.
 - **Not tested:** a big-endian host; a WAV past 4 GiB; the tone device on two-hart cycle
   clocks. *(read)*
 
+## Left open by step 11
+
+Slots, the I2C and SPI buses, the media base and recording at the link node (`REDESIGN.md` 25.18
+has the detail; `docs/slots-buses-media.md` and `docs/record.md` are the guides). Nothing here
+changes a run that places none of them.
+
+- **A link node on a hub that keeps time:** the item above. *(read)*
+- **A second snapshot of a recording can lack a message** read from the hub after a snapshot at
+  the same tick; a replay from it is right, a run resumed from it on a live exact hub is not.
+  *(read)*
+- **Recording a message costs more than its bar:** its place's hash goes byte by byte, as log
+  format 4 has it. *(seen)*
+- **A recording of a world ended by the monitor's `quit` has no bound,** so its replay may not end
+  by itself. *(seen)*
+- **A change asked for as a recording ends,** of a machine asleep with nothing armed: the replay
+  stops by its time limit, the recording as a deadlock; the digests agree. *(read)*
+- **A log of format 1 with entries disagrees at the end of its replay.** *(seen)*
+- **Not modelled,** each with the rule that reopens it (`REDESIGN.md` 25.17): several I2C
+  controllers, clock stretching, lines driven bit by bit, PCI hot-plug, AHCI, NVMe and IDE on
+  the media base, parts for the buses.
+
 ## Left open by step 10b
 
 Bus timing (`REDESIGN.md` 23.18 has the detail and the options; `docs/clock.md` "Bus
@@ -304,17 +325,13 @@ loops can hold a GPU until its driver steps in.
 
 ## Redesign
 
-`REDESIGN.md` section 12 is the order of work. Steps 1 to 10 are done (step 7 for the F
-profile; the V profile came later, 20.18), and the clean-up stage after them (12.1). What each left open: step 4 in 17.27,
+`REDESIGN.md` section 12 is the order of work. Steps 1 to 11 are done (step 7 for the F
+profile; the V profile came later, 20.18), and the clean-up stage before step 11 (12.1). What each left open: step 4 in 17.27,
 step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22.17, step
-10 in 23.18, with 23.17 for what is deferred and the rule that reopens each.
+10 in 23.18, step 11 in 25.18, with 23.17 and 25.17 for what is deferred and the rule that
+reopens each.
 
-Next is step 11, specified in `REDESIGN.md` section 25 (2026-12-28, stages S0 to S8;
-S0, defects first, S1, the log's format 4 and stores volatile by default, S2, slots changed
-by the run itself, S3, slots changed from outside as input a recording logs, S4, the I2C
-bus, S5, the SPI bus, S6, the media base for storage with a generic test device, and S6b, the
-floppy controller and the flash file on stores, and S7, link nodes on a hub outside the process
-recorded and replayed without it, are done, 25.19): S8, the guides and the skills.
+No step is under way. Step 15, high-level emulation (section 24), begins with a study.
 
 Deferred by the owner: steps 12, 13 and 14 until a real need; a hold per
 interrupt line and the 6502's and Z80's chip-exact items until a board depends on one; a

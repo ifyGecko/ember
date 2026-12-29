@@ -350,7 +350,7 @@ a board of one machine runs as it always has.
 | `-t LIST`, `--break`, `--log-pc`, `--on`, `--on-file FILE,machine=M` | in the machine named; a symbol is looked up in its image; `-t link` taps its node |
 | `--guard`, `--watch`, `--dump-mem`, `--history N`, `--mmio-rule` | in the machine named |
 | `--plug MACHINE/SLOT=OCCUPANT@TICK` | the slot of the machine named, at a tick of that machine's clock |
-| `--medium MACHINE/DEVICE.DRIVE=STORE@TICK` | the drive of the machine named, likewise; the store by its name in the world |
+| `--medium MACHINE/DEVICE.DRIVE=STORE@TICK` | the drive of the machine named, likewise; the store by its name in the world ([`slots-buses-media.md`](slots-buses-media.md)) |
 | `--quantum N`, `--caches`, `--map` | in the machine named; without one, in every machine |
 | `--trace-file`, `--trace-range`, `--trace-mmio-range`, `--trace-after`, `--log-stamp`, `--jit`, `--no-chain`, `--no-opt`, `--no-verify`, `--block-insns`, `--max-stall`, `--virtual-time`, `-v`, `-s`, `-d`, `--state-digest` | every machine |
 | `--max-time TIME` | the run's bound in world time (`2ms`; exit 124) |

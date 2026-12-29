@@ -185,7 +185,8 @@ Structure:
   device frequency; reset is the machine's, a reset domain's (16.9) and each brick's
   `reset` op. Since step 6 a board may place clock nodes (a multiplier, a divider, a gate,
   changed at run time with exact rescale, 19.11); power domains are still missing.
-- **Topology is fixed when the board is built.** No hot-plug path exists.
+- **Topology is fixed when the board is built.** Since step 11 a declared slot takes devices in
+  and out while the machine runs (25.3); all of them are placed before sealing.
 - **The tools address one machine:** runner, monitor, gdb stub, rules, guards, traces.
   They name its harts and spaces (16.9). Fuzzing is refused on hubs.
 - **The core was written for one thread,** but next to nothing in it is process-global any
@@ -343,7 +344,7 @@ run; bind a link node before the first snapshot; place hooks before or after har
 | at sealing | which machine a brick belongs to; every latency between machines | thread placement and lookahead stand on them |
 | at sealing | which connections are pluggable (5.1) | everything else may be held by direct pointer |
 | any time, already | enabling, disabling and moving a region; privilege and mode; guest mappings; guest code bytes; deadlines; a clock node's rate; instruments placed and removed; chaining; translator on or off | each has a generation counter, a cache key or a flush today |
-| any time, through hot-plug | devices, wires and ports in declared slots; regions added and removed; parked harts enabled | 5.1 |
+| any time, through hot-plug | devices, wires and ports in declared slots, each placed before sealing; their regions switched, not added or removed (25.3); parked harts enabled (not built) | 5.1 |
 
 ### 4.4 What every brick owes
 
@@ -813,7 +814,8 @@ reach part of a machine.
 | **slot** | a declared place where a brick may be plugged and unplugged while the machine runs (a cartridge, a USB device, a PCI card), at a virtual time | the topology becomes part of the snapshot |
 | **parked hart** | a hart placed before sealing and not yet running; "adding a processor" enables it | the hart's memory |
 
-*How hot-plug works.* A connection is one of three classes, declared when the board is
+*How hot-plug works.* Built in step 11 (25.3; what differs from this is in 25.15; the guide is
+`docs/slots-buses-media.md`). A connection is one of three classes, declared when the board is
 built: **fixed** (the default; either end may hold the other by pointer), **pluggable** (a
 slot), or **switched** among alternatives all present from the start (a banked region, a
 region that firmware enables and moves; this exists today). Only the last two change after
@@ -822,17 +824,16 @@ sealing.
 - A plug or unplug happens between blocks, never from inside a device access. (Discarding
   translations while a block runs no longer frees what the interpreter is reading: blocks
   are retired and reaped between blocks. The rule stays, for the device's own state.)
-- **Unplugging is the hard half.** A device's timers are cancelled (its `destroy` op owes
-  that today), its wires are driven to their idle level and disconnected
-  (`uam_signal_disconnect` exists), its regions are removed. What has no generic answer
-  today is one device holding a raw pointer to another. So a device in a slot reaches other
-  bricks only through wires and ports (5.5, 5.7), which the machine knows and can cut.
-- **The address space must learn one thing:** removing a region (no such call exists; a
-  region can only be disabled). Adding one has the invalidation enabling one has, and ends
-  the running block, since 2026-12-06.
+- **Unplugging is the hard half.** A device's timers are cancelled (its `detach` op), its wires
+  are driven to their idle level and its ports let go (the slot does both), its regions are
+  disabled. One device holding a raw pointer to another has no generic answer. So a device in
+  a slot reaches other bricks only through wires and ports (5.5, 5.7), which the machine knows
+  and can cut.
+- **Regions are switched, not removed.** The occupants' regions are mapped before sealing and
+  enabled and disabled at a change; the address space learned no new call.
 - A hart is never created while running. No translated code of another hart depends on the
   count, but the executor, the tools and several devices size themselves by it once.
-- A hot-plug event a person causes is recorded in the input log (5.9).
+- A hot-plug event a person causes is recorded in the input log (5.9; 25.8).
 
 **Default:** one machine, one reset, a fixed topology.
 
@@ -1198,8 +1199,9 @@ A model with registers and behaviour. Written once against the contracts of 5.3 
 
 A device is reached through an address space, through a port, or both. A PCI function, a
 drive on a storage controller and a sensor on an I2C bus are devices reached through a port
-of their bus's controller; today they are separate structures outside the device
-interface, which defines a device as a register file on the bus.
+of their bus's controller. On the I2C and SPI buses of step 11 a target is a device with a port
+and no registers (25.4, 25.5); a PCI function and a drive are still structures of their
+controller's, outside the device interface.
 
 **Contract: a device can be brought up to a time**
 
@@ -1594,23 +1596,27 @@ Built in step 4 as `uam/regs.h` (17.2 to 17.16; departures from this paragraph i
 ### 6.2 Peripheral buses
 
 A small framework each (a controller side, a device side, addressing, the transfer), plus
-the commonest parts on it:
+the commonest parts on it. Step 11 built two frameworks and no part: `uam/i2c.h` (25.4) and
+`uam/spi.h` (25.5), whole transactions between one controller and up to 64 targets. The parts
+are a board's until one is asked for (25.17); generic memories and controllers are among the
+test devices and the skills' examples.
 
-| Bus | Parts |
-|---|---|
-| I2C / SMBus | EEPROM, a temperature sensor, an RTC |
-| SPI | NOR flash with its command set, an SD card in SPI mode |
-| SD / MMC | card and eMMC |
-| USB | a host controller interface, a hub, a storage device, a HID device |
-| GPIO | a bank; buttons and LEDs as wires |
-| CAN | a controller on the `arbitrated` port medium, which exists |
-| MDIO | a generic PHY |
-| PCI | exists; add hot-plug |
+| Bus | Parts | Built |
+|---|---|---|
+| I2C / SMBus | EEPROM, a temperature sensor, an RTC | the bus |
+| SPI | NOR flash with its command set, an SD card in SPI mode | the bus |
+| SD / MMC | card and eMMC | |
+| USB | a host controller interface, a hub, a storage device, a HID device | |
+| GPIO | a bank; buttons and LEDs as wires | |
+| CAN | a controller on the `arbitrated` port medium | the medium |
+| MDIO | a generic PHY | |
+| PCI | hot-plug (25.17) | the bus and its functions |
 
 ### 6.3 Storage media
 
 Raw NAND with spare area, bad blocks and ECC hooks; eMMC with its partitions; on top of
-`blockdev.h`.
+`blockdev.h`. None of these is built. Step 11 built what stands under them: stores volatile by
+default and the media base, `uam/media.h` (25.6).
 
 ### 6.4 Software float
 
@@ -1663,7 +1669,7 @@ refuses with the two bricks and the reason. The rules known now:
 | recorder | at most one recorder or replayer in its world | the threaded runner (23.16 decision 9); in `uam-run`, fuzzing |
 | replayer | at most one recorder or replayer in its world; a world that matches its log (23.8) | in `uam-run`, fuzzing (a fuzz input leaves the log's run) |
 | cross-machine wire, port, shared region | a latency of at least one tick | |
-| a brick plugged after sealing | a slot of its kind, declared before sealing | being reached by pointer |
+| a brick put in after sealing | a slot it was declared to before sealing, a `detach` op (25.3) | being reached by pointer; a required port end into its slot |
 | parked hart | to be placed before sealing | |
 | persistent store | | fuzzing; a recorder, a replayer (25.9) |
 | an altering instrument | to be present when a snapshot made with it is restored | |
@@ -1840,18 +1846,13 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
     due timers before a device access, the sample point, declared stalls and steals, the
     6502's and the Z80's schedules, the stepped interpreter with a bus-cycle table per ISA
     and the differential tests, `docs/clock.md` "Bus timing"; what is open is in 23.18.
-11. **Slots and hot-plug** (5.1) with region add and remove, safe across snapshots and
-    replays; then the **peripheral buses and storage** (6.2 to 6.6): I2C, SPI, a
-    block-storage base, each with a generic test device; other device bases as boards ask.
-    The next step, specified in section 25 (2026-12-28: slots, I2C, SPI, a media base,
-    recording at the link node; stages S0 to S8); before it came a clean-up stage (12.1).
-    This step also designs the log
-    entries for link ports on a hub outside the process (record log format 4), which
-    `--record` and `--replay` refuse until then (23.18): a message of a device's own port,
-    which is in no log today, and on a hub that keeps time (exact or loose) the two things
-    a stream's entries do not hold: the idle round each delivery adds while the guest
-    sleeps, and a message under way at a cut, which stands in the link node's queue in the
-    machine's saved state.
+11. **Slots and hot-plug** (5.1), safe across snapshots and replays; the **peripheral buses and
+    storage** (6.2, 6.3): I2C, SPI, a base for devices that keep sectors, each with a generic
+    test device; other device bases as boards ask. **Done** (2026-12-29, ABI 95 to 102, record
+    log format 4, stages S0 to S8, section 25; before it came a clean-up stage, 12.1). With it:
+    stores volatile by default, changes from outside as recorded input, and messages from a hub
+    outside the process recorded at the link node and replayed without the hub. The guide is
+    `docs/slots-buses-media.md`; what is open is in 25.18, what is deferred in 25.17.
 12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
     (section 9). **Q profile and word-addressed regions** with the first DSP ISA. Deferred
     until a real need (the owner, 2026-12-26), as are steps 13 and 14.
@@ -10569,10 +10570,10 @@ second read of the zero page; the read of the stack in the cycle S moves; which 
 - Bus timing on one hart, on the 6502 and the Z80 only, on the model's costs; PIC, 8051
   and AVR schedules, data wait states of a region, opcode fetches seen by devices, several
   bus-timed harts and the multi-master executor are 23.17's.
-- `--record` and `--replay` refuse a link port on a hub outside the process that keeps time
-  (exact or loose), and one there that no recorded stream takes (a device's own): its input
-  is not, or not whole, in the log (`docs/record.md`, "Links and host networks";
-  `record-link`). The entries for it are step 11's (section 12).
+- *(Closed by step 11's S7, 25.7.)* `--record` and `--replay` refused a link port on a hub outside
+  the process that keeps time, and a device's own port there. What such a hub sends is recorded
+  at the node now; still refused, by name, is a node on a hub that keeps time where its machine
+  has several harts on cycle clocks or is one of several of a world (25.18).
 - A remote window's owner is brought up by whole instructions: a write inside an
   instruction that straddles the reader's time is not seen (23.5).
 - The 65C02s' unused opcodes make no access (neither transcription establishes the reads
@@ -12644,7 +12645,9 @@ sections 21 to 23 do for steps 8 to 10. It was written on 2026-12-28 from the tr
 `6a2d6e7` (ABI 94, snapshot format 6, record log format 3) and a design study of it made by
 reading; one probe was run (25.1). It replaces 5.1's paragraphs on hot-plug and 6.2's rows on
 I2C and SPI wherever they differ (25.15). Its decisions (25.16) were taken by the owner on
-2026-12-28. What is built is in 25.19.
+2026-12-28. The step is complete (2026-12-29): what is built, and where it differs from the
+model below, is in 25.19, stage by stage; 25.3 to 25.9 are corrected where a stage landed
+otherwise. The guide for a board's author is `docs/slots-buses-media.md`.
 
 Words used throughout: an **occupant** is a device that may sit in a slot; it is **parked**
 while it does not; a **position** is a bus's named place for one target; a **target** is a
@@ -12674,7 +12677,8 @@ the base come with a generic test device; ember names no real part.
 - a fuzz input that plugs: a board publishes an input of its own (`uam_machine_add_input`)
   that calls the slot.
 
-**What exists that the step stands on** (read in the code; line numbers of `6a2d6e7`):
+**What existed that the step stands on** (read in the code; line numbers, order classes and
+defaults of `6a2d6e7`):
 
 | Piece | Where | What it gives or lacks |
 |---|---|---|
@@ -12689,7 +12693,8 @@ the base come with a generic test device; ember names no real part.
 | Storage devices | `devices/{ahci,nvme,ide,fdc}.c`, `devices/cfi_flash.c` | each writes attach, save and load by hand; every transfer completes inside the access or the DMA that asked for it |
 | I2C, SPI | nothing in `include/`, `src/`, `devices/`, `boards/` | private examples with the target built into the controller, in the skills only |
 
-**What the study found:**
+**What the study found** (all of it settled: S0, S6b and S7 of 25.19; the order classes are
+numbered cross 1, feed 2, delivery 3, input 4 since S7):
 
 - **A link delivery due at the tick of an input entry never fires.** `delivery_fire` steps
   behind any other timer due at its tick by arming itself again there; an entry's timer
@@ -12769,7 +12774,7 @@ uam_status  uam_slot_line_to(uam_slot *s, const char *end, uam_device *dev, cons
 uam_status  uam_slot_port(uam_slot *s, const char *end, const uam_port_type *type, bool offer);
 uam_status  uam_slot_port_to(uam_slot *s, const char *end, uam_device *dev, const char *theirs);
 
-/* In the run (a device's callback, a rule, a script): put dev in, or NULL: take out what is
+/* In the run (a device's callback, a hook of the board's): put dev in, or NULL: take out what is
  * in, at root tick `when` (at or before now: the next tick). One request stands at a time; a
  * later one replaces it. */
 uam_status  uam_slot_request(uam_slot *s, uam_device *dev, uint64_t when);
@@ -12779,6 +12784,9 @@ uam_status  uam_slot_request(uam_slot *s, uam_device *dev, uint64_t when);
 uam_status  uam_slot_change(uam_slot *s, uam_device *dev);
 uam_device *uam_slot_now(const uam_slot *s);        /* NULL: empty */
 ```
+
+Beside these the header has what tools ask: a request that stands (`uam_slot_pending`), a change
+from outside not yet entered (`uam_slot_asked`), the occupants, an observer.
 
 and one optional op in `uam_brick_type`, after `destroy`:
 
@@ -12811,7 +12819,8 @@ does nothing.
 - **A parked occupant** makes no access, arms no timer and drives nothing. A stream it took
   keeps what arrives, as one whose device has no room does.
 - **What an occupant may be:** any device, one with cross wires included (the edge stays and
-  idles). Not a remote window, a wire, a hart, a slot.
+  idles). Not a remote window or a slot, which are refused; a hart is no device, so the calls
+  cannot be handed one.
 
 **Save and restore.** The slot's record holds the occupant's index (0: empty), the pending
 request, its timer, and its lines' levels. Every occupant saves its own record, parked or not.
@@ -13053,7 +13062,7 @@ Changes against format 3 (`uam/record.h`; integers little-endian, `str` as there
 
 Rules:
 
-- **A change made in the run** (a request by a device, a rule, a script) is not in the log: the
+- **A change made in the run** (a request by a device, a hook, `--plug`) is not in the log: the
   replay makes it again.
 - **A change from outside** is an entry under a recorder, and `uam_record_tool_write` does not
   refuse it. Under a replayer the call is refused while the replay follows its log; the
@@ -13072,18 +13081,19 @@ Rules:
 
 ### 25.9 Refusals
 
-Each names what it refuses; the text in quotes is what S8's documents show.
+Each names what it refuses. The lines are as the code prints them; the whole list, with the
+runner's own, is in `docs/slots-buses-media.md` and, for logs, in `docs/record.md`.
 
-| What | When | Line (abridged) |
+| What | When | Line |
 |---|---|---|
 | an occupant without `detach` | sealing | `fit: main/slot0 (slot) and main/card (my-card): it cannot be taken out: its type has no detach op` |
-| a device in two slots; a remote window, a slot or a hart in one | the call | `slot0: card is an occupant of slot1 already` |
+| a device in two slots; a remote window or a slot in one | the call | `slot0: card is an occupant of slot1 already`; `slot0: slot1 is a slot, which no slot takes` |
 | a required end joined into a slot | sealing | `fit: main/ctl:bus and main/slot0:bus: a required end cannot run into a slot, which may be empty` |
 | an occupant, line, port or medium declared after sealing | the call | `slot0: declaring card: the world is sealed` |
 | a change to a device that is not an occupant, a store not declared | the call | `slot0: uart0 is not one of its occupants (card, card2)` |
-| an outside change on a running threaded world | the call | `slot0: a change from outside on threads is refused, as live input is` |
-| a second I2C or SPI controller | sealing | the existing one: an offering end joined twice |
-| `--record` or `--replay` with a write-through store (decision 3) | before the run (exit 2) | `the store /disk writes through to its host file: a replay would start from what the recording left there; open it volatile (the default)` |
+| an outside change on a running threaded world | the call | `slot0: a change from outside on threads is refused, as live input is (REDESIGN 25.9: the turn runner takes it)` |
+| a second I2C or SPI controller | sealing | the existing one: `fit: main/ctl2:bus and main/i2c0:bus: the offering end is joined twice (also from main/ctl1:bus); its type, i2c-bus, takes one need` |
+| `--record` or `--replay` with a write-through store (decision 3) | before the run (exit 2) | `the store /disk (blockdev-file), taken by main/disk0, writes through to its host file: a replay would start from what the recording left there; open it volatile (the default)` |
 | a replay on another image | before the run (exit 2) | `the store /disk's image differs from the log's (digest 0x..., the log's 0x...)` |
 | a replay on another node | before the run (exit 2) | `the link node n0's port net0 has latency 50 us in the log, 20 us in the world` |
 | `--record` with a node on a hub that keeps time, of several harts on cycle clocks or in a world of several machines | begin (exit 2) | `the link node n0 is on a hub that keeps time, and machine main has several harts on cycle clocks: such a run is not recorded (a hub that keeps no time is)` |
@@ -13097,7 +13107,7 @@ drive does when its medium changes. The tools gain:
 
 - `uam-run --plug SLOT=OCCUPANT@TICK` and `--plug SLOT=@TICK`, `--medium DEVICE.DRIVE=STORE@TICK`
   (`MACHINE/` first on a world): a request in the run, so in no log, given again for a replay;
-- the monitor's `slot [NAME [OCCUPANT|-]]` and `medium [DRIVE [STORE|-]]`: the list, or a change
+- the monitor's `slot [NAME [OCCUPANT|-]]` and `medium [DEVICE.DRIVE [STORE|-]]`: the list, or a change
   from outside;
 - `--trace slot`, `--trace i2c`, `--trace spi`: opt-in, nothing printed or paid without them.
 
@@ -13168,18 +13178,20 @@ test per message a node receives from a hub.
   replayed with no hub, interpreter and JIT.
 - **`test_link`:** a delivery sharing its tick with an INPUT timer, with another node's
   delivery, with both and an ordinary timer; the order the same whichever was armed first.
-- The skills tests gain a slot and a bus target in the fixture board (S8).
+- The skills tests gain a slot and a bus target in the fixture board (S8; as landed both buses, a
+  slot at a position and a drive too).
 
 ### 25.13 Stages
 
 Each is sized for one agent, lands on main and is pushed before the next (the owner's rule),
 passes 25.11's standing gates, and takes one ABI version or none. The ABI numbers are those of
 the order written; a stage landed in another order takes the next free one. The snapshot
-format stays 6 throughout.
+format stays 6 throughout. **All ten landed,** in the order of the table, 2026-12-28 and
+2026-12-29, each with the ABI number planned for it; what each did is in 25.19.
 
 | Stage | What it changes | Own gate | Needs | ABI, format |
 |---|---|---|---|---|
-| **S0** Defects first | below | below | | none expected |
+| **S0** Defects first | below | below | | none |
 | **S1** The log and the stores | log format 4 whole (25.8), its source classes and entry kinds, streams the only ones producing; `UAM_BLK_WRITE_THROUGH`, volatile by default, `KEY-mode`; `uam_blockdev_identity`; `--record` and `--replay` refuse a write-through store | `test_record`; the kept logs of formats 1 to 3 replay; recbench's bar; a default disk's file unchanged after a run that wrote | S0 | 95; log 4 |
 | **S2** Slots | `uam/slot.h`, `detach`, the reset's skip, the port and line switching, requests in the run, `--plug`, `--trace slot`, `test,card`, `rv32-test -o slot=1` | `test_slot`; the slot rows; dtester `slots`; the slot bar | S0 | 96 |
 | **S3** Changes from outside | `uam_slot_change` as an INPUT entry, the monitor's `slot`, the places, the replay | the changes of `test_record`; `record-tools.py`; a replay on threads and from a snapshot | S1, S2 | 97 |
@@ -13188,7 +13200,7 @@ format stays 6 throughout.
 | **S6** The media base | `uam/media.h`, the memory store, `test,disk`, `--medium`, the monitor's `medium`; a drive's outside change recorded | `test_media`; the disk rows; `restore-repeat-disk` | S1; the shared request code: S2; the outside change: S3 | 100 |
 | **S6b** The floppy controller and the flash file | below | below | S6 | 101 |
 | **S7** Link nodes | the node's gate, the replay transport, the node's place, `uam_recorder_watch_node`; `refused_port` goes | `record-link.sh`; `test_record 1000`; the message bar | S0, S1 | 102; no new format |
-| **S8** Documents and skills | `docs/record.md`, `link.md`, `architecture.md`, `monitor.md`, a guide to slots, buses and media; the skills' examples on the buses and the base; 23.18, 6.2 and this section made true | review; the skills tests | all | none |
+| **S8** Documents and skills | `docs/record.md`, `link.md`, `architecture.md`, `monitor.md`, a guide to slots, buses and media (`docs/slots-buses-media.md`); the skills' examples on the buses and the base; 23.18, 6.2 and this section made true | review; the skills tests | all | none |
 
 **Independent of each other** once S0 is in: S1, S2, S4 (without its slot case); then S7 beside
 S2 to S6. S7 closes a refusal users meet today and may go straight after S1. S3 needs both
@@ -13261,14 +13273,16 @@ NVMe and IDE stay as they are.
   on; what is left is in 25.18.)*
 - **Several harts in rounds on a hub that keeps time** were not studied for recording. S7 tests
   them; if a case fails and has no small fix, it is refused by name rather than run inexactly.
+  *(On instruction clocks it records; on cycle clocks it is refused by name.)*
 - **Two frames in one poll on a free hub.** A suspicion from the clean-up stage, not confirmed:
   the port's retry timer, which is saved, may be armed in the recording and not in the replay.
-  Recording at the node should remove it; S7 has a test for it.
+  Recording at the node should remove it; S7 has a test for it. *(No timer is left behind.)*
 - **`detach` is a promise.** A timer has no owner the core could ask. The test of 25.12 (a parked
-  occupant's record stands still) catches a forgotten timer in ember's devices; a board's own
-  device has the same check to call, `uam_slot_check` in a debug build, if S2 finds it cheap.
+  occupant's record stands still) catches a forgotten timer in ember's devices. *(As landed
+  every change looks for a timer or a request left behind, in every build, and logs an error
+  naming the device; there is no `uam_slot_check`.)*
 - **A device that keeps a copy of a port's reference** would call into an occupant that is out.
-  The devices in the tree were not gone through for it; S2 does so before it lands.
+  *(S2 went through the devices in the tree: none does.)*
 - **A change drops translated links and flushes the TLB.** A guest that toggles a slot in a loop
   is slow. Accepted.
 - **Volatile by default** (decision 2): a user who expected the file to change finds it as it was.
@@ -13351,7 +13365,8 @@ The owner took all five on 2026-12-28, each as recommended: 1(a), 2(b), 3(a), 4(
 
 ### 25.18 Open
 
-What the stages find and leave, each entry saying how it is known (seen, read, not re-checked).
+What the stages found and left, each entry saying how it is known (seen, read, not re-checked).
+Nothing here awaits a decision; `TODO.md` points here.
 
 - **A replay of a log of format 1 with entries disagrees at its end** (exit 133), all of them
   entered. Format 2 made the streams' places part of the state (23.19, B2), so a replay's
@@ -13382,6 +13397,9 @@ What the stages find and leave, each entry saying how it is known (seen, read, n
 - **`--quantum 3` and `4` can livelock a load-reserved / store-conditional loop too**, where
   the loop and the slices keep step: the RISC-V self-test of several harts ends at 3 and not
   at 4, the MIPS one at neither. The document says so; nothing was changed. *(seen)*
+- **The branch merged after S7** (20.18, ABI 105) uses nothing of this step and changes nothing
+  of it: its backend class (a stream of 3D calls) is output only, no source of a log and not
+  watched by a recorder. No slot, bus or medium has been run beside its harts. *(read)*
 
 ### 25.19 As landed
 
@@ -13854,3 +13872,24 @@ and this section's commit).
    the address and undefined-behaviour sanitizers and under the thread sanitizer. Identity against
    `3cb9d5c`: the generated code identical but for the four new rows, the base set's differences
    those of S6b (14). Skills 198.
+
+**S8** (2026-12-29, ABI 105, unchanged; snapshot format 6, record log format 4; commits `90c1695` the
+headers' comments, `d8c2e6b` the guide, `85fdb05` the skills, and this section's commit).
+
+1. *The guide,* `docs/slots-buses-media.md`: which of the four to use, the rules, a program of each,
+   changes, stores, the refusals, limits. Its four programs are a test,
+   `guide-slots-buses-media` (`tests/guide-check.sh`): built with no warning, run, their output
+   compared with the text's. The other guides, `README.md` and this document name what the step
+   brought.
+2. *The skills.* A page, `references/slots-buses-media.md`, and six examples (an I2C and an SPI
+   controller, a memory on each, a card, a disk controller on the base), wired on the fixture
+   board under `-o parts=1`: a slot, a slot at a position of the I2C bus, an SPI bus, a drive of two
+   media. `check-layering.sh` refused a device that includes `media.h`, `i2c.h`, `spi.h` or
+   `slot.h`; it takes them now.
+3. *Found in the documents:* the order classes of 25.1 were those before S7; a change "by a rule"
+   does not exist (rules have no action for one; a hook's code calls the slot); two lines of 25.9
+   were not as printed; a hart cannot be handed to a slot's calls at all. No defect in the code.
+4. *Gates.* The suite 1226 passed (the new one is the guide's) and the one expected failure;
+   skills 217, 13 of them new; identity against `e5f1af3`: the generated code (252 files) and the
+   base set (404 files) identical. No code of the library changed.
+
