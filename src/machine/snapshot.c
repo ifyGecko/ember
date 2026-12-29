@@ -1009,11 +1009,13 @@ static bool stream_record(const uam_machine *m, uam_backend *be, uint8_t cls,
                           uam_state_reader *r, bool apply)
 {
     static const char *const cls_name[] = { "chardev", "netdev", "store", "video stream",
-                                            "audio stream", "input stream" };
+                                            "audio stream", "input stream",
+                                            "stream of 3D calls" };
     const char *bname = be->brick.name;
     if (uam_state_ok(r) && cls != (uint8_t)be->cls) {
         snap_err("the snapshot holds input queued for the %s /%s; this run's /%s is a %s (%s)",
-                 cls < 6 ? cls_name[cls] : "stream", bname, bname, cls_name[be->cls],
+                 cls < UAM_ARRAY_LEN(cls_name) ? cls_name[cls] : "stream", bname, bname,
+                 cls_name[be->cls],
                  be->brick.type->type);
         return false;
     }

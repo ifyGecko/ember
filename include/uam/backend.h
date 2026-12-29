@@ -200,7 +200,7 @@ uam_brick  *uam_backend_sealing(const uam_backend *b);
  * line down, the queue full); an input stream takes whole encoded events (input.h), as many
  * as its queue has room for, and returns their bytes (an event of no kind ends what it
  * takes, a recorder keeping no more than the events before it either). 0 for a store and a
- * video or audio stream, which take no input.
+ * video, audio or 3D stream, which take no input.
  */
 size_t      uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t len);
 /* The time on the clock of the machine whose device took b (uam_backend_taker), or 0 while
@@ -213,7 +213,7 @@ typedef void (*uam_stream_observer_fn)(void *ctx, uam_backend *b, uint64_t time,
                                        const uint8_t *data, size_t len);
 /* Observers of a stream's input, any number: a subscriber list (common.h), called in the
  * order added. add returns an id (>= 0; -1 when out of memory, fn is NULL, or b is a store
- * or a video or audio stream);
+ * or a video, audio or 3D stream);
  * remove takes that id off, inside a call round too. Closing the stream frees the list. */
 int         uam_stream_add_observer(uam_backend *b, uam_stream_observer_fn fn, void *ctx);
 void        uam_stream_remove_observer(uam_backend *b, int id);

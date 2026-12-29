@@ -8,7 +8,8 @@
  *
  * A machine that writes a stream has the state, the DMA transfers and the time of one that does
  * not. A snapshot restored into the machine that ran on: one RESET, and the stream shows the frames
- * the machine shows. One device a stream. A device that draws nothing refuses the other's snapshot.
+ * the machine shows. One device a stream, and no recorder watches one. A device that draws nothing
+ * refuses the other's snapshot.
  */
 #include <fcntl.h>
 #include <pthread.h>
@@ -25,6 +26,7 @@
 #include "uam/dev/gfx_capture.h"
 #include "uam/gfx_ir.h"
 #include "uam/isa/riscv.h"
+#include "uam/record.h"
 #include "uam/snapshot.h"
 #include "uam/world.h"
 
@@ -475,6 +477,27 @@ static void test_device(void)
         CHECK(q.hash[i] == want[i], "frame %u, drawn by the reader alone", i);
 }
 
+/* A recorder does not watch one a device took: nothing enters it. */
+static void test_recorder(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_world *w = uam_machine_world(m);
+    uam_space *s = uam_machine_space(m);
+    char spec[4300];
+    snprintf(spec, sizeof spec, "file:%s", in_dir("c.gfx"));
+    uam_space_map_ram(s, "ram", 0, RAM_SIZE);
+    uam_gfx_sink *k = uam_gfx_sink_open(w, "gfx", spec);
+    uam_space_map_device(s, test_gfxtoy_create(m, "gfxtoy", NULL, k, false), TOY, GFXTOY_SIZE, NULL);
+    uam_recorder *rec = uam_world_add_recorder(w, "rec", "/dev/null");
+    tm_seal_at(m, 0);
+    CHECK(k && uam_backend_taker(&k->backend) && rec, "a stream that is taken, a recorder");
+    quiet(true);
+    CHECK(rec && k && uam_recorder_watch_all(rec) == 0
+          && uam_recorder_watch(rec, &k->backend) != UAM_OK, "a recorder does not watch it");
+    quiet(false);
+    tm_free(m);
+}
+
 int main(void)
 {
     const char *t = getenv("TMPDIR");
@@ -485,7 +508,8 @@ int main(void)
     }
     test_sinks();
     test_device();
-    static const char *const files[] = { "bytes", "fifo", "a.gfx", "b.gfx" };
+    test_recorder();
+    static const char *const files[] = { "bytes", "fifo", "a.gfx", "b.gfx", "c.gfx" };
     for (unsigned i = 0; i < UAM_ARRAY_LEN(files); i++)
         unlink(in_dir(files[i]));
     rmdir(dir_buf);
