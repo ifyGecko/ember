@@ -312,6 +312,12 @@ test('trace_bus', executable('test_trace_bus', 'unit/test_trace_bus.c', '../src/
     dependencies: core_dep),
   suite: 'unit', kwargs: std)
 
+# The tick a slot's change is made at on a cycle clock: the runner's --plug (src/runner/plug.c)
+# at every tick, and a change from outside, however the machine is run (unit/test_plug.c).
+test('plug', executable('test_plug', 'unit/test_plug.c', '../src/runner/plug.c', 'boards/card.c',
+    include_directories: include_directories('../src/runner', 'boards'), dependencies: core_dep),
+  suite: ['unit', 'slot'], kwargs: std)
+
 # The runner's prefix streams (src/runner/prefix.c): each line onto the target whole, in one
 # call, however many calls wrote it, beside another stream's (REDESIGN 22.9).
 test('prefix', executable('test_prefix', 'unit/test_prefix.c', '../src/runner/prefix.c',

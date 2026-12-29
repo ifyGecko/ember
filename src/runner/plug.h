@@ -5,7 +5,10 @@
  * The changes of one machine are one instrument, "plugs" (type "uam-run,plugs", altering).
  * One timer of the machine's clock, a tick ahead of each change, makes the slot's request for
  * the tick itself (uam_slot_request, the call a device makes), so a change is part of the
- * run: it happens at its tick on every backend and runner. A snapshot lists the instrument
+ * run: it happens at its tick on every backend and runner. Where a hart's clock counts cycles
+ * and an instruction ends at neither, the timer fires at the end of the instruction that
+ * reaches the tick before, and the change is made at the end of the next: one instruction
+ * late where one spans both ticks, the same in every run (tests/unit/test_plug.c). A snapshot lists the instrument
  * and holds how far it has come: it is resumed with the same --plug options, and the
  * changes still to come are made; a snapshot taken without any is resumed with whatever is
  * given, the ticks it is past left out.
