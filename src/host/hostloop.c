@@ -245,10 +245,17 @@ static uam_run *source_run(const uam_backend *b)
     return by && by->machine ? uam_machine_run_state(by->machine) : NULL;
 }
 
+/* The run of the machine node n is bound to, whose clock it keeps (NULL: none). */
+static uam_run *link_run(const uam_link_node *n)
+{
+    const uam_clock *c = uam_link_node_clock(n);
+    return c && c->brick.machine ? uam_machine_run_state(c->brick.machine) : NULL;
+}
+
 /*
  * Service the sources; wait up to timeout_ms for one with a host fd. In a world of several
- * machines (REDESIGN 21.6, W6) a console's or network port's host input reaches its
- * machine only from that machine's own run, at its time, never inside another machine's
+ * machines (REDESIGN 21.6, W6) a console's or network port's host input, and what a hub of
+ * another process sends a node bound to a machine, reaches its machine only from that machine's own run, at its time, never inside another machine's
  * turn nor between turns: `only` (a machine's seat: its run calls the host loop) services
  * that machine's sources and those of no machine; every other source with input waiting
  * marks its machine's run (uam_run.host_input), which the world's runner wakes. With `only`
@@ -261,6 +268,7 @@ static void host_poll(uam_host *h, int timeout_ms, const host_seat *only)
     struct pollfd pfd[5 * MAX_SOURCES];
     int cd_at[MAX_SOURCES], nd_at[MAX_SOURCES], in_at[MAX_SOURCES];   /* each source's pfd
                                                                      * (-1: not polled) */
+    int ln_at[MAX_SOURCES];
     unsigned n = 0;
     for (unsigned i = 0; i < h->n_cds; i++) {
         int fd = uam_chardev_fd(h->cds[i]);
@@ -287,6 +295,7 @@ static void host_poll(uam_host *h, int timeout_ms, const host_seat *only)
     }
     for (unsigned i = 0; i < h->n_links; i++) {
         int fd = uam_link_node_fd(h->links[i]);
+        ln_at[i] = fd >= 0 ? (int)n : -1;
         if (fd >= 0)
             pfd[n++] = (struct pollfd){ .fd = fd, .events = POLLIN };
     }
@@ -341,8 +350,13 @@ static void host_poll(uam_host *h, int timeout_ms, const host_seat *only)
                 uam_input_poll(h->ins[i]);
         }
     }
-    for (unsigned i = 0; i < h->n_links; i++)
-        uam_link_node_poll(h->links[i]);
+    for (unsigned i = 0; i < h->n_links; i++) {
+        uam_run *r = several ? link_run(h->links[i]) : NULL;
+        if (r && rc > 0 && ln_at[i] >= 0 && pfd[ln_at[i]].revents)
+            r->host_input = true;
+        if (!r || (only && r == only->run))
+            uam_link_node_poll(h->links[i]);
+    }
     if (h->ticks.live) {
         for (uint32_t i = 0, nt = uam_subs_begin(&h->ticks); i < nt; i++) {
             uam_sub e;
@@ -358,8 +372,8 @@ void uam_host_poll(uam_host *h, int timeout_ms)
     host_poll(h, timeout_ms, NULL);
 }
 
-/* A world of several machines: whether a console or network port of seat's machine reads
- * host input. */
+/* A world of several machines: whether a console, a network port or a link node of seat's
+ * machine reads host input. */
 static bool seat_has_input(const uam_host *h, const host_seat *seat)
 {
     for (unsigned i = 0; i < h->n_cds; i++)
@@ -371,6 +385,9 @@ static bool seat_has_input(const uam_host *h, const host_seat *seat)
     for (unsigned i = 0; i < h->n_ins; i++)
         if (uam_input_fd(h->ins[i]) >= 0 && source_run(&h->ins[i]->backend) == seat->run)
             return true;
+    for (unsigned i = 0; i < h->n_links; i++)
+        if (uam_link_node_fd(h->links[i]) >= 0 && link_run(h->links[i]) == seat->run)
+            return true;
     return false;
 }
 
@@ -379,7 +396,7 @@ static bool seat_has_input(const uam_host *h, const host_seat *seat)
 static bool world_wait(void *ctx)
 {
     uam_host *h = ctx;
-    if (!has_input_fds(h))
+    if (!has_fds(h))
         return false;
     host_poll(h, -1, NULL);
     return true;
