@@ -330,6 +330,18 @@ uam_status uam_space_dma_write(uam_space *s, uam_device *dev, uint64_t addr, con
 /* For an instrument: the bytes uam_space_dma_read would give, or its error, with no DMA observer
  * told: a run with it is the run without it. */
 uam_status uam_space_peek_bytes(uam_space *s, uint64_t addr, void *buf, size_t len);
+/*
+ * A device that writes [addr, addr+len) of s while a hart may be between a load-reserved and
+ * its store-conditional says so: every hart that executes in s and holds a reservation there
+ * loses it, and its store-conditional fails. A hart's reservation is otherwise dropped where
+ * its turn ends, which covers the other harts' stores and what a device does in their turns,
+ * but not a transfer that a timer makes in the hart's own. A reservation is kept by its
+ * virtual address, so ranges are compared within the page (UAM_PAGE_SIZE), 128 bytes at a
+ * time: one at the same place of another page is lost too, which a store-conditional allows.
+ * A store mapped in several spaces (uam_space_map_shared) takes a call for each. The DMA
+ * calls do not do this themselves; nothing else of the space changes.
+ */
+void       uam_space_break_reservations(uam_space *s, uint64_t addr, uint64_t len);
 /* Fold the writes devices receive (address, size, value, in order) into one number: two
  * runs that program the hardware the same way end with the same digest. Turning it on
  * (again) or off zeroes it. */

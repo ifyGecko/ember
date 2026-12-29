@@ -44,6 +44,7 @@ ARCH = {
     "x86_64/le":   ("uam_isa_x86_64", "x86_64-ref", "x86:LE:64:default"),
     "x86_32/le":   ("uam_isa_x86_64", "x86_64-ref", "x86:LE:32:default"),
     "ppc32/be":    ("uam_isa_ppc32", "ppc-ref", "PowerPC:BE:32:default"),
+    "spu/be":      ("uam_isa_spu", "spu-ref", None),   # no Ghidra language
     "ppc64/be":    ("uam_isa_ppc64", "ppc64-ref", "PowerPC:BE:64:default"),
     "avr/le":      ("uam_isa_avr", "avr-ref", "avr8:LE:16:default"),
     "avr32/be":    ("uam_isa_avr32", "avr32-ref", "avr32:BE:32:default"),
@@ -63,7 +64,7 @@ ARCH = {
 EM = {
     2: ("SPARC", None), 3: ("Intel 80386", "x86_32"), 4: ("Motorola 68000", None),
     8: ("MIPS", "mips32"), 10: ("MIPS RS3000 LE", "mips32"), 20: ("PowerPC", "ppc32"),
-    21: ("PowerPC64", "ppc64"), 40: ("ARM (AArch32)", "arm"), 42: ("SuperH", None),
+    21: ("PowerPC64", "ppc64"), 23: ("SPU", "spu"), 40: ("ARM (AArch32)", "arm"), 42: ("SuperH", None),
     62: ("x86-64", "x86_64"), 83: ("AVR (8-bit)", "avr"), 94: ("Xtensa", "xtensa"),
     105: ("TI MSP430", None), 165: ("Intel 8051", "mcs51"), 183: ("AArch64", None),
     185: ("AVR32", "avr32"), 220: ("Zilog Z80", "z80"), 243: ("RISC-V", "rv32"),
@@ -218,6 +219,8 @@ def parse_elf(d):
         sugg = suggestion("ppc64", "be") if endian == "be" else {}
         if endian == "le":
             r["notes"].append("little-endian PowerPC: ember's PowerPC is big-endian")
+    elif mach == 23:
+        sugg = suggestion("spu", "be") if endian == "be" else {}
     elif mach == 94:
         sugg = suggestion("xtensa" if endian == "le" else "xtensaeb", endian)
         for n in names:
@@ -489,6 +492,8 @@ def fingerprints(d):
                            _count(ws, 0xFFFF8000, 0x94218000)])
         add("ppc64/" + e, [_count(ws, 0xFFFFFFFF, 0x4E800020), _count(ws, 0xFFFFFFFF, 0x7C0802A6),
                            _count(ws, 0xFFFF8003, 0xF8218001)])
+    add("spu/be", [_count(w4["be"], 0xFFFFFFFF, 0x35000000), _count(w4["be"], 0xFFFFFFFF, 0x24004080),
+                   _count(w4["be"], 0xFFFFFFFF, 0x34004080)])
     for e, lab in (("le", "arm(A32)/le-or-BE8"), ("be", "arm(A32)/BE32")):
         ws = w4[e]
         add(lab, [_count(ws, 0xFFFFFFFF, 0xE12FFF1E), _count(ws, 0xFFFFF000, 0xE92D4000),
@@ -585,7 +590,7 @@ def mcu_shapes(d):
 
 
 LEADER_ARCH = {"mips32/be": ("mips32", "be"), "mips32/le": ("mips32", "le"), "ppc32/be": ("ppc32", "be"),
-               "ppc64/be": ("ppc64", "be"),
+               "ppc64/be": ("ppc64", "be"), "spu/be": ("spu", "be"),
                "arm(A32)/le-or-BE8": ("arm", "le"), "thumb/le-or-BE8": ("arm", "le"),
                "rv32/le": ("rv32", "le"), "xtensa/le": ("xtensa", "le"), "xtensaeb/be": ("xtensaeb", "be"),
                "avr/le": ("avr", "le"), "pic18/le": ("pic18", "le"), "avr32/be": ("avr32", "be")}

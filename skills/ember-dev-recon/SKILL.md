@@ -1,6 +1,6 @@
 ---
 name: ember-dev-recon
-description: "Firmware reconnaissance and triage for emulation on ember (UAM). Use when the user has an unknown firmware image (router, IoT, microcontroller or bootloader dump; raw, ELF, Intel HEX, Espressif) and needs its architecture and endianness, base address, entry, memory map, RTOS (VxWorks, Linux, eCos, FreeRTOS, ESP-IDF), boot chain, flash layout and MMIO registers. Also PC firmware (UEFI, coreboot, legacy BIOS): flash descriptor, volumes, modules, I/O ports, PCI config, MSRs. Decides early whether ember can run it (RV32IMAC; MIPS32r2 BE/LE incl. MIPS16e, microMIPS, FPU, DSP, PIC32; ARMv7-A LE/BE8; x86-64 PCs; 32/64-bit PowerPC; AVR; AVR32; 8-bit PIC; 8051; 6502; Z80; Xtensa ESP8266/ESP32/ESP32-S3). Python tools + Ghidra (headless or MCP); emits RECON.md for ember-dev-build. Triggers: 'what arch is this firmware', 'find the base address', 'load firmware into Ghidra', 'map the MMIO', 'what is in this BIOS/UEFI image', 'can ember run this', 'prep this image for ember', firmware triage/recon."
+description: "Firmware reconnaissance and triage for emulation on ember (UAM). Use when the user has an unknown firmware image (router, IoT, microcontroller or bootloader dump; raw, ELF, Intel HEX, Espressif) and needs its architecture and endianness, base address, entry, memory map, RTOS (VxWorks, Linux, eCos, FreeRTOS, ESP-IDF), boot chain, flash layout and MMIO registers. Also PC firmware (UEFI, coreboot, legacy BIOS): flash descriptor, volumes, modules, I/O ports, PCI config, MSRs. Decides early whether ember can run it (RV32IMAC; MIPS32r2 BE/LE incl. MIPS16e, microMIPS, FPU, DSP, PIC32; ARMv7-A LE/BE8; x86-64 PCs; 32/64-bit PowerPC; AVR; AVR32; 8-bit PIC; 8051; 6502; Z80; Xtensa ESP8266/ESP32/ESP32-S3; SPU). Python tools + Ghidra (headless or MCP); emits RECON.md for ember-dev-build. Triggers: 'what arch is this firmware', 'find the base address', 'load firmware into Ghidra', 'map the MMIO', 'what is in this BIOS/UEFI image', 'can ember run this', 'prep this image for ember', firmware triage/recon."
 ---
 
 # ember-dev-recon: firmware reconnaissance for emulation
@@ -90,9 +90,10 @@ column is what the board selects; `references/arch-cheatsheet.md` has what to re
 | `uam_isa_m6502` (`6502-ref -o model=nmos\|2a03\|65c02`) | NMOS 6502 (6510, 2A03) with its undefined opcodes, the 2A03 without decimal mode, WDC W65C02S (`65c02`) and Rockwell R65C02 (`uam_m6502_r65c02` in a board, `new-emulation.sh --model r65c02`; `6502-ref` has no such model); one 64 KiB space, vectors at 0xFFFA-0xFFFF | 65C816/65802, instruction timing unless `-o clock=cycle`, the dummy reads of indexed modes, an NMI hijacking BRK, the branch that delays an interrupt |
 | `uam_isa_z80` (`z80-ref -o model=nmos\|cmos`) | the whole Z80, documented and undocumented; memory at bus 0, I/O ports at 0x10000 + port (16-bit port address, the board masks its decoding); IM 0/1/2 through the board's acknowledge hook, NMI, RETI reported to the board | Z180/HD64180 (MMU, on-chip I/O), 8080/8085 models, instruction timing unless `-o clock=cycle`, R while HALT waits, IM 0 with other than RST/CALL on the bus |
 | `uam_isa_xtensa`, either byte order (`uam_hart_set_big_endian`) (`xtensa-ref`, `xtensaeb-ref -o model=lx106\|lx6\|lx7`) | Xtensa as the ESP8266 (LX106: CALL0, no windows), ESP32 (LX6) and ESP32-S3 (LX7) configure it: windows, loops, booleans, MUL/DIV, MAC16, the single-precision FPU, S32C1I, XEA2 exceptions with up to 7 levels and NMI, CCOUNT/CCOMPARE, Region Protection; little- and big-endian | designer TIE instructions (IllegalInstruction: the ESP32-S3's AI/vector extension, the ESP32's double-precision helpers), MMU-option rings (one ring), cache and OCD instructions, IBREAK/DBREAK/ICOUNT debug exceptions, timing; no Espressif peripheral |
+| `uam_isa_spu` (`spu-ref`, `-o dfcmp=1`) | the Synergistic Processor Unit, big-endian: the whole ISA (Version 1.2), its channels, events, interrupt, mailboxes, signals and decrementer, in a local store that is its whole address space; other channels through ports (docs/spu.md) | instruction timing, isolation; the bits of `frest`/`frsqest` are ember's own |
 
 Processors: `rv32-ref`, `mips-ref`/`mipsel-ref`, `arm-ref`/`armeb-ref`, `ppc-ref`, `ppc64-ref`,
-`x86_64-ref` and `xtensa-ref`/`xtensaeb-ref` take `-o cpus=N`; firmware tells the processors
+`x86_64-ref`, `xtensa-ref`/`xtensaeb-ref` and `spu-ref` take `-o cpus=N`; firmware tells the processors
 apart by `mhartid`, EBase.CPUNum, MPIDR.Aff0, PIR, PRID or the x86 initial APIC ID (x86 APs
 wait for INIT/SIPI). The microcontroller boards (`avr-ref`, `avr32-ref`, `pic-ref`,
 `pic32-ref`, `mcs51-ref`, `6502-ref`, `z80-ref`) have one processor.
@@ -242,7 +243,7 @@ kept as `RECON.md.prev`) and reuses `./.recon`: for a second stage, or a later r
 RECON.md is filled in and annotated, give `--report RECON-<stage>.md --out .recon-<stage>`
 and merge what it found into RECON.md by hand. ARCH is `mips32`, `pic32`, `rv32`, `arm`, `armeb`, `x86_16`, `x86_32`,
 `x86_64`, `ppc32`, `ppc64`, `avr`, `avr32`, `pic-baseline`, `pic-mid`, `pic-enhanced`, `pic18`,
-`mcs51`, `6502`, `65c02`, `z80`, `xtensa` or `xtensaeb`; without `--arch` it takes what
+`mcs51`, `6502`, `65c02`, `z80`, `xtensa`, `xtensaeb` or `spu`; without `--arch` it takes what
 `fwinfo.py` reads from an ELF or Espressif header, or a clear fingerprint/vector-table lead of
 a raw image, and stops if there is none. An ELF (or a converted Espressif image) is imported
 with its own segments; an Intel HEX file goes in as its program memory at its lowest address;

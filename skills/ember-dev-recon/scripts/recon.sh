@@ -166,13 +166,13 @@ fi
 [[ -z "$PROC" && -n "$SUGG_PROC" && "$ARCH" == "$SUGG_ARCH" ]] && PROC="$SUGG_PROC"
 
 case "$ARCH" in
-    mips32|rv32|arm|armeb|x86_16|x86_32|x86_64|ppc32|ppc64|avr|avr32|pic-baseline|pic-mid|pic-enhanced|pic18|mcs51|6502|65c02|z80|xtensa|xtensaeb) ;;
+    mips32|rv32|arm|armeb|x86_16|x86_32|x86_64|ppc32|ppc64|avr|avr32|pic-baseline|pic-mid|pic-enhanced|pic18|mcs51|6502|65c02|z80|xtensa|xtensaeb|spu) ;;
     *) echo "WARNING: ember has no ISA module for '$ARCH' (see the gate in SKILL.md). Recon can"
        echo "         continue, but an ember board cannot run this target without new ISA work.";;
 esac
 # fixed byte orders (mcs51: Ghidra's 8051 language is big-endian for its 16-bit values)
 case "$ARCH" in
-    armeb|avr32|ppc32|ppc64|xtensaeb|mcs51) [[ "$ENDIAN" == auto ]] && ENDIAN=be;;
+    armeb|avr32|ppc32|ppc64|xtensaeb|mcs51|spu) [[ "$ENDIAN" == auto ]] && ENDIAN=be;;
     x86_*|arm|rv32|avr|pic-*|pic18|6502|65c02|z80|xtensa) [[ "$ENDIAN" == auto ]] && ENDIAN=le;;
 esac
 [[ "$ARCH" == armeb ]] && ENDIAN=be
@@ -298,7 +298,7 @@ elif [[ -z "$BASE" && -n "$SUGG_BASE" && "$ARCH" == "$SUGG_ARCH" ]]; then
     BASE="$SUGG_BASE"; METHOD="fwinfo.py: $(jget suggest.basis)"
 elif [[ -z "$BASE" ]]; then
     case "$ARCH" in
-        avr|pic-*|pic18|mcs51|z80)
+        avr|pic-*|pic18|mcs51|z80|spu)
             BASE=0x0; METHOD="architectural: program memory and the reset vector at 0";;
         6502|65c02)
             [[ "$SIZE" -le 65536 ]] || die "a 6502 image over 64 KiB is banked: pass --base for the bank under study"
@@ -327,6 +327,7 @@ if [[ "$ENDIAN" == "auto" ]]; then
     echo "WARNING: byte order unknown (base supplied, no fingerprint lead): assuming big-endian; pass --endian"
 fi
 [[ -n "$PROC" ]] || PROC="$(ghidra_lang)"
+[[ -n "$PROC" || "$ARCH" != spu ]] || die "Ghidra has no SPU language: the notes are in $OUT/fwinfo.txt; an ELF runs as it is (uam-run -b spu-ref), read it with ember's traces and monitor (docs/spu.md)"
 [[ -n "$PROC" ]] || die "no default Ghidra language for $ARCH/$ENDIAN; pass --processor"
 
 # --- 3. raw MMIO scan (MIPS32 encoding only) ---------------------------------------

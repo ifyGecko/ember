@@ -382,7 +382,12 @@ def rizin_cfg(spec, ranges=(), all_functions=False, map_base=None, extra_args=()
         else:
             # A rizin built without the arch's disassembler plugin loads the ELF but keeps
             # another asm.arch, and decodes garbage.
-            bin_arch = ((rz.cmdj("ij") or {}).get("bin") or {}).get("arch")
+            info = (rz.cmdj("ij") or {}).get("bin") or {}
+            bin_arch = info.get("arch")
+            # It takes the ELF of a machine it does not know (an SPU's) for x86.
+            if str(info.get("machine")).startswith("<unknown>"):
+                raise Unusable("%s: rizin does not know this ELF's machine (%s)"
+                               % (spec.path, info["machine"]))
             if not bin_arch:
                 raise Unusable("%s: rizin's loader does not know this format (a raw "
                                "image needs --raw --base --arch --bits --endian)"

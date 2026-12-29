@@ -24,6 +24,8 @@
 #   libuam-z80.a      Z80 ISA module
 #   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module (its FPU
 #                     computes on libuam-fp.a)
+#   libuam-spu.a      SPU (Synergistic Processor Unit) ISA module (its floating point computes
+#                     on libuam-fp.a)
 #   libuam-fp.a       the software float core (uam/fp.h; integer arithmetic only)
 #   libuam-gfx.a      3D drawing for device models (uam/gfx.h, docs/gfx.md)
 #   libuam-devices.a  stock device models        libuam-boards.a stock boards (rv32-ref, mips-ref, ...)
@@ -108,7 +110,7 @@ machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine
 # format in integer arithmetic; it needs nothing of the rest of ember. fp_call.c is its
 # entry points for the F profile's ops (src/include/uam/fp_call.h), which the executor calls.
 fp_src = files('src/fp/fp_core.c', 'src/fp/fp_conv.c', 'src/fp/fp_arch.c', 'src/fp/fp_elem.c',
-  'src/fp/fp_call.c')
+  'src/fp/fp_xr.c', 'src/fp/fp_call.c')
 # The core is integer arithmetic: where the compiler can, it is told so, and a
 # floating-point type in it then does not compile (tests/fp/no-host-float.sh checks the
 # objects as well, for a compiler that accepts the flag and calls a library instead).
@@ -151,6 +153,8 @@ modules = {
   'z80': files('isa/z80/z80_lift.c', 'isa/z80/z80_system.c'),
   'xtensa': files('isa/xtensa/xtensa_decode.c', 'isa/xtensa/xtensa_lift.c',
     'isa/xtensa/xtensa_system.c', 'isa/xtensa/xtensa_fpu.c'),
+  'spu': files('isa/spu/spu_decode.c', 'isa/spu/spu_lift.c', 'isa/spu/spu_ops.c',
+    'isa/spu/spu_chan.c', 'isa/spu/spu_fp.c', 'isa/spu/spu_system.c'),
   'fp': fp_src,
   'gfx': gfx_src,
   'devices': files('devices/clint.c', 'devices/plic.c', 'devices/uart16550.c',
@@ -162,12 +166,12 @@ modules = {
     'devices/i8237.c', 'devices/vga.c', 'devices/vga_present.c', 'devices/fdc.c', 'devices/lpt.c', 'devices/i8042.c',
     'devices/hpet.c', 'devices/gptimer.c', 'devices/avr32_intc.c', 'devices/mcs51_timer.c',
     'devices/mcs51_serial.c', 'devices/mcs51_port.c', 'devices/pic32_intc.c', 'devices/z80_ctc.c',
-    'devices/scanout_present.c', 'devices/gfx_capture.c'),
+    'devices/scanout_present.c', 'devices/gfx_capture.c', 'devices/spu_mfc.c'),
   'boards': files('boards/rv32_ref.c', 'boards/mips_ref.c', 'boards/arm_ref.c',
     'boards/x86_64_ref.c', 'boards/ppc_ref.c', 'boards/ppc64_ref.c', 'boards/avr_ref.c',
     'boards/avr32_ref.c',
     'boards/pic_ref.c', 'boards/mcs51_ref.c', 'boards/pic32_ref.c', 'boards/m6502_ref.c',
-    'boards/z80_ref.c', 'boards/xtensa_ref.c', 'boards/stock.c', 'boards/mmio_rules.c'),
+    'boards/z80_ref.c', 'boards/xtensa_ref.c', 'boards/spu_ref.c', 'boards/stock.c', 'boards/mmio_rules.c'),
   'fuzz': files('fuzz/harness.c', 'fuzz/frontend_replay.c', 'fuzz/stock_exts.c',
     'fuzz/cov_scheme.c', 'fuzz/site_list.c', 'fuzz/cov_cli.c', 'fuzz/frontend_net.c',
     'fuzz/cov_region.c', 'fuzz/mutate.c', 'fuzz/campaign.c', 'fuzz/i2s.c'),

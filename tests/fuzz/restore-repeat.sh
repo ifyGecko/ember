@@ -16,7 +16,8 @@ spec=$3
 shift 3
 case $spec in
 sym:*)
-    v=$("${READELF:-readelf}" -sW "$img" | awk -v n="${spec#sym:}" '$NF == n { print $2; exit }')
+    v=$(sh "$(dirname "$0")/elf-sym.sh" "$img" "${spec#sym:}")
+    v=${v#0x}
     ;;
 lst:*)
     rest=${spec#lst:}

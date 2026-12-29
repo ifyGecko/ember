@@ -364,7 +364,8 @@ T-state whose change the sample sees).
   reservation is cleared.
 - A reservation is not snooped. With several processors it is dropped at the end of each
   scheduling slice, so a store-conditional may always fail; stores from devices do not clear
-  it. The ISA's exception and interrupt entry and return clear it.
+  it, unless the device says so (`uam_space_break_reservations`, `uam/space.h`). The ISA's
+  exception and interrupt entry and return clear it.
 
 Guest conventions differ (RISC-V `sc` writes 0 on success). Lifters invert as needed.
 
@@ -1512,6 +1513,62 @@ The proof for a converted form is its helper's pin run through lifted code
 lifter, the optimiser and each backend. A JIT needs nothing from the module: every F op is
 a call of the core on both hosts, and the x86-64 JIT's host instructions apply only to ops
 that report nothing (REDESIGN 20.4).
+
+## 10m. Registers of 128 bits and nothing else (SPU)
+
+The SPU needed no new IR; these are conventions of its lifter (`isa/spu`), whose references
+are to the SPU ISA document, Version 1.2.
+
+- **A register is two 64-bit halves**, one 128-bit little-endian integer in the register file
+  as PowerPC's vector registers are (10c), and an instruction is 64-bit ops on both, its elements
+  side by side in them. Only the `sv_` functions of `spu_lift.c` know the representation.
+- **IR for nearly every integer instruction**: the insertion controls (`cbd` to `cdx`, shifts
+  by the address), sums, differences, carries and borrows (`addx`, `cg`, `cgx`, `sfx`, `bg`,
+  `bgx`: a carry out is the majority of the top bits), the compares (a borrow or a carry in
+  the top bit, spread over the element; but the left half of a word compare is two `EQ`, `SLT`
+  or `ULT` and a `SELECT` each, which costs no more and which the compare pass, 7.6, sees), the multiplies (two 64-bit `MUL`s a half), the sign
+  extensions, `clz`, `cntb`, `avgb`, `sumb`, the masks and gathered bits (`fsm*`, `gb*`: a
+  multiplication copies or collects the bits), every shift and rotate by an immediate, those of
+  words by a register, and those of the quadword, where the IR's rule that a count of 64 or
+  more gives 0 makes a 128-bit shift three shifts a half without a test.
+- **One `HELPER` with the decoded instruction** (`spu_ops.c`, plain integer C) for the rest:
+  `shufb`, `absdb`, and the halfword shifts and rotates by a register (`shlh`, `roth`, `rothm`,
+  `rotmah`), whose eight counts would each need their own ops.
+- **Single precision is another helper** (`spu_fp.c`), not F ops: it is no IEEE arithmetic
+  (exponent 255 is an ordinary one, denormal operands and results are 0, results are cut), and
+  its flags are kept per element in the FPSCR, which one accumulator could not tell apart. The
+  helper computes the four elements on `uam_fpxr_*` (`src/fp/fp_xr.c`, integers only) and ORs
+  their flags into the FPSCR itself; `fscrrd` and `fscrwr` are IR, with a mask for the bits that
+  exist. The compares and conversions, though they raise nothing, are the helper's too.
+- **Double precision is a third** (`spu.fp64`), on the shared core's binary64 (`uam/fp.h`) with
+  a rounding mode of each doubleword's own. It is IEEE 754's but for denormal operands, which
+  read as zeros with a flag, and NaN results, always the default NaN with one. The compares and
+  `dftsv`, optional in the ISA, are in models with `UAM_SPU_OPT_DFCMP` and invalid without.
+- **The estimates are ember's own definition** where the document leaves them open. It fixes
+  the form of the result of `frest` and `frsqest` (a base of 13 bits, a step of 10), what `fi`
+  computes from it, and the accuracy after one step of Newton-Raphson; it prints no table.
+  Each of the 32 (for the root 64) entries is the line with the least largest error over its
+  part of the range, but one that the document's text for zeros pins down. An estimate of a
+  zero is 0x7FFFFFFF (`frest`, for either sign) or the table's entry with exponent 255
+  (`frsqest`); a reciprocal below the format is 0.
+- **Addresses and the pc are taken modulo the local store** by `AND` with a constant, so no
+  access faults or crosses a page.
+- **A channel instruction is a helper, an `EXIT` and a `WAIT`** (`spu_chan.c`). The helper does
+  an `rdch` or a `wrch` whole, registers included, or finds the channel's count 0 and only
+  notes the channel; a guarded `EXIT` goes on behind the instruction, and the `WAIT` that
+  follows names the instruction itself. `irq_wakeup` then asks the count, so a change of it
+  wakes the hart at the first point at which the run loop looks, the same in every run, and
+  the instruction is lifted and counted as any other each time it is attempted. Where the
+  channel map (CBEA Table 9-2) says that a channel never blocks, the block goes on; where it
+  says that the channel goes the other way, the instruction is a `TRAP`. `rchcnt` is the
+  helper alone.
+- **Stopping is waiting.** `stop` is a `SYSWR` and a `WAIT`; `irq_wakeup` says no until the hart
+  is started again. Halts and invalid instructions are `TRAP`s first.
+- **The interrupt's condition is a count**, that of channel 0. `irq_take` looks at it and at the
+  enable bit, `bisled` reads it with a `SYSRD`, and every change that can set it requests an
+  exit. Interrupted while it waits for a channel, the hart keeps that instruction's address.
+- **Single-step mode is a `code_key`**: its blocks are one instruction that begins with a
+  `SYSWR`, after which `irq_take` stops the hart.
 
 ## 11. Opcode numbering and extension profiles
 

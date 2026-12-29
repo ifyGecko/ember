@@ -14,7 +14,7 @@ watchpoints, dirty-page tracking), RV32IMAC (`rv32-ref` board), MIPS32 big/littl
 both with the vector facility as an option, 8-bit AVR
 (`avr-ref`), AVR32 (`avr32-ref`), 8-bit PIC (`pic-ref`), PIC32 (`pic32-ref`, on the MIPS32
 module), the 8051 (`mcs51-ref`), the 6502
-(`6502-ref`), the Z80 (`z80-ref`), Xtensa (`xtensa-ref` / `xtensaeb-ref`), host
+(`6502-ref`), the Z80 (`z80-ref`), Xtensa (`xtensa-ref` / `xtensaeb-ref`), the SPU (`spu-ref`), host
 I/O backends (console, tap/tun/UDP networking), links between emulations
 ([`link.md`](link.md)), boards of several machines in one process
 ([`world.md`](world.md)), a gdb stub, a reusable runner, machine snapshots,
@@ -100,7 +100,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | Interface | Responsibility | Implemented by |
 |---|---|---|
 | `ir.h` | IR types, opcodes, block builder API, verifier, printer; instruction costs for a hart on a cycle clock (an IMARK's static cost in its flags, `UAM_OP_COST`, the lifter's `uam_lift_cycles`, `uam_cost`, `uam_cost_dyn`; see [`clock.md`](clock.md)); a bus-timed block's access offsets (`uam_lift_bus`, `uam_bus_at`: an `LD`'s or `ST`'s `aux`, [`uam-isa.md`](uam-isa.md) 6.2); the F profile's ops (`FADD` to `FENV`, `UAM_PROFILE_F`, the `UAM_F_*` aux bits and `UAM_F_ENV`; [`uam-isa.md`](uam-isa.md) 7.8), the V profile's op (`VOP`, `UAM_PROFILE_V`, the table `UAM_VOPS`, `uam_vop`, `uam_vld`, `uam_vst`; 7.9) | the core (data only) |
-| `isa.h` | `lift`, register descriptor table (and register lookup by the gdb description's names, `uam_isa_reg_by_name`: `--log-pc ADDR,REG`), `take_exception`, `irq_take`/`irq_wakeup`/`irq_input`, `sysreg_read`/`sysreg_write`, `byte_order` (fixed little or big, chosen per hart before sealing, or switchable at run time, so one descriptor serves both orders: `uam_isa_mips32` and `uam_isa_xtensa` chosen, `uam_isa_arm` switchable; `fetch_endian` when code and data differ: ARM BE8), optional `translate` (v->p, with fault sub-causes; each answer's `scope`, for an ISA that supplies the optional `keeps_scopes`: what a hart whose caches are kept may keep across a switch), optional `gdb` register view (`uam_gdb_arch`: the target description, register numbering and widths a gdb stub serves for the harts of the ISA), `save`/`restore` of ISA-private state, optional `restored` (after every record of a restore is read: x86 tells the board its APIC base and SMM state again), optional `regs_written` (registers written from outside the guest: recompute the privilege and code keys), optional `switch_in` (multiprocessor: state the platform keeps once for all processors follows the running one, such as a chipset's SMIACT# tracking), optional `irq_lines` (what an interrupt observer sees), optional `access_state` (the state a device sees the hart's access made in: `UAM_ACC_USER` in the least privileged mode, `UAM_ACC_SECURE` in x86 system-management mode; called on the way to a device only; RISC-V, MIPS, ARM, x86, PowerPC and AVR32 have it), optional `reg_spaces` (the hart's register spaces that are not memory, each a name and a register width: x86 `msr` 8, PowerPC `spr` and `dcr` 4 (64-bit: `spr` 8), Xtensa `eri` 4), the IR profiles the lifter may emit (`profiles`) and for the F profile the core's rule set and the fold of the hart's float flags into the status register (`fp_arch`, `fp_fold`: x86, MIPS, PowerPC, Xtensa; [`uam-isa.md`](uam-isa.md) 10l). An ISA must request an exit (`uam_cpu_request_exit`) on any change that can make `irq_take` newly succeed. An ISA with bus schedules sets `bus_timing` and may give `irq_sample`, `irq_held` and `steal_halts` ([`uam-isa.md`](uam-isa.md) 6.2). The `gdb` view can name pc bits that select an instruction-set state (`pc_state_bits`: ARM Thumb) | `isa/riscv`, `isa/mips32`, `isa/arm`, `isa/x86`, `isa/ppc32`, `isa/avr8`, `isa/avr32`, `isa/pic8`, `isa/mcs51`, `isa/m6502`, `isa/z80`, `isa/xtensa` |
+| `isa.h` | `lift`, register descriptor table (and register lookup by the gdb description's names, `uam_isa_reg_by_name`: `--log-pc ADDR,REG`), `take_exception`, `irq_take`/`irq_wakeup`/`irq_input`, `sysreg_read`/`sysreg_write`, `byte_order` (fixed little or big, chosen per hart before sealing, or switchable at run time, so one descriptor serves both orders: `uam_isa_mips32` and `uam_isa_xtensa` chosen, `uam_isa_arm` switchable; `fetch_endian` when code and data differ: ARM BE8), optional `translate` (v->p, with fault sub-causes; each answer's `scope`, for an ISA that supplies the optional `keeps_scopes`: what a hart whose caches are kept may keep across a switch), optional `gdb` register view (`uam_gdb_arch`: the target description, register numbering and widths a gdb stub serves for the harts of the ISA), `save`/`restore` of ISA-private state, optional `restored` (after every record of a restore is read: x86 tells the board its APIC base and SMM state again), optional `regs_written` (registers written from outside the guest: recompute the privilege and code keys), optional `switch_in` (multiprocessor: state the platform keeps once for all processors follows the running one, such as a chipset's SMIACT# tracking), optional `irq_lines` (what an interrupt observer sees), optional `access_state` (the state a device sees the hart's access made in: `UAM_ACC_USER` in the least privileged mode, `UAM_ACC_SECURE` in x86 system-management mode; called on the way to a device only; RISC-V, MIPS, ARM, x86, PowerPC and AVR32 have it), optional `reg_spaces` (the hart's register spaces that are not memory, each a name and a register width: x86 `msr` 8, PowerPC `spr` and `dcr` 4 (64-bit: `spr` 8), Xtensa `eri` 4), the IR profiles the lifter may emit (`profiles`) and for the F profile the core's rule set and the fold of the hart's float flags into the status register (`fp_arch`, `fp_fold`: x86, MIPS, PowerPC, Xtensa; [`uam-isa.md`](uam-isa.md) 10l). An ISA must request an exit (`uam_cpu_request_exit`) on any change that can make `irq_take` newly succeed. An ISA with bus schedules sets `bus_timing` and may give `irq_sample`, `irq_held` and `steal_halts` ([`uam-isa.md`](uam-isa.md) 6.2). The `gdb` view can name pc bits that select an instruction-set state (`pc_state_bits`: ARM Thumb) | `isa/riscv`, `isa/mips32`, `isa/arm`, `isa/x86`, `isa/ppc32`, `isa/avr8`, `isa/avr32`, `isa/pic8`, `isa/mcs51`, `isa/m6502`, `isa/z80`, `isa/xtensa`, `isa/spu` |
 | `space.h` | A machine's address space as boards, devices and tools see it (`uam_space`, `uam_machine_space`): mapping RAM, ROM, ROMD and aliases (`uam_space_map_*`, the priorities; at once), devices and ROM devices (`uam_space_map_device(as, dev, base, size, attrs)`, `uam_space_map_romd`; the region named by `attrs.name` or after the device; recorded and carried out at sealing), the fallback for unmapped addresses (`uam_space_set_unmapped`, recorded), regions (found by name, enabled and moved at run time where a decode changes, refused onto another enabled region of their priority; ROMD mode, `uam_region_info`), reads and writes, DMA naming the device that masters it (`uam_space_dma_read/write(s, dev, ...)`, which DMA observers are told with its `UAM_ACC_BOARD` bits), watches and observers; further spaces of a machine (`uam_space_new`, `uam_machine_nspaces`, `uam_machine_space_at`; the first, "bus", is the machine's), a RAM or ROM store mapped into another space (`uam_space_map_shared`: one store, its dirty, written and code pages shared, each space's translations told of a write through the other); a remote window onto another machine of the world (`uam_space_map_remote`: a device region of the reader whose accesses catch the owner up and are made in its space; `uam_remote_read/write`, `uam_remote_get_stats`; [world.md](world.md#remote-windows)); which hart executes in a space and which hart a register space is of (`uam_space_hart`, `uam_space_reg_hart`: a tool that takes a space translates a virtual address through the first), a debugger's read of one device region (`uam_space_region_peek`), the map of every space (`uam_machine_dump_map`); the core's `bus.h` is behind it | the core (`src/machine/handles.c`, `src/machine/seal.c`, `src/machine/remote.c`) |
 | `clock.h` | A machine's clock (`uam_clock`, `uam_machine_clock`; a hart's, `uam_hart_clock`): its rate, ticks per emulated second (`uam_clock_set_hz` before sealing, 100 M by default; `uam_clock_hz`), virtual time (`uam_clock_now`), timers (`uam_timer`, `uam_clock_arm`/`_cancel`, armed in the count of their clock), the next deadline; clocks derived from it: clock nodes (`uam_clock_node`, a multiplier, a divider and a gate, changed at any time with `uam_clock_node_set`, `_gate`, `_node_set_parent`, every timer below rescaled exactly) and cycle clocks (`uam_cycle_clock`, the time of one hart, which it advances by the cost of what it runs); passive timers (`uam_clock_arm_passive`, `_cancel_passive`, `uam_machine_settled`: periodic, for the host's sake, never seen by the guest's run, in no snapshot); `uam_clock_parent`, `uam_clock_rate` (see [`clock.md`](clock.md)); the core's `sched.h` is behind it. `dev/clock.h` converts a clock's ticks to a device's own rate (`uam_clock_cycles`, `uam_clock_ticks`) | the core (`src/machine/handles.c`, `src/machine/seal.c`) |
 | `hart.h` | A machine's processors as handles (`uam_hart`, `uam_machine_hart`): index (its place in the machine), architectural id (`uam_hart_set_arch_id`, before sealing; by default the index: what its guest reads as its own number), reset pc (`uam_hart_set_reset_pc`; by default the machine's), byte order (`uam_hart_set_big_endian` before sealing, for an ISA whose order is chosen or switchable; `uam_hart_big_endian`), how its memory caches meet an address-space switch (`uam_hart_set_caches` before sealing: `UAM_CACHES_FLUSHED`, the default, or `UAM_CACHES_KEPT`, refused at sealing on an ISA that cannot keep; `uam_hart_caches_of`), ISA, pc, icount, whether it waits, registers by the debugger view's names (`uam_hart_reg_read`/`_write`), the places on this hart alone beside their machine-wide forms (pc hooks, `uam_hart_add_exc_hook`, `_add_irq_hook`, `_add_cpu_observer`, `_add_pass`), the address space it executes in (`uam_hart_set_space` before sealing, a space of its own machine, checked at sealing; the first space by default), its register spaces (`uam_hart_reg_space(h, "msr")`: a space of the hart, "hart0.msr", placed when first asked for before sealing, device regions only, register n at n times its width; the ISA module reads and writes it for the instructions that reach those registers with `uam_cpu_reg_space_read`/`_write` (the core's `uam/bus.h`), the hart as master, and what nothing maps is the module's own policy), the clock it counts on (`uam_hart_set_clock` before sealing: on a cycle clock it keeps time of its own; `uam_hart_set_unit_cost`: one cycle per instruction whatever its model's costs; `uam_hart_cycles`, `uam_hart_idle_cycles`, `uam_hart_stalled_cycles` (the cycles devices stalled it by, a diagnostic); bus timing, each access at its cycle inside its instruction, `uam_hart_set_bus_timing` before sealing, on a 6502 or Z80 hart alone in its machine ([`clock.md`](clock.md) "Bus timing"); steals, cycles a device that holds the bus takes from the hart from a time on, `uam_hart_steal`, `uam_hart_steal_pending`), how it runs (`uam_hart_set_jit`, `_set_chain`, `_set_optimize`, `_set_verify`, `_set_max_block`: each hart's own, nothing copied from another; `uam_machine_set_jit` and the others set every hart), the trace output; the executor traces and the history as observing instruments on a hart or on every hart (`uam_trace_create`, type `trace`, with flags and range; `uam_history_create`, type `history`; one of each per hart), statistics; the stop reasons, hook types and trace flags; the core's `exec.h` is behind it | the core (`src/machine/handles.c`) |
@@ -153,7 +153,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `common.h` | Types every module shares: status codes, the bit-vector helpers that implement the IR's width rules, logging (a threshold and a stamp switch, atomic, `uam_log_get_threshold`/`_set_threshold`, `uam_log_get_stamp`/`_set_stamp`; each line written with one call), the origin of the current access (`uam_origin_get`, a provider per host thread), subscriber lists, the ABI version (`UAM_ABI_VERSION`) | the core |
 | `access.h` | Memory access attributes (byte order, alignment, physical, unprivileged, ...): the vocabulary the IR's memory ops and the bus share, so that neither header includes the other; and the record of an access (`uam_access`: the master, a hart or a DMA device or NULL for a tool, and the flags with the master's state bits, `UAM_ACC_USER`, `UAM_ACC_SECURE` and the board's four `UAM_ACC_BOARD`) | data only |
 | `cmp.h` | The compare pass (`UAM_OP_CMPLOG` in front of each compare it recognises in the IR, flags ISAs' compares and constant offsets included) and the state it reports to: the log of a run's distinct (site, a, b), for a fuzzer's input-to-state stage; on a machine, the observing instrument `uam_cmp_create` (type `cmp`, on a hart or every hart; `uam_cmp_attach` detaches and attaches its state) | `analysis/cmp.c` (the pass), `src/exec/cmp.c` (the state, `uam_exec_set_cmp`), `src/machine/hart_tools.c` (the instrument) |
-| `fp.h` | The software floating-point core: binary32, binary64 and the x87's 80-bit format as raw bits (`uam_fpv`), an architecture's parameter set (`uam_fp_arch`: the NaN rule and default NaN, the signalling-NaN convention, tininess before or after rounding, the invalid result of infinity times zero plus a quiet NaN, when a denormal operand is reported: always, or only where nothing of higher precedence is there as SSE's MXCSR.DE) and the five sets ember defines (`uam_fp_mips`, `_ppc`, `_xtensa`, `_sse`, `_x87`), the context of a call (`uam_fp_ctx`: the set, the rounding mode, flush-to-zero and denormals-are-zero, the exponent-wrapped results, the x87 precision) and the flag word it accumulates (the IEEE exceptions, the invalid operation's causes, `TINY`, `ROUNDED_UP`, `DENORMAL`); the operations: add, subtract, multiply, divide, square root, fused multiply-add (with the negations and NaN orders of the architectures), conversions between formats and with integers, make-integral, scale, exponent, significand, the partial and full remainders, compare, min/max, class, quiet; and the 80-bit format's elementary functions for the x87 transcendentals (2^x - 1, y log2 x, y log2(x + 1), atan2, tan, sin and cos: below one unit in the last place, not correctly rounded, the argument of tan, sin and cos reduced with the mathematical pi). Integer arithmetic only, no floating point of the host: the same bits on every host; linked by every program that runs a hart, through the F profile's entry points | `src/fp/` (`fp_call.c`: the entry points of the F ops, one signature for every op, with the private header `src/include/uam/fp_call.h`; `fp_core.c`: reading a value, the NaN rules, the one rounder, the arithmetic; `fp_conv.c`: the conversions and the rest; `fp_arch.c`: the five sets; `fp_elem.c`: the elementary functions, with their tables in `fp_elem_tab.h`; `fp_int.h`: the 128-bit integer helpers, with the compiler's wide integers or without) |
+| `fp.h` | The software floating-point core: binary32, binary64 and the x87's 80-bit format as raw bits (`uam_fpv`), an architecture's parameter set (`uam_fp_arch`: the NaN rule and default NaN, the signalling-NaN convention, tininess before or after rounding, the invalid result of infinity times zero plus a quiet NaN, when a denormal operand is reported: always, or only where nothing of higher precedence is there as SSE's MXCSR.DE) and the five sets ember defines (`uam_fp_mips`, `_ppc`, `_xtensa`, `_sse`, `_x87`), the context of a call (`uam_fp_ctx`: the set, the rounding mode, flush-to-zero and denormals-are-zero, the exponent-wrapped results, the x87 precision) and the flag word it accumulates (the IEEE exceptions, the invalid operation's causes, `TINY`, `ROUNDED_UP`, `DENORMAL`); the operations: add, subtract, multiply, divide, square root, fused multiply-add (with the negations and NaN orders of the architectures), conversions between formats and with integers, make-integral, scale, exponent, significand, the partial and full remainders, compare, min/max, class, quiet; and the 80-bit format's elementary functions for the x87 transcendentals (2^x - 1, y log2 x, y log2(x + 1), atan2, tan, sin and cos: below one unit in the last place, not correctly rounded, the argument of tan, sin and cos reduced with the mathematical pi). and, apart from these, binary32 with the SPU's extended range (`uam_fpxr_*`: exponent 255 an ordinary exponent, truncation, no subnormal, infinity or NaN). Integer arithmetic only, no floating point of the host: the same bits on every host; linked by every program that runs a hart, through the F profile's entry points | `src/fp/` (`fp_call.c`: the entry points of the F ops, one signature for every op, with the private header `src/include/uam/fp_call.h`; `fp_core.c`: reading a value, the NaN rules, the one rounder, the arithmetic; `fp_conv.c`: the conversions and the rest; `fp_arch.c`: the five sets; `fp_elem.c`: the elementary functions, with their tables in `fp_elem_tab.h`; `fp_xr.c`: the extended range; `fp_int.h`: the 128-bit integer helpers, with the compiler's wide integers or without) |
 
 ## 3. Dependency rules
 
@@ -253,10 +253,10 @@ include/uam/dev/  clint.h plic.h gic.h uart16550.h test_finisher.h unknown_mmio.
                   virtio_net.h clock.h i8259.h i8254.h mc146818.h apic.h hpet.h
                   i8042.h acpi_pm.h pc_misc.h pci.h ahci.h nvme.h cfi_flash.h ipi.h
                   i8237.h ide.h fdc.h vga.h lpt.h gptimer.h avr32_intc.h mcs51_timer.h
-                  mcs51_serial.h mcs51_port.h z80_ctc.h pic32_intc.h
+                  mcs51_serial.h mcs51_port.h z80_ctc.h pic32_intc.h spu_mfc.h
 include/uam/isa/  riscv.h mips32.h arm.h x86.h ppc.h avr.h avr32.h pic.h mcs51.h m6502.h z80.h
-                  xtensa.h avr_port.h mips32_port.h pic_port.h x86_port.h (the port types a
-                  device serves to a hart or calls on one)
+                  xtensa.h spu.h avr_port.h mips32_port.h pic_port.h spu_port.h x86_port.h (the
+                  port types a device serves to a hart or calls on one)
 src/include/uam/  bus.h sched.h exec.h machine_core.h hot.h (the core's; hot.h: UAM_HOT, the
                   run's hot path in one group of sections) fp_call.h (the F ops' entry
                   points, for the interpreter and the JITs)
@@ -265,7 +265,8 @@ src/fp/           fp_core.c (reading a value, the NaN rules, the one rounder, th
                   fp_conv.c (conversions, make-integral, scale, remainders, compare, min/max,
                   class) fp_arch.c (the five architecture sets) fp_elem.c fp_elem_tab.h
                   (the x80 elementary functions and their tables) fp_int.h (128-bit integer
-                  helpers, the unpacked form) fp_call.c (the F ops' entry points: one
+                  helpers, the unpacked form) fp_xr.c (the SPU's binary32 with an
+                  extended range) fp_call.c (the F ops' entry points: one
                   signature, the hart's flags and reports; libuam-fp.a)
 src/core/         bus.c sched.c common.c chardev.c netdev.c input.c (an input stream's
                   queue, the events' encoding, key names) state.c link.c (ports, nodes, timed
@@ -335,6 +336,8 @@ isa/m6502/        m6502_lift.c m6502_system.c m6502.h (private)
 isa/z80/          z80_lift.c z80_system.c z80.h (private)
 isa/xtensa/       xtensa_decode.c xtensa_opc.h (generated) xtensa_lift.c xtensa_system.c
                   xtensa_fpu.c xtensa.h (private)
+isa/spu/          spu_opc.h (the instruction table) spu_decode.c spu_lift.c spu_ops.c
+                  spu_chan.c spu_fp.c spu_system.c spu.h (private)
 isa/x86/          x86_decode.c x86_decode.h x86_lift*.[ch] x86_string.c x86_sse*.c x86_x87.c
                   x86_helpers.c
                   x86_mmu.c x86_seg.c x86_task.c x86_msr.c x86_smm.c x86_gdb.c x86_system.c
@@ -346,9 +349,9 @@ devices/          clint.c plic.c gic.c uart16550.c test_finisher.c unknown_mmio.
                   scanout_present.c (a presenter of any surface in memory) gfx_capture.c (a 3D
                   device's calls to a stream) lpt.c gptimer.c
                   avr32_intc.c mcs51_timer.c
-                  mcs51_serial.c mcs51_port.c z80_ctc.c pic32_intc.c ata_core.h (private)
+                  mcs51_serial.c mcs51_port.c z80_ctc.c pic32_intc.c spu_mfc.c ata_core.h (private)
 boards/           rv32_ref.c mips_ref.c arm_ref.c x86_64_ref.c ppc_ref.c ppc64_ref.c avr_ref.c avr32_ref.c
-                  pic_ref.c pic32_ref.c mcs51_ref.c m6502_ref.c z80_ref.c xtensa_ref.c stock.c mmio_rules.c (uam_board_add_mmio_rules,
+                  pic_ref.c pic32_ref.c mcs51_ref.c m6502_ref.c z80_ref.c xtensa_ref.c spu_ref.c stock.c mmio_rules.c (uam_board_add_mmio_rules,
                   any board)
 fuzz/             harness.c frontend_replay.c (the harness and the replay frontend),
                   stock_exts.c (the runner extensions uam_run_main uses), formats.h (the site
@@ -443,6 +446,8 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   test_mips.c test_arm.c test_x86.c test_ppc.c test_ppc_vec.c test_ppc64.c
                   test_ppc64_mmu.c test_avr.c test_avr32.c
                   test_pic.c test_mcs51.c test_m6502.c test_z80.c test_xtensa.c
+                  test_spu_decode.c test_spu.c test_spu_fp.c test_spu_chan.c test_spu_mfc.c (with
+                  spu_asm.h, their assembler, and spu_fp_model.h, exact arithmetic)
 tests/cov/        cov-check.sh  (block-coverage maps across backends)
 tests/fuzz/       fuzz-check.sh fuzztarget.h  (the harness on planted-bug firmware, all ISAs)
                   formats-check.sh mk_lists.py cov_region_check.py  (site lists, boundary files
@@ -490,8 +495,11 @@ tests/runner/     runner-check.sh  (uam-run's debugging options: --log-pc, --dum
                   rules-check.sh  (--on / --on-file: pc and access rules, set, log, dump, if,
                   stop, count, delay and snapshots, with fuzzing; interpreter and JIT alike)
                   names-check.sh  (hart= and space= on the options, on rv32-mips-test)
+                  spu-tools-check.py  (channels in --trace sysreg, the monitor, the state dump and
+                  the ELF's symbols on spu-ref, and what the board refuses)
 tests/gdb/        gdb-check.py  (the gdb stub over the remote protocol, four processors)
                   ppc64-gdb-check.py  (gdb itself on ppc64-ref)
+                  spu-gdb-check.py  (spu-ref at the protocol: no gdb knows the SPU)
                   mixed-gdb-check.py  (a stub per ISA on rv32-mips-test)
 tests/monitor/    monitor-check.py  (the monitor over its ways in, uam-mon)
                   monitor-names-check.py  (hart= and space= in its commands, on rv32-mips-test)
@@ -534,6 +542,9 @@ tests/firmware-ppc64/ start.S selftest.c mmutest.c mmu.h smpstart.S smptest.c li
                       link-high.ld  (64-bit PowerPC; mmutest: translation; vectest.c and
                       fuzztarget.c of ../firmware-ppc are built here too, the second also above
                       4 GiB with link-high.ld)
+tests/firmware-spu/   spuasm.c (an assembler for the machine that builds) selftest.s smptest.s
+                      exits.s fuzztarget.s bench.s  (the SPU) mfctest.s mfcsmp.s  (its memory
+                      flow controller)
 tests/firmware-avr/   selftest.c gen_vectors.py fuzztarget.c  (8-bit AVR, one build per core
                       family, with avr-libc's start-up code)
 tests/firmware-avr32/ start.S selftest.c fuzztarget.c link-a.ld link-b.ld  (AVR32A and AVR32B)
@@ -676,6 +687,8 @@ devices.
   | PowerPC hart | `tlb` (`ppc-tlb`), `reset-core`, `reset-chip`, `reset-system` (notify) | |
   | MIPS hart | | `eic` (`mips-eic`) |
   | x86 hart | `inta` (irq-ack), `smm` (notify), `cpuid` (`x86-cpuid`) | `sipi` (notify), `tsc` (value) |
+  | SPU hart | `mfc`, `channel` (`spu-channel`), `inbox-read`, `outbox-written`, `outbox-intr-written`, `stopped` (notify) | `events` (`spu-events`) |
+  | SPU MFC | `events` (`spu-events`), `error`, `proxy`, `start` (notify) | `mfc` (`spu-channel`) |
   | Z80 CTC | | `inta`, `reti` |
   | gptimer, 8051 timer | | `irq`; `ie0`, `tf0`, `ie1`, `tf1` (notify) |
   | AVR32 INTC | | `autovector` |
@@ -742,7 +755,10 @@ devices.
   64 KiB of RAM, and on I/O ports a NS16550A UART, a Z80 CTC and a test finisher), and
   `xtensa-ref` / `xtensaeb-ref` (Xtensa, `-o model=lx106|lx6|lx7`, `-o cpus=N`: RAM where
   VECBASE and the reset vectors point, a NS16550A UART, two general-purpose timers (one on an
-  edge-triggered interrupt, one on the NMI) and a test finisher). Real devices are
+  edge-triggered interrupt, one on the NMI) and a test finisher), and `spu-ref` (the SPU,
+  `-o cpus=N`: a local store each and no device at an address; the mailboxes are the console,
+  each one's outbound interrupt mailbox signals the next, and a stop ends the run with its
+  code: [`spu.md`](spu.md)). Real devices are
   built out of tree on the library (`examples/external-board/`). Ember's own tests also use
   generic components no reference board wires (the 0xB2 SMI port, storage, VGA, printer,
   virtio-net): `tests/boards/` adds them on top of the reference boards as `x86_64-test` and
@@ -942,6 +958,13 @@ devices.
   autovector each. Not modelled: caches (`cache` does nothing), the Java and secure states
   (their instructions raise the events), coprocessors (coprocessor-absent), the on-chip debug
   registers; TLB Accessed bits are set by tlbw, not by translation (which has no side effects).
+- **SPU** (`isa/spu`, `uam/isa/spu.h`): every instruction of the Synergistic Processor Unit ISA,
+  Version 1.2, big-endian, in a local store that is the whole of its address space; the
+  channels, events, interrupt and run control of the Cell Broadband Engine Architecture, with
+  ports for the channels a device serves and functions for the side another processor sees.
+  [`spu.md`](spu.md) says how to put one in a machine, what the documents leave open and how
+  it is here, and what is not modelled. The memory flow controller is a device
+  (`uam/dev/spu_mfc.h`), between the local store and a second space.
 - **8-bit PIC** (`isa/pic8`, `uam/isa/pic.h`): one descriptor for the baseline (12-bit),
   mid-range and enhanced mid-range (14-bit) and PIC18 (16-bit) instruction sets; the CPU
   model (`uam_pic_configure`) names the family, the program memory size, the baseline's banks
@@ -1685,6 +1708,24 @@ Implemented (`meson test -C build`):
   the unaligned loads and stores, random programs against a model that works on bytes and
   numbers, snapshots, the debugger view and what `uam_ppc_configure` refuses; the firmware
   `vectest` does the same with a compiler's code on `ppc-ref` and `ppc64-ref`, `-o altivec=1`.
+- SPU (`test_spu_decode`, `test_spu`, `test_spu_fp`, `test_spu_chan`, on the interpreter and the JIT): the instruction table
+  against a second transcription of the document's; every instruction on written-out values
+  and against a model that works on bytes, elements and single bits, with every shift count,
+  shuffle control byte, pair of bytes and mask; addresses and the pc over both ends of the
+  local store, stops and run control, random programs that store into their own code,
+  snapshots, the debugger view; single precision against exact arithmetic on wide integers,
+  with the flags of every slice, and the estimates through the document's own sequences
+  against the bounds and values it states (`test_spu_fp --all`: for every operand). Channels:
+  every number in both directions, a device behind the ports, waits and what ends them to
+  the tick, mailboxes, signals, events and the decrementer, interrupts at every instruction of
+  a program, single steps, snapshots cut inside a wait. On `spu-ref` (`--suite spu`): a
+  self-test of every instruction, channel and event, four SPUs that pass a token, every way to
+  stop with its exit status, and the kernels that time the module; its images are assembled
+  by `tests/firmware-spu/spuasm.c`. The memory flow controller (`test_spu_mfc`): every
+  opcode, size, modifier and error, tag status, lists with stalls, reservations and what
+  loses them, a delay to the tick, proxy commands, a RISC-V hart's `lr`/`sc` against a put,
+  snapshots cut at every instruction and tick; on the test board `spu-mfc-test` a program of
+  every command, and four SPUs that count in one line of main storage at several quanta.
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC (32- and 64-bit)
   under every backend: each verdict and its detail, identical maps and results across
   backends and across restores, paired and begin-only modes, the exception-class policy,

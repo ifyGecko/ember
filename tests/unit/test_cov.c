@@ -30,6 +30,8 @@
 #include "uam/isa/mips32.h"
 #include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
+#include "uam/isa/spu.h"
+#include "spu_asm.h"
 
 static int n_checks, n_failed;
 
@@ -426,6 +428,27 @@ static prog ppc64_prog(int n)
     p.name = "ppc64";
     p.isa = &uam_isa_ppc64;
     p.xreg *= 2;
+    return p;
+}
+
+/* The SPU: x is r4, whose preferred slot is the last word of the pair that keeps it. */
+static prog spu_prog(int n)
+{
+    prog p = { .name = "spu", .isa = &uam_isa_spu, .base = 0x1000, .phys = 0x1000, .be = true,
+               .xreg = 4 * 16 + 12, .illegal = 0x00800000u };
+    p.w[0] = spu_il(4, 0);
+    p.w[1] = spu_il(5, n);
+    p.w[2] = spu_ai(4, 4, 1);
+    p.w[3] = spu_ceq(6, 4, 5);
+    p.w[4] = spu_brz(6, -2);                      /* to base+8 */
+    p.w[5] = spu_il(7, 7);
+    p.w[6] = spu_br(0);
+    p.n = 7;
+    p.site[0] = p.base;
+    p.site[1] = p.base + 8;
+    p.site[2] = p.base + 12;
+    p.site[3] = p.base + 20;
+    p.done = p.base + 24;
     return p;
 }
 
@@ -1319,7 +1342,7 @@ static void test_cmp_on(const prog *p)
                     (unsigned long long)first.log[i].a, (unsigned long long)first.log[i].b);
     /* every ISA whose loop compares two registers: the log holds each (x, n) */
     static const char *const two_reg[] = { "rv32", "mips32be", "mips32le", "armv7", "thumb2",
-                                           "thumb2-be8", "ppc32", NULL };
+                                           "thumb2-be8", "ppc32", "spu", NULL };
     for (unsigned i = 0; two_reg[i]; i++)
         if (!strcmp(p->name, two_reg[i]))
             CHECK(log_has_loop(&first, 3), "%s: the log holds the loop's compares", p->name);
@@ -1516,12 +1539,12 @@ int main(void)
 
     const prog progs3[] = { rv_prog(3), mips_prog(3, true), mips_prog(3, false),
                             arm_prog(3, false, false), arm_prog(3, true, false),
-                            arm_prog(3, true, true), ppc_prog(3), ppc64_prog(3), avr_prog(3), avr32_prog(3),
+                            arm_prog(3, true, true), ppc_prog(3), ppc64_prog(3), spu_prog(3), avr_prog(3), avr32_prog(3),
                             pic_prog(3), mcs51_prog(3), mips16_prog(3), umips_prog(3),
                             m6502_prog(3), z80_prog(3), xtensa_prog(3) };
     const prog progs300[] = { rv_prog(300), mips_prog(300, true), mips_prog(300, false),
                               arm_prog(300, false, false), arm_prog(300, true, false),
-                              arm_prog(300, true, true), ppc_prog(300), ppc64_prog(300), avr_prog(300), avr32_prog(300),
+                              arm_prog(300, true, true), ppc_prog(300), ppc64_prog(300), spu_prog(300), avr_prog(300), avr32_prog(300),
                               pic_prog(300), mcs51_prog(300), mips16_prog(300), umips_prog(300),
                               m6502_prog(300), z80_prog(300), xtensa_prog(300) };
     for (size_t i = 0; i < UAM_ARRAY_LEN(progs3); i++) {

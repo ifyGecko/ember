@@ -11,7 +11,8 @@
  * flag word, with the cause of an invalid operation, tininess, the direction of rounding
  * and a subnormal operand reported apart, so the module can build its status register
  * from it. Traps, status registers, integer results of an invalid conversion and the
- * estimate instructions stay in the module.
+ * estimate instructions stay in the module. Apart from all this, at the end, is the SPU's
+ * binary32 with an extended range, which is not IEEE 754's (uam_fpxr_*).
  *
  * The core is its own library (libuam-fp.a, inside libuam.a). The executor runs the F
  * profile's ops (docs/uam-isa.md section 7.8) through its entry points (src/fp/fp_call.c),
@@ -334,5 +335,38 @@ uam_fpv uam_fp_x80_atan2(uam_fp_ctx *c, uam_fpv y, uam_fpv x);
 uam_fpv uam_fp_x80_tan(uam_fp_ctx *c, uam_fpv x, bool *range);
 void    uam_fp_x80_sincos(uam_fp_ctx *c, uam_fpv x, uam_fpv *s, uam_fpv *co, bool *range);
 
+/* ---- binary32 with an extended range --------------------------------------------------- */
+
+/*
+ * The single-precision arithmetic of the SPU (its ISA document, Version 1.2, section 9.1),
+ * which is not IEEE 754's: binary32's fields, but exponent 255 is an exponent like the
+ * others, so that magnitudes go up to Smax = 2^129 - 2^105 (0x7FFFFFFF) and there is no
+ * infinity and no NaN; an operand with a zero exponent is a zero, whatever its fraction; a
+ * zero result is +0; the only rounding is truncation. Values are their bits; no context.
+ *
+ * What an operation raises is ORed into *flags:
+ *   OVERFLOW   the magnitude before rounding is above Smax; the result is Smax with its sign
+ *   UNDERFLOW  it is not 0 and below 2^-126; the result is +0
+ *   DIFF       IEEE arithmetic could differ: an operand or the result has exponent 255, an
+ *              operand has a zero exponent and a fraction that is not 0, or an underflow
+ */
+#define UAM_FPXR_DIFF      (1u << 0)
+#define UAM_FPXR_UNDERFLOW (1u << 1)
+#define UAM_FPXR_OVERFLOW  (1u << 2)
+
+uint32_t uam_fpxr_add(uint32_t a, uint32_t b, uint32_t *flags);
+uint32_t uam_fpxr_sub(uint32_t a, uint32_t b, uint32_t *flags);
+uint32_t uam_fpxr_mul(uint32_t a, uint32_t b, uint32_t *flags);
+/* a*b + d with one rounding; neg: UAM_FP_NEG_PRODUCT, UAM_FP_NEG_ADDEND. */
+uint32_t uam_fpxr_fma(uint32_t a, uint32_t b, uint32_t d, unsigned neg, uint32_t *flags);
+/* (-1)^neg * sig * 2^exp, rounded; no operand to raise DIFF. */
+uint32_t uam_fpxr_make(bool neg, uint64_t sig, int32_t exp, uint32_t *flags);
+/* v * 2^scale, rounded. */
+uint32_t uam_fpxr_from_int(uint32_t v, bool is_signed, int scale, uint32_t *flags);
+/* a * 2^scale truncated to an integer and saturated: to the signed range, or to 0 and
+ * 2^32 - 1. Raises nothing. scale: within +-1000. */
+uint32_t uam_fpxr_to_int(uint32_t a, bool is_signed, int scale);
+/* UAM_FP_LT, _EQ or _GT, of the values or of their magnitudes. Raises nothing. */
+int      uam_fpxr_compare(uint32_t a, uint32_t b, bool magnitude);
 
 #endif /* UAM_FP_H */

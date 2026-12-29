@@ -11,11 +11,14 @@
 #                 step 9's bench shapes (world-threads-shapes), the determinism tester's
 #                 short mode (tester-*), a stop asked while the harts wait (stop-wait*)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
-#   mips arm x86 ppc ppc64 avr avr32 pic mcs51 pic32 6502 z80 xtensa
+#   mips arm x86 ppc ppc64 avr avr32 pic mcs51 pic32 6502 z80 xtensa spu
 #                 each ISA's firmware self-test on its reference board, every model,
 #                 interpreter and JIT
 #   mixed         an RV32 and a big-endian MIPS32 hart in one machine (tests/mixed),
 #                 interpreter, JIT and split by a snapshot
+#   joined        a 64-bit PowerPC hart and SPUs with memory flow controllers in one machine
+#                 (tests/firmware-ppc64-spu), interpreter and JIT, transfers at once and late,
+#                 as fuzz iterations, coverage, and what looks into a run
 #   domains       reset domains (rv32-domain-test): a domain's members reset, the rest
 #                 not, interpreter, JIT and split by a snapshot
 #   kept          harts whose caches are kept: x86 with PAE paging, four MIPS processors with
@@ -141,6 +144,8 @@ subdir('firmware-mcs51')
 subdir('firmware-6502')
 subdir('firmware-z80')
 subdir('firmware-xtensa')
+subdir('firmware-spu')
+subdir('firmware-ppc64-spu')
 subdir('mixed')
 # alias_target needs at least one target: with no guest toolchain at all, `firmware` builds nothing.
 if firmware_all.length() > 0
@@ -185,6 +190,7 @@ summary({
   '6502 (sdas6500)': have_6502,
   'Z80 (sdasz80)': have_z80,
   'SDCC fuzz targets': sdcc.found(),
+  'SPU (spuasm)': have_spu,
   'Xtensa models': xtensa_models.length() > 0 ? ' '.join(xtensa_models) : 'none',
 }, section: 'Test firmware (a missing toolchain leaves its tests out)', bool_yn: true)
 
@@ -193,7 +199,8 @@ summary({
 uam_test_run = executable('uam-test-run',
   'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
   'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c',
-  'boards/gfx_test.c', 'boards/gfxtoy.c', dependencies: uam_dep)
+  'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c',
+  dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
 # unit
@@ -216,6 +223,14 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
   if n == 'ppc_vec'   # its V ops on the least a host has
     test('ppc_vec-baseline', exe, env: {'UAM_JIT_BASELINE': '1'}, suite: 'unit', kwargs: std)
   endif
+endforeach
+# The SPU, with its test programs assembled by unit/spu_asm.h on the module's own table. Its
+# single precision against exact arithmetic, unit/spu_fp_model.h; the estimates over every
+# operand, which takes some ten seconds: build/tests/test_spu_fp --all
+foreach n : ['spu_decode', 'spu', 'spu_fp', 'spu_chan', 'spu_mfc']
+  test(n, executable('test_' + n, 'unit/test_' + n + '.c',
+      include_directories: include_directories('../isa/spu'), dependencies: core_dep),
+    suite: 'unit', kwargs: std)
 endforeach
 # Remote windows (unit/test_remote.c), with a device of the owner that resets the reader
 # (boards/reset_peer.c); its -queued and -threaded builds below take the same sources.
@@ -728,10 +743,11 @@ test('cov_formats',
 header_check = files('headers/header-check.sh')
 cc_cmd = meson.get_compiler('c').cmd_array()
 # No floating point of the host in the software float core: its sources, the names
-# libuam-fp.a needs and its instructions; and in the x87 model, which computes on it: its
-# source and its object in libuam-x86.a (tests/fp/no-host-float.sh).
+# libuam-fp.a needs and its instructions; and in the x87 model and the SPU's floating point,
+# which compute on it: their sources and their objects in libuam-x86.a and libuam-spu.a
+# (tests/fp/no-host-float.sh).
 test('no-host-float', sh, args: [files('fp/no-host-float.sh'), src_root, module_libs['fp'],
-    '--object', module_libs['x86'], 'x86_x87.c'] + cc_cmd,
+    '--object', module_libs['x86'], 'x86_x87.c', '--object', module_libs['spu'], 'spu_fp.c'] + cc_cmd,
   suite: 'unit', kwargs: std)
 # 3D drawing (uam/gfx.h, docs/gfx.md): exact checks and golden frames, one file for every host
 # (rewritten only by hand: build/tests/test_gfx --write tests/unit/gfx_golden.txt); shader
@@ -778,7 +794,7 @@ snapshots = []
 covs = []
 # [name, board, images (ELF, raw), environment, targets to build that are not among the images] (fuzz-check.sh)
 fuzzes = []
-# [name, board, image]: the fuzz target for the fuzz-lists checks named
+# [name, board, image[, environment]]: the fuzz target for the fuzz-lists checks named
 lists = {'formats': [], 'gen': [], 'brain': [], 'fuzz-net': [], 'parallel': [], 'uninit-net': [], 'llm': []}
 both = ['interp', 'jit']
 raw0 = ['--raw-base', '0', '--entry', '0']
@@ -1504,6 +1520,81 @@ if have_xtensa
     suite: 'xtensa', kwargs: std)
 endif
 
+# The SPU's self-test on spu-ref, with the optional compares too; four SPUs that pass a token
+# round; the kernels that time the module, a few rounds; every way to stop and its exit
+# status; gdb at the protocol, since no gdb knows the architecture.
+if have_spu
+  spu_dfcmp = ['-o', 'dfcmp=1']
+  spu_four = ['-o', 'cpus=4', '--image', 'spu=' + fw_spu['smptest.elf'].full_path()]
+  spu_unit = ['-o', 'clock=unit']
+  runs += [
+    ['spu', 'selftest', uam_run, ['-b', 'spu-ref', '--stats'], fw_spu['selftest.elf'], both],
+    ['spu', 'selftest-dfcmp', uam_run, ['-b', 'spu-ref', '--stats'] + spu_dfcmp, fw_spu['selftest-dfcmp.elf'], both],
+    ['spu', 'smptest', uam_run, ['-b', 'spu-ref'] + spu_four, fw_spu['smptest.elf'], both],
+    ['spu', 'smptest-unit', uam_run, ['-b', 'spu-ref'] + spu_four + spu_unit, fw_spu['smptest.elf'], both],
+  ]
+  snapshots += [
+    ['spu-selftest', uam_run, 'spu-ref', fw_spu['selftest.elf'], ['1', '700', '1400', '1700', '1760', '1900']],
+    ['spu-selftest-dfcmp', uam_run, 'spu-ref', fw_spu['selftest-dfcmp.elf'], ['777', '1300', '--'] + spu_dfcmp],
+    ['spu-smptest', uam_run, 'spu-ref', fw_spu['smptest.elf'],
+     ['1', '50000', '120001', '--'] + spu_four + ['--quantum', '97']],
+    ['spu-smptest-unit', uam_run, 'spu-ref', fw_spu['smptest.elf'],
+     ['50000', '120001', '--'] + spu_four + ['--quantum', '97'] + spu_unit],
+  ]
+  # The memory flow controller on spu-mfc-test: every kind of command, done at once and late,
+  # and four SPUs that count in one line of main storage (tests/boards/spu_mfc_test.c).
+  mfc_late = ['-o', 'delay=300']
+  mfc_four = ['-o', 'cpus=4', '--image', 'spu=' + fw_spu['mfcsmp.elf'].full_path()]
+  runs += [
+    ['spu', 'mfctest', uam_test_run, ['-b', 'spu-mfc-test', '--stats'], fw_spu['mfctest.elf'], both],
+    ['spu', 'mfctest-late', uam_test_run, ['-b', 'spu-mfc-test', '--stats', '-o', 'queue=3'] + mfc_late, fw_spu['mfctest.elf'], both],
+    ['spu', 'mfcsmp', uam_test_run, ['-b', 'spu-mfc-test'] + mfc_four, fw_spu['mfcsmp.elf'], both],
+  ]
+  foreach q : ['1', '7', '50', '997']
+    runs += [['spu', 'mfcsmp-q' + q, uam_test_run, ['-b', 'spu-mfc-test', '--quantum', q] + mfc_late + mfc_four,
+      fw_spu['mfcsmp.elf'], both]]
+  endforeach
+  snapshots += [
+    ['spu-mfctest', uam_test_run, 'spu-mfc-test', fw_spu['mfctest.elf'], ['1500', '3170', '3290', '3400', '--'] + mfc_late],
+    ['spu-mfcsmp', uam_test_run, 'spu-mfc-test', fw_spu['mfcsmp.elf'],
+     ['2000', '20001', '40000', '--'] + mfc_four + mfc_late + ['--quantum', '97']],
+  ]
+  foreach k : ['int', 'shuffle', 'float']
+    image = fw_spu['bench-' + k + '.elf']
+    runs += [['spu', 'bench-' + k, uam_run, ['-b', 'spu-ref', '--stats'], image, both]]
+    snapshots += [['spu-bench-' + k, uam_run, 'spu-ref', image, ['3000', '40001']]]
+  endforeach
+  foreach n, e : spu_exits
+    foreach mode : both
+      test('exit-' + n + '-' + mode, sh,
+        args: [files('expect-exit.sh'), e[1], uam_run, '-b', 'spu-ref'] + (mode == 'jit' ? ['--jit'] : [])
+          + [fw_spu['exit-' + n + '.elf']], suite: 'spu', kwargs: std)
+    endforeach
+  endforeach
+  test('gdb-spu', python,
+    args: [files('gdb/spu-gdb-check.py'), uam_run, fw_spu['selftest.elf'], fw_spu['smptest.elf']],
+    suite: 'gdb', kwargs: std)
+  test('spu-tools', python,
+    args: [files('runner/spu-tools-check.py'), uam_run, uam_mon, fw_spu['selftest.elf'], fw_spu['fuzztarget.elf']],
+    suite: 'runner', kwargs: std)
+  test('insn-limit-spu', sh,
+    args: [files('runner/insn-limit-check.sh'), uam_run, 'spu-ref', fw_spu['smptest.elf'], '0',
+      '--image', 'spu=' + fw_spu['smptest.elf'].full_path()],
+    suite: 'runner', kwargs: std)
+  covs += [
+    ['spu-selftest', 'spu-ref', fw_spu['selftest.elf'], []],
+    ['spu-smptest', 'spu-ref', fw_spu['smptest.elf'], ['--'] + spu_four],
+  ]
+  # The planted bugs end in halts, which are traps; there is no handler behind them.
+  spu_fuzz_env = no_traps + {'FUZZ_CHECK_ARGS': '--fuzz-crash-exc trap', 'FUZZ_CHECK_FAULT': 'trap'}
+  fuzzes += [['spu', 'spu-ref', [fw_spu['fuzztarget.elf'], fw_spu['fuzztarget.bin']], spu_fuzz_env, []]]
+  test('uninit-spu', sh, args: [uninit_check, uam_run, 'spu-ref', fw_spu['fuzztarget.elf'], '0x20000'],
+    suite: 'fuzz', kwargs: std)
+  foreach k : ['formats', 'brain', 'fuzz-net', 'llm']
+    lists += {k: lists[k] + [['spu', 'spu-ref', fw_spu['fuzztarget.elf'], spu_fuzz_env]]}
+  endforeach
+endif
+
 # The out-of-tree example board (examples/external-board), configured and built as an
 # external project would (build-external.sh): with ember as its subproject, the layout
 # every board project uses, and against this build's ember through pkg-config, as with an
@@ -1579,6 +1670,68 @@ if have_rv and have_mips
   test('world-harts', sh,
     args: [files('world/world-harts.sh'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
     suite: 'world', kwargs: std)
+endif
+
+# A 64-bit PowerPC hart and SPUs with their memory flow controllers in one machine
+# (ppc64-spu-test, tests/firmware-ppc64-spu/joined.c): every program on each backend, with
+# transfers at once and late, in short and long turns and on cycle clocks; split by
+# snapshots with SPUs parked on channels and transfers under way; as fuzz iterations; and
+# what looks into a run (runner/joined-check.py).
+if have_joined
+  joined = ['-b', 'ppc64-spu-test']
+  joined_late = ['-o', 'delay=300']
+  foreach name, harts : {
+    'jobs': ['-o', 'spus=2'],
+    'mailbox': ['-o', 'spus=2'],
+    'atomic': ['-o', 'spus=2'],
+    'atomic-smp': ['-o', 'cpus=2', '-o', 'spus=4'],
+    'interrupts': ['-o', 'spus=2'],
+    'runcontrol': ['-o', 'spus=2'],
+  }
+    image = fw_joined[name]
+    runs += [
+      ['joined', 'joined-' + name, uam_test_run, joined + harts, image, both],
+      ['joined', 'joined-' + name + '-late', uam_test_run, joined + harts + joined_late, image, both],
+      ['joined', 'joined-' + name + '-unit', uam_test_run, joined + harts + ['-o', 'delay=40', '-o', 'clock=unit'], image, both],
+    ]
+    foreach q, d : {'7': '17', '50': '40', '997': '111'}
+      runs += [['joined', 'joined-' + name + '-q' + q, uam_test_run,
+        joined + harts + ['--quantum', q, '-o', 'delay=' + d], image, both]]
+    endforeach
+    test('restore-repeat-joined-' + name, sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run, image,
+      'sym:' + name.split('-')[0]] + joined + harts + joined_late
+      + ['--fuzz-crash-exc', 'none', '--fuzz-input', 'mem:0x800000,max=4'],
+      suite: ['fuzz', 'joined'], kwargs: std)
+    test('cov-joined-' + name, sh, args: [cov_check, uam_test_run, 'ppc64-spu-test', image, '--'] + harts,
+      suite: ['cov', 'joined'], kwargs: std)
+  endforeach
+  # the splits of `jobs`: transfers of both SPUs under way, the main processor computing
+  snapshots += [
+    ['ppc64-spu-jobs', uam_test_run, 'ppc64-spu-test', fw_joined['jobs'],
+     ['5000', '400001', '900000', '--', '-o', 'spus=2'] + joined_late + ['--quantum', '97']],
+    ['ppc64-spu-jobs-unit', uam_test_run, 'ppc64-spu-test', fw_joined['jobs'],
+     ['400001', '--', '-o', 'spus=2'] + joined_late + ['--quantum', '97', '-o', 'clock=unit']],
+    ['ppc64-spu-mailbox', uam_test_run, 'ppc64-spu-test', fw_joined['mailbox'],
+     ['30000', '34567', '--', '-o', 'spus=2'] + joined_late + ['--quantum', '97']],
+    ['ppc64-spu-atomic', uam_test_run, 'ppc64-spu-test', fw_joined['atomic-smp'],
+     ['30000', '60001', '200000', '--', '-o', 'cpus=2', '-o', 'spus=4', '-o', 'delay=40', '--quantum', '97']],
+    ['ppc64-spu-atomic-unit', uam_test_run, 'ppc64-spu-test', fw_joined['atomic-smp'],
+     ['60001', '--', '-o', 'cpus=2', '-o', 'spus=4', '-o', 'delay=40', '--quantum', '97', '-o', 'clock=unit']],
+    ['ppc64-spu-interrupts', uam_test_run, 'ppc64-spu-test', fw_joined['interrupts'],
+     ['23000', '25000', '27001', '--', '-o', 'spus=2'] + joined_late],
+    ['ppc64-spu-interrupts-unit', uam_test_run, 'ppc64-spu-test', fw_joined['interrupts'],
+     ['25000', '--', '-o', 'spus=2'] + joined_late + ['--quantum', '97', '-o', 'clock=unit']],
+    ['ppc64-spu-runcontrol', uam_test_run, 'ppc64-spu-test', fw_joined['runcontrol'],
+     ['3000', '20000', '47000', '--', '-o', 'spus=2'] + joined_late],
+  ]
+  test('fuzz-check-joined', sh,
+    args: [files('fuzz/fuzz-check.sh'), uam_test_run, 'ppc64-spu-test', fw_joined['fuzztarget']],
+    env: no_traps + {'FUZZ_CHECK_ARGS': '-o spus=2 -o delay=40 --fuzz-crash-exc trap', 'FUZZ_CHECK_FAULT': 'trap'},
+    suite: ['fuzz', 'joined'], kwargs: std)
+  test('joined-tools', python,
+    args: [files('runner/joined-check.py'), uam_test_run, uam_mon, fw_joined['jobs'], fw_joined['mailbox'],
+      fw_joined['fuzztarget'], fw_joined_spu['jobs']],
+    suite: ['runner', 'joined'], kwargs: std)
 endif
 
 # Reset domains (rv32-domain-test, tests/firmware/domaintest.c): a guest write resets what
@@ -1763,7 +1916,8 @@ custom_target('identity-list', output: 'identity.list',
 # them), built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
 test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
-  'boards/gfx_test.c', 'boards/gfxtoy.c', dependencies: core_dep)
+  'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c',
+  dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
 # digest, on every backend and host. A change that moves the rounds' interleaving moves it
 # (and one of the rounds record: its settled tick, format 6, REDESIGN 23.19).
@@ -1776,6 +1930,9 @@ cut_pins = {
   'ppc64-smptest-unit': '4a4d30dd3907c5fe',
   'rv32-mips-unit': 'ec4370478b26163b',
   'rv32-mips-div2': '48af617a577fe2bc',
+  'ppc64-spu-jobs-unit': '1dc9fda27bff9e8b',
+  'ppc64-spu-atomic-unit': '56849f12dc6df3d6',
+  'ppc64-spu-interrupts-unit': '1ea6db54e06c5ec2',
 }
 foreach s : snapshots
   extra = []
@@ -1789,7 +1946,7 @@ foreach s : snapshots
   endforeach
   smp = false
   foreach a : extra
-    smp = smp or a.startswith('cpus=')
+    smp = smp or a.startswith('cpus=') or a.startswith('spus=')
   endforeach
   # (several harts: on cycle clocks only, whose rounds of time end alike however cut)
   if not s[0].startswith('example-') and (not smp or 'clock=unit' in extra)
@@ -1919,7 +2076,7 @@ endforeach
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
 # as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).
-test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c',
+test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c',
   'boards/heap_hooks.c', 'boards/tone.c', dependencies: core_dep)
 foreach s : snapshots
   extra = []
@@ -1933,7 +2090,7 @@ foreach s : snapshots
   endforeach
   smp = false
   foreach a : extra
-    smp = smp or a.startswith('cpus=')
+    smp = smp or a.startswith('cpus=') or a.startswith('spus=')
   endforeach
   if not s[0].startswith('example-') and not smp and not ('clock=cycle' in extra)
     test('cycles-' + s[0], test_unit_cost, args: [s[0], s[2], s[3]] + extra, suite: 'cycles',
@@ -1976,7 +2133,7 @@ foreach kind, rows : lists
   foreach l : rows
     test(kind + '-' + l[0], sh,
       args: [files('fuzz/' + kind + '-check.sh'), uam_run, l[1], l[2]],
-      suite: 'fuzz-lists',
+      env: l.get(3, {}), suite: 'fuzz-lists',
       kwargs: kind == 'formats' or kind == 'gen' ? std : alone)
   endforeach
 endforeach

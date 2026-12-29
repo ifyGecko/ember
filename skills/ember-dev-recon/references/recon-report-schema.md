@@ -14,14 +14,14 @@ bug. Device labels are hypotheses for the build phase to confirm.
 ## Identity
 - Source image: <path> (<size> bytes, sha256 <...>)
 - Container: <raw | ELF (e_machine, e_flags) | Intel HEX (ranges) | Espressif image (chip id) | flash dump> (fwinfo.py)
-- Architecture / endianness: <mips32|pic32|rv32|arm|armeb (BE8)|x86_64|ppc32|ppc64|avr|avr32|pic-baseline|pic-mid|pic-enhanced|pic18|mcs51|6502|65c02|z80|xtensa|xtensaeb|...> / <be|le>; CPU core / part: <e.g. MIPS 24Kc, ATmega2560, PIC16F877A, C8051F120, ESP32>
+- Architecture / endianness: <mips32|pic32|rv32|arm|armeb (BE8)|x86_64|ppc32|ppc64|avr|avr32|pic-baseline|pic-mid|pic-enhanced|pic18|mcs51|6502|65c02|z80|xtensa|xtensaeb|spu|...> / <be|le>; CPU core / part: <e.g. MIPS 24Kc, ATmega2560, PIC16F877A, C8051F120, ESP32>
 - Ghidra language id: <e.g. MIPS:BE:32:default, avr8:LE:16:atmega256>
 - RTOS / kernel: <name version> (banner: "<string>", build date "<...>")
 - BSP / SoC / board: <strings that name them>
 
 ## Ember support
 - ISA descriptor: <uam_isa_mips32 (+ big-endian or not) | uam_isa_rv32 | uam_isa_arm (+ big-endian BE8 or not) | uam_isa_x86_64 |
-  uam_isa_ppc32 | uam_isa_ppc32v (AltiVec) | uam_isa_ppc64 | uam_isa_avr | uam_isa_avr32 | uam_isa_pic | uam_isa_mcs51 | uam_isa_m6502 | uam_isa_z80 |
+  uam_isa_ppc32 | uam_isa_ppc32v (AltiVec) | uam_isa_ppc64 | uam_isa_avr | uam_isa_avr32 | uam_isa_pic | uam_isa_mcs51 | uam_isa_m6502 | uam_isa_z80 | uam_isa_spu |
   uam_isa_xtensa (+ big-endian or not)>; closest reference board: <e.g. pic32-ref -o model=mz, avr-ref -o model=eplus>
 - gaps: <FPU/NEON used by ...? MIPS64/R6? SSE3+/AVX? SPE/VSX? TIE instructions (where)? Timer 2? none>
 - CPU model the code checks and uses -> the `uam_<isa>_config` the board selects (start from the reference
