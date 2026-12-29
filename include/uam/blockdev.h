@@ -63,6 +63,8 @@ struct uam_blockdev {
     const uam_blockdev_ops *ops;
     uint64_t sectors;
     uint32_t sector_size;
+    uint32_t cut;                      /* bytes of the image beyond its last whole sector, which
+                                        * the store leaves out */
     bool     has_identity;             /* uam_blockdev_identity's answer, kept */
     uint64_t identity;
 };
@@ -79,7 +81,8 @@ enum {
 void *uam_blockdev_new(uam_world *w, const char *name, size_t size, const uam_blockdev_ops *ops,
                        uam_store_mode mode);
 
-/* A disk image file, opened in w as `name`; its size is rounded down to whole sectors.
+/* A disk image file, opened in w as `name`; its size is rounded down to whole sectors (`cut`
+ * says by how much).
  * flags: none (volatile), UAM_BLK_READONLY or UAM_BLK_WRITE_THROUGH. NULL, logged: the file
  * cannot be opened (for writing, when written through), the flags are both or others, the
  * sector size is not a power of two up to 8 KiB, or the name is refused. */

@@ -491,7 +491,7 @@ const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const cha
 /*
  * The same, for what writes through to a host file as the guest runs (a store that a device
  * took, noted by uam_backend_take; a device that writes a file itself, noted by the device):
- * `what` names it and says so ("the flash main/flash writes through to its host file"). The
+ * `what` names it and says so ("the log main/uart0 writes through to its host file"). The
  * item is noted unrestorable and marked: a recording and a replay of the machine are refused
  * (record.h), since a replay would start from what the recording left in the file.
  */

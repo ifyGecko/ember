@@ -19,6 +19,7 @@
 #ifndef UAM_DEV_CFI_FLASH_H
 #define UAM_DEV_CFI_FLASH_H
 
+#include "uam/blockdev.h"
 #include "uam/device.h"
 #include "uam/machine.h"
 #include "uam/port.h"
@@ -59,15 +60,21 @@ uam_region *uam_cfi_flash_region(uam_device *dev);
 /* Write-protect the whole array (programs and erases fail with a status error). */
 void        uam_cfi_flash_set_protected(uam_device *dev, bool on);
 /*
- * Keep a host file in step with the array: every program and erase is
- * written through to `path` at the same offset, so the contents persist
- * across runs. The file is opened read-write (it must exist). No snapshot
- * restore undoes what the file took, so the machine is noted here, once, as
- * holding a flash that writes through to its host file
- * (uam_machine_note_write_through): fuzzing it, recording it and replaying it
- * are refused. A board adds nothing.
+ * The store of the flash's image (blockdev.h), which the board opens and hands over before
+ * sealing: the array holds what the store does from sealing on, over what `data` gave it. A
+ * store that writes through (UAM_BLK_WRITE_THROUGH) is kept in step with the array: each
+ * program and erase writes the sectors it touched, at once, so the contents persist across
+ * runs. Any other store is only read: the array is the machine's memory, in every snapshot,
+ * and the host file never changes. The device takes the store (uam_backend_take), which notes
+ * the machine for one that writes through: fuzzing it, recording it and replaying it are
+ * refused.
+ * UAM_ERR_SEALED: the world is sealed. UAM_ERR_INVALID: no store, one of another world, one a
+ * device took already, a second one, one larger than the flash; one that writes through whose
+ * image is no whole number of sectors (`cut`) or does not cover the flash, since part of the
+ * array would then reach no file. Else what reading it gave. Each logged. A store only read
+ * may be shorter; what it leaves out of its image is warned of.
  */
-uam_status  uam_cfi_flash_set_backing_file(uam_device *dev, const char *path);
+uam_status  uam_cfi_flash_set_store(uam_device *dev, uam_blockdev *bd);
 /* The manufacturer and device codes the read-identifier command returns
  * (default 0 and 0: the part names no vendor). */
 void        uam_cfi_flash_set_ids(uam_device *dev, uint8_t manufacturer, uint8_t device);

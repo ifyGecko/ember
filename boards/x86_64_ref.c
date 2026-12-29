@@ -59,7 +59,8 @@
  *                      (UAM_X86_FEAT_SMM_BLOCKED; all processors are one package)
  *   -o smm-confine=1   SMM code-fetch confinement (uam_x86_set_smm_confine):
  *                      an SMM fetch outside SMRAM is a machine check
- *   -o persist=1       write flash programs/erases back to the image file
+ *   -o persist=1       write flash programs/erases back to the image file, whose size is then
+ *                      the flash's: a whole number of 4 KiB blocks
  *
  * --image bios=PATH is a legacy BIOS ROM (up to 1 MiB): it ends at 4 GiB, and
  * its last 128 KiB (all of it if smaller) also appear just below 1 MiB, the
@@ -266,26 +267,22 @@ static uam_status map_flash(uam_machine *m, const uam_board_config *cfg)
     const char *path = uam_board_config_image(cfg, "flash");
     if (!path)
         return UAM_OK;
-    uint8_t *data;
-    size_t len;
-    uam_status st = uam_load_file(path, &data, &len);
-    if (st != UAM_OK)
-        return st;
+    const char *persist = uam_board_config_option(cfg, "persist");
+    const bool through = persist && strcmp(persist, "0") != 0;
+    uam_blockdev *bd = uam_blockdev_open_file(uam_machine_world(m), "flash", path, 512,
+                                              through ? UAM_BLK_WRITE_THROUGH : 0);
+    if (!bd)
+        return UAM_ERR_INVALID;
+    const uint64_t len = bd->sectors * 512 + bd->cut;
     uint64_t size = (len + FLASH_BLOCK - 1) & ~(FLASH_BLOCK - 1);
     if (!size || size > (UINT64_C(16) << 20)) {
-        free(data);
-        uam_log(UAM_LOG_ERROR, "x86_64-ref", "%s: flash image size %zu not supported", path, len);
+        uam_log(UAM_LOG_ERROR, "x86_64-ref", "%s: flash image size %llu not supported", path,
+                (unsigned long long)len);
         return UAM_ERR_INVALID;
     }
     uam_device *f = uam_cfi_flash_create(m, "flash", uam_machine_space(m),
-                                         UINT64_C(0x100000000) - size, size, FLASH_BLOCK, data, len);
-    free(data);
-    if (!f)
-        return UAM_ERR_INVALID;
-    const char *persist = uam_board_config_option(cfg, "persist");
-    if (persist && strcmp(persist, "0") != 0)
-        return uam_cfi_flash_set_backing_file(f, path);   /* notes m unrestorable */
-    return UAM_OK;
+                                         UINT64_C(0x100000000) - size, size, FLASH_BLOCK, NULL, 0);
+    return f ? uam_cfi_flash_set_store(f, bd) : UAM_ERR_INVALID;
 }
 
 /* A legacy BIOS ROM: ending at 4 GiB, its last 128 KiB also below 1 MiB. */

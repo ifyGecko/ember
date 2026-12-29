@@ -84,8 +84,7 @@
  * to one. Devices are matched by name, in the order placed.
  *
  * Restore puts every region back in its place, brings memory back, then calls the restore
- * callbacks, so a device or extra-state callback sees the restored memory (e.g. to
- * rewrite a flash image file from the restored flash contents).
+ * callbacks, so a device or extra-state callback sees the restored memory.
  *
  * Take and restore are called between uam_machine_run calls or from a PC hook
  * (a hook that restores a snapshot returns UAM_HOOK_CONTINUE; the run goes on

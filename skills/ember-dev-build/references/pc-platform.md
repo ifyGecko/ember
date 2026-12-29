@@ -34,14 +34,15 @@ Tested pieces this page refers to:
 | CR4 | MOV to CR4 raises #GP(0) on a bit whose feature CPUID does not report (the board's `cpuid` hook included); ember reports DE, MCE, PSE, PAE, PGE, TSC, FXSR, SSE. RSM shuts down on such a bit. CR4.DE makes DR4/DR5 #UD |
 | CPUID / MSRs | `uam_x86_set_cpuid` (vendor, signature, brand, topology), and the hart's port `cpuid` (type `x86-cpuid`, `uam/isa/x86_port.h`, offered by a board brick) to change any leaf's answer; devices mapped in each processor's `msr` register space (`uam_hart_reg_space(hart, "msr")`, MSR n at 8 * n: the APIC's x2APIC and TSC-deadline views, the template's IA32_APIC_BASE view, chipset MSRs) for the MSRs a board answers; everything else falls to the MSR policy (remember writes, read them back; or #GP). MTRRs are storage (no caches are modelled) |
 | several processors | `-o cpus=N`: processor 0 is the BSP, the others wait for INIT/SIPI from their local APIC (`uam_x86_sipi`); in wait-for-SIPI a processor holds an SMI until its startup IPI and takes it before its first instruction, as hardware does (start the APs before broadcasting SMIs, e.g. for SMBASE relocation, or offer `UAM_X86_FEAT_SMM_BLOCKED` so the SMM rendezvous skips them); an INIT IPI parks any processor, the BSP too, in wait-for-SIPI. Every processor sees its own APIC at the register page (`uam_lapic_window_create`; one in x2APIC mode or with its APIC disabled sees nothing there, the access unclaimed). The processors take turns, `--quantum N` instructions each (default 4096): deterministic, but a smaller quantum shortens a rendezvous spin |
-| storage, display, input | AHCI, NVMe, IDE (`uam/dev/ahci.h`, `nvme.h`, `ide.h`; a board you wire one into opens its image with `uam_board_open_disk`, e.g. `-o disk=PATH`: volatile, the file never changed, unless `-o disk-mode=rw`; the template wires none), floppy (`fdc.h`), ISA DMA (`i8237.h`), VGA (`vga.h`: text and planar modes, option ROM), PS/2 (`i8042.h`), parallel port (`lpt.h`). No USB (xHCI/EHCI), no PC NIC, no GOP framebuffer: the console is COM1 |
+| storage, display, input | AHCI, NVMe, IDE (`uam/dev/ahci.h`, `nvme.h`, `ide.h`; a board you wire one into opens its image with `uam_board_open_disk`, e.g. `-o disk=PATH`: volatile, the file never changed, unless `-o disk-mode=rw`; the template wires none), floppy (`fdc.h`; each disk a drive may hold declared with `uam_fdc_declare`, changed in a run with `--medium fdc.a=STORE@TICK` or the monitor's `medium`), ISA DMA (`i8237.h`), VGA (`vga.h`: text and planar modes, option ROM), PS/2 (`i8042.h`), parallel port (`lpt.h`). No USB (xHCI/EHCI), no PC NIC, no GOP framebuffer: the console is COM1 |
 
 ## 2. The generated PC board
 
 `new-emulation.sh <board> --isa x86_64` writes `emulation/<board>_board.c` from
 `templates/board-pc.c.in`. Out of the box it has: the processors (`-o cpus=N`), RAM below
 `BOARD_LOW_RAM_MAX` and above 4 GiB, the boot flash (`--image flash=` or `code=` + `vars=`,
-CFI, `-o persist=1` writes back), a local APIC per processor on an APIC bus, the I/O APIC,
+CFI, each image a store the flash reads; `-o persist=1` writes back, and then the file must
+be whole 4 KiB blocks), a local APIC per processor on an APIC bus, the I/O APIC,
 the 8259 pair + ELCR, 8254 + port 61h, RTC/CMOS (memory-size bytes, or `--image cmos=`),
 HPET, 8042 (reset and A20 lines), COM1 (the console, also the board input `com1` for
 ember-fuzz), POST codes at 0x80, port 92h, the A20 gate, `-o debugcon=0x402`, the PCI bus

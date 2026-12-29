@@ -191,7 +191,7 @@
  * Refused, with a line rather than run inexactly: recording on the threaded runner (for
  * good with live input, decision 9); by uam_recorder_begin and uam_replayer_begin, a machine
  * with something that writes through to a host file as the guest runs (a persistent store a
- * device took, a flash with a backing file: uam_machine_note_write_through), since a replay
+ * device took, a disk's or a flash's: uam_machine_note_write_through), since a replay
  * would start from what the recording left there, and by uam_recorder_begin a store whose
  * backend cannot tell its image (blockdev.h, read_image); and, by uam_recorder_begin (before the log is made) and
  * uam_replayer_begin, a link port of the caller's own node (uam_link_node_bind) connected to a

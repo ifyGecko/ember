@@ -349,26 +349,24 @@ static uam_status map_flash(uam_machine *m, const uam_board_config *cfg)
     for (unsigned i = 0; i < 2; i++) {
         if (!names[i])
             continue;
-        uint8_t *data;
-        size_t len;
-        uam_status st = uam_load_file(names[i], &data, &len);
-        if (st != UAM_OK)
-            return st;
+        const char *persist = uam_board_config_option(cfg, "persist");
+        const bool through = persist && strcmp(persist, "0") != 0;
+        uam_blockdev *bd = uam_blockdev_open_file(uam_machine_world(m), i == 0 ? "flash-code" : "flash-vars",
+                                                  names[i], 512, through ? UAM_BLK_WRITE_THROUGH : 0);
+        if (!bd)
+            return UAM_ERR_INVALID;
+        const uint64_t len = bd->sectors * 512 + bd->cut;
         uint64_t size = (len + BOARD_FLASH_BLOCK - 1) & ~(BOARD_FLASH_BLOCK - 1);
         if (!size || size > BOARD_FLASH_MAX) {
-            free(data);
-            uam_log(UAM_LOG_ERROR, "@BOARD@", "%s: flash image size %zu not supported", names[i], len);
+            uam_log(UAM_LOG_ERROR, "@BOARD@", "%s: flash image size %llu not supported", names[i],
+                    (unsigned long long)len);
             return UAM_ERR_INVALID;
         }
         top -= size;
         uam_device *f = uam_cfi_flash_create(m, i == 0 ? "flash-code" : "flash-vars", uam_machine_space(m),
-                                             top, size, BOARD_FLASH_BLOCK, data, len);
-        free(data);
-        if ((st = made(f)) != UAM_OK)
-            return st;
-        const char *persist = uam_board_config_option(cfg, "persist");
-        if (persist && strcmp(persist, "0") != 0 &&
-            (st = uam_cfi_flash_set_backing_file(f, names[i])) != UAM_OK)
+                                             top, size, BOARD_FLASH_BLOCK, NULL, 0);
+        uam_status st = made(f);
+        if (st != UAM_OK || (st = uam_cfi_flash_set_store(f, bd)) != UAM_OK)
             return st;
     }
     return UAM_OK;

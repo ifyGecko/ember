@@ -4,7 +4,7 @@
  * device-requested machine resets, executor PC hooks, and the executor's
  * virtual-time and livelock bounds, and the ABI handshake.
  *
- * The CFI flash's write gate and write-back file are tested here too, and
+ * The CFI flash's write gate and its image's store are tested here too, and
  * the PCI hierarchy (bridges, windows, INTx swizzling, MSI and MSI-X), and the
  * NVMe and AHCI storage controllers driven as a driver would.
  *
@@ -1116,75 +1116,198 @@ static void test_code_lines(void)
     tm_free(m);
 }
 
-/* CFI flash: program, erase, the write gate, and write-through to a file. */
+/* CFI flash: program, erase, the write gate, and the store of its image: written through, at
+ * once and by the sectors touched, or only read. */
+static FILE *flash_log;
+static int   flash_stderr = -1;
+static void log_begin(void)
+{
+    fflush(stderr);
+    flash_log = tmpfile();
+    flash_stderr = dup(2);
+    dup2(fileno(flash_log), 2);
+}
+static const char *log_end(void)
+{
+    static char buf[2048];
+    fflush(stderr);
+    dup2(flash_stderr, 2);
+    close(flash_stderr);
+    rewind(flash_log);
+    buf[fread(buf, 1, sizeof(buf) - 1, flash_log)] = 0;
+    fclose(flash_log);
+    return buf;
+}
+
 static bool gate_open;
 static bool flash_gate(void *ctx, uint64_t off) { (void)ctx; (void)off; return gate_open; }
 static const uam_cfi_flash_port_gate_ops flash_gate_ops = { .allowed = flash_gate };
 
-static void test_cfi_flash(void)
+#define FLASH_BASE 0x10000000u
+#define FLASH_SIZE 0x2000u
+
+/* An image file of `len` bytes: 0xFF but for the byte at 0x10. */
+static void flash_image(char *path, size_t len)
 {
-    uint8_t image[0x2000];
+    uint8_t image[FLASH_SIZE + 0x1000];
     memset(image, 0xFF, sizeof(image));
     image[0x10] = 0xF7;
-    char path[] = "/tmp/uam-test-flash-XXXXXX";
     int fd = mkstemp(path);
-    CHECK(fd >= 0 && write(fd, image, sizeof(image)) == (ssize_t)sizeof(image), "temp file");
+    CHECK(fd >= 0 && len <= sizeof(image) && write(fd, image, len) == (ssize_t)len, "temp file");
     close(fd);
+}
 
-    const uint64_t base = 0x10000000;
+/* A byte of the file as the host has it now. */
+static int file_byte(const char *path, long at)
+{
+    FILE *f = fopen(path, "rb");
+    int c = f && !fseek(f, at, SEEK_SET) ? fgetc(f) : -1;
+    if (f)
+        fclose(f);
+    return c;
+}
+
+static void flash_wr(uam_bus *bus, uint64_t off, uint8_t v)
+{
+    uam_bus_write(bus, FLASH_BASE + off, 1, UAM_ACC_LE, v);
+}
+static uint64_t flash_rd(uam_bus *bus, uint64_t off) { return rd(bus, FLASH_BASE + off, 1, UAM_ACC_LE); }
+
+static void test_cfi_flash(unsigned flags)
+{
+    const bool through = flags & UAM_BLK_WRITE_THROUGH;
+    char path[] = "/tmp/uam-test-flash-XXXXXX";
+    flash_image(path, FLASH_SIZE);
+
     uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the flash, mapped on its space */
     uam_bus *bus = uam_machine_bus(dm);
-    uam_device *f = uam_cfi_flash_create(dm, "flash", uam_machine_space(dm), base, sizeof(image), 0x1000, image, sizeof(image));
-    CHECK(f != NULL, "map flash");
-    CHECK(uam_cfi_flash_set_backing_file(f, "/nonexistent/flash") != UAM_OK, "no such file");
-    EQ64(uam_machine_n_unrestorable(dm), 0, "no file, no note");
-    CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "backing file");
-    CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "the file given again");
-    EQ64(uam_machine_n_unrestorable(dm), 1, "the flash notes its machine unrestorable, once");
-    CHECK(uam_machine_writes_through(dm, 0) && !uam_machine_writes_through(dm, 1),
-          "and marks the note as writing through");
+    uam_blockdev *bd = uam_blockdev_open_file(uam_machine_world(dm), "flash", path, 512, flags);
+    uam_device *f = uam_cfi_flash_create(dm, "flash", uam_machine_space(dm), FLASH_BASE, FLASH_SIZE, 0x1000, NULL, 0);
+    CHECK(bd && f != NULL, "map flash");
+    EQ64(uam_machine_n_unrestorable(dm), 0, "no store, no note");
+    CHECK(uam_cfi_flash_set_store(f, bd) == UAM_OK, "its store");
+    EQ64(uam_machine_n_unrestorable(dm), through, "one written through notes its machine unrestorable");
+    CHECK(uam_machine_writes_through(dm, 0) == through, "and marks the note as writing through");
     const char *what = uam_machine_unrestorable(dm, 0, NULL);
-    CHECK(what && strstr(what, "main/flash") && strstr(what, "writes through to its host file"),
-          "the note names the flash and what it does: %s", what ? what : "(none)");
+    CHECK(through ? what && strstr(what, "the store /flash (blockdev-file), taken by main/flash, "
+                                         "writes through to its host file") : !what,
+          "the note names the store and the flash: %s", what ? what : "(none)");
     /* the gate: a brick of the test's offering it, open until the test closes it */
     gate_open = true;
     uam_cfi_flash_offer_gate(tm_receiver(dm, "chipset", NULL, NULL, 0), "gate", &flash_gate_ops, NULL);
     CHECK(uam_port_join_named(dm, "flash:write-gate", "chipset:gate") == UAM_OK, "join the gate");
     tm_sealed(dm);
-    EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0xF7, "array read");
+    EQ64(flash_rd(bus, 0x10), 0xF7, "array read: what the store holds");
+    EQ64(flash_rd(bus, FLASH_SIZE - 1), 0xFF, "to its end");
 
-    uam_bus_write(bus, base + 0x10, 1, UAM_ACC_LE, 0x40);   /* program */
-    uam_bus_write(bus, base + 0x10, 1, UAM_ACC_LE, 0x5A);
-    EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0x80, "status after program: ready");
-    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0xFF);
-    EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0x52, "programming only clears bits");
+    flash_wr(bus, 0x10, 0x40);   /* program */
+    flash_wr(bus, 0x10, 0x5A);
+    EQ64(flash_rd(bus, 0x10), 0x80, "status after program: ready");
+    flash_wr(bus, 0, 0xFF);
+    EQ64(flash_rd(bus, 0x10), 0x52, "programming only clears bits");
+    EQ64(file_byte(path, 0x10), through ? 0x52 : 0xF7, "file: the program written at once, or not");
 
     gate_open = false;
-    uam_bus_write(bus, base + 0x11, 1, UAM_ACC_LE, 0x40);
-    uam_bus_write(bus, base + 0x11, 1, UAM_ACC_LE, 0x00);
-    EQ64(rd(bus, base, 1, UAM_ACC_LE), 0x92, "gated program: ready, program error, protected");
-    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0x50);              /* clear status */
-    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0xFF);
-    EQ64(rd(bus, base + 0x11, 1, UAM_ACC_LE), 0xFF, "gated program left the byte");
+    flash_wr(bus, 0x11, 0x40);
+    flash_wr(bus, 0x11, 0x00);
+    EQ64(flash_rd(bus, 0), 0x92, "gated program: ready, program error, protected");
+    flash_wr(bus, 0, 0x50);              /* clear status */
+    flash_wr(bus, 0, 0xFF);
+    EQ64(flash_rd(bus, 0x11), 0xFF, "gated program left the byte");
+    EQ64(file_byte(path, 0x11), 0xFF, "file: refused program not written");
 
     gate_open = true;
-    uam_bus_write(bus, base + 0x1000, 1, UAM_ACC_LE, 0x40);
-    uam_bus_write(bus, base + 0x1000, 1, UAM_ACC_LE, 0x00);
-    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0x20);              /* erase block 0 */
-    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0xD0);
-    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0xFF);
-    EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0xFF, "erased block");
-    EQ64(rd(bus, base + 0x1000, 1, UAM_ACC_LE), 0x00, "the next block keeps its program");
+    flash_wr(bus, 0x1000, 0x40);
+    flash_wr(bus, 0x1000, 0x00);
+    flash_wr(bus, FLASH_SIZE - 1, 0x40);
+    flash_wr(bus, FLASH_SIZE - 1, 0x3C);
+    flash_wr(bus, 0, 0x20);              /* erase block 0 */
+    flash_wr(bus, 0, 0xD0);
+    flash_wr(bus, 0, 0xFF);
+    EQ64(flash_rd(bus, 0x10), 0xFF, "erased block");
+    EQ64(flash_rd(bus, 0x1000), 0x00, "the next block keeps its program");
 
-    uint8_t back[0x2000] = { 0 };
-    fd = open(path, O_RDONLY);
-    CHECK(fd >= 0 && read(fd, back, sizeof(back)) == (ssize_t)sizeof(back), "read back");
-    close(fd);
-    EQ64(back[0x10], 0xFF, "file: erase written through");
-    EQ64(back[0x1000], 0x00, "file: program written through");
-    EQ64(back[0x11], 0xFF, "file: refused program not written");
+    EQ64(file_byte(path, 0x10), through ? 0xFF : 0xF7, "file: the erase");
+    EQ64(file_byte(path, 0x1000), through ? 0x00 : 0xFF, "file: the program in the next block");
+    EQ64(file_byte(path, FLASH_SIZE - 1), through ? 0x3C : 0xFF, "file: the last sector's");
+    EQ64(file_byte(path, FLASH_SIZE), -1, "file: no longer than it was");
+    uint8_t s[512];
+    CHECK(uam_blockdev_read(bd, 8, s, 1) == UAM_OK, "the store");
+    EQ64(s[0], through ? 0x00 : 0xFF, "a store only read keeps no copy of what is written");
+
+    if (!through) {   /* the array is state: a restore undoes both */
+        uam_snapshot *snap = NULL;
+        CHECK(uam_snapshot_take(dm, &snap) == UAM_OK, "a snapshot");
+        flash_wr(bus, 0x1001, 0x40);
+        flash_wr(bus, 0x1001, 0x00);
+        flash_wr(bus, 0, 0xFF);
+        EQ64(flash_rd(bus, 0x1001), 0x00, "programmed after it");
+        CHECK(uam_snapshot_restore(dm, snap) == UAM_OK, "restored");
+        EQ64(flash_rd(bus, 0x1001), 0xFF, "as it was");
+        EQ64(flash_rd(bus, 0x1000), 0x00, "with what was written before");
+        uam_snapshot_free(snap);
+    }
     unlink(path);
     tm_free(dm);
+}
+
+/* What a flash refuses as its store, each with its line, and what a store only read may be. */
+static void test_flash_stores(void)
+{
+    static const struct { size_t len; unsigned flags; uam_status st; const char *line; } t[] = {
+        { FLASH_SIZE, UAM_BLK_WRITE_THROUGH, UAM_OK, NULL },
+        { FLASH_SIZE + 37, UAM_BLK_WRITE_THROUGH, UAM_ERR_INVALID,
+          "flash: the store /img: its image is no whole number of sectors, so it cannot be written through" },
+        { FLASH_SIZE - 1, UAM_BLK_WRITE_THROUGH, UAM_ERR_INVALID, "no whole number of sectors" },
+        { FLASH_SIZE - 512, UAM_BLK_WRITE_THROUGH, UAM_ERR_INVALID,
+          "flash: the store /img: its image is smaller than the flash, so it cannot be written through" },
+        { FLASH_SIZE + 512, 0, UAM_ERR_INVALID, "flash: the store /img: the image is larger than the flash" },
+        { FLASH_SIZE - 1, 0, UAM_OK,
+          "flash: the store /img: the last 511 bytes of its image are no whole sector and left out" },
+        { 1024, UAM_BLK_READONLY, UAM_OK, NULL },
+        { 0, 0, UAM_OK, NULL },
+    };
+    for (unsigned i = 0; i < UAM_ARRAY_LEN(t); i++) {
+        char path[] = "/tmp/uam-test-flash-XXXXXX";
+        flash_image(path, t[i].len);
+        uam_machine *dm = tm_new_order(&uam_isa_mips32, true);
+        uam_world *w = uam_machine_world(dm);
+        uam_blockdev *bd = uam_blockdev_open_file(w, "img", path, 512, t[i].flags);
+        uam_blockdev *more = uam_blockdev_create_memory(w, "more", 1, 512);
+        uam_device *f = uam_cfi_flash_create(dm, "flash", uam_machine_space(dm), FLASH_BASE, FLASH_SIZE, 0x1000,
+                                             "\x01\x02", 2);
+        CHECK(bd && more && f, "%u: made", i);
+        EQ64(bd->cut, t[i].len % 512, "what the store leaves out");
+        log_begin();
+        const uam_log_level was = uam_log_get_threshold();
+        uam_log_set_threshold(UAM_LOG_WARN);
+        const uam_status st = uam_cfi_flash_set_store(f, bd);
+        uam_log_set_threshold(was);
+        const char *said = log_end();
+        CHECK(st == t[i].st && (t[i].line ? strstr(said, t[i].line) != NULL : !*said), "%u: %s: %s", i,
+              uam_status_str(st), said);
+        EQ64(uam_machine_n_unrestorable(dm), st == UAM_OK && t[i].flags == UAM_BLK_WRITE_THROUGH,
+             "a store refused notes nothing");
+        CHECK(!uam_backend_taker(&bd->backend) == (st != UAM_OK), "%u: nor is it taken", i);
+        log_begin();
+        CHECK((uam_cfi_flash_set_store(f, more) == UAM_OK) == (st != UAM_OK), "%u: one store", i);
+        CHECK(uam_cfi_flash_set_store(f, NULL) == UAM_ERR_INVALID, "%u: none", i);
+        tm_sealed(dm);
+        CHECK(uam_cfi_flash_set_store(f, more) == UAM_ERR_SEALED, "%u: after sealing", i);
+        said = log_end();
+        CHECK(strstr(said, "the store /?: no store") && strstr(said, "/more: the world is sealed")
+              && (st != UAM_OK || strstr(said, "/more: it has a store")), "%u: %s", i, said);
+        if (st == UAM_OK) {
+            const uint64_t have = t[i].len / 512 * 512;
+            uam_bus *bus = uam_machine_bus(dm);
+            EQ64(flash_rd(bus, 0), have ? 0xFF : 0x01, "the store's contents over those given");
+            EQ64(flash_rd(bus, 0x10), have ? 0xF7 : 0xFF, "the store's");
+            EQ64(flash_rd(bus, FLASH_SIZE - 1), 0xFF, "erased beyond them");
+        }
+        EQ64(file_byte(path, 0x10), t[i].len ? 0xF7 : -1, "the file is as it was");
+        unlink(path);
+        tm_free(dm);
+    }
 }
 
 static unsigned intx_slot, intx_pin;
@@ -2574,7 +2697,9 @@ int main(void)
     test_device_view_in_parent();
     test_romd_exec();
     test_region_remap();
-    test_cfi_flash();
+    test_cfi_flash(UAM_BLK_WRITE_THROUGH);
+    test_cfi_flash(0);
+    test_flash_stores();
     test_pci();
     test_pci_lines();
     test_pci_cam();

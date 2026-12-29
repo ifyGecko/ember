@@ -2,16 +2,15 @@
  * cfi_flash.c - Intel/Sharp command-set NOR flash as a ROM device
  * (uam/dev/cfi_flash.h).
  */
-#include <fcntl.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "uam/dev/cfi_flash.h"
+#include "uam/world.h"
 
 enum { MODE_ARRAY, MODE_STATUS, MODE_ID, MODE_QUERY };
 enum { PEND_NONE, PEND_PROGRAM, PEND_ERASE, PEND_LOCK };
+enum { READ_SECTORS = 4096 };   /* of a store, in one call */
 enum { SR_READY = 0x80, SR_ERASE_ERR = 0x20, SR_PROG_ERR = 0x10, SR_PROTECT = 0x02 };
 
 typedef struct flash {
@@ -23,7 +22,8 @@ typedef struct flash {
     bool        protect;
     uint8_t     query[0x40];
     uam_cfi_flash_port_gate_ref gate;   /* port "write-gate" */
-    int         fd;          /* write-through backing file, or -1 */
+    uam_blockdev *store;     /* the image's (uam_cfi_flash_set_store), or NULL */
+    uint8_t    *image;       /* what it held, until sealing puts it in the array */
     uint8_t     manuf, devid; /* read-identifier codes (board-supplied) */
 } flash;
 
@@ -71,21 +71,17 @@ static bool may_write(flash *f, uint64_t off)
     return !f->protect && (!uam_port_joined(&f->gate.ref) || uam_cfi_flash_call_gate(&f->gate, off));
 }
 
+/* The sectors that hold [off, off+len) of the array, to a store that writes through. Any other
+ * takes nothing: the array is the machine's memory, which a snapshot holds. */
 static void write_through(flash *f, uint64_t off, uint64_t len)
 {
-    if (f->fd < 0)
+    uam_blockdev *bd = f->store;
+    if (!bd || bd->backend.mode != UAM_STORE_PERSISTENT)
         return;
-    const uint8_t *mem = uam_space_romd_backing(f->region) + off;
-    while (len) {
-        ssize_t n = pwrite(f->fd, mem, len, (off_t)off);
-        if (n <= 0) {
-            uam_log(UAM_LOG_WARN, "cfi-flash", "%s: write-through failed", f->dev.brick.name);
-            return;
-        }
-        mem += n;
-        off += (uint64_t)n;
-        len -= (uint64_t)n;
-    }
+    const uint64_t first = off / bd->sector_size, last = (off + len - 1) / bd->sector_size;
+    const uint8_t *mem = uam_space_romd_backing(f->region) + first * bd->sector_size;
+    if (uam_blockdev_write(bd, first, mem, (uint32_t)(last - first + 1)) != UAM_OK)
+        uam_log(UAM_LOG_WARN, "cfi-flash", "%s: write-through failed", f->dev.brick.name);
 }
 
 static void program(flash *f, uint64_t off, uint8_t v)
@@ -165,19 +161,28 @@ static void flash_reset(uam_brick *brick, uam_reset_kind kind)
     set_mode(f, MODE_ARRAY);
 }
 
+static uint64_t store_size(const uam_blockdev *bd) { return bd->sectors * bd->sector_size; }
+
 /* The array's region is there from sealing on (uam_space_map_romd). */
 static void flash_seal(uam_brick *brick)
 {
     flash *f = from_dev(uam_device_of(brick));
     f->region = uam_space_region(f->space, uam_brick_name(brick));
+    if (f->image) {
+        memcpy(uam_space_romd_backing(f->region), f->image, store_size(f->store));
+        uam_space_romd_dirty(f->space, f->region, 0, store_size(f->store));
+        free(f->image);
+        f->image = NULL;
+    }
 }
 
 static void flash_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     flash *f = from_dev(d);
-    if (f->fd >= 0)
-        close(f->fd);
+    if (f->store)
+        uam_backend_take(&f->store->backend, NULL);   /* the world closes it later */
+    free(f->image);
 }
 
 /* The array itself is RAM-like backing store: the bus's snapshot code saves it. */
@@ -244,7 +249,6 @@ uam_device *uam_cfi_flash_create(uam_machine *m, const char *name, uam_space *sp
     f->size = size;
     f->block = block_size;
     f->status = SR_READY;
-    f->fd = -1;
     uam_cfi_flash_need_gate(&f->dev.brick, "write-gate", &f->gate, 0);
     build_query(f);
     /* Placed already: a flash that cannot be mapped stays in the machine, unmapped. The
@@ -266,29 +270,56 @@ uam_region *uam_cfi_flash_region(uam_device *d) { return from_dev(d)->region; }
 
 void uam_cfi_flash_set_protected(uam_device *d, bool on) { from_dev(d)->protect = on; }
 
-uam_status uam_cfi_flash_set_backing_file(uam_device *d, const char *path)
+/* Why bd cannot be f's store; NULL: it can. */
+static const char *store_refused(const flash *f, const uam_blockdev *bd)
+{
+    const bool through = bd->backend.mode == UAM_STORE_PERSISTENT;
+    if (f->store)
+        return "it has a store";
+    if (bd->backend.world != uam_machine_world(f->dev.brick.machine))
+        return "the store is of another world";
+    if (bd->backend.taker)
+        return "a device took the store already";
+    if (store_size(bd) > f->size)
+        return "the image is larger than the flash";
+    if (through && bd->cut)
+        return "its image is no whole number of sectors, so it cannot be written through";
+    if (through && store_size(bd) < f->size)
+        return "its image is smaller than the flash, so it cannot be written through";
+    return NULL;
+}
+
+uam_status uam_cfi_flash_set_store(uam_device *d, uam_blockdev *bd)
 {
     flash *f = from_dev(d);
-    int fd = open(path, O_RDWR);
-    if (fd < 0) {
-        uam_log(UAM_LOG_ERROR, "cfi-flash", "cannot open %s for writing", path);
-        return UAM_ERR_INVALID;
+    const char *name = bd ? uam_brick_name(&bd->backend.brick) : "?";
+    const bool sealed = uam_world_sealed(uam_machine_world(d->brick.machine));
+    const char *why = sealed ? "the world is sealed" : !bd ? "no store" : store_refused(f, bd);
+    if (why) {
+        uam_log(UAM_LOG_ERROR, "cfi-flash", "%s: the store /%s: %s", uam_brick_name(&d->brick),
+                name, why);
+        return sealed ? UAM_ERR_SEALED : UAM_ERR_INVALID;
     }
-    if (f->fd < 0) {   /* the first file: the machine is noted once */
-        uam_machine *m = d->brick.machine;
-        char what[256];
-        snprintf(what, sizeof(what), "the flash %s/%s writes through to its host file",
-                 uam_machine_name(m), uam_brick_name(&d->brick));
-        uam_status st = uam_machine_note_write_through(m, what,
-                "drop the option that gives it one (-o persist)");
-        if (st != UAM_OK) {
-            close(fd);
-            return st;
-        }
-    } else {
-        close(f->fd);
+    uint8_t *image = malloc(store_size(bd) ? store_size(bd) : 1);
+    uam_status st = image ? UAM_OK : UAM_ERR_NOMEM;
+    for (uint64_t at = 0, n; st == UAM_OK && at < bd->sectors; at += n) {
+        n = bd->sectors - at < READ_SECTORS ? bd->sectors - at : READ_SECTORS;
+        st = uam_blockdev_read(bd, at, image + at * bd->sector_size, (uint32_t)n);
     }
-    f->fd = fd;
+    if (st == UAM_OK && (st = uam_backend_take(&bd->backend, &d->brick)) != UAM_OK)
+        uam_backend_take(&bd->backend, NULL);
+    if (st != UAM_OK) {
+        uam_log(UAM_LOG_ERROR, "cfi-flash", "%s: reading the store /%s: %s",
+                uam_brick_name(&d->brick), name, uam_status_str(st));
+        free(image);
+        return st;
+    }
+    if (bd->cut)
+        uam_log(UAM_LOG_WARN, "cfi-flash", "%s: the store /%s: the last %u bytes of its image are "
+                "no whole sector and left out", uam_brick_name(&d->brick), name,
+                (unsigned)bd->cut);
+    f->store = bd;
+    f->image = image;
     return UAM_OK;
 }
 

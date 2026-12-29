@@ -113,7 +113,7 @@ static const char *refused(const uam_world *w, bool replay, char *buf, size_t n)
 static bool taken_port(const struct uam_record_brick *rb, const uam_link_port *p);
 
 /* The first thing of w that writes through to a host file as the guest runs (a persistent
- * store a device took, a flash's file: uam_machine_note_write_through), as a reason; NULL:
+ * store a device took: uam_machine_note_write_through), as a reason; NULL:
  * none. A replay would start from the file the recording left, and leave another itself. */
 static const char *refused_store(const uam_world *w, char *buf, size_t n)
 {

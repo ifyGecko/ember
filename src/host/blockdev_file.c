@@ -337,6 +337,7 @@ uam_blockdev *uam_blockdev_open_file(uam_world *w, const char *name, const char 
     }
     f->bd.sector_size = sector_size;
     f->bd.sectors = (uint64_t)sb.st_size / sector_size;
+    f->bd.cut = (uint32_t)((uint64_t)sb.st_size % sector_size);
     f->fd = fd;
     if (overlay && !overlay_init(f)) {
         uam_backend_close(&f->bd.backend);

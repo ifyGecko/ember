@@ -9,8 +9,10 @@ and ends the run (status 0) if it holds what was written. A disk opened with no 
 image file is as it was, on the interpreter and on the JIT; ide0-mode=rw writes
 it to the file. Recorded and replayed with the volatile disk, the replay agrees; it is refused
 (exit 2, nothing run) with another image, with the disk in another mode, without the disk, and,
-as the recording is, with a disk written through. So is a recording of a board whose flash
-device writes its image file.
+as the recording is, with a disk written through. The boot flash's image (x86_64-ref) is a store
+too: a guest that programs and erases it changes the file with persist=1 alone, at once, and then
+a recording and a replay are refused; a replay on another image is refused; one that is no whole
+number of sectors, or not the flash's size, is not written through.
 """
 import os
 import subprocess
@@ -57,8 +59,8 @@ with tempfile.TemporaryDirectory() as tmp:
     image = b''.join(bytes([n]) * 512 for n in range(128))
     written = image[:SECTOR * 512] + b'\x5A\xA5' * 256 + image[(SECTOR + 1) * 512:]
 
-    def put(data=image):
-        with open(hd, 'wb') as f:
+    def put(data=image, path=hd):
+        with open(path, 'wb') as f:
             f.write(data)
 
     def disk():
@@ -111,19 +113,86 @@ with tempfile.TemporaryDirectory() as tmp:
     check(rc == 2 and 'the store /ide0 has 128 sectors of 512 bytes in the log, 129 of 512 in '
           'the world' in err, 'refused: replaying on a larger image', f'exit {rc}: {err}')
 
-    # a flash that writes its file (x86_64-ref -o persist=1) is no store: the device says so
+    # The boot flash. The guest, at 4 GiB - 64 KiB, enters protected mode with flat segments,
+    # copies its code to memory (the flash answers with its status while it is written), erases
+    # the image's second 4 KiB block, programs two bytes, one the last of its sector, and reads
+    # one back.
     flash = os.path.join(tmp, 'flash.bin')
-    with open(rom, 'rb') as f:
-        code = f.read()
-    with open(flash, 'wb') as f:
-        f.write(code.rjust(65536, b'\xFF'))
-    for opts, want in ((['-o', 'persist=1'], 2), ([], 124)):
-        p = subprocess.run([run, '-b', 'x86_64-ref', '--image', 'flash=' + flash, '-n', '100',
-                            '--record', no, *opts], stdin=subprocess.DEVNULL,
-                           capture_output=True, timeout=60)
-        err = p.stderr.decode(errors='replace')
-        said = 'the flash main/flash writes through to its host file: a replay would' in err
-        check(p.returncode == want and said == bool(opts) and os.path.exists(no) != bool(opts),
-              'refused: recording a flash that writes its file' if opts
-              else 'the same flash without its file: recorded', f'exit {p.returncode}: {err}')
+    BASE = 0x100000000 - 0x10000
+
+    def poke(at, v):
+        return bytes([0xC6, 0x05]) + (BASE + at).to_bytes(4, 'little') + bytes([v])
+
+    copy32 = (bytes([0x66, 0xB8, 0x08, 0x00, 0x8E, 0xD8, 0x8E, 0xC0, 0xFC])   # ds = es = 8; cld
+              + bytes([0xBE]) + (BASE + 0xF300).to_bytes(4, 'little')      # mov esi, F300h
+              + bytes([0xBF, 0x00, 0x80, 0x00, 0x00, 0xB9, 0x80, 0x00, 0x00, 0x00])  # 8000h, 128
+              + bytes([0xF3, 0xA4, 0xB8, 0x00, 0x80, 0x00, 0x00, 0xFF, 0xE0]))   # rep movsb; jmp
+    code32 = (poke(0x1000, 0x20) + poke(0x1000, 0xD0)                      # erase
+              + poke(0x1005, 0x40) + poke(0x1005, 0x5A)                    # program
+              + poke(0x11FF, 0x40) + poke(0x11FF, 0x3C) + poke(0x1000, 0xFF)
+              + bytes([0xA0]) + (BASE + 0x1005).to_bytes(4, 'little')      # mov al, [..]
+              + bytes([0x3C, 0x5A, 0x75, 0xFE, 0xEB, 0xFE]))               # cmp al, 5Ah; hang
+    GDT = 0xF100
+    code16 = (bytes([0xFA, 0x2E, 0x66, 0x0F, 0x01, 0x16, 0x20, 0xF1])      # cli; o32 lgdt [cs:F120h]
+              + bytes([0x0F, 0x20, 0xC0, 0x0C, 0x01, 0x0F, 0x22, 0xC0])    # cr0.PE
+              + bytes([0x66, 0xEA]) + (BASE + 0xF200).to_bytes(4, 'little') + bytes([0x10, 0x00]))
+    rom64 = bytearray(b'\xEE' * 0xF000 + b'\xFF' * 0x1000)
+    rom64[0xF000:0xF000 + len(code16)] = code16
+    rom64[GDT:GDT + 24] = (bytes(8) + bytes.fromhex('ffff00000093cf00')
+                           + bytes.fromhex('ffff0000009bcf00'))
+    rom64[GDT + 0x20:GDT + 0x26] = (23).to_bytes(2, 'little') + (BASE + GDT).to_bytes(4, 'little')
+    rom64[0xF200:0xF200 + len(copy32)] = copy32
+    rom64[0xF300:0xF300 + len(code32)] = code32
+    rom64[0xFFF0:0xFFF3] = bytes([0xE9]) + (0xF000 - 0xFFF3 & 0xFFFF).to_bytes(2, 'little')
+    rom64 = bytes(rom64)
+    done = bytearray(rom64)
+    done[0x1000:0x2000] = b'\xFF' * 0x1000
+    done[0x1005], done[0x11FF] = 0x5A, 0x3C
+
+    def ref(*args):
+        p = subprocess.run([run, '-b', 'x86_64-ref', '--image', 'flash=' + flash, '-n', '1000',
+                            '--state-digest', *args], stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=60)
+        return p.returncode, p.stderr.decode(errors='replace')
+
+    def flash_is(want):
+        with open(flash, 'rb') as f:
+            return f.read() == bytes(want)
+
+    def digest_in(err):
+        return [x for x in err.split('\n') if x.startswith('uam-run: state digest')]
+
+    for jit in ([], ['--jit']):
+        how = ' (--jit)' if jit else ''
+        put(rom64, flash)
+        rc, err = ref(*jit)
+        plain = digest_in(err)
+        check(rc == 124 and flash_is(rom64), 'by default the flash file is only read' + how,
+              f'exit {rc}: {err}')
+        rc, err = ref('-o', 'persist=1', *jit)
+        check(rc == 124 and flash_is(done) and digest_in(err) == plain and plain,
+              'persist=1: the programs and the erase reach the file, the guest sees the same' + how,
+              f'exit {rc}: {err}')
+    put(rom64, flash)
+    rc, err = ref('--record', log)
+    check(rc == 124 and flash_is(rom64), 'the same flash without persist: recorded', f'exit {rc}: {err}')
+    rc, err = ref('--replay', log)
+    check(rc == 124 and flash_is(rom64) and digest_in(err) == plain, 'and replayed', f'exit {rc}: {err}')
+    for how in ('--record', no), ('--replay', log):
+        rc, err = ref('-o', 'persist=1', *how)
+        check(rc == 2 and 'the store /flash (blockdev-file), taken by main/flash, ' in err
+              and THROUGH in err and not os.path.exists(no) and flash_is(rom64),
+              f'refused: {how[0]} with persist=1', f'exit {rc}: {err}')
+    put(done, flash)
+    rc, err = ref('--replay', log)
+    check(rc == 2 and "the store /flash's image differs from the log's (digest 0x" in err,
+          'refused: replaying on another flash image', f'exit {rc}: {err}')
+    for size, line in ((0x10000 + 7, 'is no whole number of sectors, so it cannot be written through'),
+                       (0x10000 + 512, 'is smaller than the flash, so it cannot be written through')):
+        put(rom64.ljust(size, b'\xFF'), flash)
+        rc, err = ref('-o', 'persist=1')
+        check(rc == 2 and 'flash: the store /flash: its image ' + line in err,
+              f'refused: persist=1 on an image of {size} bytes', f'exit {rc}: {err}')
+        rc, err = ref()
+        check(rc != 2, 'which is read all the same', f'exit {rc}: {err}')
 sys.exit(bad)
