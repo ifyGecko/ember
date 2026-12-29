@@ -14,6 +14,7 @@
 #include "jit.h"
 #include "spin.h"
 #include "uam/hot.h"
+#include "uam/link_route.h"
 
 #ifndef UAM_RUN_CYCLES
 #define UAM_RUN_CYCLES 0
@@ -1059,12 +1060,13 @@ static void stall_fired(uam_run *x, unsigned fired)
         x->stall++;
 }
 
-/* Whether a recorder's or replayer's input timer is armed (record.h): only looked at
- * once max_stall rounds passed. */
+/* Whether a recorder's or replayer's input is armed (record.h; a link node's message that goes
+ * by its arrival too, link_route.h): only looked at once max_stall rounds passed. */
 static bool input_armed(const uam_sched *s)
 {
     for (const uam_timer *t = s->head; t; t = t->next)
-        if (t->order == UAM_TIMER_ORDER_INPUT)
+        if (t->order == UAM_TIMER_ORDER_INPUT || t->order == UAM_TIMER_ORDER_FEED
+            || uam_link_arrival_timer(t))
             return true;
     return false;
 }
@@ -1091,10 +1093,15 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit, bool count)
         return UAM_STOP_REQUEST;
     uint64_t next = uam_sched_next(x->sched), now = uam_sched_now(x->sched);
     uint64_t ticks = next == UINT64_MAX ? UINT64_MAX : (next > now ? next - now : 0);
+    /* A replayed node whose hub kept time: the recording's harts waited for its grants, which
+     * went on with nothing armed and whatever the stall rounds. */
+    const bool granted = now < x->hub_until;
+    if (granted && ticks == UINT64_MAX)
+        ticks = x->hub_until - now;
     uint64_t skip = ticks;
     stall_rounds(x);
     x->sched->grants = 0;   /* (of those that fired while a hart ran) */
-    if (stalled(x) && input_armed(x->sched))
+    if (stalled(x) && (granted || input_armed(x->sched)))
         x->stall = 0;   /* the host input the wait below waits for is armed already: a
                          * recorder's or replayer's entry (record.h) */
     if (stalled(x)) {

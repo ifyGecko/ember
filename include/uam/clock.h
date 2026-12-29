@@ -71,12 +71,14 @@ struct uam_timer {              /* the clock's to link and unlink: owners read n
     uint64_t     due;    /* its deadline in that clock's count; unused on the root */
 };
 
-/* uam_timer.order: the cross wires' changes handed to their inputs (wire.h), a link node's
- * deliveries (link.h), and live input entering under a recorder or from a replayer
+/* uam_timer.order: the cross wires' changes handed to their inputs (wire.h), a replayer
+ * putting a log's messages into a link node's queue (record.h), a link node's deliveries
+ * (link.h), and live input entering under a recorder or from a replayer
  * (record.h), the last things of their tick in this order, so that the timer list (and a
  * snapshot's ranks) does not depend on the moment they were armed: when a message, a
  * change or a host's input was read in, which no guest sees. */
-enum { UAM_TIMER_ORDER_CROSS = 1, UAM_TIMER_ORDER_DELIVERY = 2, UAM_TIMER_ORDER_INPUT = 3 };
+enum { UAM_TIMER_ORDER_CROSS = 1, UAM_TIMER_ORDER_FEED = 2, UAM_TIMER_ORDER_DELIVERY = 3,
+       UAM_TIMER_ORDER_INPUT = 4 };
 
 /* The virtual-time horizon: time saturates here, and a run stops (UAM_STOP_TIME_LIMIT)
  * instead of going past it. */

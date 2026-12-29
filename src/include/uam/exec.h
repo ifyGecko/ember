@@ -517,6 +517,8 @@ typedef struct uam_run {
     uint64_t         max_time;
     uint64_t         max_stall;
     uint64_t         stall, stall_icount;
+    uint64_t         hub_until;      /* a replayed link node's hub, which kept time, granted it
+                                      * up to here (record.c); 0: none */
     /* statistics (uam_exec_stats' idle_ticks and resets) */
     uint64_t         idle_ticks, resets;
     const char      *machine_name;   /* its machine's, which uam_origin reports (NULL: none) */

@@ -58,13 +58,76 @@ bool       uam_link_port_feeds(const uam_link_port *p, const void *ctx);
  * in which nodes with a delivery at one tick hand theirs over. */
 void       uam_link_node_set_rank(uam_link_node *n, unsigned rank);
 
-/* Whether n is connected to a hub outside this process (its transport is not the in-process
- * hub's): what it hears then comes from no machine of the run. */
+/* Whether n is connected to a hub outside this process (its transport is neither the in-process
+ * hub's nor a replay's): what it hears then comes from no machine of the run. */
 bool       uam_link_node_outside(const uam_link_node *n);
 
 /* The nodes bound to machine m (uam_link_node_bind, world.h: the world's own and its caller's),
  * in the order bound: the i-th, NULL past the last. */
 struct uam_machine;
 uam_link_node *uam_machine_bound_node(const struct uam_machine *m, unsigned i);
+
+/* Its name among them: the node's own, with "#2" and on for a later one of that name (what its
+ * state record is called after "link-"). NULL: not bound to m. */
+const char    *uam_machine_bound_name(const struct uam_machine *m, const uam_link_node *n);
+
+/* ---- under a recorder or a replayer (record.c, REDESIGN 25.7) -------------------------- */
+
+/* The type of the transport a replayer connects a node with. */
+#define UAM_LINK_REPLAY "replay"
+
+/*
+ * What stands between a node's transport and the node while its input is recorded: the
+ * recorder's, set by uam_link_node_set_gate (NULL: none, and then nothing here runs but the
+ * test of the one pointer a message).
+ *
+ * Under a gate a message from the hub always goes into the node's queue: for its own tick
+ * where the hub keeps time and it came IN TIME (a loose hub: before the tick it is due at),
+ * else, AT ONCE, for the tick after the one it arrived in (late on a loose hub: with the late
+ * flag, as without a gate). Those at once are handed over in the order they arrived, after
+ * those due at that tick by their time. `message` is then told of it: its delivery tick `due`
+ * and its arrival `at`. The queue is the node's saved state, so a snapshot holds what arrived.
+ *
+ * A line event waits for the gate's owner to enter it (uam_link_node_line): `line` says one is
+ * to come. Between the hub's loss and the event the ports are up and take what is sent, and
+ * nothing goes anywhere; time is no longer kept.
+ *
+ * `moved`: the node is connected anew, or disconnected, by its owner. `gone`: it is being
+ * destroyed. `closed`: nothing more is taken from the hub, nor waited for. `hold`: whether the
+ * hub is not read just now (not asked where the node waits for a grant, which only reading
+ * brings). `saved`: the tick the
+ * machine was last saved at (UINT64_MAX: not yet); what arrives with its clock there still
+ * counts as of the next, so that a time tells what a snapshot had of what it had not. Only a
+ * message due at its very arrival is on neither side: the node hands it over in that tick.
+ */
+struct uam_link_gate {
+    void (*message)(struct uam_link_gate *g, unsigned port, const uam_link_msg *m, bool in_time,
+                    uint64_t due, uint64_t at);
+    void (*line)(struct uam_link_gate *g, uam_link_event ev);
+    void (*moved)(struct uam_link_gate *g);
+    void (*gone)(struct uam_link_gate *g);
+    bool (*hold)(struct uam_link_gate *g);
+    uint64_t saved;
+    bool closed;
+};
+void       uam_link_node_set_gate(uam_link_node *n, struct uam_link_gate *g);
+/* Put a message into n's queue for tick `due`, as a gate does: a replayer's. */
+uam_status uam_link_node_take(uam_link_node *n, unsigned port, const uam_link_msg *m,
+                              uint64_t due, bool at_once);
+/* The line event now: the ports hear it, and with DOWN the node is lost and its owner told. */
+void       uam_link_node_line(uam_link_node *n, uam_link_event ev);
+/* n's line up or down with no event: a replay placed elsewhere in its log, whose devices'
+ * state was restored. */
+void       uam_link_node_set_line(uam_link_node *n, bool up);
+/* Whether n's hub is lost and its ports have not heard. */
+bool       uam_link_node_line_held(const uam_link_node *n);
+/* Whether n was restored, connected, in a world with a recorder or a replayer placed, since the
+ * last call: its ports have not heard UAM_LINK_EV_REWOUND. */
+bool       uam_link_node_take_rewound(uam_link_node *n);
+uint64_t   uam_link_node_tick_hz(const uam_link_node *n);
+/* Whether t is a node's wait for its hub's grant; its delivery with a message that goes by its
+ * arrival waiting (host input, to the run loop: run.c). */
+bool       uam_link_grant_timer(const uam_timer *t);
+bool       uam_link_arrival_timer(const uam_timer *t);
 
 #endif /* UAM_LINK_ROUTE_H */

@@ -16,6 +16,8 @@ typedef struct qmsg {
     uam_link_msg m;       /* m.data is owned */
     uint64_t     tick;    /* when to hand it over (pending queue) */
     uint32_t     port;
+    bool         at_once; /* under a recorder or a replayer: its tick is its arrival's plus one,
+                           * not its time's (uam_link_gate) */
 } qmsg;
 
 struct uam_link_port {
@@ -51,6 +53,11 @@ struct uam_link_node {
     uint64_t        received;
     void          (*lost_fn)(void *ctx);
     void           *lost_ctx;
+    struct uam_link_gate *gate;    /* a recorder's (link_route.h); NULL: none */
+    bool            waiting;       /* for its hub (wait_once) */
+    bool            line_held;     /* lost, the ports not told yet: the gate's to do */
+    bool            rewound;       /* restored in a recorded world, the ports not told: its too */
+    bool            ordered;       /* a gate or a replay ordered what waits (at_once) */
     qmsg           *pend;          /* not yet due, sorted by (tick, time, src, seq) */
     size_t          n_pend, cap_pend;
     uam_timer       deliver_t, grant_t;
@@ -61,6 +68,8 @@ struct uam_link_node {
     bool          (*wait)(void *ctx, uam_link_node *n);
     void           *wait_ctx;
 };
+
+static void grant_fire(void *ctx);
 
 /* ---- time -------------------------------------------------------------------- */
 
@@ -93,7 +102,7 @@ static bool stamped(const uam_link_node *n)
 
 bool uam_link_node_timed(const uam_link_node *n)
 {
-    return stamped(n) && n->ops && n->ops->poll && !n->lost;
+    return stamped(n) && n->ops && n->ops->poll && !n->lost && !(n->gate && n->gate->closed);
 }
 
 /* ---- queues ------------------------------------------------------------------ */
@@ -165,6 +174,8 @@ static int pend_cmp(const qmsg *a, const qmsg *b)
 {
     if (a->tick != b->tick)
         return a->tick < b->tick ? -1 : 1;
+    if (a->at_once || b->at_once)   /* after those due then by their time, as they arrived */
+        return a->at_once - b->at_once;
     if (a->m.time != b->m.time)
         return a->m.time < b->m.time ? -1 : 1;
     if (a->m.src != b->m.src)
@@ -280,6 +291,124 @@ static uam_status enqueue(uam_link_port *p, const uam_link_msg *m, uint64_t tick
     return UAM_OK;
 }
 
+/* ---- under a recorder or a replayer (link_route.h) ---------------------------- */
+
+/* The tick a message of time `time` is due at on a node whose hub keeps time. */
+static uint64_t due_tick(const uam_link_node *n, uint64_t time)
+{
+    const uint64_t tick = uam_link_node_to_ticks(n, time);
+    return tick ? tick : 1;   /* "now" for enqueue is 0; nothing is due before tick 1 anyway */
+}
+
+/* Whether a queued message goes by its arrival: its tick is not its time's. (Read from what is
+ * saved of it, so that a restored queue goes on in the order it had.) */
+static bool by_arrival(const uam_link_node *n, const qmsg *q)
+{
+    return !stamped(n) || q->tick != due_tick(n, q->m.time);
+}
+
+static void order_pending(uam_link_node *n)
+{
+    n->ordered = true;
+    for (size_t i = 0; i < n->n_pend; i++)
+        n->pend[i].at_once = by_arrival(n, &n->pend[i]);
+}
+
+void uam_link_node_set_gate(uam_link_node *n, struct uam_link_gate *g)
+{
+    n->gate = g;
+    if (g)
+        order_pending(n);
+}
+
+uam_status uam_link_node_take(uam_link_node *n, unsigned port, const uam_link_msg *m,
+                              uint64_t due, bool at_once)
+{
+    qmsg q = { .tick = due, .port = port, .at_once = at_once };
+    if (!n->ordered)
+        order_pending(n);
+    if (!copy_msg(&q, m))
+        return UAM_ERR_NOMEM;
+    if (!pend_insert(n, q)) {
+        free_msg(&q);
+        return UAM_ERR_NOMEM;
+    }
+    arm_delivery(n);
+    return UAM_OK;
+}
+
+/* uam_link_node_input under a recorder: the message waits in the node's queue whatever the
+ * hub's mode, for its own tick if it came in time, else for the tick after this one, and the
+ * recorder logs it. */
+static void gated_input(uam_link_node *n, unsigned port, const uam_link_msg *m, uint64_t tick)
+{
+    if (n->gate->closed || m->len > UAM_LINK_MAX_MSG)
+        return;
+    const uint64_t now = uam_clock_now(n->clock);
+    uint64_t at = uam_sched_on_time(uam_clock_sched(n->clock), now);
+    /* On a loose hub one due this very tick may come before or after the tick's timers fired:
+     * the host's timing, so it goes by its arrival. On an exact hub it comes before. */
+    const bool in_time = tick && (tick > at || (tick == at && n->sync == UAM_LINK_EXACT));
+    uam_link_msg v = *m;
+    if (tick && tick < at) {
+        v.flags |= UAM_LINK_F_LATE;
+        n->ports[port]->st.late++;
+    }
+    uint64_t due = in_time ? tick : now + 1;
+    if (now == n->gate->saved && due > at) {   /* after a save at this tick: the next one's */
+        at = now + 1;
+        due = in_time ? tick : now + 2;
+    }
+    if (uam_link_node_take(n, port, &v, due, !in_time) != UAM_OK) {
+        uam_log(UAM_LOG_ERROR, "link", "%s: out of memory: a message is lost", n->name);
+        return;
+    }
+    n->gate->message(n->gate, port, &v, in_time, due, at);
+}
+
+static void port_events(uam_link_node *n, uam_link_event ev);
+
+void uam_link_node_line(uam_link_node *n, uam_link_event ev)
+{
+    if (ev == UAM_LINK_EV_DOWN) {
+        n->lost = true;
+        n->line_held = false;
+        if (n->clock)
+            uam_clock_cancel(n->clock, &n->grant_t);
+    }
+    port_events(n, ev);
+    if (ev == UAM_LINK_EV_DOWN && n->lost_fn)
+        n->lost_fn(n->lost_ctx);
+}
+
+void uam_link_node_set_line(uam_link_node *n, bool up)
+{
+    n->lost = !up;
+    n->line_held = false;
+}
+
+bool uam_link_node_line_held(const uam_link_node *n) { return n->line_held; }
+
+bool uam_link_node_take_rewound(uam_link_node *n)
+{
+    const bool was = n->rewound;
+    n->rewound = false;
+    return was;
+}
+
+uint64_t uam_link_node_tick_hz(const uam_link_node *n) { return n->tick_hz; }
+
+bool uam_link_grant_timer(const uam_timer *t) { return t->fn == grant_fire; }
+
+bool uam_link_arrival_timer(const uam_timer *t)
+{
+    const uam_link_node *n = t->fn == delivery_fire ? t->ctx : NULL;
+    for (size_t i = 0; n && i < n->n_pend; i++)
+        if (n->pend[i].at_once)
+            return true;
+    return false;
+}
+
 /* ---- frontend ---------------------------------------------------------------- */
 
 void uam_link_port_set_frontend(uam_link_port *p, bool (*can_receive)(void *ctx),
@@ -312,14 +441,17 @@ bool uam_link_send(uam_link_port *p, uint64_t key, uint32_t flags, uint32_t kind
                        .len = (uint32_t)len, .data = data };
     if (n->tap)
         n->tap(n->tap_ctx, p, &m, true);
-    if (!n->ops || n->lost || !n->ops->send) {
+    if (!n->ops || (n->lost && !n->line_held) || !n->ops->send) {
         p->st.tx_dropped++;
         return false;
     }
     bool nested = n->in_send;
     n->in_send = true;
-    bool ok = n->ops->send(n->ops_ctx, p->index, &m);
+    bool ok = !n->lost && n->ops->send(n->ops_ctx, p->index, &m);
     n->in_send = nested;
+    if (n->gate)
+        ok = true;   /* the line is up until its event enters: when the hub went is no guest's
+                      * to see (a replay takes everything) */
     if (ok)
         p->st.tx++;
     else
@@ -366,7 +498,8 @@ bool uam_link_node_feeds(const uam_link_node *n, const void *ctx)
 
 bool uam_link_node_outside(const uam_link_node *n)
 {
-    return uam_link_node_connected(n) && n->ops->type && strcmp(n->ops->type, "hub");
+    return uam_link_node_connected(n) && n->ops->type && strcmp(n->ops->type, "hub")
+           && strcmp(n->ops->type, UAM_LINK_REPLAY);
 }
 
 uint64_t uam_link_port_latency(const uam_link_port *p) { return p->latency; }
@@ -392,12 +525,10 @@ size_t uam_link_port_ready(const uam_link_port *p) { return p->r_len; }
 
 bool uam_link_port_up(const uam_link_port *p)
 {
-    return p->node->ops && !p->node->lost;
+    return p->node->ops && (!p->node->lost || p->node->line_held);
 }
 
 /* ---- node -------------------------------------------------------------------- */
-
-static void grant_fire(void *ctx);
 
 static void set_name(char *dst, const char *src)
 {
@@ -441,6 +572,8 @@ void uam_link_node_destroy(uam_link_node *n)
 {
     if (!n)
         return;
+    if (n->gate)
+        n->gate->gone(n->gate);
     uam_link_node_clear_clock(n);
     if (n->ops && n->ops->close)
         n->ops->close(n->ops_ctx);
@@ -568,6 +701,8 @@ static void port_events(uam_link_node *n, uam_link_event ev)
 void uam_link_node_set_transport(uam_link_node *n, const uam_link_transport *ops, void *ctx)
 {
     bool was_up = n->ops && !n->lost;
+    if (n->gate)
+        n->gate->moved(n->gate);   /* the log describes the hub it was on */
     if (n->ops && n->ops->close && (n->ops != ops || n->ops_ctx != ctx))
         n->ops->close(n->ops_ctx);
     n->ops = ops;
@@ -612,11 +747,10 @@ void uam_link_node_input(uam_link_node *n, unsigned port, const uam_link_msg *m)
     if (port >= n->n_ports || m->kind >= UAM_LINK_KIND_RESERVED)
         return;
     n->quiescent = false;
-    uint64_t tick = 0;
-    if (stamped(n)) {
-        tick = uam_link_node_to_ticks(n, m->time);
-        if (!tick)
-            tick = 1;       /* "now" for enqueue is 0; nothing is due before tick 1 anyway */
+    const uint64_t tick = stamped(n) ? due_tick(n, m->time) : 0;
+    if (__builtin_expect(n->gate != NULL, 0)) {
+        gated_input(n, port, m, tick);
+        return;
     }
     (void)enqueue(n->ports[port], m, tick, true);
 }
@@ -640,9 +774,13 @@ void uam_link_node_set_lost(uam_link_node *n)
     n->lost = true;
     if (n->clock)
         uam_clock_cancel(n->clock, &n->grant_t);
-    port_events(n, UAM_LINK_EV_DOWN);
-    if (n->lost_fn)
-        n->lost_fn(n->lost_ctx);
+    if (n->gate) {   /* the event enters from the recorder's timer; till then the line is up */
+        n->line_held = true;
+        if (!n->gate->closed)
+            n->gate->line(n->gate, UAM_LINK_EV_DOWN);
+        return;
+    }
+    uam_link_node_line(n, UAM_LINK_EV_DOWN);
 }
 
 /* ---- keeping time ------------------------------------------------------------ */
@@ -667,8 +805,12 @@ uint64_t uam_link_node_received(const uam_link_node *n) { return n->received; }
 
 bool uam_link_node_poll(uam_link_node *n)
 {
+    if (n->line_held && !n->gate)   /* lost as a recording ended: the ports hear it now */
+        uam_link_node_line(n, UAM_LINK_EV_DOWN);
     if (!n->ops || n->lost)
         return !n->lost;
+    if (n->gate && (n->gate->closed || (!n->waiting && n->gate->hold(n->gate))))
+        return true;                /* the recording is ending, or not ready: nothing is read */
     if (n->ops->poll && !n->ops->poll(n->ops_ctx, 0)) {
         uam_link_node_set_lost(n);
         return false;
@@ -678,7 +820,8 @@ bool uam_link_node_poll(uam_link_node *n)
 
 int uam_link_node_fd(const uam_link_node *n)
 {
-    return n->ops && !n->lost && n->ops->fd ? n->ops->fd(n->ops_ctx) : -1;
+    return n->ops && !n->lost && n->ops->fd && !(n->gate && n->gate->closed)
+           ? n->ops->fd(n->ops_ctx) : -1;
 }
 
 void uam_link_node_set_waiter(uam_link_node *n, bool (*wait)(void *ctx, uam_link_node *n),
@@ -691,8 +834,12 @@ void uam_link_node_set_waiter(uam_link_node *n, bool (*wait)(void *ctx, uam_link
 /* Wait for the hub once. False: gave up (asked to stop) or the hub is gone. */
 static bool wait_once(uam_link_node *n)
 {
-    if (n->wait)
-        return n->wait(n->wait_ctx, n) && !n->lost;
+    if (n->wait) {
+        n->waiting = true;
+        const bool on = n->wait(n->wait_ctx, n);
+        n->waiting = false;
+        return on && !n->lost;
+    }
     if (!n->ops->poll(n->ops_ctx, -1)) {
         uam_link_node_set_lost(n);
         return false;
@@ -873,7 +1020,10 @@ void uam_link_node_restore(uam_link_node *n, uam_state_reader *r)
     uint64_t count = uam_state_get_u64(r);
     for (uint64_t k = 0; k < count && uam_state_ok(r); k++) {
         qmsg q;
-        if (get_msg(r, n, &q) && !pend_insert(n, q))
+        if (!get_msg(r, n, &q))
+            break;
+        q.at_once = n->ordered && by_arrival(n, &q);
+        if (!pend_insert(n, q))
             free_msg(&q);
     }
     uam_state_get_timer(r, &n->deliver_t);
@@ -895,8 +1045,14 @@ void uam_link_node_restore(uam_link_node *n, uam_state_reader *r)
         /* A live hub does not go back with us: keep what it has granted since. */
         if (grant > n->grant_time)
             n->grant_time = grant;
-        if (n->sync != UAM_LINK_EXACT)
-            port_events(n, UAM_LINK_EV_REWOUND);
+        if (n->sync != UAM_LINK_EXACT) {
+            /* Under a recorder it enters as input does; a replay enters the log's. */
+            const uam_machine *m = n->clock ? n->clock->brick.machine : NULL;
+            if (m && m->world->rec)
+                n->rewound = true;
+            else
+                port_events(n, UAM_LINK_EV_REWOUND);
+        }
     } else {
         n->grant_time = grant;
     }

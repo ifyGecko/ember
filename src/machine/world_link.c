@@ -93,6 +93,14 @@ uam_link_node *uam_machine_bound_node(const uam_machine *m, unsigned i)
     return NULL;
 }
 
+const char *uam_machine_bound_name(const uam_machine *m, const uam_link_node *n)
+{
+    for (uint32_t k = 0; k < m->n_state_parts; k++)
+        if (m->state_parts[k].save == node_save && m->state_parts[k].ctx == n)
+            return m->state_parts[k].name + 5;   /* after "link-" */
+    return NULL;
+}
+
 /* ---- a machine's ports, the world's hub ---------------------------------------------- */
 
 uam_link_port *uam_machine_add_link_port(uam_machine *m, const char *name, const char *bus,

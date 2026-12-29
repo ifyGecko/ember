@@ -46,7 +46,7 @@ static bool port_live(const uam_link_port *p)
     const uam_link_node *n = uam_link_port_node(p);
     const uam_link_transport *t = uam_link_node_transport(n, NULL);
     return uam_link_node_connected(n) && t && t->type && strcmp(t->type, "hub")
-           && uam_link_node_sync(n) != UAM_LINK_EXACT;
+           && strcmp(t->type, "replay") && uam_link_node_sync(n) != UAM_LINK_EXACT;
 }
 
 /* Push what is left of the last message; true once it has all gone. */
