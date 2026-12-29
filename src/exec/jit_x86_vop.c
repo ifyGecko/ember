@@ -163,7 +163,7 @@ static void mem(uam_jit *j, uint32_t opc, int x, int base, uint32_t disp)
 
 /* ---- constants (jc->vconst, 16-aligned) ----------------------------------------- */
 
-/* X(name, lane width, lane) */
+/* X(name, lane width, lane); 128, 129: the lower, the upper half, the other one 0 */
 #define X86V_CONSTS(X)                                                                      \
     X(K_SIGN8, 8, 0x80)      X(K_SIGN16, 16, 0x8000)      X(K_SIGN32, 32, 0x80000000u)      \
     X(K_SIGN64, 64, UINT64_C(1) << 63)                                                      \
@@ -176,7 +176,13 @@ static void mem(uam_jit *j, uint32_t opc, int x, int base, uint32_t disp)
     X(K_10, 8, 0x10)         X(K_70, 8, 0x70)             X(K_BYTES16, 16, 0x0800)          \
     X(K_HALF16, 16, 0x80)    X(K_HALF32, 32, 0x8000)      X(K_HALF64, 64, 0x80000000u)      \
     /* bytes 0 to 7: 1 << byte number */                                                    \
-    X(K_POW2, 128, UINT64_C(0x8040201008040201))
+    X(K_POW2, 128, UINT64_C(0x8040201008040201))                                            \
+    /* counts modulo twice the width (of 8 bits: K_NIB) */                                  \
+    X(K_2CNT16, 16, 31)      X(K_2CNT32, 32, 63)          X(K_2CNT64, 64, 127)              \
+    /* perm's bytes above 0x7F: the index with that bit; what they stand for, by the upper  \
+     * four bits, of which this is the entries 8 to 15 (jit_host_vop_init) */               \
+    X(K_9F, 8, 0x9F)         X(K_8F, 8, 0x8F)                                               \
+    X(K_STANDS, 129, UINT64_C(0x8080FFFF00000000))
 enum vconst {
 #define X(name, w, v) name,
     X86V_CONSTS(X)
@@ -438,8 +444,20 @@ static void shr_small(uam_jit *j, int d, int x, int y, unsigned w)
     op(j, POR, d, T1);
 }
 
-static void shift(uam_jit *j, uam_vop_op k, unsigned w, bool modulo, int d, int a, int b)
+static void shift(uam_jit *j, uam_vop_op k, unsigned w, unsigned imm, int d, int a, int b)
 {
+    const bool modulo = imm == UAM_V_MODULO;
+    if (imm > UAM_V_MODULO) {   /* a count of the lane's whole width from here on */
+        static const uint8_t twice[] = { K_NIB, K_2CNT16, K_2CNT32, K_2CNT64 };
+        if (imm == UAM_V_NEGATED_2W) {
+            zero(j, T5);
+            op(j, psub(w), T5, b);
+        } else {
+            mov(j, T5, b);
+        }
+        op_k(j, PAND, T5, twice[lg(w)]);
+        b = T5;
+    }
     int x = a, y = b;
     if (k == UAM_V_SAR && w != 32) {   /* (x ^ s) >> n ^ s, s the sign in every bit */
         mov(j, T4, a);
@@ -847,6 +865,35 @@ static void splat(uam_jit *j, unsigned w, unsigned lane, int d, int a)
     op_i(j, PSHUFD, d, d, k < 4 ? 0x00 : 0xFF);
 }
 
+/* With UAM_V_CONSTANTS: the index keeps z's top bit, for which pshufb gives 0 and the limited
+ * sums below stay above 0x7F; what those bytes stand for comes from a table. */
+static void permute_constants(uam_jit *j, int d, int a, int b, int c)
+{
+    mov(j, T3, c);
+    mov(j, d, a);
+    if (a == b) {
+        op_k(j, PAND, T3, K_8F);
+        op_k(j, PXOR, T3, K_NIB);
+        op(j, PSHUFB, d, T3);
+    } else {
+        op_k(j, PAND, T3, K_9F);
+        op_k(j, PXOR, T3, K_IDX);
+        mov(j, T1, T3);
+        op_k(j, PADDUSB, T1, K_70);
+        mov(j, T2, b);
+        op(j, PSHUFB, T2, T1);
+        op_k(j, PSUBSB, T3, K_10);
+        op(j, PSHUFB, d, T3);
+        op(j, POR, d, T2);
+    }
+    mov(j, T1, c);
+    sh(j, PSRLW_I, T1, 4);
+    op_k(j, PAND, T1, K_NIB);
+    op_k(j, MOVAPS, T2, K_STANDS);
+    op(j, PSHUFB, T2, T1);
+    op(j, POR, d, T2);
+}
+
 static void permute(uam_jit *j, int d, int a, int b, int c)
 {
     /* The byte number from the least significant end of a:b is 31 less z's five bits, their
@@ -1005,7 +1052,7 @@ void jit_host_vop(uam_jit *j, const uam_insn *in, int rd, int d, int a, int b, i
             all_none(j, rd, d);
         break;
     case UAM_V_SHL: case UAM_V_SHR: case UAM_V_SAR: case UAM_V_ROTL:
-        shift(j, k, w, imm & UAM_V_MODULO, d, a, b);
+        shift(j, k, w, imm, d, a, b);
         break;
     case UAM_V_SHLI: case UAM_V_SHRI: case UAM_V_SARI: case UAM_V_ROTLI:
         shift_imm(j, k, w, imm, d, a);
@@ -1026,7 +1073,7 @@ void jit_host_vop(uam_jit *j, const uam_insn *in, int rd, int d, int a, int b, i
         }
         break;
     case UAM_V_SPLAT:  splat(j, w, imm, d, a); break;
-    case UAM_V_PERM:   permute(j, d, a, b, c); break;
+    case UAM_V_PERM:   (imm ? permute_constants : permute)(j, d, a, b, c); break;
     case UAM_V_MERGEH: op3(j, mh[lg(w)], d, b, a); break;
     case UAM_V_MERGEL: op3(j, ml[lg(w)], d, b, a); break;
     case UAM_V_PACK: case UAM_V_PACKUU: case UAM_V_PACKSU: case UAM_V_PACKSS:
@@ -1064,6 +1111,23 @@ void jit_host_vop(uam_jit *j, const uam_insn *in, int rd, int d, int a, int b, i
             any(j, rd, T1, false);
         }
         break;
+    case UAM_V_ABSDU:
+        if (w <= 16) {   /* one of the differences limited to 0 */
+            op3(j, adds[2][w == 16], d, a, b);
+            op3(j, adds[2][w == 16], T1, b, a);
+            op(j, POR, d, T1);
+        } else {         /* x - y, negated where y is the greater */
+            greater(j, T3, T2, b, a, w, false);
+            op3(j, psub(w), d, a, b);
+            op(j, PXOR, d, T3);
+            op(j, psub(w), d, T3);
+        }
+        break;
+    case UAM_V_MULAEU: case UAM_V_MULAES: case UAM_V_MULAOU: case UAM_V_MULAOS:
+        multiply_wide(j, w, k == UAM_V_MULAEU || k == UAM_V_MULAES, k == UAM_V_MULAES || k == UAM_V_MULAOS,
+                      d, a, b);
+        op(j, padd(2 * w), d, c);
+        break;
     case UAM_V__COUNT:
         break;
     }
@@ -1092,7 +1156,7 @@ void jit_host_vop_init(uam_jit *j, bool baseline)
     };
     for (unsigned i = 0; i < K__COUNT; i++)
         for (unsigned b = 0; b < 16; b++)
-            j->jc.vconst[i][b] = (uint8_t)(k[i].w == 128 ? (b < 8 ? k[i].v >> 8 * b : 0)
+            j->jc.vconst[i][b] = (uint8_t)(k[i].w >= 128 ? (b / 8 == k[i].w - 128u ? k[i].v >> 8 * (b % 8) : 0)
                                                          : k[i].v >> 8 * (b % (k[i].w / 8u)));
     unsigned level = UAM_JIT_V_SSE2;
     if (!baseline) {   /* (the compiler's word for AVX2 includes the system's: XCR0) */

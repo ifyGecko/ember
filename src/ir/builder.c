@@ -337,11 +337,12 @@ bool uam_vop_imm_ok(uam_vop_op op, unsigned w, unsigned imm)
 {
     switch ((enum uam_vop_imm)uam_vopinfo_table[op].imm) {
     case UAM_VI_NONE:   return imm == 0;
-    case UAM_VI_MODULO: return imm <= UAM_V_MODULO;
+    case UAM_VI_MODULO: return imm <= UAM_V_NEGATED_2W;
     case UAM_VI_SHIFT:  return imm < w;
     case UAM_VI_BYTES:  return imm < 16;
     case UAM_VI_LANE:   return imm < 128 / w;
     case UAM_VI_MSUM:   return imm <= (UAM_V_A_SIGNED | UAM_V_B_SIGNED | UAM_V_SATURATE);
+    case UAM_VI_PERM:   return imm <= UAM_V_CONSTANTS;
     }
     return false;
 }

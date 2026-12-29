@@ -35,6 +35,7 @@
     X(SRHADD, "srhadd", 0x4E201400u, 7)  X(URHADD, "urhadd", 0x6E201400u, 7)                \
     X(SMAX, "smax", 0x4E206400u, 7)      X(UMAX, "umax", 0x6E206400u, 7)                    \
     X(SMIN, "smin", 0x4E206C00u, 7)      X(UMIN, "umin", 0x6E206C00u, 7)                    \
+    X(UABD, "uabd", 0x6E207400u, 7)                                                         \
     X(CMEQ, "cmeq", 0x6E208C00u, 15)     X(CMHS, "cmhs", 0x6E203C00u, 15)                   \
     X(CMGT, "cmgt", 0x4E203400u, 15)     X(CMHI, "cmhi", 0x6E203400u, 15)                   \
     X(SSHL, "sshl", 0x4E204400u, 15)     X(USHL, "ushl", 0x6E204400u, 15)                   \
@@ -55,7 +56,7 @@
 /* op d.2T, n.T, m.T of the lower halves; the upper ones' ("mnemonic2") with UPPER */
 #define A64V_LONG(X)                                                                        \
     X(SMULL, "smull", 0x0E20C000u, 7)    X(UMULL, "umull", 0x2E20C000u, 7)                  \
-    X(UMLAL, "umlal", 0x2E208000u, 7)
+    X(UMLAL, "umlal", 0x2E208000u, 7)    X(SMLAL, "smlal", 0x0E208000u, 7)
 /* op d.2T, n.T: the sums of neighbours */
 #define A64V_PAIRS(X)                                                                       \
     X(SADDLP, "saddlp", 0x4E202800u, 7)  X(UADDLP, "uaddlp", 0x6E202800u, 7)                \
@@ -209,12 +210,16 @@ static void beyond(uam_jit *j, int x, int t, unsigned n, bool sgn, int lo, int h
 
 /* ---- the operations --------------------------------------------------------------------- */
 
-static void shift(uam_jit *j, uam_vop_op k, unsigned w, bool modulo, int d, int a, int b)
+static void shift(uam_jit *j, uam_vop_op k, unsigned w, unsigned imm, int d, int a, int b)
 {
     /* The instructions take a lane's count from its low byte, as a signed number, negative
      * to the right; w or more gives 0, or the sign. T1 = the count, at most w. */
-    if (modulo || k == UAM_V_ROTL) {
-        movi(j, 8, T1, w - 1);
+    if (imm == UAM_V_NEGATED_2W) {
+        op2(j, V_NEG, 8, T1, b);
+        movi(j, 8, T2, 2 * w - 1);
+        logic(j, V_AND, T1, T1, T2);
+    } else if (imm || k == UAM_V_ROTL) {
+        movi(j, 8, T1, imm == UAM_V_MODULO_2W ? 2 * w - 1 : w - 1);
         logic(j, V_AND, T1, T1, b);
     } else if (w < 64) {
         movi(j, w, T1, w);
@@ -259,13 +264,19 @@ static void multiply(uam_jit *j, unsigned w, int d, int a, int b)
     op3(j, V_UMLAL, 32, d, T1, T2);
 }
 
-/* The whole products of the upper (even lanes) or lower lane of each pair */
-static void multiply_wide(uam_jit *j, unsigned w, bool upper, bool sgn, int d, int a, int b)
+/* The whole products of the upper (even lanes) or lower lane of each pair, plus c's lanes
+ * (-1: none) */
+static void multiply_wide(uam_jit *j, unsigned w, bool upper, bool sgn, int d, int a, int b, int c)
 {
     const uint32_t take = upper ? V_UZP2 : V_UZP1;
     op3(j, take, w, T1, a, a);
     op3(j, take, w, T2, b, b);
-    op3(j, sgn ? V_SMULL : V_UMULL, w, d, T1, T2);
+    if (c >= 0) {
+        mov(j, d, c);
+        op3(j, sgn ? V_SMLAL : V_UMLAL, w, d, T1, T2);
+    } else {
+        op3(j, sgn ? V_SMULL : V_UMULL, w, d, T1, T2);
+    }
 }
 
 /* The products of the lower lanes of a and b in lo and of the upper in hi, in 2w bits: of a
@@ -331,19 +342,35 @@ static void multiply_sum(uam_jit *j, unsigned w, unsigned imm, bool summary, int
     }
 }
 
-static void permute(uam_jit *j, int d, int a, int b, int c)
+static void permute(uam_jit *j, bool constants, int d, int a, int b, int c)
 {
     /* a byte's number from the least significant end of a:b is 31 less z's five bits, their
-     * complement */
-    movi(j, 8, T3, a == b ? 15 : 31);
-    logic(j, V_BIC, T3, T3, c);
+     * complement; with its top bit kept it numbers none, for which tbl gives 0 */
+    if (constants) {
+        movi(j, 8, T3, a == b ? 0x8F : 0x9F);
+        logic(j, V_AND, T3, T3, c);
+        movi(j, 8, T4, a == b ? 15 : 31);
+        logic(j, V_EOR, T3, T3, T4);
+    } else {
+        movi(j, 8, T3, a == b ? 15 : 31);
+        logic(j, V_BIC, T3, T3, c);
+    }
     if (a == b) {
         tbl(j, false, d, a, T3);
-        return;
+    } else {
+        mov(j, T1, b);
+        mov(j, T2, a);
+        tbl(j, true, d, T1, T3);
     }
-    mov(j, T1, b);
-    mov(j, T2, a);
-    tbl(j, true, d, T1, T3);
+    if (constants) {   /* ones from 0xC0 up, less the low seven bits from 0xE0 up */
+        movi(j, 8, T1, 0xC0);
+        op3(j, V_CMHS, 8, T1, c, T1);
+        movi(j, 8, T2, 0xE0);
+        op3(j, V_CMHS, 8, T2, c, T2);
+        right(j, V_USHR_I, 8, T2, T2, 1);
+        logic(j, V_BIC, T1, T1, T2);
+        logic(j, V_ORR, d, d, T1);
+    }
 }
 
 unsigned jit_host_vop_level(const uam_insn *in)
@@ -422,7 +449,7 @@ void jit_host_vop(uam_jit *j, const uam_insn *in, int rd, int d, int a, int b, i
             all_none(j, rd, d);
         break;
     case UAM_V_SHL: case UAM_V_SHR: case UAM_V_SAR: case UAM_V_ROTL:
-        shift(j, k, w, imm & UAM_V_MODULO, d, a, b);
+        shift(j, k, w, imm, d, a, b);
         break;
     case UAM_V_SHLI: case UAM_V_SHRI: case UAM_V_SARI: case UAM_V_ROTLI:
         if (!imm) {
@@ -454,7 +481,7 @@ void jit_host_vop(uam_jit *j, const uam_insn *in, int rd, int d, int a, int b, i
             mov(j, d, a);
         break;
     case UAM_V_SPLAT:  dup(j, w, d, a, 128 / w - 1 - imm); break;
-    case UAM_V_PERM:   permute(j, d, a, b, c); break;
+    case UAM_V_PERM:   permute(j, imm, d, a, b, c); break;
     case UAM_V_MERGEH: op3(j, V_ZIP2, w, d, b, a); break;
     case UAM_V_MERGEL: op3(j, V_ZIP1, w, d, b, a); break;
     case UAM_V_PACK:
@@ -484,11 +511,25 @@ void jit_host_vop(uam_jit *j, const uam_insn *in, int rd, int d, int a, int b, i
             op3(j, V_ADD, w, d, d, c);
         }
         break;
-    case UAM_V_MULEU: multiply_wide(j, w, true, false, d, a, b); break;
-    case UAM_V_MULES: multiply_wide(j, w, true, true, d, a, b); break;
-    case UAM_V_MULOU: multiply_wide(j, w, false, false, d, a, b); break;
-    case UAM_V_MULOS: multiply_wide(j, w, false, true, d, a, b); break;
+    case UAM_V_MULEU: multiply_wide(j, w, true, false, d, a, b, -1); break;
+    case UAM_V_MULES: multiply_wide(j, w, true, true, d, a, b, -1); break;
+    case UAM_V_MULOU: multiply_wide(j, w, false, false, d, a, b, -1); break;
+    case UAM_V_MULOS: multiply_wide(j, w, false, true, d, a, b, -1); break;
     case UAM_V_MSUM: multiply_sum(j, w, imm, summary, rd, d, a, b, c); break;
+    case UAM_V_ABSDU:
+        if (w < 64) {
+            op3(j, V_UABD, w, d, a, b);
+            break;
+        }
+        op3(j, V_CMHI, 64, T1, b, a);   /* x - y, negated where y is the greater */
+        op3(j, V_SUB, 64, d, a, b);
+        logic(j, V_EOR, d, d, T1);
+        op3(j, V_SUB, 64, d, d, T1);
+        break;
+    case UAM_V_MULAEU: multiply_wide(j, w, true, false, d, a, b, c); break;
+    case UAM_V_MULAES: multiply_wide(j, w, true, true, d, a, b, c); break;
+    case UAM_V_MULAOU: multiply_wide(j, w, false, false, d, a, b, c); break;
+    case UAM_V_MULAOS: multiply_wide(j, w, false, true, d, a, b, c); break;
     case UAM_V__COUNT:
         break;
     }

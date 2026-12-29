@@ -404,7 +404,7 @@ unsigned uam_fop_dst_width(uam_opcode op, unsigned w, uint32_t aux);
     X(CMPGTU,  "cmpgtu",  2, 15, NONE,    2)  /* ... x > y, unsigned */                         \
     X(CMPGTS,  "cmpgts",  2, 15, NONE,    2)  /* ... signed */                                  \
     /* by the count y: as SHL, LSHR and ASHR take one (W or more shifts every bit out, SAR     \
-     * leaving the sign), or with the immediate UAM_V_MODULO by y mod W */                      \
+     * leaving the sign), or as the immediate says: by y mod W, y mod 2W or -y mod 2W */        \
     X(SHL,     "shl",     2, 15, MODULO,  0)  /* x << y */                                      \
     X(SHR,     "shr",     2, 15, MODULO,  0)  /* x >> y, zeros in */                            \
     X(SAR,     "sar",     2, 15, MODULO,  0)  /* x >> y, the sign in */                         \
@@ -417,8 +417,10 @@ unsigned uam_fop_dst_width(uam_opcode op, unsigned w, uint32_t aux);
     X(BSHR,    "bshr",    1, 1,  BYTES,   0)  /* a >> 8 * imm, zeros in */                      \
     X(CONCAT,  "concat",  2, 1,  BYTES,   0)  /* the 16 bytes from byte imm of a, b on */       \
     X(SPLAT,   "splat",   1, 15, LANE,    0)  /* lane imm of a in every lane */                 \
-    /* byte by byte: of the 32 bytes of a, then b, the one z's low five bits number */          \
-    X(PERM,    "perm",    3, 1,  NONE,    0)                                                    \
+    /* byte by byte: of the 32 bytes of a, then b, the one z's low five bits number; with the  \
+     * immediate UAM_V_CONSTANTS a z from 0x80 up stands for a byte itself: 0 below 0xC0,       \
+     * 0xFF below 0xE0, else 0x80 */                                                            \
+    X(PERM,    "perm",    3, 1,  PERM,    0)                                                    \
     X(MERGEH,  "mergeh",  2, 15, NONE,    0)  /* a's lane 0, b's 0, a's 1, b's 1, ... */        \
     X(MERGEL,  "mergel",  2, 15, NONE,    0)  /* the same of the lanes of the lower halves */   \
     /* a's lanes, then b's, each in W / 2 bits */                                               \
@@ -437,7 +439,13 @@ unsigned uam_fop_dst_width(uam_opcode op, unsigned w, uint32_t aux);
     X(MULOS,   "mulos",   2, 7,  NONE,    0)  /* ... signed */                                  \
     /* in each 32 bits: c's and the products of a's and b's lanes there, the sum exact before  \
      * it is cut, or limited with UAM_V_SATURATE, as signed as a's lanes */                     \
-    X(MSUM,    "msum",    3, 3,  MSUM,    1)
+    X(MSUM,    "msum",    3, 3,  MSUM,    1)                                                    \
+    X(ABSDU,   "absdu",   2, 15, NONE,    0)  /* the greater less the lesser, unsigned */       \
+    /* the products of MULEU, MULES, MULOU and MULOS plus c's lanes of 2 * W bits, cut */       \
+    X(MULAEU,  "mulaeu",  3, 7,  NONE,    0)                                                    \
+    X(MULAES,  "mulaes",  3, 7,  NONE,    0)                                                    \
+    X(MULAOU,  "mulaou",  3, 7,  NONE,    0)                                                    \
+    X(MULAOS,  "mulaos",  3, 7,  NONE,    0)
 
 typedef enum uam_vop_op {
 #define UAM_X_ENUM(name, mn, nsrc, widths, imm, sum) UAM_V_##name,
@@ -449,13 +457,19 @@ typedef enum uam_vop_op {
 /* What an operation's immediate may be. */
 enum uam_vop_imm {
     UAM_VI_NONE,     /* 0 */
-    UAM_VI_MODULO,   /* 0 or UAM_V_MODULO */
+    UAM_VI_MODULO,   /* 0, UAM_V_MODULO, UAM_V_MODULO_2W or UAM_V_NEGATED_2W */
     UAM_VI_SHIFT,    /* a count below the lane width */
     UAM_VI_BYTES,    /* a number of bytes, 0 to 15 */
     UAM_VI_LANE,     /* the number of a lane */
     UAM_VI_MSUM,     /* any of UAM_V_A_SIGNED, _B_SIGNED and _SATURATE */
+    UAM_VI_PERM,     /* 0 or UAM_V_CONSTANTS */
 };
-#define UAM_V_MODULO    1u   /* SHL, SHR, SAR: the counts modulo the lane width */
+/* SHL, SHR, SAR: the count is y modulo the lane width; or y, or -y, modulo twice that, of
+ * which the upper half shifts every bit out. One of them, not a mask. */
+#define UAM_V_MODULO     1u
+#define UAM_V_MODULO_2W  2u
+#define UAM_V_NEGATED_2W 3u
+#define UAM_V_CONSTANTS 1u   /* PERM: bytes of c from 0x80 up stand for 0, 0xFF and 0x80 */
 #define UAM_V_A_SIGNED  1u   /* MSUM: a's lanes and c's are signed */
 #define UAM_V_B_SIGNED  2u   /* MSUM: b's lanes are signed */
 #define UAM_V_SATURATE  4u   /* MSUM: the sums are limited */

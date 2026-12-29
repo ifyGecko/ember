@@ -125,6 +125,7 @@ LANES3(64, sel, (x & ~z) | (y & z))
     LANES2(W, mins, (S##W)x < (S##W)y ? x : y)                                  \
     LANES2(W, maxs, (S##W)x > (S##W)y ? x : y)                                  \
     /* (a + b + 1) >> 1 without the carry: a | b is a & b plus a ^ b */         \
+    LANES2(W, absdu, x > y ? x - y : y - x)                                     \
     LANES2(W, avgu, (x | y) - ((x ^ y) >> 1))                                   \
     LANES2(W, avgs, (x | y) - ((S##W)(x ^ y) >> 1))                             \
     LANES2(W, mul, (P##W)x * y)                                                 \
@@ -138,18 +139,27 @@ WIDTHS4(X)
 #undef X
 
 /* The shifts by b's lanes: modulo the width with UAM_V_MODULO, else a count of the width or
- * more shifts every bit out (sar: fills with the sign). */
+ * more, of b's lane whole or modulo twice the width, shifts every bit out (sar: fills with the
+ * sign). */
 #define SHIFT(W, name, modulo, whole)                                           \
     static uint32_t name##W(ARGS)                                               \
     {                                                                           \
         UNUSED;                                                                 \
         const slot A = get(a), B = get(b);                                      \
         slot r;                                                                 \
-        if (imm & UAM_V_MODULO) {                                               \
+        if (imm == UAM_V_MODULO) {                                              \
             EACH(W) {                                                           \
                 const U##W x = A.u##W[k];                                       \
                 const unsigned n = (unsigned)B.u##W[k] & (W - 1);               \
                 r.u##W[k] = (U##W)(modulo);                                     \
+            }                                                                   \
+        } else if (imm) {                                                       \
+            const unsigned neg = 0u - (imm == UAM_V_NEGATED_2W);                \
+            EACH(W) {                                                           \
+                const U##W x = A.u##W[k];                                       \
+                const unsigned y = (((unsigned)B.u##W[k] ^ neg) - neg) & (2 * W - 1); \
+                const unsigned n = y & (W - 1);                                 \
+                r.u##W[k] = y < W ? (U##W)(modulo) : (U##W)(whole);             \
             }                                                                   \
         } else {                                                                \
             EACH(W) {                                                           \
@@ -264,6 +274,8 @@ static uint32_t concat8(ARGS)
 WIDTHS4(X)
 #undef X
 
+/* What a byte from 0x80 up stands for with UAM_V_CONSTANTS, by its bits 5 and 6. */
+static const uint8_t perm_constant[4] = { 0x00, 0x00, 0xFF, 0x80 };
 static uint32_t perm8(ARGS)
 {
     UNUSED;
@@ -272,7 +284,10 @@ static uint32_t perm8(ARGS)
     memcpy(from, b, 16);
     memcpy(from + 16, a, 16);
     slot r;
-    EACH(8) r.u8[k] = from[~C.u8[k] & 31u];
+    if (imm)
+        EACH(8) r.u8[k] = C.u8[k] < 0x80 ? from[~C.u8[k] & 31u] : perm_constant[C.u8[k] >> 5 & 3];
+    else
+        EACH(8) r.u8[k] = from[~C.u8[k] & 31u];
     put(d, r);
     return 0;
 }
@@ -340,22 +355,25 @@ X(8, 16) X(16, 32) X(32, 64)
 
 /* ---- products ---------------------------------------------------------------- */
 
-/* Of each pair of lanes, the more (upper 1) or the less significant ones' product. */
-#define MULTIPLY(W, D, name, T, upper)                                          \
+/* Of each pair of lanes, the more (upper 1) or the less significant ones' product, plus z: 0,
+ * or c's lane of twice the width. */
+#define MULTIPLY(W, D, name, T, upper, z)                                       \
     static uint32_t name##W(ARGS)                                               \
     {                                                                           \
         UNUSED;                                                                 \
         const slot A = get(a), B = get(b);                                      \
         slot r;                                                                 \
         for (unsigned k = 0; k < 64 / W; k++)                                   \
-            r.u##D[AT(D, k)] = (U##D)((T##D)(T##W)A.u##W[AT(W, 2 * k + (upper))] \
-                                      * (T##D)(T##W)B.u##W[AT(W, 2 * k + (upper))]); \
+            r.u##D[AT(D, k)] = (U##D)((U##D)((T##D)(T##W)A.u##W[AT(W, 2 * k + (upper))] \
+                                      * (T##D)(T##W)B.u##W[AT(W, 2 * k + (upper))]) + (z)); \
         put(d, r);                                                              \
         return 0;                                                               \
     }
 #define X(W, D)                                                                 \
-    MULTIPLY(W, D, muleu, U, 1) MULTIPLY(W, D, mules, S, 1)                     \
-    MULTIPLY(W, D, mulou, U, 0) MULTIPLY(W, D, mulos, S, 0)
+    MULTIPLY(W, D, muleu, U, 1, 0) MULTIPLY(W, D, mules, S, 1, 0)               \
+    MULTIPLY(W, D, mulou, U, 0, 0) MULTIPLY(W, D, mulos, S, 0, 0)               \
+    MULTIPLY(W, D, mulaeu, U, 1, get(c).u##D[AT(D, k)]) MULTIPLY(W, D, mulaes, S, 1, get(c).u##D[AT(D, k)]) \
+    MULTIPLY(W, D, mulaou, U, 0, get(c).u##D[AT(D, k)]) MULTIPLY(W, D, mulaos, S, 0, get(c).u##D[AT(D, k)])
 X(8, 16) X(16, 32) X(32, 64)
 #undef X
 
@@ -436,4 +454,7 @@ const uam_vop_entry uam_vop_entries[UAM_V__COUNT][4] = {
     [UAM_V_MULEU] = TO32(muleu),     [UAM_V_MULES] = TO32(mules),
     [UAM_V_MULOU] = TO32(mulou),     [UAM_V_MULOS] = TO32(mulos),
     [UAM_V_MSUM] = { E(msum, 8), E(msum, 16), NO, NO },
+    [UAM_V_ABSDU] = ALL4(absdu),
+    [UAM_V_MULAEU] = TO32(mulaeu),   [UAM_V_MULAES] = TO32(mulaes),
+    [UAM_V_MULAOU] = TO32(mulaou),   [UAM_V_MULAOS] = TO32(mulaos),
 };

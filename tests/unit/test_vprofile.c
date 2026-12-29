@@ -223,7 +223,8 @@ static void check_ir(void)
         { VOP(UAM_V_AND, 32, 0, 0, 0, 0, 0),   false, 0, "no 32-bit lanes" },
         { VOP(UAM_V_ADD, 8, 1, 0, 0, 0, 0),    false, 0, "immediate 1 out of range" },
         { VOP(UAM_V_SHLI, 8, 8, 0, 0, 0, 0),   false, 0, "immediate 8 out of range" },
-        { VOP(UAM_V_SHL, 8, 2, 0, 0, 0, 0),    false, 0, "immediate 2 out of range" },
+        { VOP(UAM_V_SHL, 8, 4, 0, 0, 0, 0),    false, 0, "immediate 4 out of range" },
+        { VOP(UAM_V_PERM, 8, 2, 0, 0, 0, 0),   false, 0, "immediate 2 out of range" },
         { VOP(UAM_V_SPLAT, 32, 4, 0, 0, 0, 0), false, 0, "immediate 4 out of range" },
         { VOP(UAM_V_CONCAT, 8, 16, 0, 0, 0, 0), false, 0, "immediate 16 out of range" },
         { VOP(UAM_V_MSUM, 16, 8, 0, 0, 0, 0),  false, 0, "immediate 8 out of range" },
@@ -348,16 +349,23 @@ static vec model(unsigned op, unsigned w, unsigned imm, vec a, vec b, vec c, uin
         case UAM_V_BSHL:   r.b[k] = k + imm < 16 ? a.b[k + imm] : 0; break;
         case UAM_V_BSHR:   r.b[k] = k >= imm ? a.b[k - imm] : 0; break;
         case UAM_V_CONCAT: r.b[k] = k + imm < 16 ? a.b[k + imm] : b.b[k + imm - 16]; break;
-        case UAM_V_PERM:   r.b[k] = z % 32 < 16 ? a.b[z % 32] : b.b[z % 32 - 16]; break;
+        case UAM_V_PERM:
+            r.b[k] = z % 32 < 16 ? a.b[z % 32] : b.b[z % 32 - 16];
+            if (imm == UAM_V_CONSTANTS && z >= 128)   /* 10......, 110....., 111..... */
+                r.b[k] = z < 192 ? 0 : z < 224 ? 255 : 128;
+            break;
         default: break;
         }
     }
     for (unsigned k = 0; k < n; k++) {   /* a lane from the same lanes */
         const wide x = lane(&a, w, k, false), y = lane(&b, w, k, false), z = lane(&c, w, k, false);
         const wide sx = lane(&a, w, k, true), sy = lane(&b, w, k, true);
-        const bool mod = imm & UAM_V_MODULO;
-        const unsigned cnt = (unsigned)(y % w);
-        const bool whole = !mod && y >= w;
+        /* the count: y, y mod w, y mod 2w, -y mod 2w */
+        const wide count = imm == UAM_V_MODULO ? y % w : imm == UAM_V_MODULO_2W ? y % (2 * w)
+                         : imm == UAM_V_NEGATED_2W ? (two(w) - y) % (2 * w) : y;
+        const bool rot = op == UAM_V_ROTL;
+        const unsigned cnt = (unsigned)((rot ? y : count) % w);
+        const bool whole = count >= w;
         const wide yes = two(w) - 1;
         wide v;
         switch (op) {
@@ -387,6 +395,7 @@ static vec model(unsigned op, unsigned w, unsigned imm, vec a, vec b, vec c, uin
         case UAM_V_SARI:   v = down(sx, imm); break;
         case UAM_V_ROTLI:  v = (x % two(w - imm)) * two(imm) + x / two(w - imm); break;
         case UAM_V_SPLAT:  v = lane(&a, w, imm, false); break;
+        case UAM_V_ABSDU:  v = x > y ? x - y : y - x; break;
         case UAM_V_MUL:    v = (wide)((uwide)x * (uwide)y % (uwide)two(w)); break;
         case UAM_V_MULADD: v = (wide)((uwide)x * (uwide)y % (uwide)two(w)) + z; break;
         default: continue;
@@ -415,6 +424,13 @@ static vec model(unsigned op, unsigned w, unsigned imm, vec a, vec b, vec c, uin
         const bool sgn = op == UAM_V_MULES || op == UAM_V_MULOS, odd = op == UAM_V_MULOU || op == UAM_V_MULOS;
         for (unsigned k = 0; k < half; k++)
             set_lane(&r, 2 * w, k, lane(&a, w, 2 * k + odd, sgn) * lane(&b, w, 2 * k + odd, sgn));
+        break;
+    }
+    case UAM_V_MULAEU: case UAM_V_MULAES: case UAM_V_MULAOU: case UAM_V_MULAOS: {
+        const bool sgn = op == UAM_V_MULAES || op == UAM_V_MULAOS, odd = op == UAM_V_MULAOU || op == UAM_V_MULAOS;
+        for (unsigned k = 0; k < half; k++)
+            set_lane(&r, 2 * w, k, lane(&a, w, 2 * k + odd, sgn) * lane(&b, w, 2 * k + odd, sgn)
+                                   + lane(&c, 2 * w, k, false));
         break;
     }
     case UAM_V_MSUM: {
@@ -452,6 +468,15 @@ static void set_slot(uint8_t *rf, unsigned n, vec v)
 {
     for (unsigned k = 0; k < 16; k++)
         rf[SLOT(n) + 15 - k] = v.b[k];
+}
+
+/* every byte value there is, in turn, as an operand of PERM */
+static vec bytes_from(unsigned first)
+{
+    vec v;
+    for (unsigned k = 0; k < 16; k++)
+        v.b[k] = (uint8_t)(first + k);
+    return v;
 }
 
 #define N_EDGES 12u
@@ -554,7 +579,8 @@ static void check_op(uam_builder *b, unsigned op, unsigned w, unsigned imm, unsi
             if (info->n_src > 1 && qb != qa)
                 set_slot(start, qb, r % 5 == 4 ? slot_of(start, qa) : operand(w, kind >> 1));
             if (info->n_src > 2 && qc != qa && qc != qb)
-                set_slot(start, qc, operand(op == UAM_V_MSUM ? 32 : w, kind & 4 ? 0 : 2));
+                set_slot(start, qc, op == UAM_V_PERM && r % 3 == 0 ? bytes_from(16 * (r / 3))
+                                                                   : operand(op == UAM_V_MSUM ? 32 : w, kind & 4 ? 0 : 2));
             if (r >= rounds) {
                 const unsigned e = r - rounds;
                 set_slot(start, qa, every(w, edge(w, e % N_EDGES)));
@@ -616,7 +642,8 @@ static void check_ops(void)
             const unsigned want = op == UAM_V_SHLI || op == UAM_V_SHRI || op == UAM_V_SARI || op == UAM_V_ROTLI ? n_imm[l]
                                 : op == UAM_V_BSHL || op == UAM_V_BSHR || op == UAM_V_CONCAT ? 16
                                 : op == UAM_V_SPLAT ? 128 / w : op == UAM_V_MSUM ? 8
-                                : op == UAM_V_SHL || op == UAM_V_SHR || op == UAM_V_SAR ? 2 : 1;
+                                : op == UAM_V_SHL || op == UAM_V_SHR || op == UAM_V_SAR ? 4
+                                : op == UAM_V_PERM ? 2 : 1;
             CHECK(n == want, "%s.%u takes %u immediates, not %u", uam_vopinfo_table[op].name, w, n, want);
             for (unsigned imm = 0; imm < n; imm++)
                 check_op(&b, op, w, imm, n > 8 ? 24 : 120);
