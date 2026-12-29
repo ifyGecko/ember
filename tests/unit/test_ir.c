@@ -347,6 +347,82 @@ static void test_clock_forms(void)
     cpu.cycles = 0;
 }
 
+/* ---- the interpreter's two ways to an op --------------------------------- */
+
+/* From IMARK, GET, PUT, LD, ST or a pure op the instruction clock's interpreter jumps to the
+ * next op's case by a table; from any other op, a fence say, it goes by its switch
+ * (NEXT_OP, src/exec/interp.c). Both must be the same case: each op the table names one for,
+ * run right after such an op and after a fence, leaves the same registers. */
+static void way(bool by_switch)
+{
+    if (by_switch)
+        uam_fence(&B, UAM_FENCE_FULL);
+}
+
+static uint64_t pure_by(uam_opcode op, unsigned w, unsigned src_w, uint64_t x, uint64_t y,
+                        bool by_switch)
+{
+    const uam_opinfo *oi = &uam_opinfo_table[op];
+    begin();
+    uam_cpu_reg_write(&cpu, 8, 64, x);
+    uam_cpu_reg_write(&cpu, 16, 64, y);
+    uam_ref a = uam_get(&B, src_w, 8), b = uam_get(&B, w, 16), r;
+    way(by_switch);
+    if (op == UAM_OP_SELECT)
+        r = uam_select(&B, w, uam_imm(&B, x & 1), a, b);
+    else if (oi->n_src == 1)
+        r = uam_unop(&B, op, w, a);
+    else
+        r = uam_binop(&B, op, w, a, b);
+    put_result(r, oi->result == UAM_RK_BOOL ? 1 : w);
+    run(finish_checked());
+    return reg64(0);
+}
+
+static void test_two_ways(void)
+{
+    static const uint64_t v[] = { 0, 1, 7, 0x80000000u, 0xFFFFFFFFu, 0x12345678u };
+    unsigned n = 0;
+    for (unsigned op = 0; op < UAM_OP__COUNT; op++) {
+        const uam_opinfo *oi = &uam_opinfo_table[op];
+        if (oi->props || !oi->n_src)
+            continue;   /* not a pure op */
+        const unsigned w = op == UAM_OP_TRUNC ? 16 : 32;
+        const unsigned src_w = op == UAM_OP_ZEXT || op == UAM_OP_SEXT ? 8 : 32;
+        n++;
+        for (size_t i = 0; i < UAM_ARRAY_LEN(v); i++)
+            for (size_t k = 0; k < UAM_ARRAY_LEN(v); k++)
+                CHECK(pure_by((uam_opcode)op, w, src_w, v[i], v[k], false)
+                      == pure_by((uam_opcode)op, w, src_w, v[i], v[k], true),
+                      "%s: the table's case is not the switch's", oi->mnemonic);
+    }
+    CHECK(n == UAM_OP_SELECT - UAM_OP_ADD + 1, "every pure op run (%u)", n);
+
+    /* GET, PUT, ST, LD, and an IMARK that stops */
+    for (unsigned by_switch = 0; by_switch < 2; by_switch++) {
+        begin();
+        uam_cpu_reg_write(&cpu, 8, 64, 0x1122334455667788u);
+        way(by_switch);
+        uam_ref x = uam_get(&B, 32, 8);
+        way(by_switch);
+        uam_st(&B, 32, UAM_ACC_LE, uam_imm(&B, RAM_BASE + 32), x, NONE);
+        way(by_switch);
+        uam_ref y = uam_ld(&B, 32, UAM_ACC_BE, uam_imm(&B, RAM_BASE + 32), NONE);
+        way(by_switch);
+        uam_put(&B, 32, 16, y, NONE);
+        way(by_switch);
+        uam_imark(&B, 0x104, 4);
+        uam_put(&B, 32, 16, uam_imm(&B, 0), NONE);
+        uam_exit(&B, NONE, uam_imm(&B, 0x108), UAM_EXIT_JUMP);
+        uam_block *blk = finish_checked();
+        cpu.exit_request = true;
+        uam_block_result r = run(blk);
+        CHECK(r.kind == UAM_BR_INTERRUPTED && r.pc == 0x104 && cpu.icount == 1
+              && reg64(16) == 0x88776655u, "get, st, ld, put and imark by the %s",
+              by_switch ? "switch" : "table");
+    }
+}
+
 /* ---- verifier ---------------------------------------------------------- */
 
 static bool verifies(uam_block *blk, const char *expect_substr)
@@ -460,6 +536,7 @@ int main(void)
     test_guards();
     test_faults_and_stops();
     test_clock_forms();
+    test_two_ways();
     test_verifier();
     test_printer();
     uam_builder_free(&B);

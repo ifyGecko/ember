@@ -60,7 +60,9 @@ enum uam_op_prop {
  * X(name, mnemonic, n_src, result_kind, props)
  *   n_src: number of value operands (a, b, c) the op consumes.
  *
- * New opcodes go at the end, so existing values keep their numbers.
+ * New opcodes go at the end, so existing values keep their numbers. The interpreter jumps
+ * by opcode number (op_at, src/exec/interp.c): its asserts fail the build when the order
+ * here is no longer the one its table has.
  */
 #define UAM_OPCODES(X)                                                          \
     /* instruction marker */                                                    \

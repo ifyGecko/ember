@@ -217,7 +217,20 @@ static inline __attribute__((always_inline)) void bus_leave(uam_cpu *cpu, uam_cy
  * (x86-64, GCC 14.2; tests/bench on the interpreter: time it, at several places, after a
  * change here). An op with a guard, the end of the block and every op that op_at names no
  * case for (one added later too) go through the loop's head and the switch, which alone say
- * what an op does. The other forms keep the one jump, their code as it was. */
+ * what an op does. The other forms keep the one jump, their code as it was.
+ *
+ * What the head does for each op, and NEXT_OP too: the end test, the step, W and size. The
+ * guard: NEXT_OP leaves an op that has one to the head, and without one the head does
+ * nothing. Nothing else is done there: the stop test, the hart's pc, icount and cycles are
+ * IMARK's case, coverage, compare and call records are ops, and an FMA finds the FENV
+ * before it from its own place (OP_INDEX). What is added to the head belongs here too.
+ * (A bare block, not do-while: its `break` leaves the switch.) */
+
+/* The pure ops, in op_at and in the switch: there they are named beside `default`, so an op
+ * of them given a case of its own as well is a duplicate case, which does not compile. */
+#define PURE_OPS_FIRST UAM_OP_ADD
+#define PURE_OPS_LAST  UAM_OP_SELECT
+
 #if UAM_INTERP_CYCLES
 #define OP_LABEL(name)
 #define OP_INDEX() i
@@ -234,6 +247,25 @@ static inline __attribute__((always_inline)) void bus_leave(uam_cpu *cpu, uam_cy
         size = W / 8;                                                  \
         goto *op_at[in->op];                                           \
     }
+
+/* op_at's ranges hold what they say, whatever is done to the opcode list (UAM_OPCODES,
+ * ir.h): no opcode without an entry, and between PURE_OPS_FIRST and PURE_OPS_LAST the pure
+ * ops, all of them and nothing else. An op added at the list's end needs no entry of its
+ * own: op_at leaves it to the switch. */
+_Static_assert(UAM_OP_IMARK == 0 && UAM_OP_GET == 1 && UAM_OP_PUT == 2 && UAM_OP_LD == 3
+               && UAM_OP_ST == 4 && UAM_OP_AMO == 5 && UAM_OP_CAS == 6 && UAM_OP_FENCE == 7
+               && PURE_OPS_FIRST == UAM_OP_FENCE + 1,
+               "the opcodes before the pure ones changed: give each its entry in op_at (interp.c)");
+_Static_assert(UAM_OP_EXIT == PURE_OPS_LAST + 1,
+               "an opcode between the pure ones and EXIT: give it its entry in op_at (interp.c)");
+_Static_assert(UAM_OP__COUNT <= 256, "op_at (interp.c) has an entry for each value of a byte");
+#define UAM_X_PLACE(name, mn, nsrc, rk, props)                                              \
+    _Static_assert(((props) == 0 && (nsrc) > 0)                                             \
+                   == (UAM_OP_##name >= PURE_OPS_FIRST && UAM_OP_##name <= PURE_OPS_LAST),  \
+                   "UAM_OP_" #name ": the pure ops are not PURE_OPS_FIRST to PURE_OPS_LAST" \
+                   " any more: give it its entry in op_at and its case (interp.c)");
+UAM_OPCODES(UAM_X_PLACE)
+#undef UAM_X_PLACE
 #endif
 
 INTERP_HOT
@@ -273,7 +305,7 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
         [UAM_OP_LD] = &&op_ld,
         [UAM_OP_ST] = &&op_st,
         [UAM_OP_AMO ... UAM_OP_FENCE] = &&op_other,
-        [UAM_OP_ADD ... UAM_OP_SELECT] = &&op_pure,
+        [PURE_OPS_FIRST ... PURE_OPS_LAST] = &&op_pure,
         [UAM_OP_EXIT ... 255] = &&op_other,
     };
     const uam_insn *const end = blk->insn + blk->n_insn;
@@ -495,6 +527,7 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
         case UAM_OP_FENV:   /* its FMA, right after it, reads its operand */
             break;
 
+        case PURE_OPS_FIRST ... PURE_OPS_LAST:
         default: OP_LABEL(op_pure) {
             /* Pure computation. */
             const uam_opinfo *oi = &uam_opinfo_table[in->op];
