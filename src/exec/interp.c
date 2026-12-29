@@ -87,8 +87,9 @@ static void exec_vop(uam_cpu *cpu, const uam_insn *in, uint64_t *t)
 }
 
 /* An op of a profile, F or V. One case of the interpreter's switch and one call for both: a
- * second one made the compiler lay out the whole loop differently, which cost every guest
- * 9 to 15 % (x86-64, GCC 14.2; time it before changing this or exec_fop). */
+ * second one cost guests that run neither 4 % at the loop's best place in the executable and
+ * 19 % where the link left it (x86-64, GCC 14.2, the loop with its one jump: NEXT_OP; time
+ * it before changing this or exec_fop). */
 static __attribute__((noinline)) void exec_profile_op(uam_cpu *cpu, const uam_block *blk, uint64_t *t,
                                                       uint32_t i)
 {
@@ -154,7 +155,14 @@ static uam_block_result fault(uam_exc_kind kind, const insn_pos *p, uint64_t tva
 #define CYCLES_MOVED() do { if (cc) uam_cycle_moved(cc); } while (0)
 #else
 #define INTERP_BLOCK uam_interp_block
+/* The function begins a 64-byte line and what a jump in it reaches begins half of one, so
+ * where the link leaves it matters less (NEXT_OP below; only padding is added). GCC's
+ * attribute: another compiler's loop was not timed and is laid out as it likes. */
+#if defined(__GNUC__) && !defined(__clang__)
+#define INTERP_HOT __attribute__((aligned(64), optimize("align-labels=32")))
+#else
 #define INTERP_HOT
+#endif
 #define CYCLES_MOVED() ((void)0)
 #endif
 
@@ -202,6 +210,32 @@ static inline __attribute__((always_inline)) void bus_leave(uam_cpu *cpu, uam_cy
 #define BUS_DUE(kind) ((void)0)
 #endif
 
+/* From one op to the next. In the instruction clock's form each of the ops nearly every
+ * block is made of ends in a jump of its own to the next op's case, so the host predicts
+ * that jump by the op it follows. One jump shared by all took a third of a guest's time,
+ * and the same loop ran up to 28 % slower at one place in the executable than at another
+ * (x86-64, GCC 14.2; tests/bench on the interpreter: time it, at several places, after a
+ * change here). An op with a guard, the end of the block and every op that op_at names no
+ * case for (one added later too) go through the loop's head and the switch, which alone say
+ * what an op does. The other forms keep the one jump, their code as it was. */
+#if UAM_INTERP_CYCLES
+#define OP_LABEL(name)
+#define OP_INDEX() i
+#define NEXT_OP() break
+#else
+#define OP_LABEL(name) name:
+#define OP_INDEX() ((uint32_t)(in - blk->insn))
+#define NEXT_OP()                                                      \
+    {                                                                  \
+        if (in + 1 == end || !uam_ref_is_none(in[1].guard))            \
+            break;                                                     \
+        in++;                                                          \
+        W = in->width;                                                 \
+        size = W / 8;                                                  \
+        goto *op_at[in->op];                                           \
+    }
+#endif
+
 INTERP_HOT
 uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
                               const uam_helper_table *helpers, uint64_t *t)
@@ -227,10 +261,27 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
         return uam_interp_block_stepped(cpu, blk, helpers, t);
 #endif
 
+#if UAM_INTERP_CYCLES
     for (uint32_t i = 0; i < blk->n_insn; i++) {
         const uam_insn *in = &blk->insn[i];
-        const unsigned W = in->width;
-        const unsigned size = W / 8;
+#else
+    /* NEXT_OP's case by opcode, all a byte can name */
+    static const void *const op_at[256] = {
+        [UAM_OP_IMARK] = &&op_imark,
+        [UAM_OP_GET] = &&op_get,
+        [UAM_OP_PUT] = &&op_put,
+        [UAM_OP_LD] = &&op_ld,
+        [UAM_OP_ST] = &&op_st,
+        [UAM_OP_AMO ... UAM_OP_FENCE] = &&op_other,
+        [UAM_OP_ADD ... UAM_OP_SELECT] = &&op_pure,
+        [UAM_OP_EXIT ... 255] = &&op_other,
+    };
+    const uam_insn *const end = blk->insn + blk->n_insn;
+
+    for (const uam_insn *in = blk->insn; in != end; in++) {
+#endif
+        unsigned W = in->width;
+        unsigned size = W / 8;
 
         /* Guarded op with a false guard: no effect, dst = 0 (section 4.1). */
         if (!uam_ref_is_none(in->guard) && !opnd(blk, t, in->guard, 1)) {
@@ -239,8 +290,9 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             continue;
         }
 
+        OP_LABEL(op_other)
         switch ((uam_opcode)in->op) {
-        case UAM_OP_IMARK: {
+        case UAM_OP_IMARK: OP_LABEL(op_imark) {
             uint64_t pc = opnd(blk, t, in->a, aw);
             const bool cont = in->flags & UAM_IMARK_CONT;
             /* Asynchronous stop point (section 9). Never before the first
@@ -278,7 +330,7 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
                 CYCLES_MOVED();
             }
 #endif
-            break;
+            NEXT_OP();
         }
 
 #if UAM_INTERP_CYCLES
@@ -288,14 +340,14 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             break;
 #endif
 
-        case UAM_OP_GET:
+        case UAM_OP_GET: OP_LABEL(op_get)
             t[in->dst] = uam_cpu_reg_read(cpu, in->aux, W);
-            break;
-        case UAM_OP_PUT:
+            NEXT_OP();
+        case UAM_OP_PUT: OP_LABEL(op_put)
             uam_cpu_reg_write(cpu, in->aux, W, opnd(blk, t, in->a, W));
-            break;
+            NEXT_OP();
 
-        case UAM_OP_LD: {
+        case UAM_OP_LD: OP_LABEL(op_ld) {
             uint64_t addr = opnd(blk, t, in->a, aw), v = 0, fva;
             BUS_ENTER();   /* at its offset, on a bus-timed hart */
             BUS_DUE(UAM_XLATE_LOAD);
@@ -304,9 +356,9 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             if (st != UAM_OK)
                 return fault(mem_fault_kind(st, false), &pos, fva, xf);
             t[in->dst] = v;
-            break;
+            NEXT_OP();
         }
-        case UAM_OP_ST: {
+        case UAM_OP_ST: OP_LABEL(op_st) {
             uint64_t addr = opnd(blk, t, in->a, aw), fva;
             uint64_t v = opnd(blk, t, in->b, W);
             if (in->flags & UAM_ACC_X) {
@@ -323,7 +375,7 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             BUS_LEAVE();
             if (st != UAM_OK)
                 return fault(mem_fault_kind(st, true), &pos, fva, xf);
-            break;
+            NEXT_OP();
         }
         case UAM_OP_AMO:
         case UAM_OP_CAS: {
@@ -438,12 +490,12 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
         case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
         case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
         case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS: case UAM_OP_VOP:
-            exec_profile_op(cpu, blk, t, i);
+            exec_profile_op(cpu, blk, t, OP_INDEX());
             break;
         case UAM_OP_FENV:   /* its FMA, right after it, reads its operand */
             break;
 
-        default: {
+        default: OP_LABEL(op_pure) {
             /* Pure computation. */
             const uam_opinfo *oi = &uam_opinfo_table[in->op];
             unsigned src_w = W;
@@ -453,7 +505,7 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             uint64_t y = oi->n_src > 1 ? opnd(blk, t, in->b, W) : 0;
             uint64_t z = oi->n_src > 2 ? opnd(blk, t, in->c, W) : 0;
             t[in->dst] = eval_pure(in, x, y, z, src_w);
-            break;
+            NEXT_OP();
         }
         }
     }

@@ -272,11 +272,11 @@ Merged 2026-12-29, `REDESIGN.md` 20.18.
 - **The SSE integer forms could be V ops** (x86's `vint` kernel is all helper calls). *(read)*
 - **`UAM_JIT_VCONSTS` is full** (32 constants of the x86-64 V code): the next one needs a larger
   pool. *(read)*
-- **The interpreter's speed hangs on how the compiler lays out its loop**: one more case in the switch of
-  `src/exec/interp.c`, never taken, cost guests 9 to 15 % (GCC 14.2; put right by sharing a case).
-  Time `--interp` after any change there; no test does. *(seen)*
-- **The interpreter is some 2 % slower than before this work** (`tests/bench`, six guests: 0.6 % on
-  RV32, 1.6 % on PowerPC, 4.6 % on x86-64); the JIT and the fuzz rates are as they were. *(seen)*
+- **The interpreter's speed still moves by some 4 % with its place in the executable** (six places a
+  whole number of 64-byte lines apart, GCC 14.2, `src/exec/interp.c`), and no test times it: after a
+  change there run `tests/bench` on the interpreter with several copies of both runners. *(seen)*
+- **The interpreter's cycle, bus and stepped forms keep one jump for all ops**, which the instruction
+  clock's form no longer has (`NEXT_OP`, 8 to 11 % faster): not tried there. *(read)*
 
 Not modelled, not done:
 
