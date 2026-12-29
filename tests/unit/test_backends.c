@@ -392,6 +392,44 @@ static bool file_has(const char *path, long off, const void *b, size_t len)
     return ok;
 }
 
+/* A store in host memory: zeros until written, volatile, and what it refuses. */
+static void test_memory(void)
+{
+    uam_world *w = uam_world_new();
+    uam_blockdev *bd = uam_blockdev_create_memory(w, "mem", 1000, 1024);
+    static uint8_t buf[70 * 1024], pat[1024];
+    memset(buf, 0xFF, sizeof(buf));
+    memset(pat, 0x5A, sizeof(pat));
+    CHECK(bd && bd->sectors == 1000 && bd->sector_size == 1024
+          && uam_backend_store_mode(&bd->backend) == UAM_STORE_VOLATILE, "volatile");
+    if (!bd)
+        return;
+    CHECK(uam_blockdev_read(bd, 930, buf, 70) == UAM_OK, "read before a write");
+    unsigned other = 0;
+    for (size_t i = 0; i < sizeof(buf); i++)
+        other += buf[i] != 0;
+    CHECK(!other, "zeros: %u bytes are not", other);
+    uint64_t a = 1, b = 2;
+    CHECK(uam_blockdev_identity(bd, &a) == UAM_OK && uam_blockdev_write(bd, 999, pat, 1) == UAM_OK
+          && uam_blockdev_write(bd, 63, pat, 1) == UAM_OK
+          && uam_blockdev_identity(bd, &b) == UAM_OK && a == b, "the zeros are its identity");
+    CHECK(uam_blockdev_read(bd, 990, buf, 10) == UAM_OK && buf[8 * 1024] == 0
+          && !memcmp(buf + 9 * 1024, pat, 1024), "the last sector");
+    CHECK(uam_blockdev_read(bd, 991, buf, 10) != UAM_OK
+          && uam_blockdev_write(bd, 1000, pat, 1) != UAM_OK, "beyond it");
+    uam_blockdev *huge = uam_blockdev_create_memory(w, "huge", UINT64_C(1) << 33, 512);
+    CHECK(huge && uam_blockdev_write(huge, (UINT64_C(1) << 33) - 1, pat, 1) == UAM_OK
+          && uam_blockdev_read(huge, (UINT64_C(1) << 33) - 2, buf, 2) == UAM_OK && !buf[511]
+          && buf[512] == 0x5A, "4 TiB, one written");
+    CHECK(!uam_blockdev_create_memory(w, "z", 0, 512), "refused");
+    CHECK(!uam_blockdev_create_memory(w, "z", 8, 100), "refused");
+    CHECK(!uam_blockdev_create_memory(w, "z", 8, 0), "refused");
+    CHECK(!uam_blockdev_create_memory(w, "z", 8, 65536), "refused");
+    CHECK(!uam_blockdev_create_memory(w, "z", UINT64_MAX / 512, 512), "refused");
+    CHECK(!uam_blockdev_create_memory(w, "mem", 8, 512), "refused");
+    uam_world_free(w);
+}
+
 /* A store's modes: volatile unless asked, the file never changed; written through when
  * asked; read-only. Its identity: what it held when it was opened. */
 static void test_store_modes(void)
@@ -709,6 +747,7 @@ int main(void)
     test_stream_input(false);
     test_stream_input(true);
     test_store();
+    test_memory();
     test_store_modes();
     test_queued(false);
     test_queued(true);

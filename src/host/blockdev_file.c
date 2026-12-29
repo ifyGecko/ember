@@ -1,5 +1,6 @@
 /*
- * blockdev_file.c - The disk-image-file block backend (uam/blockdev.h).
+ * blockdev_file.c - The block backends (uam/blockdev.h): a disk image file, and a store in host
+ * memory, which is a volatile one over an image of zeros (no file, fd -1).
  *
  * The volatile mode, the default, keeps written data in 64 KiB host chunks, allocated on
  * first write; reads take each sector from its chunk when one exists and
@@ -39,6 +40,10 @@ static file_bd *from_bd(uam_blockdev *bd) { return UAM_CONTAINER_OF(bd, file_bd,
 static uam_status file_read_raw(file_bd *f, uint64_t lba, uint8_t *buf, uint32_t n)
 {
     uint64_t off = lba * f->bd.sector_size, len = (uint64_t)n * f->bd.sector_size;
+    if (f->fd < 0) {   /* a store in memory: nothing written there is 0 */
+        memset(buf, 0, len);
+        return UAM_OK;
+    }
     while (len) {
         ssize_t r = pread(f->fd, buf, len, (off_t)off);
         if (r <= 0)
@@ -244,7 +249,7 @@ static void fbd_destroy(uam_brick *brick)
         close(f->fd);
 }
 
-/* One type, "blockdev-file", whatever its mode; a volatile one saves its overlay. */
+/* "blockdev-file" whatever its mode, "blockdev-memory"; a volatile one saves its overlay. */
 static const uam_blockdev_ops file_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "blockdev-file",
                             .destroy = fbd_destroy } },
@@ -256,14 +261,56 @@ static const uam_blockdev_ops volatile_ops = {
     .read = fbd_read, .write = fbd_write, .flush = fbd_flush, .save = fbd_save, .load = fbd_load,
     .read_image = fbd_read_image,
 };
+static const uam_blockdev_ops memory_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "blockdev-memory",
+                            .destroy = fbd_destroy } },
+    .read = fbd_read, .write = fbd_write, .flush = fbd_flush, .save = fbd_save, .load = fbd_load,
+    .read_image = fbd_read_image,
+};
+
+static bool sector_size_ok(uint32_t n) { return n && !(n & (n - 1)) && n <= CHUNK / 8; }
+
+/* f's overlay, empty, for its sectors. false: out of memory. */
+static bool overlay_init(file_bd *f)
+{
+    f->overlay = true;
+    f->spc = CHUNK / f->bd.sector_size;
+    f->nchunks = f->bd.sectors / f->spc + (f->bd.sectors % f->spc != 0);
+    f->chunks = calloc(f->nchunks ? f->nchunks : 1, sizeof(*f->chunks));
+    f->present = calloc(f->nchunks ? f->nchunks : 1, f->spc / 8);
+    return f->chunks && f->present;
+}
+
+uam_blockdev *uam_blockdev_create_memory(uam_world *w, const char *name, uint64_t sectors,
+                                         uint32_t sector_size)
+{
+    if (!sector_size_ok(sector_size) || !sectors || sectors > INT64_MAX / sector_size) {
+        uam_log(UAM_LOG_ERROR, "blockdev", "creating the store \"%s\" in memory: %llu sectors of "
+                "%u bytes", name ? name : "", (unsigned long long)sectors, (unsigned)sector_size);
+        return NULL;
+    }
+    file_bd *f = uam_blockdev_new(w, name, sizeof(*f), &memory_ops, UAM_STORE_VOLATILE);
+    if (!f)
+        return NULL;
+    f->bd.sector_size = sector_size;
+    f->bd.sectors = sectors;
+    f->fd = -1;
+    if (!overlay_init(f)) {
+        uam_log(UAM_LOG_ERROR, "blockdev", "creating the store \"%s\" in memory: out of memory",
+                name);
+        uam_backend_close(&f->bd.backend);
+        return NULL;
+    }
+    return &f->bd;
+}
 
 uam_blockdev *uam_blockdev_open_file(uam_world *w, const char *name, const char *path,
                                      uint32_t sector_size, unsigned flags)
 {
     const bool ro = flags & UAM_BLK_READONLY, through = flags & UAM_BLK_WRITE_THROUGH;
     const bool overlay = !ro && !through;
-    if (!sector_size || (sector_size & (sector_size - 1)) || sector_size > CHUNK / 8
-        || (ro && through) || flags & ~(unsigned)(UAM_BLK_READONLY | UAM_BLK_WRITE_THROUGH)) {
+    if (!sector_size_ok(sector_size) || (ro && through)
+        || flags & ~(unsigned)(UAM_BLK_READONLY | UAM_BLK_WRITE_THROUGH)) {
         uam_log(UAM_LOG_ERROR, "blockdev", "opening the store \"%s\" of %s: sectors of %u bytes, "
                 "flags 0x%x", name ? name : "", path, (unsigned)sector_size, flags);
         return NULL;
@@ -291,16 +338,9 @@ uam_blockdev *uam_blockdev_open_file(uam_world *w, const char *name, const char 
     f->bd.sector_size = sector_size;
     f->bd.sectors = (uint64_t)sb.st_size / sector_size;
     f->fd = fd;
-    f->overlay = overlay;
-    if (f->overlay) {
-        f->spc = CHUNK / sector_size;
-        f->nchunks = (f->bd.sectors + f->spc - 1) / f->spc;
-        f->chunks = calloc(f->nchunks ? f->nchunks : 1, sizeof(*f->chunks));
-        f->present = calloc(f->nchunks ? f->nchunks : 1, f->spc / 8 ? f->spc / 8 : 1);
-        if (!f->chunks || !f->present) {
-            uam_backend_close(&f->bd.backend);
-            return NULL;
-        }
+    if (overlay && !overlay_init(f)) {
+        uam_backend_close(&f->bd.backend);
+        return NULL;
     }
     return &f->bd;
 }

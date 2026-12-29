@@ -1,7 +1,7 @@
 /*
  * uam/blockdev.h - Block device interface: fixed-size sectors between a guest
  * storage controller (the frontend: AHCI, NVMe) and the host (the backend: a
- * disk image file).
+ * disk image file, or host memory).
  *
  * Devices depend only on this header and call the ops through the inline
  * wrappers. Transfers are whole sectors of `sector_size` bytes.
@@ -18,7 +18,9 @@
  * write to the host file: fuzzing, recording and replaying the machine are
  * refused.
  *
- * Backends are created in src/host (uam_blockdev_open_file).
+ * Backends are created in src/host (uam_blockdev_open_file, uam_blockdev_create_memory).
+ * A device that keeps sectors may put the media base between itself and its stores
+ * (media.h): which one is in, requests that take time, their state.
  *
  * Snapshots: what a volatile backend keeps in memory (the sectors written
  * since it was opened) is machine state. The storage controller a backend is
@@ -43,7 +45,7 @@
 typedef struct uam_blockdev uam_blockdev;
 
 typedef struct uam_blockdev_ops {
-    uam_backend_ops backend;   /* .brick.type = "blockdev-file", .brick.destroy */
+    uam_backend_ops backend;   /* .brick.type = "blockdev-file", "blockdev-memory", .destroy */
     uam_status (*read)(uam_blockdev *bd, uint64_t lba, void *buf, uint32_t count);
     uam_status (*write)(uam_blockdev *bd, uint64_t lba, const void *buf, uint32_t count);
     uam_status (*flush)(uam_blockdev *bd);
@@ -83,6 +85,14 @@ void *uam_blockdev_new(uam_world *w, const char *name, size_t size, const uam_bl
  * sector size is not a power of two up to 8 KiB, or the name is refused. */
 uam_blockdev *uam_blockdev_open_file(uam_world *w, const char *name, const char *path,
                                      uint32_t sector_size, unsigned flags);
+
+/* A store in host memory, placed in w as `name`: `sectors` sectors of zeros, volatile. What a
+ * board writes into it before the run is what was written since it was opened, as a guest's
+ * writes are: state, in every snapshot (and written back sector by sector by a restore that
+ * undoes a write), and not its identity, which is that of the zeros. NULL, logged: no sectors,
+ * a sector size that is not a power of two up to 8 KiB, the name refused, out of memory. */
+uam_blockdev *uam_blockdev_create_memory(uam_world *w, const char *name, uint64_t sectors,
+                                         uint32_t sector_size);
 
 /* A digest of what the store held when it was opened: the image (its whole sectors), without
  * what was written over it. The bytes alone: not the sector size, the path or the name. Reads
