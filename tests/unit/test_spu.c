@@ -746,14 +746,19 @@ static void test_data(uam_machine *m)
             r[5] = random_quad();
             r[6] = random_quad();
             r[90] = random_quad();
-            set_r(m, 4, r[4]);
-            set_r(m, 5, r[5]);
-            set_r(m, 6, r[6]);
-            set_r(m, 90, r[90]);
-            put32(m, 0x1000, w);
-            run_at(m, 0x1000, 1);
             CHECK(model_data(i, r[i.ra], r[i.rb], r[i.rc], r[i.rt], &want), "the model has %s", spu_op_name(i.op));
-            check_r(m, (unsigned)rt, want, spu_op_name(i.op));
+            put32(m, 0xFFC, spu_rotqbyi(4, 4, 0));
+            put32(m, 0x1000, w);
+            /* alone, and behind a V op that leaves RA as it is, which some instructions follow
+             * (spu_lift.c) */
+            for (unsigned behind = 0; behind < 2; behind++) {
+                set_r(m, 4, r[4]);
+                set_r(m, 5, r[5]);
+                set_r(m, 6, r[6]);
+                set_r(m, 90, r[90]);
+                run_at(m, 0x1000 - 4 * behind, 1 + behind);
+                check_r(m, (unsigned)rt, want, spu_op_name(i.op));
+            }
         }
 }
 

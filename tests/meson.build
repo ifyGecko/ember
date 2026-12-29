@@ -228,9 +228,13 @@ endforeach
 # single precision against exact arithmetic, unit/spu_fp_model.h; the estimates over every
 # operand, which takes some ten seconds: build/tests/test_spu_fp --all
 foreach n : ['spu_decode', 'spu', 'spu_fp', 'spu_chan', 'spu_mfc']
-  test(n, executable('test_' + n, 'unit/test_' + n + '.c',
-      include_directories: include_directories('../isa/spu'), dependencies: core_dep),
-    suite: 'unit', kwargs: std)
+  exe = executable('test_' + n, 'unit/test_' + n + '.c',
+    include_directories: include_directories('../isa/spu'), dependencies: core_dep)
+  test(n, exe, suite: 'unit', kwargs: std)
+  if n == 'spu'   # its V ops as calls, and on the least a host has
+    test('spu-called', exe, env: {'UAM_JIT_VNATIVE': '0'}, suite: 'unit', kwargs: std)
+    test('spu-baseline', exe, env: {'UAM_JIT_BASELINE': '1'}, suite: 'unit', kwargs: std)
+  endif
 endforeach
 # Remote windows (unit/test_remote.c), with a device of the owner that resets the reader
 # (boards/reset_peer.c); its -queued and -threaded builds below take the same sources.

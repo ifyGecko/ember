@@ -4,17 +4,21 @@
  * References are to the SPU ISA, Version 1.2 (spu_opc.h). Its numbering: byte 0 and bit 0
  * are the most significant.
  *
- * A register is lifted as its two doublewords (sv), and an instruction on its elements as
- * operations on elements side by side in a doubleword. The sv_ functions are the only ones
- * that know this: an instruction's case names elements and widths, not halves, so that
- * another representation of a register's value replaces those functions alone.
+ * An instruction on elements is a V op (docs/uam-isa.md 7.9), or two or three, wherever there is
+ * one: v_op and its neighbours, on the registers as slots. The floating-point instructions
+ * are calls of helpers, which read and write the registers themselves (spu_fp.c). Everything
+ * else is lifted on a register's two doublewords (sv, the sv_ functions): loads and stores,
+ * what takes a count, a condition or an address from the preferred slot, counted and gathered
+ * bits, carries in, and
  *
- * What some tens of 64-bit operations do is IR. The few that would take more (a shuffle, an
- * absolute difference of bytes, halfwords each shifted by a count of its own) and the
- * floating-point ones are calls of helpers, which read and write the registers themselves
- * (spu_ops.c, spu_fp.c).
+ *   - compares of words, so that the pass that logs compares sees a program's scalar ones;
+ *   - logic, and sums with an immediate, unless a V op of the same block left an operand
+ *     (follows). They are either a program's counters, addresses and tests of a word it waits
+ *     for, whose neighbours are in general registers (and whose loop can be skipped, spin.c),
+ *     or a part of a computation in slots. What crosses from one side to the other goes
+ *     through memory, in two halves one way.
  *
- * Every register access is of a doubleword (the preferred slot is taken out of one), so that
+ * Every other register access is of a doubleword (the preferred slot is taken out of one), so that
  * the optimiser, which knows a register by offset and width, sees what an earlier
  * instruction of the block left there.
  *
@@ -32,6 +36,7 @@ typedef struct sl {
     uam_builder     *b;
     const spu_state *s;
     uint32_t         pc;
+    uint64_t         in_slot[2];   /* a bit a register: the block's last write of it is a V op's */
 } sl;
 
 /* ---- operands ------------------------------------------------------------------- */
@@ -59,6 +64,8 @@ static sv sv_get(sl *L, unsigned n)
 
 static void sv_put(sl *L, unsigned n, sv v)
 {
+    if (n < SPU_NREGS)   /* not the FPSCR, nor the scratch slot */
+        L->in_slot[n / 64] &= ~(UINT64_C(1) << n % 64);
     uam_put(L->b, 64, SPU_R_HI(n), v.hi, NONE);
     uam_put(L->b, 64, SPU_R_LO(n), v.lo, NONE);
 }
@@ -166,11 +173,6 @@ static uam_ref equal_half(sl *L, unsigned w, uam_ref a, uam_ref b)
     return smear(L, top_bits(L, w, not64(L, differ)), w - 1);
 }
 
-static sv sv_equal(sl *L, unsigned w, sv a, sv b)
-{
-    return (sv){ equal_half(L, w, a.hi, b.hi), equal_half(L, w, a.lo, b.lo) };
-}
-
 /* a > b of unsigned elements: a + ~b, that is a - b - 1, carries. */
 static uam_ref greater_half(sl *L, unsigned w, uam_ref a, uam_ref b)
 {
@@ -178,21 +180,9 @@ static uam_ref greater_half(sl *L, unsigned w, uam_ref a, uam_ref b)
     return smear(L, top_bits(L, w, carry_half(L, a, b, add_half(L, w, a, b))), w - 1);
 }
 
-static sv sv_greater_u(sl *L, unsigned w, sv a, sv b)
-{
-    return (sv){ greater_half(L, w, a.hi, b.hi), greater_half(L, w, a.lo, b.lo) };
-}
-
-/* Of signed ones: the order is that of the unsigned numbers with the top bits inverted. */
-static sv sv_greater_s(sl *L, unsigned w, sv a, sv b)
-{
-    sv t = sv_splat(L, w, UINT64_C(1) << (w - 1));
-    return sv_greater_u(L, w, sv_bitop(L, UAM_OP_XOR, a, t), sv_bitop(L, UAM_OP_XOR, b, t));
-}
-
-/* Words are compared one by one in the left half: no more operations than the above, and a
- * program's scalar compares, which are these in the preferred slot, are compares for the pass
- * that logs them (uam/cmp.h) as well. op is EQ, or ULT or SLT with the operands exchanged. */
+/* Words are compared one by one in the left half: a program's scalar compares, which are these
+ * in the preferred slot, are compares for the pass that logs them (uam/cmp.h) then. op is EQ,
+ * or ULT or SLT with the operands exchanged. */
 static sv sv_compare_words(sl *L, uam_opcode op, sv a, sv b)
 {
     if (op != UAM_OP_EQ) {
@@ -218,110 +208,14 @@ static sv sv_compare_words(sl *L, uam_opcode op, sv a, sv b)
     return (sv){ hi, greater_half(L, 32, b.lo, a.lo) };
 }
 
-/* ---- shifts and rotates of elements ---- */
-
-typedef enum { LEFT, RIGHT, RIGHT_SIGN, ROTATE } shift_kind;   /* ROTATE: to the left, n < w */
-
-/* All by n: the whole half shifted, without the bits that came from the next element. */
-static uam_ref shift_half(sl *L, unsigned w, shift_kind k, uam_ref a, unsigned n)
-{
-    if (k == RIGHT_SIGN && n >= w)
-        n = w - 1;
-    if (n == 0)
-        return a;
-    if (n >= w)
-        return imm(L, 0);
-    uam_ref left = NONE, right = NONE;
-    if (k == LEFT || k == ROTATE)
-        left = op64(L, UAM_OP_AND, op64(L, UAM_OP_SHL, a, imm(L, n)), imm(L, each(w, uam_mask(w) << n)));
-    const unsigned r = k == ROTATE ? w - n : n;
-    if (k != LEFT)
-        right = op64(L, UAM_OP_AND, op64(L, UAM_OP_LSHR, a, imm(L, r)), imm(L, each(w, uam_mask(w - r))));
-    switch (k) {
-    case LEFT:   return left;
-    case RIGHT:  return right;
-    case ROTATE: return op64(L, UAM_OP_OR, left, right);
-    default:     return op64(L, UAM_OP_OR, right, smear(L, top_bits(L, w, a), n));
-    }
-}
-
-static sv sv_shift(sl *L, unsigned w, shift_kind k, sv a, unsigned n)
-{
-    return (sv){ shift_half(L, w, k, a.hi, n), shift_half(L, w, k, a.lo, n) };
-}
-
 /* ---- the words of a half, one at a time, as 64-bit integers ---- */
 
 typedef struct pair { uam_ref l, r; } pair;   /* the left word, the right one */
-
-/* Of each word the w bits from bit `at` up, with their sign or without. */
-static pair fields(sl *L, uam_ref h, unsigned at, unsigned w, bool with_sign)
-{
-    uam_ref v[2];
-    for (unsigned k = 0; k < 2; k++) {
-        const unsigned bit = k ? at : 32 + at;
-        if (with_sign)
-            v[k] = op64(L, UAM_OP_ASHR, op64(L, UAM_OP_SHL, h, imm(L, 64 - bit - w)), imm(L, 64 - w));
-        else
-            v[k] = op64(L, UAM_OP_AND, op64(L, UAM_OP_LSHR, h, imm(L, bit)), imm(L, uam_mask(w)));
-    }
-    return (pair){ v[0], v[1] };
-}
-
-static pair pair_op(sl *L, uam_opcode op, pair a, pair b)
-{
-    return (pair){ op64(L, op, a.l, b.l), op64(L, op, a.r, b.r) };
-}
-
-static pair pair_imm(sl *L, uam_opcode op, pair a, uint64_t n)
-{
-    return pair_op(L, op, a, (pair){ imm(L, n), imm(L, n) });
-}
 
 /* The low 32 bits of each. */
 static uam_ref join(sl *L, pair p)
 {
     return op64(L, UAM_OP_OR, op64(L, UAM_OP_SHL, p.l, imm(L, 32)), op64(L, UAM_OP_AND, p.r, imm(L, UINT32_MAX)));
-}
-
-/* The products of a halfword of each word of a and one of b (its lowest bit: 16 the left
- * halfword, 0 the right one), with their upper halves alone (`high`) or their lower halves in
- * the upper's place (`up`). */
-typedef enum { WHOLE, HIGH, UP } product_part;
-
-static uam_ref multiply_half(sl *L, uam_ref a, unsigned at_a, uam_ref b, unsigned at_b, bool with_sign,
-                             product_part part)
-{
-    pair p = pair_op(L, UAM_OP_MUL, fields(L, a, at_a, 16, with_sign), fields(L, b, at_b, 16, with_sign));
-    if (part != WHOLE)
-        p = pair_imm(L, part == HIGH ? UAM_OP_ASHR : UAM_OP_SHL, p, 16);
-    return join(L, p);
-}
-
-static sv sv_multiply(sl *L, sv a, unsigned at_a, sv b, unsigned at_b, bool with_sign, product_part part)
-{
-    return (sv){ multiply_half(L, a.hi, at_a, b.hi, at_b, with_sign, part),
-                 multiply_half(L, a.lo, at_a, b.lo, at_b, with_sign, part) };
-}
-
-/* Each word of a by a count of its own, b's, taken modulo 64 (a rotate's modulo 32). The
- * right shifts take it negated. A count of 32 and more shifts everything out of a word that
- * is a 64-bit integer, and the IR defines counts of any size. */
-static uam_ref shift_words_half(sl *L, shift_kind k, uam_ref a, uam_ref b)
-{
-    pair n = fields(L, b, 0, 6, false), v = fields(L, a, 0, 32, k == RIGHT_SIGN);
-    if (k != LEFT)
-        n = pair_imm(L, UAM_OP_AND, pair_op(L, UAM_OP_SUB, (pair){ imm(L, 0), imm(L, 0) }, n), 63);
-    if (k == ROTATE) {   /* to the right, then, by the negated count: of the word twice over */
-        v = pair_op(L, UAM_OP_OR, v, pair_imm(L, UAM_OP_SHL, v, 32));
-        return join(L, pair_op(L, UAM_OP_LSHR, v, pair_imm(L, UAM_OP_AND, n, 31)));
-    }
-    return join(L, pair_op(L, k == LEFT ? UAM_OP_SHL : k == RIGHT ? UAM_OP_LSHR : UAM_OP_ASHR, v, n));
-}
-
-static sv sv_shift_words(sl *L, shift_kind k, sv a, sv b)
-{
-    return (sv){ shift_words_half(L, k, a.hi, b.hi), shift_words_half(L, k, a.lo, b.lo) };
 }
 
 static uam_ref clz_half(sl *L, uam_ref h)   /* of a word on the left with ones behind it */
@@ -414,31 +308,12 @@ static uam_ref count_ones_half(sl *L, uam_ref v)   /* of bits, pairs, fours */
     return op64(L, UAM_OP_AND, op64(L, UAM_OP_ADD, v, op64(L, UAM_OP_LSHR, v, imm(L, 4))), imm(L, each(8, 0x0F)));
 }
 
-/* (a + b + 1) >> 1 is (a | b) - ((a ^ b) >> 1) */
-static uam_ref average_half(sl *L, uam_ref a, uam_ref b)
-{
-    uam_ref d = op64(L, UAM_OP_AND, op64(L, UAM_OP_XOR, a, b), imm(L, each(8, 0xFE)));
-    return op64(L, UAM_OP_SUB, op64(L, UAM_OP_OR, a, b), op64(L, UAM_OP_LSHR, d, imm(L, 1)));
-}
-
 static uam_ref sum_bytes_half(sl *L, uam_ref v)   /* of each word, in 16 bits */
 {
     uam_ref m = imm(L, each(16, 0xFF));
     v = op64(L, UAM_OP_ADD, op64(L, UAM_OP_AND, v, m), op64(L, UAM_OP_AND, op64(L, UAM_OP_LSHR, v, imm(L, 8)), m));
     return op64(L, UAM_OP_AND, op64(L, UAM_OP_ADD, v, op64(L, UAM_OP_LSHR, v, imm(L, 16))), imm(L, each(32, 0xFFFF)));
 }
-
-/* The right half of every element of w bits, with its sign. */
-static uam_ref extend_half(sl *L, unsigned w, uam_ref v)
-{
-    const uint64_t s = UINT64_C(1) << (w / 2 - 1);
-    uam_ref sign = op64(L, UAM_OP_AND, v, imm(L, each(w, s)));
-    /* s times 2^(w/2 + 1) - 2 is all ones in the left half */
-    return op64(L, UAM_OP_OR, op64(L, UAM_OP_AND, v, imm(L, each(w, uam_mask(w / 2)))),
-                op64(L, UAM_OP_MUL, sign, imm(L, (UINT64_C(4) << (w / 2 - 1)) - 2)));
-}
-
-static sv sv_extend(sl *L, unsigned w, sv a) { return (sv){ extend_half(L, w, a.hi), extend_half(L, w, a.lo) }; }
 
 /* shufb's control for the insertion of an element of `size` bytes at the address `ea`: the
  * bytes 0x10 to 0x1F, which take RB as it is, but for the element's place, which takes the
@@ -458,6 +333,93 @@ static sv insertion_control(sl *L, unsigned size, uam_ref ea)
         h[k] = op64(L, UAM_OP_OR, rest, op64(L, UAM_OP_LSHR, imm(L, bytes), at));
     }
     return (sv){ h[0], h[1] };
+}
+
+/* ---- registers as slots of V ops ---- */
+
+/* Did a V op of this block write register n last? */
+static bool follows(const sl *L, unsigned n) { return L->in_slot[n / 64] >> n % 64 & 1; }
+
+/* RT = operation op, on elements of w bits, of registers a, b and c, those it reads. */
+static lift_result v_op(sl *L, uam_vop_op op, unsigned w, unsigned n, unsigned rt, unsigned a, unsigned b,
+                        unsigned c)
+{
+    const unsigned src = uam_vopinfo_table[op].n_src;
+    uam_vop(L->b, op, w, n, SPU_R_OFF(rt), SPU_R_OFF(a), src > 1 ? SPU_R_OFF(b) : 0, src > 2 ? SPU_R_OFF(c) : 0,
+            false);
+    if (rt < SPU_NREGS)
+        L->in_slot[rt / 64] |= UINT64_C(1) << rt % 64;
+    return LIFT_SEQ;
+}
+
+static lift_result v_zero(sl *L, unsigned rt) { return v_op(L, UAM_V_XOR, 64, 0, rt, rt, rt, 0); }
+
+/* The complement of RT, which the V ops before it left. */
+static lift_result v_not(sl *L, unsigned rt) { return v_op(L, UAM_V_NOR, 64, 0, rt, rt, rt, 0); }
+
+/* The scratch slot with e in every element of w bits: an immediate operand. */
+static unsigned v_imm(sl *L, unsigned w, uint64_t e)
+{
+    sv_put(L, SPU_SCRATCH, sv_splat(L, w, e));
+    return SPU_SCRATCH;
+}
+
+typedef enum { LEFT, RIGHT, RIGHT_SIGN, ROTATE } shift_kind;   /* ROTATE: to the left, n < w */
+
+/* RT = register a's elements, each shifted by n. */
+static lift_result v_shift(sl *L, unsigned w, shift_kind k, unsigned rt, unsigned a, unsigned n)
+{
+    static const uam_vop_op op[] = { [LEFT] = UAM_V_SHLI, [RIGHT] = UAM_V_SHRI, [RIGHT_SIGN] = UAM_V_SARI,
+                                     [ROTATE] = UAM_V_ROTLI };
+    if (n >= w && k != RIGHT_SIGN)
+        return v_zero(L, rt);
+    return v_op(L, op[k], w, n < w ? n : w - 1, rt, a, 0, 0);
+}
+
+/* RT = register a as one integer shifted by n bytes, zeros in. */
+static lift_result v_bytes(sl *L, uam_vop_op op, unsigned rt, unsigned a, unsigned n)
+{
+    return n < 16 ? v_op(L, op, 8, n, rt, a, 0, 0) : v_zero(L, rt);
+}
+
+/* RT = the right half of each of register a's elements of w bits, with its sign. */
+static lift_result v_extend(sl *L, unsigned w, unsigned rt, unsigned a)
+{
+    v_op(L, UAM_V_SHLI, w, w / 2, rt, a, 0, 0);
+    return v_op(L, UAM_V_SARI, w, w / 2, rt, rt, 0, 0);
+}
+
+/* RT = RA op RB, with RB's complement (not_b) or the result's (not_r). */
+static lift_result logic(sl *L, spu_insn i, uam_opcode op, bool not_b, bool not_r)
+{
+    if (!follows(L, i.ra) && !follows(L, i.rb)) {
+        const sv a = sv_get(L, i.ra), b = sv_get(L, i.rb), r = sv_bitop(L, op, a, not_b ? sv_not(L, b) : b);
+        sv_put(L, i.rt, not_r ? sv_not(L, r) : r);
+        return LIFT_SEQ;
+    }
+    if (op == UAM_OP_OR && not_r)
+        return v_op(L, UAM_V_NOR, 64, 0, i.rt, i.ra, i.rb, 0);
+    if (op == UAM_OP_OR && not_b)   /* the complement of RB & ~RA */
+        v_op(L, UAM_V_ANDC, 64, 0, i.rt, i.rb, i.ra, 0);
+    else
+        v_op(L, op == UAM_OP_OR ? UAM_V_OR : op == UAM_OP_XOR ? UAM_V_XOR : not_b ? UAM_V_ANDC : UAM_V_AND, 64, 0,
+             i.rt, i.ra, i.rb, 0);
+    return not_r || (op == UAM_OP_OR && not_b) ? v_not(L, i.rt) : LIFT_SEQ;
+}
+
+/* RT = RA op the immediate in every element of w bits; of a difference, the immediate less RA. */
+static lift_result with_imm(sl *L, spu_insn i, uam_vop_op op, unsigned w)
+{
+    if (follows(L, i.ra)) {
+        const unsigned e = v_imm(L, w, (uint32_t)i.imm);
+        return op == UAM_V_SUB ? v_op(L, op, w, 0, i.rt, e, i.ra, 0)
+                               : v_op(L, op, op == UAM_V_ADD ? w : 64, 0, i.rt, i.ra, e, 0);
+    }
+    const sv a = sv_get(L, i.ra), e = sv_splat(L, w, (uint32_t)i.imm);
+    sv_put(L, i.rt, op == UAM_V_ADD ? sv_add(L, w, a, e)
+                  : op == UAM_V_SUB ? sv_sub(L, w, e, a)
+                  : sv_bitop(L, op == UAM_V_AND ? UAM_OP_AND : op == UAM_V_OR ? UAM_OP_OR : UAM_OP_XOR, a, e));
+    return LIFT_SEQ;
 }
 
 /* ---- the helpers ---- */
@@ -678,37 +640,42 @@ static lift_result lift_insn(sl *L, uint32_t word)
     }
 
     /* integer and logical (5) */
-    case SPU_OP_a:     RT(sv_add(L, 32, RA, RB));
-    case SPU_OP_ai:    RT(sv_add(L, 32, RA, sv_splat(L, 32, uimm)));
-    case SPU_OP_ah:    RT(sv_add(L, 16, RA, RB));
-    case SPU_OP_ahi:   RT(sv_add(L, 16, RA, sv_splat(L, 16, uimm)));
-    case SPU_OP_sf:    RT(sv_sub(L, 32, RB, RA));   /* RA is subtracted from the other */
-    case SPU_OP_sfi:   RT(sv_sub(L, 32, sv_splat(L, 32, uimm), RA));
-    case SPU_OP_sfh:   RT(sv_sub(L, 16, RB, RA));
-    case SPU_OP_sfhi:  RT(sv_sub(L, 16, sv_splat(L, 16, uimm), RA));
+    case SPU_OP_a:     return v_op(L, UAM_V_ADD, 32, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_ai:    return with_imm(L, i, UAM_V_ADD, 32);
+    case SPU_OP_ah:    return v_op(L, UAM_V_ADD, 16, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_ahi:   return with_imm(L, i, UAM_V_ADD, 16);
+    case SPU_OP_sf:    return v_op(L, UAM_V_SUB, 32, 0, i.rt, i.rb, i.ra, 0);   /* RA is subtracted from the other */
+    case SPU_OP_sfi:   return with_imm(L, i, UAM_V_SUB, 32);
+    case SPU_OP_sfh:   return v_op(L, UAM_V_SUB, 16, 0, i.rt, i.rb, i.ra, 0);
+    case SPU_OP_sfhi:  return with_imm(L, i, UAM_V_SUB, 16);
 #define RT_IN sv_bitop(L, UAM_OP_AND, sv_get(L, i.rt), sv_splat(L, 32, 1))   /* a carry in */
 #define ZERO  sv_splat(L, 32, 0)
 #define ONE   sv_splat(L, 32, 1)
     case SPU_OP_addx:  RT(sv_add_carry(L, RA, RB, RT_IN));
     case SPU_OP_sfx:   RT(sv_add_carry(L, sv_not(L, RA), RB, RT_IN));
-    case SPU_OP_cg:    RT(sv_carry_out(L, RA, RB, ZERO));
+    case SPU_OP_cg:    return v_op(L, UAM_V_ADDC, 32, 0, i.rt, i.ra, i.rb, 0);
     case SPU_OP_cgx:   RT(sv_carry_out(L, RA, RB, RT_IN));
-    case SPU_OP_bg:    RT(sv_carry_out(L, sv_not(L, RA), RB, ONE));   /* 1: no borrow */
+    case SPU_OP_bg:    return v_op(L, UAM_V_SUBC, 32, 0, i.rt, i.rb, i.ra, 0);   /* 1: no borrow */
     case SPU_OP_bgx:   RT(sv_carry_out(L, sv_not(L, RA), RB, RT_IN));
 #undef RT_IN
 #undef ZERO
 #undef ONE
-    case SPU_OP_mpy:   RT(sv_multiply(L, RA, 0, RB, 0, true, WHOLE));
-    case SPU_OP_mpyu:  RT(sv_multiply(L, RA, 0, RB, 0, false, WHOLE));
-    case SPU_OP_mpyi:  RT(sv_multiply(L, RA, 0, sv_splat(L, 32, uimm), 0, true, WHOLE));
-    case SPU_OP_mpyui: RT(sv_multiply(L, RA, 0, sv_splat(L, 32, uimm), 0, false, WHOLE));
-    case SPU_OP_mpya:  RT(sv_add(L, 32, sv_multiply(L, RA, 0, RB, 0, true, WHOLE), sv_get(L, i.rc)));
-    case SPU_OP_mpyh:  RT(sv_multiply(L, RA, 16, RB, 0, false, UP));
-    case SPU_OP_mpys:  RT(sv_multiply(L, RA, 0, RB, 0, true, HIGH));
-    case SPU_OP_mpyhh: RT(sv_multiply(L, RA, 16, RB, 16, true, WHOLE));
-    case SPU_OP_mpyhhu: RT(sv_multiply(L, RA, 16, RB, 16, false, WHOLE));
-    case SPU_OP_mpyhha: RT(sv_add(L, 32, sv_multiply(L, RA, 16, RB, 16, true, WHOLE), sv_get(L, i.rt)));
-    case SPU_OP_mpyhhau: RT(sv_add(L, 32, sv_multiply(L, RA, 16, RB, 16, false, WHOLE), sv_get(L, i.rt)));
+    case SPU_OP_mpy:   return v_op(L, UAM_V_MULOS, 16, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_mpyu:  return v_op(L, UAM_V_MULOU, 16, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_mpyi:  return v_op(L, UAM_V_MULOS, 16, 0, i.rt, i.ra, v_imm(L, 32, uimm), 0);
+    case SPU_OP_mpyui: return v_op(L, UAM_V_MULOU, 16, 0, i.rt, i.ra, v_imm(L, 32, uimm), 0);
+    case SPU_OP_mpya:  return v_op(L, UAM_V_MULAOS, 16, 0, i.rt, i.ra, i.rb, i.rc);
+    case SPU_OP_mpyh: {  /* the left halfword of RA in the right one's place, zeros on its left */
+        v_op(L, UAM_V_SHRI, 32, 16, SPU_SCRATCH, i.ra, 0, 0);
+        v_op(L, UAM_V_MUL, 16, 0, SPU_SCRATCH, SPU_SCRATCH, i.rb, 0);
+        return v_op(L, UAM_V_SHLI, 32, 16, i.rt, SPU_SCRATCH, 0, 0);
+    }
+    case SPU_OP_mpys:  v_op(L, UAM_V_MULOS, 16, 0, i.rt, i.ra, i.rb, 0);
+                       return v_op(L, UAM_V_SARI, 32, 16, i.rt, i.rt, 0, 0);
+    case SPU_OP_mpyhh: return v_op(L, UAM_V_MULES, 16, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_mpyhhu: return v_op(L, UAM_V_MULEU, 16, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_mpyhha: return v_op(L, UAM_V_MULAES, 16, 0, i.rt, i.ra, i.rb, i.rt);
+    case SPU_OP_mpyhhau: return v_op(L, UAM_V_MULAEU, 16, 0, i.rt, i.ra, i.rb, i.rt);
     case SPU_OP_clz:   { sv a = RA; RT(((sv){ clz_half(L, a.hi), clz_half(L, a.lo) })); }
     case SPU_OP_cntb:  { sv a = RA; RT(((sv){ count_ones_half(L, a.hi), count_ones_half(L, a.lo) })); }
     case SPU_OP_fsmb:  RT(sv_form_mask(L, 8, preferred64(L, i.ra)));
@@ -717,103 +684,101 @@ static lift_result lift_insn(sl *L, uint32_t word)
     case SPU_OP_gbb:   RT(sv_gather(L, 8, RA));
     case SPU_OP_gbh:   RT(sv_gather(L, 16, RA));
     case SPU_OP_gb:    RT(sv_gather(L, 32, RA));
-    case SPU_OP_avgb:  { sv a = RA, b = RB; RT(((sv){ average_half(L, a.hi, b.hi), average_half(L, a.lo, b.lo) })); }
+    case SPU_OP_avgb:  return v_op(L, UAM_V_AVGU, 8, 0, i.rt, i.ra, i.rb, 0);
     case SPU_OP_sumb: {   /* RB's sums in the left halfword of each word, RA's in the right one */
         sv a = RA, b = RB;
         a = (sv){ sum_bytes_half(L, a.hi), sum_bytes_half(L, a.lo) };
         b = (sv){ sum_bytes_half(L, b.hi), sum_bytes_half(L, b.lo) };
         RT(sv_bitop(L, UAM_OP_OR, a, sv_bitop(L, UAM_OP_SHL, b, sv_splat(L, 64, 16))));
     }
-    case SPU_OP_xsbh:  RT(sv_extend(L, 16, RA));
-    case SPU_OP_xshw:  RT(sv_extend(L, 32, RA));
-    case SPU_OP_xswd:  RT(sv_extend(L, 64, RA));
-    case SPU_OP_and:   RT(sv_bitop(L, UAM_OP_AND, RA, RB));
-    case SPU_OP_andc:  RT(sv_bitop(L, UAM_OP_AND, RA, sv_not(L, RB)));
-    case SPU_OP_andbi: RT(sv_bitop(L, UAM_OP_AND, RA, sv_splat(L, 8, uimm)));
-    case SPU_OP_andhi: RT(sv_bitop(L, UAM_OP_AND, RA, sv_splat(L, 16, uimm)));
-    case SPU_OP_andi:  RT(sv_bitop(L, UAM_OP_AND, RA, sv_splat(L, 32, uimm)));
-    case SPU_OP_or:    RT(sv_bitop(L, UAM_OP_OR, RA, RB));
-    case SPU_OP_orc:   RT(sv_bitop(L, UAM_OP_OR, RA, sv_not(L, RB)));
-    case SPU_OP_orbi:  RT(sv_bitop(L, UAM_OP_OR, RA, sv_splat(L, 8, uimm)));
-    case SPU_OP_orhi:  RT(sv_bitop(L, UAM_OP_OR, RA, sv_splat(L, 16, uimm)));
-    case SPU_OP_ori:   RT(sv_bitop(L, UAM_OP_OR, RA, sv_splat(L, 32, uimm)));
+    case SPU_OP_xsbh:  return v_extend(L, 16, i.rt, i.ra);
+    case SPU_OP_xshw:  return v_extend(L, 32, i.rt, i.ra);
+    case SPU_OP_xswd:  return v_extend(L, 64, i.rt, i.ra);
+    case SPU_OP_and:   return logic(L, i, UAM_OP_AND, false, false);
+    case SPU_OP_andc:  return logic(L, i, UAM_OP_AND, true, false);
+    case SPU_OP_andbi: return with_imm(L, i, UAM_V_AND, 8);
+    case SPU_OP_andhi: return with_imm(L, i, UAM_V_AND, 16);
+    case SPU_OP_andi:  return with_imm(L, i, UAM_V_AND, 32);
+    case SPU_OP_or:    return logic(L, i, UAM_OP_OR, false, false);
+    case SPU_OP_orc:   return logic(L, i, UAM_OP_OR, true, false);
+    case SPU_OP_orbi:  return with_imm(L, i, UAM_V_OR, 8);
+    case SPU_OP_orhi:  return with_imm(L, i, UAM_V_OR, 16);
+    case SPU_OP_ori:   return with_imm(L, i, UAM_V_OR, 32);
     case SPU_OP_orx: {   /* the four words ORed, in the preferred slot */
         sv a = RA;
         uam_ref d = op64(L, UAM_OP_OR, a.hi, a.lo);
         d = op64(L, UAM_OP_OR, d, op64(L, UAM_OP_SHL, d, imm(L, 32)));
         RT(((sv){ .hi = op64(L, UAM_OP_AND, d, imm(L, UINT64_C(0xFFFFFFFF00000000))), .lo = imm(L, 0) }));
     }
-    case SPU_OP_xor:   RT(sv_bitop(L, UAM_OP_XOR, RA, RB));
-    case SPU_OP_xorbi: RT(sv_bitop(L, UAM_OP_XOR, RA, sv_splat(L, 8, uimm)));
-    case SPU_OP_xorhi: RT(sv_bitop(L, UAM_OP_XOR, RA, sv_splat(L, 16, uimm)));
-    case SPU_OP_xori:  RT(sv_bitop(L, UAM_OP_XOR, RA, sv_splat(L, 32, uimm)));
-    case SPU_OP_nand:  RT(sv_not(L, sv_bitop(L, UAM_OP_AND, RA, RB)));
-    case SPU_OP_nor:   RT(sv_not(L, sv_bitop(L, UAM_OP_OR, RA, RB)));
-    case SPU_OP_eqv:   RT(sv_not(L, sv_bitop(L, UAM_OP_XOR, RA, RB)));
-    case SPU_OP_selb: {   /* RB where RC has a 1, RA elsewhere */
-        sv a = RA, c = sv_get(L, i.rc);
-        RT(sv_bitop(L, UAM_OP_XOR, a, sv_bitop(L, UAM_OP_AND, sv_bitop(L, UAM_OP_XOR, a, RB), c)));
-    }
-
-    case SPU_OP_absdb: case SPU_OP_shufb:
-        return helper(L, SPU_HELPER_DATA, i);
+    case SPU_OP_xor:   return logic(L, i, UAM_OP_XOR, false, false);
+    case SPU_OP_xorbi: return with_imm(L, i, UAM_V_XOR, 8);
+    case SPU_OP_xorhi: return with_imm(L, i, UAM_V_XOR, 16);
+    case SPU_OP_xori:  return with_imm(L, i, UAM_V_XOR, 32);
+    case SPU_OP_nand:  return logic(L, i, UAM_OP_AND, false, true);
+    case SPU_OP_nor:   return logic(L, i, UAM_OP_OR, false, true);
+    case SPU_OP_eqv:   return logic(L, i, UAM_OP_XOR, false, true);
+    case SPU_OP_selb:  return v_op(L, UAM_V_SEL, 64, 0, i.rt, i.ra, i.rb, i.rc);
+    case SPU_OP_absdb: return v_op(L, UAM_V_ABSDU, 8, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_shufb: return v_op(L, UAM_V_PERM, 8, UAM_V_CONSTANTS, i.rt, i.ra, i.rb, i.rc);
 
     /* shift and rotate (6). The counts are the low bits of a register or an immediate, those
      * of the right shifts ("rotate and mask") negated first */
 #define COUNT(mask)     op64(L, UAM_OP_AND, preferred64(L, i.rb), imm(L, mask))
 #define NEG_COUNT(mask) op64(L, UAM_OP_AND, op64(L, UAM_OP_SUB, imm(L, 0), COUNT(mask)), imm(L, mask))
 #define BYTES(n)        op64(L, UAM_OP_SHL, n, imm(L, 3))
-    case SPU_OP_shlh: case SPU_OP_roth: case SPU_OP_rothm: case SPU_OP_rotmah:
-        return helper(L, SPU_HELPER_DATA, i);
-    case SPU_OP_shlhi:   RT(sv_shift(L, 16, LEFT, RA, uimm & 31));
-    case SPU_OP_shl:     RT(sv_shift_words(L, LEFT, RA, RB));
-    case SPU_OP_shli:    RT(sv_shift(L, 32, LEFT, RA, uimm & 63));
-    case SPU_OP_rothi:   RT(sv_shift(L, 16, ROTATE, RA, uimm & 15));
-    case SPU_OP_rot:     RT(sv_shift_words(L, ROTATE, RA, RB));
-    case SPU_OP_roti:    RT(sv_shift(L, 32, ROTATE, RA, uimm & 31));
-    case SPU_OP_rothmi:  RT(sv_shift(L, 16, RIGHT, RA, (0 - uimm) & 31));
-    case SPU_OP_rotm:    RT(sv_shift_words(L, RIGHT, RA, RB));
-    case SPU_OP_rotmi:   RT(sv_shift(L, 32, RIGHT, RA, (0 - uimm) & 63));
-    case SPU_OP_rotmahi: RT(sv_shift(L, 16, RIGHT_SIGN, RA, (0 - uimm) & 31));
-    case SPU_OP_rotma:   RT(sv_shift_words(L, RIGHT_SIGN, RA, RB));
-    case SPU_OP_rotmai:  RT(sv_shift(L, 32, RIGHT_SIGN, RA, (0 - uimm) & 63));
+    case SPU_OP_shlh:    return v_op(L, UAM_V_SHL, 16, UAM_V_MODULO_2W, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_roth:    return v_op(L, UAM_V_ROTL, 16, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_rothm:   return v_op(L, UAM_V_SHR, 16, UAM_V_NEGATED_2W, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_rotmah:  return v_op(L, UAM_V_SAR, 16, UAM_V_NEGATED_2W, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_shlhi:   return v_shift(L, 16, LEFT, i.rt, i.ra, uimm & 31);
+    case SPU_OP_shl:     return v_op(L, UAM_V_SHL, 32, UAM_V_MODULO_2W, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_shli:    return v_shift(L, 32, LEFT, i.rt, i.ra, uimm & 63);
+    case SPU_OP_rothi:   return v_shift(L, 16, ROTATE, i.rt, i.ra, uimm & 15);
+    case SPU_OP_rot:     return v_op(L, UAM_V_ROTL, 32, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_roti:    return v_shift(L, 32, ROTATE, i.rt, i.ra, uimm & 31);
+    case SPU_OP_rothmi:  return v_shift(L, 16, RIGHT, i.rt, i.ra, (0 - uimm) & 31);
+    case SPU_OP_rotm:    return v_op(L, UAM_V_SHR, 32, UAM_V_NEGATED_2W, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_rotmi:   return v_shift(L, 32, RIGHT, i.rt, i.ra, (0 - uimm) & 63);
+    case SPU_OP_rotmahi: return v_shift(L, 16, RIGHT_SIGN, i.rt, i.ra, (0 - uimm) & 31);
+    case SPU_OP_rotma:   return v_op(L, UAM_V_SAR, 32, UAM_V_NEGATED_2W, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_rotmai:  return v_shift(L, 32, RIGHT_SIGN, i.rt, i.ra, (0 - uimm) & 63);
 
     case SPU_OP_shlqbi:    RT(sv_quad_shift(L, true, RA, COUNT(7)));
     case SPU_OP_shlqbii:   RT(sv_quad_shift(L, true, RA, imm(L, uimm & 7)));
     case SPU_OP_shlqby:    RT(sv_quad_shift(L, true, RA, BYTES(COUNT(31))));
-    case SPU_OP_shlqbyi:   RT(sv_quad_shift(L, true, RA, imm(L, (uimm & 31) * 8)));
+    case SPU_OP_shlqbyi:   return v_bytes(L, UAM_V_BSHL, i.rt, i.ra, uimm & 31);
     case SPU_OP_shlqbybi:  RT(sv_quad_shift(L, true, RA, COUNT(31 * 8)));
     case SPU_OP_rotqbi:    RT(sv_quad_rotate(L, RA, COUNT(7)));
     case SPU_OP_rotqbii:   RT(sv_quad_rotate(L, RA, imm(L, uimm & 7)));
     case SPU_OP_rotqby:    RT(sv_quad_rotate(L, RA, BYTES(COUNT(15))));
-    case SPU_OP_rotqbyi:   RT(sv_quad_rotate(L, RA, imm(L, (uimm & 15) * 8)));
+    case SPU_OP_rotqbyi:   return v_op(L, UAM_V_CONCAT, 8, uimm & 15, i.rt, i.ra, i.ra, 0);
     case SPU_OP_rotqbybi:  RT(sv_quad_rotate(L, RA, COUNT(15 * 8)));
     case SPU_OP_rotqmbi:   RT(sv_quad_shift(L, false, RA, NEG_COUNT(7)));
     case SPU_OP_rotqmbii:  RT(sv_quad_shift(L, false, RA, imm(L, (0 - uimm) & 7)));
     case SPU_OP_rotqmby:   RT(sv_quad_shift(L, false, RA, BYTES(NEG_COUNT(31))));
-    case SPU_OP_rotqmbyi:  RT(sv_quad_shift(L, false, RA, imm(L, ((0 - uimm) & 31) * 8)));
+    case SPU_OP_rotqmbyi:  return v_bytes(L, UAM_V_BSHR, i.rt, i.ra, (0 - uimm) & 31);
     case SPU_OP_rotqmbybi: RT(sv_quad_shift(L, false, RA, NEG_COUNT(31 * 8)));
 #undef COUNT
 #undef NEG_COUNT
 #undef BYTES
 
     /* compares (7) */
-    case SPU_OP_ceqb:   RT(sv_equal(L, 8, RA, RB));
-    case SPU_OP_ceqbi:  RT(sv_equal(L, 8, RA, sv_splat(L, 8, uimm)));
-    case SPU_OP_ceqh:   RT(sv_equal(L, 16, RA, RB));
-    case SPU_OP_ceqhi:  RT(sv_equal(L, 16, RA, sv_splat(L, 16, uimm)));
+    case SPU_OP_ceqb:   return v_op(L, UAM_V_CMPEQ, 8, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_ceqbi:  return v_op(L, UAM_V_CMPEQ, 8, 0, i.rt, i.ra, v_imm(L, 8, uimm), 0);
+    case SPU_OP_ceqh:   return v_op(L, UAM_V_CMPEQ, 16, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_ceqhi:  return v_op(L, UAM_V_CMPEQ, 16, 0, i.rt, i.ra, v_imm(L, 16, uimm), 0);
     case SPU_OP_ceq:    RT(sv_compare_words(L, UAM_OP_EQ, RA, RB));
     case SPU_OP_ceqi:   RT(sv_compare_words(L, UAM_OP_EQ, RA, sv_splat(L, 32, uimm)));
-    case SPU_OP_cgtb:   RT(sv_greater_s(L, 8, RA, RB));
-    case SPU_OP_cgtbi:  RT(sv_greater_s(L, 8, RA, sv_splat(L, 8, uimm)));
-    case SPU_OP_cgth:   RT(sv_greater_s(L, 16, RA, RB));
-    case SPU_OP_cgthi:  RT(sv_greater_s(L, 16, RA, sv_splat(L, 16, uimm)));
+    case SPU_OP_cgtb:   return v_op(L, UAM_V_CMPGTS, 8, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_cgtbi:  return v_op(L, UAM_V_CMPGTS, 8, 0, i.rt, i.ra, v_imm(L, 8, uimm), 0);
+    case SPU_OP_cgth:   return v_op(L, UAM_V_CMPGTS, 16, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_cgthi:  return v_op(L, UAM_V_CMPGTS, 16, 0, i.rt, i.ra, v_imm(L, 16, uimm), 0);
     case SPU_OP_cgt:    RT(sv_compare_words(L, UAM_OP_SLT, RA, RB));
     case SPU_OP_cgti:   RT(sv_compare_words(L, UAM_OP_SLT, RA, sv_splat(L, 32, uimm)));
-    case SPU_OP_clgtb:  RT(sv_greater_u(L, 8, RA, RB));
-    case SPU_OP_clgtbi: RT(sv_greater_u(L, 8, RA, sv_splat(L, 8, uimm)));
-    case SPU_OP_clgth:  RT(sv_greater_u(L, 16, RA, RB));
-    case SPU_OP_clgthi: RT(sv_greater_u(L, 16, RA, sv_splat(L, 16, uimm)));
+    case SPU_OP_clgtb:  return v_op(L, UAM_V_CMPGTU, 8, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_clgtbi: return v_op(L, UAM_V_CMPGTU, 8, 0, i.rt, i.ra, v_imm(L, 8, uimm), 0);
+    case SPU_OP_clgth:  return v_op(L, UAM_V_CMPGTU, 16, 0, i.rt, i.ra, i.rb, 0);
+    case SPU_OP_clgthi: return v_op(L, UAM_V_CMPGTU, 16, 0, i.rt, i.ra, v_imm(L, 16, uimm), 0);
     case SPU_OP_clgt:   RT(sv_compare_words(L, UAM_OP_ULT, RA, RB));
     case SPU_OP_clgti:  RT(sv_compare_words(L, UAM_OP_ULT, RA, sv_splat(L, 32, uimm)));
 

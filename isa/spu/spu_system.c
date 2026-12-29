@@ -445,8 +445,6 @@ static void spu_restore(uam_cpu *cpu, uam_state_reader *r)
 }
 
 static const uam_helper_desc helper_descs[SPU_HELPER__COUNT] = {
-    [SPU_HELPER_DATA] = { .name = "spu.data", .n_args = 1, .arg_width = { 64 },
-                          .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_data },
     [SPU_HELPER_FP]   = { .name = "spu.fp", .n_args = 1, .arg_width = { 64 },
                           .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE, .fn = spu_helper_fp },
     [SPU_HELPER_FP64] = { .name = "spu.fp64", .n_args = 1, .arg_width = { 64 },
@@ -461,6 +459,8 @@ const uam_isa uam_isa_spu = {
     .addr_width     = 32,
     .byte_order     = UAM_ORDER_BIG,
     .regfile_size   = SPU_REGFILE_SIZE,
+    .regfile_scratch = 16,   /* SPU_SCRATCH */
+    .profiles       = UAM_PROFILE_V,
     .regs           = spu_regs,
     .n_regs         = UAM_ARRAY_LEN(spu_regs),
     .helpers        = { helper_descs, SPU_HELPER__COUNT },
