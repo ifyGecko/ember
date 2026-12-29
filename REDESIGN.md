@@ -13305,9 +13305,14 @@ What the stages find and leave, each entry saying how it is known (seen, read, n
 - **A message's time in a log is its arrival,** and a log's entries of one machine must not go
   back in time: S7 writes a message handed over at once when it arrives, not when it is handed
   over, or a console entry between the two makes the log unreadable. *(read)*
-- **A change one tick late under `--plug` on a cycle clock** where an instruction spans the tick:
-  the instrument asks a tick ahead (25.19, S2). A request a device makes is not affected.
-  *(read)*
+- **A recording of a world ended by the monitor's `quit` has no bound,** where SIGINT gives it one:
+  its machines stand where host timing left them and the log closes at the earliest's time. The
+  replay of a world with a busy machine then does not end by itself. No slot is needed, nor an
+  entry: older than S3, found by its world test. *(seen)*
+- **A change asked for as a recording ends, of a machine whose harts all wait with nothing
+  armed:** the closing record holds its time among the pending ones and not that the machine
+  waits, so the replay stops at the log's end by its time limit and not as the recording did
+  (a deadlock). The digests agree. *(read)*
 - **A figure for four busy harts** (19.15's note) needs an image with a stack and data per
   hart. *(read)*
 - **`--quantum 3` and `4` can livelock a load-reserved / store-conditional loop too**, where
@@ -13414,7 +13419,7 @@ world, and this section's commit).
    tick 0 or 1 is the first tick. A snapshot taken with it is resumed with the same options; one
    taken without takes whatever is given, ticks it is past left out with a line. Where a hart runs on
    a cycle clock, an instruction that spans the tick before and the tick itself makes the change
-   land a tick late, the same in every run. `--trace slot` prints a line a change, and is in
+   land late, the same in every run: by one instruction (S3, below, item 7). `--trace slot` prints a line a change, and is in
    `--trace all`.
 7. *Recording.* A change made in the run is in no log: a recording of `slottest` with `--plug` has
    no entry for it, and its replay with the same options agrees in every digest, interpreter
@@ -13441,3 +13446,58 @@ world, and this section's commit).
     bench missed. Built with gcc and clang without a warning; the slot rows clean under the
     address and undefined-behaviour sanitizers, the threaded ones under the thread sanitizer.
     Ten changes that break the switching, the save or the restore were each caught.
+
+**S3** (2026-12-28, ABI 97, snapshot format 6, record log format 4; commits `f946d99` a defect
+found on the way, `14ef970` the change and the log, `083ec8a` the monitor's command, `7d364a9` the
+cycle clock's rule, and this section's commit).
+
+1. *The interface* is 25.3's `uam_slot_change`. Beside it `uam_slot_asked`: a change asked for and not
+   entered yet. A second one before the first has entered takes its place and keeps its tick; a
+   request of the run's that stands is left standing, and one for the same tick is made first.
+2. *How it enters.* With a recorder and without one alike: at the tick after the one its machine's
+   clock shows when it is asked for, from a host timer of the class `UAM_TIMER_ORDER_INPUT`, so
+   as the last thing of that tick; on a cycle clock at the first instruction boundary at or after
+   it. No snapshot holds it, a restore drops it. A machine asleep in a world of several has no
+   armed timer for it (the others may have run past its clock): the world wakes the machine as
+   for a console's input, and it enters the tick after the time it is woken at. A world run that
+   ends first, or a window access that brings the machine forward, does the same.
+3. *The log.* Every slot of the world is a source of class 16, watched or not; a change is an entry
+   of tag 3 at the tick it was made at, one that changes nothing too. Its place,
+   `replay/slot:NAME`, is written once it has entered something, after the streams' places in the
+   order of the sources, whichever changed first. A replay enters it from the timer its streams'
+   entries use. A change asked for after `uam_recorder_end` enters and is in no log.
+4. *Refusals.* 25.9's for threads holds for a world whose runner is the threaded one, between its runs
+   too. Beside it: a machine whose replay follows its log (one that diverged takes changes
+   again), a recorder told to stop its input, a world not sealed, a device that is no occupant. A
+   replay refuses a slot the world lacks, one missing in the log, an occupant of another name at
+   the entry's number, and a change that stands when it begins.
+5. *The monitor.* `slot [[MACHINE/]NAME [OCCUPANT|-]]`; the reply is `tick: N`, or `tick: wake`. It is
+   input, not a write: made and logged while recording; during a replay it ends the replay as
+   diverged (`uam_record_tool_input`), then is made.
+6. *Found on the way, fixed* (`f946d99`): in a world of several, a machine that waits with
+   nothing armed read its host input at the time it had fallen asleep at when a bounded run ended
+   or a cross wire's change woke it. The input entered behind the others, what it did in answer
+   reached them late, and the replay's digests differed: about one in some hundreds of the
+   recordings of that shape in `test_record`, once its sleeper really slept. No slot is needed.
+   Such a machine now waits on first, no further than what is armed on it and than a message can
+   still reach it, and the host is not looked at in that stretch
+   ([`docs/world.md`](docs/world.md)).
+7. *A change on a cycle clock* (25.18's open point, settled by `test_plug`): `--plug`'s timer for tick T
+   fires at the first instruction boundary at or after T - 1, and the request it makes is carried
+   out at the next. So the change is made at T where an instruction ends at T - 1, and one
+   instruction late where one spans both ticks. It is the same in every run: interpreter and JIT,
+   cut at every tick, resumed from a snapshot at any, recorded and replayed. The exact tick is
+   checked on one hart; for two harts in rounds and for a bus-timed hart, that it is not before T
+   and the same everywhere.
+8. *Tests.* `test_slot`, `test_record` (hands and guests change slots at every shape; a log its recorder
+   wrote cut anywhere and with every byte changed), `test_plug` (new), `record-tools`, `world-monitor`.
+   Six planted faults were each caught: the change a tick late on replay, the entry left out of
+   the place on either side, the monitor's change made as a request, and item 6's two halves put
+   back (these two only by `test_record 1000`, which is run by hand).
+9. *Gates.* The full suite 850 (`plug` is the new one) and the one expected failure; the repeat sets,
+   `slot`, `world`, `kept`, `places`, `cut`, `fuzz`, `threads-long` and `test_record 1000` without a
+   failure; the generated code identical to `3cb9d5c`'s and the base set's differences those
+   before S3, `rv32-slot`'s new row apart; against `a98899c` the base set is identical; skills 198.
+   An entry costs a recorder 21.2 ns over a plain one (median of five runs, load below 3, bar 30).
+   No bar of the world bench missed. The tests this stage touched are clean under the address
+   and undefined-behaviour sanitizers, `test_record` and the world's under the thread sanitizer.
