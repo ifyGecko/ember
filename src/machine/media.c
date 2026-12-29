@@ -28,6 +28,7 @@ typedef struct uam_drive {
     uam_media        *pub;
     uam_device       *dev;
     char             *name;     /* DEVICE.DRIVE */
+    uint32_t          mark;     /* what leads its state: MARK + its number among dev's drives */
     uint32_t          sector_size;
     uam_media_done    done;
     uam_media_changed changed;
@@ -47,8 +48,9 @@ typedef struct uam_drive {
     struct uam_drive *next;     /* on the machine's list */
 } uam_drive;
 
-/* What leads a drive's state where there is something to say. A store's own state begins with
- * its sector size, a power of two, which this is not. */
+/* What leads the state of a device's first drive where there is something to say, of its second
+ * one more, and so on. A store's own state begins with its sector size, a power of two up to
+ * 8 KiB, which none of them is; and a drive that wrote nothing is not taken for the next. */
 #define MARK UINT32_C(0x4944454D)   /* "MEDI" */
 
 static uam_machine *machine_of(const uam_drive *d) { return d->dev->brick.machine; }
@@ -334,6 +336,9 @@ void uam_media_init(uam_media *m, uam_device *dev, const char *drive, uint32_t s
     }
     d->pub = m;
     d->dev = dev;
+    d->mark = MARK;
+    for (const uam_drive *o = mach->drives; o; o = o->next)
+        d->mark += o->dev == dev;
     d->sector_size = sector_size;
     d->done = done;
     d->changed = changed;
@@ -436,14 +441,14 @@ void uam_machine_drives_free(uam_machine *m)
 
 /* ---- state -------------------------------------------------------------------------------------- */
 
-/* A drive whose state may be its medium's alone, which a reader tells from a marked one by the
- * first word: of one medium, which writes something. */
-static bool may_be_bare(const uam_drive *d) { return d->n_media == 1 && d->media[0]->ops->save; }
+/* A drive whose state may be its medium's alone, which may be nothing (a read-only store's, or no
+ * medium at all). A reader tells it from a marked one by the first word. */
+static bool may_be_bare(const uam_drive *d) { return d->n_media <= 1; }
 
-/* Nothing to say but that: the medium is in, and nothing asked for. */
+/* Nothing to say but that: the medium is in, if there is one, and nothing asked for. */
 static bool at_rest(const uam_drive *d)
 {
-    return may_be_bare(d) && d->in && !d->chg.pending && !d->n;
+    return may_be_bare(d) && d->in == d->n_media && !d->chg.pending && !d->n;
 }
 
 void uam_media_save(uam_media *m, uam_state_writer *w)
@@ -452,7 +457,7 @@ void uam_media_save(uam_media *m, uam_state_writer *w)
     if (!d)
         return;
     if (!at_rest(d)) {
-        uam_state_put_u32(w, MARK);
+        uam_state_put_u32(w, d->mark);
         uam_state_put_u32(w, d->n_media);
         uam_state_put_u32(w, d->names);
         uam_state_put_u32(w, d->in);
@@ -510,7 +515,7 @@ static bool restore_req(uam_drive *d, uam_state_reader *r)
 
 static void restore_marked(uam_drive *d, uam_state_reader *r)
 {
-    uam_state_expect_u32(r, MARK, "a drive's state");
+    uam_state_expect_u32(r, d->mark, "a drive's state");
     uam_state_expect_u32(r, d->n_media, "media");
     uam_state_expect_u32(r, d->names, "the names of the media");
     const uint32_t in = uam_state_get_u32(r);
@@ -534,14 +539,14 @@ void uam_media_restore(uam_media *m, uam_state_reader *r)
         return;
     timer_off(d);
     d->n = 0;
-    if (!may_be_bare(d) || uam_state_peek_u32_(r) == MARK) {
+    if (!may_be_bare(d) || uam_state_peek_u32_(r) == d->mark) {
         restore_marked(d, r);
     } else {
         uam_change_forget(&d->chg);   /* asked of the run that is undone */
         uam_clock_cancel(&machine_of(d)->clock, &d->chg.t);
         d->chg.pending = false;
         d->chg.want = 0;
-        set_in(d, 1);
+        set_in(d, d->n_media);
     }
     for (uint32_t k = 0; k < d->n_media; k++)
         uam_blockdev_load(d->media[k], r);

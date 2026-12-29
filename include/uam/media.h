@@ -53,9 +53,10 @@
  * request for a change that stands and the requests waiting, a write's data among them; then
  * what was written to every declared medium (uam_blockdev_save), in or out. Where one medium is
  * declared, it is in and nothing waits, that is the bytes of a controller that calls
- * uam_blockdev_save itself. A restore calls neither `done` nor `changed`: the device restores
- * its own state. It costs next to nothing where no medium was written to since the snapshot;
- * else what the snapshot holds of a medium written to is put back, sector by sector. A drive of
+ * uam_blockdev_save itself (none, of a store that keeps nothing in memory); a drive with no
+ * medium declared writes nothing. A restore calls neither `done` nor `changed`: the device
+ * restores its own state. It costs next to nothing where no medium was written to since the
+ * snapshot; else what the snapshot holds of a medium written to is put back, sector by sector. A drive of
  * several media refuses the snapshot of one whose media have other names or another order.
  *
  * Dependencies: blockdev.h, device.h, state.h.
