@@ -731,6 +731,7 @@ void uam_machine_destroy(uam_machine *m)
     uam_machine_crossings_fini(m);   /* its crossing queues (crossing.c) */
     uam_machine_slots_free(m);
     uam_subs_free(&m->i2c_obs);
+    uam_subs_free(&m->spi_obs);
     m->n_wires = 0;
     m->bricks = m->bricks_last = m->sealed_upto = NULL;
     for (uint32_t i = 0; i < m->n_joins; i++) {

@@ -603,6 +603,7 @@ struct uam_machine {
     uint32_t           n_slots;
     uam_subs           slot_obs;
     uam_subs           i2c_obs;     /* who is told of its I2C buses' calls (i2c.c) */
+    uam_subs           spi_obs;     /* and its SPI buses' (spi.c) */
 };
 
 /* Slots (slot.c). Sealing: once every join is carried out, the initial occupants' regions

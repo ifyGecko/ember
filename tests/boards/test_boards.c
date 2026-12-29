@@ -67,6 +67,11 @@
  * slot "i2cslot" at a position of the bus, with "mem1" (in at power-on) and "mem2", both at
  * 0x51 (i2c_dev.h). The slot's control "i2cslotctl" is at 0x10071000, its interrupt PLIC
  * source 24. The firmware is tests/firmware/i2ctest.c.
+ * -o spi=1 places an SPI bus "spi0" (uam/spi.h) with a controller "spictl" at 0x10080000, its
+ * interrupt PLIC source 25; the memories "smem0" and "smem3"; and a slot "spislot" at a
+ * position of the bus, with "smem1" (in at power-on) and "smem2" (spi_dev.h). The slot's
+ * control "spislotctl" is at 0x10081000, its interrupt PLIC source 26; its output "hold" is
+ * the pin that selects smem3. The firmware is tests/firmware/spitest.c.
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
@@ -121,6 +126,7 @@
 
 #include "card.h"
 #include "i2c_dev.h"
+#include "spi_dev.h"
 #include "test_boards.h"
 #include "tone.h"
 
@@ -867,6 +873,33 @@ static uam_status i2c_add(uam_machine *m, const uam_board_config *cfg, const cha
     return uam_wire_named(m, "i2cslot:present", "i2cslotctl:present");
 }
 
+/* -o PREFIXspi=1: an SPI bus, its controller, memories and a slot at one of its positions
+ * (spi_dev.h), with the slot's control, a pin of which selects position 2. */
+#define RV32TEST_SPICTL_BASE     UINT64_C(0x10080000)
+#define RV32TEST_SPISLOTCTL_BASE UINT64_C(0x10081000)
+
+static uam_status spi_add(uam_machine *m, const uam_board_config *cfg, const char *prefix,
+                          const char *board)
+{
+    bool on;
+    uam_status st = asked(cfg, prefix, "spi", board, &on);
+    if (!on)
+        return st;
+    uam_space *space = uam_machine_space(m);
+    uam_slot *s = test_spi_add(m);
+    uam_device *ctl = s ? test_slotctl_create(m, "spislotctl", s) : NULL;
+    if (!ctl)
+        return UAM_ERR_INVALID;
+    if ((st = uam_space_map_device(space, uam_brick_device(uam_machine_find(m, "spictl")),
+                                   RV32TEST_SPICTL_BASE, TEST_SPICTL_SIZE, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, ctl, RV32TEST_SPISLOTCTL_BASE, 0x100, NULL)) != UAM_OK
+        || (st = uam_wire_named(m, "spictl:irq", "plic:in25")) != UAM_OK
+        || (st = uam_wire_named(m, "spislotctl:irq", "plic:in26")) != UAM_OK
+        || (st = uam_wire_named(m, "spislotctl:hold", "spi0:select2")) != UAM_OK)
+        return st;
+    return uam_wire_named(m, "spislot:present", "spislotctl:present");
+}
+
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
@@ -924,7 +957,8 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
     if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK
         || (st = kbd_add(w, m, cfg, "", "rv32-test")) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK
         || (st = window_add(m, cfg)) != UAM_OK || (st = slot_add(m, cfg, "", "rv32-test")) != UAM_OK
-        || (st = i2c_add(m, cfg, "", "rv32-test")) != UAM_OK)
+        || (st = i2c_add(m, cfg, "", "rv32-test")) != UAM_OK
+        || (st = spi_add(m, cfg, "", "rv32-test")) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
 }
@@ -939,7 +973,8 @@ const uam_board test_board_rv32 = {
                    "an 8042 keyboard controller taking the board's input (--input), and with "
                    "-o window=1 two windows a register places, and with -o slot=1 a slot "
                    "\"slot0\" for the cards card and card2, and with -o i2c=1 an I2C bus "
-                   "\"i2c0\" with memories and a slot at a position (tests only)",
+                   "\"i2c0\", with -o spi=1 an SPI bus \"spi0\", each with memories and a slot "
+                   "at a position (tests only)",
     .build = rv32_test_build,
 };
 
@@ -1219,7 +1254,7 @@ const uam_board test_board_rv32_domain = {
  * -o M/kbd=1 places rv32-test's 8042 in machine M, at its addresses, taking the world's
  * input stream "/input" (uam-run --input FILE; one machine can). Its firmware is kbdtest.c.
  * -o M/slot=1 puts rv32-test's slot0, its two cards and its slot control in machine M, and
- * -o M/i2c=1 its I2C bus with what is on it.
+ * -o M/i2c=1 its I2C bus with what is on it, -o M/spi=1 its SPI bus.
  *
  * "rv32-mips-pair-test": machine rv as a's above, and machine mips, a big-endian MIPS32
  * at 80 MHz (rv at 100 MHz): 1 MiB of RAM at physical 0, the finisher at 0x00100000, the
@@ -1461,7 +1496,8 @@ static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const cha
     if ((st = vga_mmio_add(m, cfg, prefix, board)) != UAM_OK
         || (st = kbd_add(w, m, cfg, prefix, board)) != UAM_OK
         || (st = slot_add(m, cfg, prefix, board)) != UAM_OK
-        || (st = i2c_add(m, cfg, prefix, board)) != UAM_OK)
+        || (st = i2c_add(m, cfg, prefix, board)) != UAM_OK
+        || (st = spi_add(m, cfg, prefix, board)) != UAM_OK)
         return st;
     return pair_image(board, m, h, cfg);
 }

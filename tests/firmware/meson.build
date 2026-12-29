@@ -3,8 +3,8 @@
 # machines of the test boards of several machines (pairtest.c, and fuzzpair.c for the fuzz
 # harness on one), a machine that sleeps until console input comes (echotest.c), a
 # guest reading an 8042 keyboard controller (kbdtest.c), one moving windows at run time
-# (windowtest.c), one changing what is in a slot (slottest.c) and one driving an I2C bus
-# (i2ctest.c).
+# (windowtest.c), one changing what is in a slot (slottest.c), one driving an I2C bus
+# (i2ctest.c) and one an SPI bus (spitest.c).
 # Any riscv64 GCC works (rv64 toolchains build rv32 freestanding code fine).
 
 rv_prefixes = get_option('riscv_cross') != '' ? [get_option('riscv_cross')] : [
@@ -32,7 +32,7 @@ if have_rv
     'irqtarget': 'start.S', 'heaptarget': 'start.S', 'consoletest': 'start.S',
     'smptest': 'smpstart.S', 'linktest': 'start.S', 'domaintest': 'smpstart.S',
     'echotest': 'start.S', 'kbdtest': 'start.S', 'windowtest': 'start.S',
-    'slottest': 'start.S', 'i2ctest': 'start.S',
+    'slottest': 'start.S', 'i2ctest': 'start.S', 'spitest': 'start.S',
   }
     fw_rv += {name: custom_target('rv32-' + name,
       output: name + '.elf',
