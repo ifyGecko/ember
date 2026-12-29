@@ -2179,7 +2179,8 @@ static bool world_own(const char *name)
  * themselves, and (strip) those whose names are the machine's own ways in and out. */
 static bool first_named(const char *cmd, bool *strip)
 {
-    static const char *const keep[] = { "bricks", "dev", "lines", "ports", "irq", "reset" };
+    static const char *const keep[] = { "bricks", "dev", "lines", "ports", "irq", "reset",
+                                        "slot" };
     static const char *const cut[] = { "send", "expect", "tap", "input" };
     *strip = false;
     for (size_t i = 0; i < UAM_ARRAY_LEN(keep); i++)

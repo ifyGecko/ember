@@ -13,6 +13,13 @@ rv32-test with echotest.elf (asleep until console input wakes it; 'q' ends it, s
   monitor record  --record under --monitor: "write" refused (naming the recorder), "x" free;
                   the recording replays and agrees
   monitor replay  --replay under --monitor: "write" ends the replay as diverged, exit 133
+  slot            the same guest with a slot (-o slot=1) changed with the monitor's "slot",
+                  stopped and asleep, recorded: a change is input, taken and logged; "slot"
+                  lists; the recording replays on the interpreter and the JIT, and from a
+                  snapshot saved between the changes; the same commands without a recorder
+                  change the same at the same ticks; what the command refuses
+  slot replay     "slot" during a replay ends it as diverged (exit 133) and is made; one that
+                  names nothing leaves the replay alone
 """
 import os
 import random
@@ -196,6 +203,66 @@ mrc, mout = mon_cmd(sock, "write 0x80001000 w4 7; cont")
 rc, out, err = finish(p, b"")
 check(rc == 133 and "diverged" in err and "by the monitor" in err,
       "monitor replay: the write ended the replay as diverged, exit %d: %s" % (rc, err[-300:]))
+
+# slot
+slog, snap = os.path.join(tmp, "s.log"), os.path.join(tmp, "s.snap")
+opts = ["-o", "slot=1", "--trace", "slot"]
+
+
+def slot_session(extra):
+    """The changes of one session: the runner's exit status, what it said, the changes' lines."""
+    q, at = mon_launch(opts + extra, subprocess.PIPE)
+    status, said = mon_cmd(at, "slot; slot slot0 card2; slot slot0; break list")
+    check(status == 0 and "slot0 in=card occupants=card,card2" in said and "tick: 1" in said
+          and "asked=card2@1" in said, "slot, stopped%s: %s" % (extra[:1], said.strip()[-300:]))
+    for cmd, want in (("slot slot0 nix", "nix is not one of slot0's occupants"),
+                      ("slot nix -", "nix"), ("slot plic -", "plic is no slot of machine main"),
+                      ("slot slot0 - -", "slot [[MACHINE/]NAME [OCCUPANT|-]]")):
+        status, said = mon_cmd(at, cmd)
+        check(status != 0 and want in said, "refused, %s: %s" % (cmd, said.strip()[-200:]))
+    mon_cmd(at, "cont")
+    time.sleep(0.3)   # asleep by then: the change wakes the wait, not the guest
+    status, said = mon_cmd(at, "slot slot0 -")
+    check(status == 0 and "tick: " in said, "slot, asleep: %s" % said.strip()[-200:])
+    time.sleep(0.1)
+    status, said = mon_cmd(at, "slot")
+    check("slot0 in=- " in said, "taken out: %s" % said.strip()[-200:])
+    status, said = mon_cmd(at, "stop; snap save s %s; cont" % snap)
+    check(status == 0, "a snapshot: %s" % said.strip()[-300:])
+    time.sleep(0.1)
+    mon_cmd(at, "slot slot0 card")
+    time.sleep(0.1)
+    code, _, said = finish(q, b"", b"q")
+    return code, said, [ln for ln in said.splitlines() if ln.startswith("slot: ")]
+
+
+rc, err, lines = slot_session(["--record", slog])
+check(rc == 0 and "recorded 4 entries" in err and len(lines) == 3,
+      "slot record: exit %d, three changes and a byte recorded: %s" % (rc, err[-400:]))
+for how in ([], ["--jit"], ["--load-snapshot", snap], ["--load-snapshot", snap, "--jit"]):
+    r = subprocess.run([runner, "-b", "rv32-test"] + opts + how + ["--replay", slog]
+                       + ([] if snap in how else [elf]), stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=60)
+    got = [ln for ln in r.stderr.splitlines() if ln.startswith("slot: ")]
+    check(r.returncode == 0 and "every machine's state digest agrees" in r.stderr
+          and got == lines[-len(got):] and len(got) == (1 if snap in how else 3),
+          "slot replay %s: the changes at their ticks: %s %s" % (how, got, r.stderr[-400:]))
+rc, err, plain = slot_session([])
+check(rc == 0 and plain == lines, "slot, not recorded: the same changes: %s" % plain)
+
+# slot replay
+p, sock = mon_launch(opts + ["--replay", slog], subprocess.DEVNULL)
+mrc, mout = mon_cmd(sock, "slot slot0 nix")
+check(mrc != 0, "slot replay: no such occupant")
+rc, out, err = (mon_cmd(sock, "cont"), *finish(p, b"")[1:])
+check(p.returncode == 0 and "digest agrees" in err, "slot replay: which ends no replay: %s"
+      % err[-300:])
+p, sock = mon_launch(opts + ["--replay", slog], subprocess.DEVNULL)
+mrc, mout = mon_cmd(sock, "slot slot0 -; cont")
+rc, out, err = finish(p, b"")
+check(rc == 133 and "diverged" in err and "slot by the monitor" in err
+      and "slot: slot0: card out at tick 1 " in err,
+      "slot replay: the change ended the replay and was made, exit %d: %s" % (rc, err[-400:]))
 
 for f in os.listdir(tmp):
     os.unlink(os.path.join(tmp, f))

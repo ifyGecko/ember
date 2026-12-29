@@ -243,7 +243,7 @@ uam-run -b BOARD --monitor-script session.log fw.bin                         # t
 ```
 
 What the log holds: `reg` and `write`, `load`, `snap`, `reset`, `irq`, `input`, `send`,
-`link`, `rule`, `mmio-rule`, and a board's commands that say they change the
+`slot`, `link`, `rule`, `mmio-rule`, and a board's commands that say they change the
 machine (`UAM_MONITOR_CHANGES`); before a command for another hart than the last one, a line
 `hart NAME` that selects it. Run control is not in it: the instruction counts are the
 timeline. A run that depends on the host clock (`--realtime`, a host network) does not
@@ -255,7 +255,7 @@ replay the same.
   whenever the guest idles. Commands that read or change the machine's state (registers,
   memory, `step`, `history`, `bt`, `break`, `guard`, `watch`, `rule`, `mmio-rule`) need it
   stopped and say so otherwise. `map`, `status`, `hart`, `wait`, `send`, `expect`, `tap`,
-  `link`, `trace` (but `blocks` and `ir`) and `help` work at any time. A command sent while
+  `slot`, `link`, `trace` (but `blocks` and `ir`) and `help` work at any time. A command sent while
   the machine runs takes effect between blocks, not at an exact instruction: `break`,
   `until` and `step` are exact.
 - **What the monitor adds stops into the monitor.** A breakpoint, guard or rule added
@@ -320,6 +320,7 @@ replay the same.
 | `expect CHARDEV PATTERN [SECONDS]` | Replies once the guest has written PATTERN (escapes as for `send`) to the console. What it wrote since this client last matched (or connected; the last 64 KiB) counts, so `send` then `expect` sees the answer even when it came first. A match is used up: the next `expect` looks after it. SECONDS (host time) bounds the wait: `error: expect: timed out`. It fails when the run ends first. Not in a script. |
 | `tap CHARDEV on\|off` | The guest's output on a console, as events to this client only: `! output chardev=console text="..."` (C escapes; a line at a time, or what has come by the next host poll). |
 | `input [NAME DATA]` | Hands DATA (as for `send`) to one of the board's named inputs (a UART's receive FIFO, a DMA buffer: `uam_machine_add_input`), as the fuzz harness does. Without arguments, the names. Needs the machine stopped. |
+| `slot [[MACHINE/]NAME [OCCUPANT\|-]]` | The machine's slots (`uam/slot.h`), one line each: `slot0 in=card occupants=card,card2`, then `request=NAME@TICK` while a change the run asked for stands and `asked=NAME@TICK` while one from outside has not entered (`-`: nothing in, or take out). With NAME, that slot. With OCCUPANT, that device is put in, what is in taken out first; with `-` what is in is taken out. The change is input, as a key typed: it is made at the next tick of the machine's clock, after everything else due there, and the reply gives that `tick`; while the machine runs or is stopped (then once it goes on). A second one before the tick replaces the first. A machine asleep in a world of several is woken for it (`tick: wake`, and `asked=NAME@wake`): it is made the tick after the time the world wakes it at. Under `--record` it is logged; during a `--replay` it ends the replay as diverged and is made ([`record.md`](record.md)). |
 | `link [status]` | The link nodes (`--link`): connected or not, and each port's bus, whether it is up, messages sent, received, dropped and late, and those waiting for the device. |
 | `link inject PORT DATA` | Hands the port a DATA message (as for `send`) now, as if it had come from the hub. |
 | `link tap on\|off` | Every message of every port as an event to this client: `! link port=p0 dir=in\|out kind=0 key=0x0 len=N data="..."` (the first 256 bytes). Not with `-t link`, which has the links' tap. |

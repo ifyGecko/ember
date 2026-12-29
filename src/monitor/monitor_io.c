@@ -1,6 +1,6 @@
 /*
  * monitor_io.c - The monitor's commands on the machine's ways in and out: the consoles
- * (send, expect, tap), named inputs (input), link ports (link).
+ * (send, expect, tap), named inputs (input), slots (slot), link ports (link).
  *
  * The program tells the monitor which chardevs and link nodes there are
  * (uam_monitor_add_chardev, uam_monitor_add_link): uam-run names its console "console".
@@ -16,6 +16,9 @@
 
 #include "uam/host.h"
 #include "uam/link.h"
+#include "uam/name.h"
+#include "uam/record.h"
+#include "uam/slot.h"
 #include "monitor_int.h"
 
 #define MAX_CHARDEVS 8u
@@ -498,6 +501,87 @@ static void cmd_input(uam_monitor_call *c, void *ctx)
         uam_monitor_field(c, "delivered", "%zu", n);
 }
 
+/* ---- slots (uam/slot.h) ------------------------------------------------------------------ */
+
+static const char *dev_name(const uam_device *d) { return d ? uam_brick_name(&d->brick) : "-"; }
+
+/* "slot0 in=card occupants=card,card2 request=-@500 asked=card2@43": the last two while
+ * something stands (a request of the run's, a change from outside not entered yet). */
+static void put_slot(uam_monitor_call *c, uam_slot *s)
+{
+    char list[400] = "", more[2 * UAM_NAME_MAX + 80] = "";
+    size_t n = 0, k = 0;
+    for (unsigned i = 0; i < uam_slot_noccupants(s) && n < sizeof(list); i++)
+        n += (size_t)snprintf(list + n, sizeof(list) - n, "%s%s", i ? "," : "",
+                              dev_name(uam_slot_occupant_at(s, i)));
+    uam_device *d;
+    uint64_t when;
+    if (uam_slot_pending(s, &d, &when))
+        k = (size_t)snprintf(more, sizeof(more), " request=%s@%llu", dev_name(d),
+                             (unsigned long long)when);
+    if (uam_slot_asked(s, &d, &when)) {
+        if (when == UINT64_MAX)
+            snprintf(more + k, sizeof(more) - k, " asked=%s@wake", dev_name(d));
+        else
+            snprintf(more + k, sizeof(more) - k, " asked=%s@%llu", dev_name(d),
+                     (unsigned long long)when);
+    }
+    uam_monitor_print(c, "%s in=%s occupants=%s%s", dev_name(uam_slot_device(s)),
+                      dev_name(uam_slot_now(s)), *list ? list : "-", more);
+}
+
+static void cmd_slot(uam_monitor_call *c, void *ctx)
+{
+    mon_io *io = IO(ctx);
+    uam_machine *m = io->m;
+    const int argc = uam_monitor_argc(c);
+    if (argc == 1) {
+        for (uam_brick *b = NULL; (b = uam_machine_next(m, b));) {
+            uam_slot *s = uam_device_slot(uam_brick_device(b));
+            if (s)
+                put_slot(c, s);
+        }
+        return;
+    }
+    if (argc > 3) {
+        uam_monitor_fail(c, "slot [[MACHINE/]NAME [OCCUPANT|-]] (-: take out what is in)");
+        return;
+    }
+    const char *name = uam_monitor_arg(c, 1), *what = uam_monitor_arg(c, 2);
+    uam_name_ref ref;
+    char err[600];
+    if (uam_name_resolve(NULL, m, name, UAM_NAME_BRICK, &ref, err, sizeof(err)) != UAM_OK) {
+        uam_monitor_fail(c, "slot: %s", err);
+        return;
+    }
+    uam_slot *s = ref.machine == m ? uam_device_slot(uam_brick_device(ref.brick)) : NULL;
+    if (!s) {
+        uam_monitor_fail(c, "slot: %s is no slot of machine %s (slot lists them)", name,
+                         uam_machine_name(m));
+        return;
+    }
+    if (argc == 2) {
+        put_slot(c, s);
+        return;
+    }
+    uam_device *d = NULL;
+    if (strcmp(what, "-") && !(d = uam_slot_find(s, what))) {
+        uam_monitor_fail(c, "slot: %s is not one of %s's occupants (slot %s lists them)", what,
+                         name, name);
+        return;
+    }
+    /* Input, not a write: a recorder logs it. A replay ends as diverged, then it is made. */
+    uam_record_tool_input(uam_machine_world(m), "the monitor", "slot");
+    uint64_t when = 0;
+    if (uam_slot_change(s, d) != UAM_OK || !uam_slot_asked(s, NULL, &when))
+        uam_monitor_fail(c, "slot: %s takes no change from outside now (the run's log says why)",
+                         name);
+    else if (when == UINT64_MAX)   /* asleep in a world: the tick after it is woken */
+        uam_monitor_field(c, "tick", "wake");
+    else
+        uam_monitor_field(c, "tick", "%llu", (unsigned long long)when);
+}
+
 /* ---- links ------------------------------------------------------------------------------ */
 
 static uam_link_port *find_port(mon_io *io, const char *name)
@@ -683,6 +767,9 @@ uam_status mon_add_io_commands(uam_monitor *mon)
           UAM_MONITOR_SERVE_ONLY, cmd_tap },
         { "input", "[NAME DATA]", "hand DATA to a named input of the board (a UART's FIFO...)",
           UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES, cmd_input },
+        { "slot", "[[MACHINE/]NAME [OCCUPANT|-]]", "the machine's slots and what is in them; "
+          "put OCCUPANT in, or take out what is in (-), at the next tick",
+          UAM_MONITOR_CHANGES, cmd_slot },
         { "link", "[status] | inject PORT DATA | tap on|off",
           "link ports: their state, a message handed in, every message as an event",
           UAM_MONITOR_CHANGES, cmd_link },

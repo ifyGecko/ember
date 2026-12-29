@@ -15,6 +15,8 @@ pair-test (tests/firmware/pairtest.c) under --monitor --monitor-wait:
              the same end, machine times, counts and pcs
   stop       a stop while the other machine waits (consoletest busy, echotest asleep), and
              one while every machine waits for host input (both asleep, b's console a pipe)
+  slot       "slot MACHINE/NAME ..." of a busy machine and of one asleep, which it wakes;
+             recorded (ended by SIGINT), and replayed on one thread and on two
 """
 import os
 import shutil
@@ -240,6 +242,39 @@ try:
     os.close(wfd)
     err = finish(p, m, "input")
     check(p.returncode == 0, "exit 0 (%d) %s" % (p.returncode, err[-300:]))
+
+    # ---- slots, recorded ----
+    log = os.path.join(tmp, "w.log")
+    slots = ["-o", "a/slot=1", "-o", "b/slot=1", "--console", "b/null", "--trace",
+             "slot,machine=a", "--trace", "slot,machine=b"]
+    p, m = start(cons_elf, echo_elf, *slots, "--record", log)
+    ok, lines, _ = m.cmd("slot")
+    check(not ok and "machines: a, b" in lines[0], "slot names its machine (%s)" % lines)
+    m.cmd("cont")
+    time.sleep(0.2)
+    ticks = []
+    for name, card in (("b", "card2"), ("a", "-"), ("b", "-"), ("a", "card2"), ("b", "card2")):
+        ok, lines, f = m.cmd("slot %s/slot0 %s" % (name, card))
+        ticks.append(f.get("tick"))
+        check(ok and f.get("tick"), "slot %s/slot0 %s: %s" % (name, card, lines))
+        time.sleep(0.05)
+        ok, lines, _ = m.cmd("slot %s/slot0" % name)
+        check(ok and lines and lines[0].startswith("slot0 in=%s " % card)
+              and "asked=" not in lines[0], "made (%s)" % lines)
+    p.send_signal(signal.SIGINT)   # ends the recording at a bound of the world's time
+    err = p.communicate(timeout=60)[1].decode()
+    made = sorted(ln for ln in err.splitlines() if ": slot: " in ln)
+    check(len(made) == 5 and "recorded 5 entries" in err, "five changes recorded (%s): %s"
+          % (ticks, err[-600:]))
+    check("wake" in ticks, "one asked of a machine asleep (%s)" % ticks)
+    for how in ([], ["--jit"], ["--threads=2"], ["--threads=2", "--jit"]):
+        r = subprocess.run([runner, "-b", "pair-test", "--image", "a=" + cons_elf, "--image",
+                            "b=" + echo_elf, "--console", "a/file:" + os.path.join(tmp, "a.txt")]
+                           + slots + how + ["--replay", log], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        again = sorted(ln for ln in r.stderr.splitlines() if ": slot: " in ln)
+        check(r.returncode == 124 and "digest agrees" in r.stderr and again == made,
+              "replayed %s, exit %d: %s" % (how, r.returncode, r.stderr[-300:]))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
