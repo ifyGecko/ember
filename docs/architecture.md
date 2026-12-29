@@ -252,7 +252,7 @@ include/uam/dev/  clint.h plic.h gic.h uart16550.h test_finisher.h unknown_mmio.
                   virtio_net.h clock.h i8259.h i8254.h mc146818.h apic.h hpet.h
                   i8042.h acpi_pm.h pc_misc.h pci.h ahci.h nvme.h cfi_flash.h ipi.h
                   i8237.h ide.h fdc.h vga.h lpt.h gptimer.h avr32_intc.h mcs51_timer.h
-                  mcs51_serial.h mcs51_port.h z80_ctc.h pic32_intc.h
+                  mcs51_serial.h mcs51_port.h z80_ctc.h pic32_intc.h spu_mfc.h
 include/uam/isa/  riscv.h mips32.h arm.h x86.h ppc.h avr.h avr32.h pic.h mcs51.h m6502.h z80.h
                   xtensa.h spu.h avr_port.h mips32_port.h pic_port.h spu_port.h x86_port.h (the
                   port types a device serves to a hart or calls on one)
@@ -342,7 +342,7 @@ devices/          clint.c plic.c gic.c uart16550.c test_finisher.c unknown_mmio.
                   i8042.c acpi_pm.c pc_misc.c pci.c ata_core.c ahci.c ide.c nvme.c cfi_flash.c
                   ipi.c i8237.c fdc.c vga.c vga_present.c (the VGA presenter) lpt.c gptimer.c
                   avr32_intc.c mcs51_timer.c
-                  mcs51_serial.c mcs51_port.c z80_ctc.c pic32_intc.c ata_core.h (private)
+                  mcs51_serial.c mcs51_port.c z80_ctc.c pic32_intc.c spu_mfc.c ata_core.h (private)
 boards/           rv32_ref.c mips_ref.c arm_ref.c x86_64_ref.c ppc_ref.c ppc64_ref.c avr_ref.c avr32_ref.c
                   pic_ref.c pic32_ref.c mcs51_ref.c m6502_ref.c z80_ref.c xtensa_ref.c spu_ref.c stock.c mmio_rules.c (uam_board_add_mmio_rules,
                   any board)
@@ -435,7 +435,7 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   test_mips.c test_arm.c test_x86.c test_ppc.c test_ppc_vec.c test_ppc64.c
                   test_ppc64_mmu.c test_avr.c test_avr32.c
                   test_pic.c test_mcs51.c test_m6502.c test_z80.c test_xtensa.c
-                  test_spu_decode.c test_spu.c test_spu_fp.c test_spu_chan.c (with
+                  test_spu_decode.c test_spu.c test_spu_fp.c test_spu_chan.c test_spu_mfc.c (with
                   spu_asm.h, their assembler, and spu_fp_model.h, exact arithmetic)
 tests/cov/        cov-check.sh  (block-coverage maps across backends)
 tests/fuzz/       fuzz-check.sh fuzztarget.h  (the harness on planted-bug firmware, all ISAs)
@@ -532,7 +532,8 @@ tests/firmware-ppc64/ start.S selftest.c mmutest.c mmu.h smpstart.S smptest.c li
                       fuzztarget.c of ../firmware-ppc are built here too, the second also above
                       4 GiB with link-high.ld)
 tests/firmware-spu/   spuasm.c (an assembler for the machine that builds) selftest.s smptest.s
-                      exits.s fuzztarget.s bench.s  (the SPU)
+                      exits.s fuzztarget.s bench.s  (the SPU) mfctest.s mfcsmp.s  (its memory
+                      flow controller)
 tests/firmware-avr/   selftest.c gen_vectors.py fuzztarget.c  (8-bit AVR, one build per core
                       family, with avr-libc's start-up code)
 tests/firmware-avr32/ start.S selftest.c fuzztarget.c link-a.ld link-b.ld  (AVR32A and AVR32B)
@@ -676,6 +677,7 @@ devices.
   | MIPS hart | | `eic` (`mips-eic`) |
   | x86 hart | `inta` (irq-ack), `smm` (notify), `cpuid` (`x86-cpuid`) | `sipi` (notify), `tsc` (value) |
   | SPU hart | `mfc`, `channel` (`spu-channel`), `inbox-read`, `outbox-written`, `outbox-intr-written`, `stopped` (notify) | `events` (`spu-events`) |
+  | SPU MFC | `events` (`spu-events`), `error`, `proxy`, `start` (notify) | `mfc` (`spu-channel`) |
   | Z80 CTC | | `inta`, `reti` |
   | gptimer, 8051 timer | | `irq`; `ie0`, `tf0`, `ie1`, `tf1` (notify) |
   | AVR32 INTC | | `autovector` |
@@ -950,7 +952,8 @@ devices.
   channels, events, interrupt and run control of the Cell Broadband Engine Architecture, with
   ports for the channels a device serves and functions for the side another processor sees.
   [`spu.md`](spu.md) says how to put one in a machine, what the documents leave open and how
-  it is here, and what is not modelled.
+  it is here, and what is not modelled. The memory flow controller is a device
+  (`uam/dev/spu_mfc.h`), between the local store and a second space.
 - **8-bit PIC** (`isa/pic8`, `uam/isa/pic.h`): one descriptor for the baseline (12-bit),
   mid-range and enhanced mid-range (14-bit) and PIC18 (16-bit) instruction sets; the CPU
   model (`uam_pic_configure`) names the family, the program memory size, the baseline's banks
@@ -1705,7 +1708,11 @@ Implemented (`meson test -C build`):
   a program, single steps, snapshots cut inside a wait. On `spu-ref` (`--suite spu`): a
   self-test of every instruction, channel and event, four SPUs that pass a token, every way to
   stop with its exit status, and the kernels that time the module; its images are assembled
-  by `tests/firmware-spu/spuasm.c`.
+  by `tests/firmware-spu/spuasm.c`. The memory flow controller (`test_spu_mfc`): every
+  opcode, size, modifier and error, tag status, lists with stalls, reservations and what
+  loses them, a delay to the tick, proxy commands, a RISC-V hart's `lr`/`sc` against a put,
+  snapshots cut at every instruction and tick; on the test board `spu-mfc-test` a program of
+  every command, and four SPUs that count in one line of main storage at several quanta.
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC (32- and 64-bit)
   under every backend: each verdict and its detail, identical maps and results across
   backends and across restores, paired and begin-only modes, the exception-class policy,

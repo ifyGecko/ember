@@ -40,7 +40,7 @@ the world goes through *channels*:
 | 7, 8 | the decrementer | the hart's |
 | 13, 14, 15 | machine status, SRR0 | the hart's |
 | 28, 29, 30 | mailboxes: outbound, inbound, outbound interrupt | the hart's; `uam_spu_inbox_put`, `uam_spu_outbox_get`, `uam_spu_outbox_intr_get` |
-| 9, 12, 16 to 27 | the memory flow controller | a device at the port end `mfc` |
+| 9, 12, 16 to 27 | the memory flow controller | a device at the port end `mfc`: `uam/dev/spu_mfc.h`, below |
 | 5, 6, 10, 31 to 127 | reserved | a device at the port end `channel` |
 
 A channel whose device is not there does not exist: `rchcnt` gives 0, and `rdch` and `wrch`
@@ -72,8 +72,60 @@ stack pointer and the available stack in r1; `args` go to r3 and r4.
   on); a halt gives 120, an invalid instruction 121, an invalid channel 122.
 - `-o dfcmp=1` adds the optional double-precision compares, `-o clock=unit` a cycle clock.
 
-There is no SPU compiler among ember's tools. `tests/firmware-spu/spuasm.c` is a small
-assembler for its own tests, `selftest.s` beside it an example of nearly everything.
+There is no memory flow controller on it. There is no SPU compiler among ember's tools.
+`tests/firmware-spu/spuasm.c` is a small assembler for its own tests, `selftest.s` beside it an
+example of nearly everything.
+
+## The memory flow controller
+
+`uam_spu_mfc_create` (`uam/dev/spu_mfc.h`) makes the DMA engine of one SPU, a device between
+its local store and a second space, main storage. Main storage is an ordinary space of the
+machine: a main processor can execute in it. The SPUs, their controllers and that processor
+are harts and devices of one machine, not machines of a world, since they share memory.
+
+```c
+uam_space *memory = uam_space_new(m, "memory");
+uam_space_map_ram(memory, "ram", 0, 0x100000);
+uam_spu_mfc_config c = { .local = ls, .main = memory, .local_size = 0x40000 };
+uam_spu_mfc_create(m, "mfc0", &c);
+uam_port_join_named(m, "hart0:mfc", "mfc0:mfc");
+uam_port_join_named(m, "mfc0:events", "hart0:events");
+```
+
+It has every command of the CBEA's chapter 7 and the channels of 9.1 to 9.4 and 9.10. A
+command completes inside the `wrch` that gives it, or with `.delay` that many ticks later, at
+one tick, in the order given where the CBEA lets it. `getllar`, `putllc` and `putlluc` always
+complete inside the `wrch`: other harts run before it or after it, which makes them atomic.
+`tests/boards/spu_mfc_test.c` is a board with it, `tests/firmware-spu/mfctest.s` and
+`mfcsmp.s` its programs.
+
+**Errors.** A command that Table 7-6 refuses stops both queues, and calls the port end
+`error`; `uam_spu_mfc_fault_of` has the command, `uam_spu_mfc_restart` tries it again or drops
+it. With nobody at `error` a warning is logged and the SPU waits for its tag for ever, which
+ends a run as a deadlock (exit 125).
+
+**Reservations.** A `getllar` reservation is lost when a hart stores to the line or another
+device's DMA writes it, and raises the event. A main processor's load-reserved is broken by a
+put (`uam_space_break_reservations`, `uam/space.h`, which any device that writes memory from a
+timer may call).
+
+**The problem-state registers** (CBEA 8) are the board's, one device a main processor's space
+maps. They need nothing but calls:
+
+| register | from |
+|---|---|
+| `MFC_LSA` to `MFC_Cmd` | kept by the board's device, with the sequence rule of 8.2 |
+| `MFC_CMDStatus` | a read calls `uam_spu_mfc_proxy` with them: 0 when it says true, 2 when the queue is full. Not from the device's `peek`, which has no effects |
+| `MFC_QStatus` | `uam_spu_mfc_proxy_free`, and bit 0 where that is the queue's whole depth |
+| `Prxy_QueryMask`, `Prxy_QueryType` | kept by the board's device |
+| `Prxy_TagStatus` | `~uam_spu_mfc_proxy_tags(mfc) & mask` |
+| the tag-group interrupt | asked anew at each notice of the port end `proxy`, and when the type is written |
+| the start modifier (`puts`, `gets`) | the port end `start`: `uam_spu_run` |
+| `SPU_RunCntl`, `SPU_NPC`, `SPU_Status`, mailboxes, signals | `uam_spu_run`, `uam_spu_request_stop`, ... (`uam/isa/spu.h`) |
+
+An SPU reaches another's mailboxes and signals with a transfer of 4 bytes to such a device
+(`sndsig`, or a put). A proxy command may be given from inside a transfer. Local stores appear
+in main storage with `uam_space_map_shared`.
 
 ## Tools
 
@@ -103,9 +155,25 @@ assembler for its own tests, `selftest.s` beside it an example of nearly everyth
 | a write to a full inbound mailbox | refused (`uam_spu_inbox_put` says so), nothing overwritten |
 | the decrementer's rate | one count a tick of the hart's clock, `dec_div` divides it |
 | a channel that waits | the instruction is attempted again whenever the count may have changed, and each attempt counts as an instruction |
+| the MFC's queues | 16 commands of the SPU's, 8 proxy ones; a board can choose others, up to 64 |
+| when a command is checked | at its completion, an element of a list when it is reached |
+| a refused command | both queues stand still until the board acts; both still take commands |
+| the parameter channels after a command | all zeros (they "do not persist"), the size and the tag too |
+| MFC tag status, condition 1 with an empty mask | never met; condition 2 is, at once, with 0. Condition 3 is an invalid channel |
+| a tag status asked for while the last one is unread | takes its place; an immediate one raises no event then |
+| the atomic commands' addresses | their low 7 bits do not count |
+| a `getllar` while another line is reserved | takes the reservation over, without an event |
+| the MFC's own transfer to the line it has reserved | does not lose the reservation |
+| `putllc` | gives the reservation up, successful or not, without an event |
+| `sdcrz` of a size 0 | nothing; the other storage control commands check neither size nor address |
+| `mfceieio`, `mfcsync` | an order within their tag, as a barrier: what has completed is visible to everything |
+| multisource synchronization (channel 9) | complete at once, with its event: no transfer is ever half done |
 | instruction timing | none: a tick each, or a cycle each on a cycle clock |
 
 ## Not modelled
 
-Isolation (CBEA 11), instruction timing and the pipelines, hints for branches and `sync` as more
-than no operation (the hart is in order and coherent with itself).
+Address translation for the MFC (an effective address is an address of its main storage), the
+registers of CBEA 8 and of its privileged chapters, transfers that overtake each other or take
+time by their size, class identifiers, isolation (CBEA 11), instruction timing and the
+pipelines, hints for branches and `sync` as more than no operation (the hart is in order and
+coherent with itself).

@@ -174,9 +174,10 @@ Reuse ember's stock models (`include/uam/dev/`) instead of re-implementing them:
 the space rather than devices; use `--mmio-rule`), `uam_cfi_flash`, `uam_gptimer` (a generic down-counter), `uam_ipi`
 (doorbells between processors), `uam_clint` / `uam_plic` (SiFive layouts), `uam_gic`,
 `uam_avr32_intc`, `uam_pic32_intc`, the 8051's `uam_mcs51_timer` / `_serial` / `_port`, the
-`uam_z80_ctc`, the PC devices (`pc-platform.md`), `uam_virtio_net`, `uam_test_finisher`
-(for test firmware). All of them take part in snapshots. They are generic: a part-specific
-block (a SoC's own UART or timer) is a device of the project, never an edit to ember.
+`uam_z80_ctc`, an SPU's memory flow controller `uam_spu_mfc` (`docs/spu.md`), the PC devices
+(`pc-platform.md`), `uam_virtio_net`, `uam_test_finisher` (for test firmware). All of them
+take part in snapshots. They are generic: a part-specific block (a SoC's own UART or timer)
+is a device of the project, never an edit to ember.
 
 ### 4. Every change to ember is a local git patch file
 Boards, devices and hooks are written against ember's public headers and need no patch.
