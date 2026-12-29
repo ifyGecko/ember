@@ -53,8 +53,8 @@
  *   segment interrupt 0x480 or the data segment interrupt 0x380), and the hashed page table
  *   at SDR1, with its referenced and changed bits, 4 KiB pages and the model's large ones
  *   (uam_ppc_config.large_pages, large_pte_lp); a segment's pages all have the segment's
- *   size. tlbie reaches every hart of the machine, tlbiel and tlbia
- *   their own; each drops all translations. With translation off the real address is the
+ *   size. tlbie drops its page's translations on every hart of the machine, tlbiel and
+ *   tlbia all of their own hart's. With translation off the real address is the
  *   low 62 bits of the effective address, HRMOR being zero. MSR[PR] set by an instruction
  *   brings EE, IR and DR with it. rfi and the segment register instructions are illegal.
  *
