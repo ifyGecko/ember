@@ -100,6 +100,11 @@ start_hub() {
     i=0
     while [ ! -S "$tmp/$n" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 }
+# drop_hub: the hub and the peer are gone (a hub removes its socket as it goes: the next one's)
+drop_hub() {
+    kill "$hubpid" "$peer" 2>/dev/null
+    wait "$hubpid" "$peer" 2>/dev/null
+}
 # on KIND HUB LAST: the arguments of a machine whose port of KIND is on HUB; LAST: 01 or 02
 on() {
     case $1 in
@@ -145,7 +150,7 @@ for sync in free loose exact; do
             sed 's/^/    /' "$tmp/$k.err" | head -8
         fi
         replay "$k" $kind "hub: $sync, $kind: replayed without a hub"
-        kill "$hubpid" "$peer" 2>/dev/null
+        drop_hub
         for t in 137us 263us 811us 1503us; do
             start_hub h --sync $sync --nodes 2
             record "$k-$t" $kind --max-time $t
@@ -153,7 +158,7 @@ for sync in free loose exact; do
             [ "$rc" = 124 ] || [ "$rc" = 0 ] \
                 || fail "hub: $sync, $kind, stopped at $t: exit $rc"
             replay "$k-$t" $kind "hub: $sync, $kind: stopped at $t, $(entries "$k-$t") entries, replayed"
-            kill "$hubpid" "$peer" 2>/dev/null
+            drop_hub
         done
     done
 done
