@@ -367,9 +367,6 @@ typedef struct rec_node {
     uint64_t       due;
     uint8_t        ev[4];          /* line events seen and not entered, in order */
     unsigned       n_ev;
-    uint8_t       *held;           /* records of messages of time held_t, the tick after the one */
-    size_t         nheld, capheld; /* the clock stood at: written once the log is there */
-    uint64_t       held_t;
 } rec_node;
 
 typedef struct rec_spec {
@@ -463,24 +460,10 @@ static void set_le(uint8_t *b, uint64_t v, unsigned n)
         b[i] = (uint8_t)(v >> (8 * i));
 }
 
-/* The records the nodes of machine m hold for a time up to t go into the log. */
-static void put_held(uam_recorder *r, const uam_machine *m, uint64_t t)
-{
-    for (uint32_t i = 0; i < r->n_nd; i++) {
-        rec_node *s = r->nd[i];
-        if (s->nheld && s->src.m == m && s->held_t <= t) {
-            put_bytes(r, s->held, s->nheld);
-            s->nheld = 0;
-        }
-    }
-}
-
 /* An entry record: tag, time, source, a stream's length, bytes; the source's place moves on. */
 static void put_entry(uam_recorder *r, uint8_t tag, rec_source *s, uint64_t time,
                       const void *data, size_t len)
 {
-    if (r->n_nd)
-        put_held(r, s->m, time);
     enum { HEAD = 17 };
     if (HEAD > OUT_BUF - r->on)
         flush_out(r);
@@ -559,22 +542,6 @@ static bool node_hold(struct uam_link_gate *g)
     return to_come(s) < uam_clock_now(uam_machine_clock(s->src.m));
 }
 
-static bool hold_bytes(rec_node *s, const void *data, size_t len)
-{
-    if (len > s->capheld - s->nheld) {
-        const size_t cap = 2 * s->capheld + len;
-        uint8_t *v = realloc(s->held, cap);
-        if (!v)
-            return false;
-        s->held = v;
-        s->capheld = cap;
-    }
-    if (len)
-        memcpy(s->held + s->nheld, data, len);
-    s->nheld += len;
-    return true;
-}
-
 /* A message arrived (uam_link_gate): its entry. Read where the node waited for a grant, it can
  * come between two entries whose ticks a last instruction ran over (one is to come yet, and
  * enters next): it takes that one's time, and nothing was saved between the two. */
@@ -588,18 +555,9 @@ static void node_message(struct uam_link_gate *g, unsigned port, const uam_link_
     enum { HEAD = 13 + MSG_HEAD };
     if (HEAD > OUT_BUF - r->on)
         flush_out(r);
-    const uint64_t now = uam_clock_now(uam_machine_clock(s->src.m));
-    if (s->nheld)
-        put_held(r, s->src.m, now);
-    uint8_t ahead[HEAD];
-    if (at <= now) {
-        const uint64_t t = to_come(s);
-        at = t < at ? t : at;
-    } else if (s->t.armed && s->due < at) {
-        at = s->due;              /* (the node's own entries stay in their order) */
-    }
-    const bool hold = at > now;   /* (after a save at `now`, where more may enter yet) */
-    uint8_t *h = hold ? ahead : r->ob + r->on, *b = h + 13;
+    const uint64_t t = to_come(s);
+    at = t < at ? t : at;
+    uint8_t *h = r->ob + r->on, *b = h + 13;
     h[0] = TAG_MESSAGE;
     set_le(h + 1, at, 8);
     set_le(h + 9, s->src.index, 4);
@@ -618,17 +576,8 @@ static void node_message(struct uam_link_gate *g, unsigned port, const uam_link_
     s->src.at.h = mix_bytes(hash, m->data, m->len);
     s->src.at.n++;
     r->entries++;
-    if (!hold) {
-        r->on += HEAD;
-        put_bytes(r, m->data, m->len);
-        return;
-    }
-    s->held_t = at;
-    const size_t had = s->nheld;
-    if (!hold_bytes(s, h, HEAD) || !hold_bytes(s, m->data, m->len)) {
-        s->nheld = had;
-        r->io_failed = true;
-    }
+    r->on += HEAD;
+    put_bytes(r, m->data, m->len);
 }
 
 static void node_line(struct uam_link_gate *g, uam_link_event ev)
@@ -1255,8 +1204,6 @@ static uam_status rec_close(uam_recorder *r)
             if (r->src[j]->m == r->src[k]->m && pend[j] == pend[k])
                 pend[k] = UINT64_MAX;
     }
-    for (uint32_t i = 0; i < r->n_nd; i++)
-        put_held(r, r->nd[i]->src.m, UINT64_MAX);
     rec_release(r);
     uint64_t *each = calloc(w->n ? w->n : 1, sizeof(*each)), all = 0;
     const bool have = each && world_digest(w, &all, each);
@@ -1386,10 +1333,8 @@ static void recorder_free(uam_recorder *r)
         free(r->s[i]->buf);
         free(r->s[i]);
     }
-    for (uint32_t i = 0; i < r->n_nd; i++) {
-        free(r->nd[i]->held);
+    for (uint32_t i = 0; i < r->n_nd; i++)
         free(r->nd[i]);
-    }
     free(r->nd);
     for (uint32_t i = 0; i < r->n_specs; i++)
         free(r->specs[i].spec);

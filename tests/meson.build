@@ -1073,8 +1073,8 @@ if have_rv
            fw_rv['consoletest'], fw_rv['smptest']],
     suite: 'runner', kwargs: std)
   # the same where messages arrive on a port (runner/record-link.sh): two machines on the
-  # world's own bus (replayed on threads too), --link ports of a hub that keeps no time, a
-  # host socket; the ports no log can give back refused.
+  # world's own bus (replayed on threads too), --link ports of hubs that keep no time, loose
+  # and exact time, replayed with no hub, a hub killed in the middle, a host socket.
   test('record-link', sh,
     args: [files('runner/record-link.sh'), uam_test_run, fw_rv['linktest'], uam_link_hub],
     suite: 'runner', kwargs: std)

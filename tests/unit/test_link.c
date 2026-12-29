@@ -491,15 +491,16 @@ typedef struct test_gate {
     struct uam_link_gate g;
     unsigned n, lines;
     uint64_t due[8], at[8];
-    bool     in_time[8];
+    bool     in_time[8], late[8];
 } test_gate;
 
 static void tg_message(struct uam_link_gate *g, unsigned port, const uam_link_msg *m, bool in_time,
                        uint64_t due, uint64_t at)
 {
     test_gate *t = (test_gate *)(void *)g;
-    (void)port; (void)m;
+    (void)port;
     if (t->n < 8) {
+        t->late[t->n] = m->flags & UAM_LINK_F_LATE;
         t->due[t->n] = due;
         t->at[t->n] = at;
         t->in_time[t->n] = in_time;
@@ -545,6 +546,8 @@ static void test_gate_queue(void)
             for (unsigned i = 0; i < 3; i++)
                 CHECK(!g.in_time[i] && g.due[i] == 21 && g.at[i] == 20, "hub %u: message %u at once",
                       k, i);
+            CHECK(g.late[0] == (k == 1) && g.late[1] == (k == 1) && !g.late[2],
+                  "hub %u: flagged late: %d %d %d", k, g.late[0], g.late[1], g.late[2]);
             uam_sched_run_due(t.s);
             CHECK(!t.log.n && uam_sched_next(t.s) == 21, "hub %u: they wait", k);
             uam_sched_skip_to(t.s, 21);
@@ -558,8 +561,33 @@ static void test_gate_queue(void)
         g.g.saved = uam_sched_now(t.s);
         uam_link_node_input(n, 0, &d);
         const bool timed = sync[k] != UAM_LINK_FREE;
-        CHECK(g.at[had] == g.g.saved + 1 && g.in_time[had] == timed
-              && g.due[had] == (timed ? 30 : g.g.saved + 2), "hub %u: after a save", k);
+        CHECK(g.n == had, "hub %u: after a save it has not come yet", k);
+        uam_link_node_poll(n);
+        CHECK(g.n == had, "hub %u: nor at a poll there", k);
+        const uint64_t due = timed ? 30 : g.g.saved + 1;
+        uam_sched_skip_to(t.s, due);
+        uam_sched_run_due(t.s);
+        CHECK(g.n == had + 1 && g.at[had] == due && g.due[had] == due && g.in_time[had] == timed
+              && t.log.log[t.log.n - 1] == 'd', "hub %u: it comes as it is due", k);
+        g.g.saved = uam_sched_now(t.s);
+        uam_link_msg e = msg((g.g.saved + 9) * 1000, 1, 4, "e");
+        uam_link_node_input(n, 0, &e);
+        uam_sched_skip_to(t.s, g.g.saved + 1);
+        if (timed) {
+            uam_link_node_poll(n);
+            CHECK(g.n == had + 2 && g.at[had + 1] == g.g.saved + 1 && g.due[had + 1] == g.g.saved + 9,
+                  "hub %u: or at the next poll", k);
+        }
+        if (sync[k] == UAM_LINK_EXACT) {   /* due at the very tick of the save: kept as well */
+            const unsigned n0 = g.n, got = t.log.n;
+            g.g.saved = uam_sched_now(t.s);
+            uam_link_msg f = msg(g.g.saved * 1000, 1, 5, "f");
+            uam_link_node_input(n, 0, &f);
+            CHECK(g.n == n0, "exact: due as it was saved, not come");
+            uam_sched_run_due(t.s);
+            CHECK(g.n == n0 + 1 && g.at[n0] == g.g.saved && t.log.n == got + 1
+                  && t.log.log[got] == 'f', "exact: handed over in that tick all the same");
+        }
         /* The loss is the gate's to enter: until then the ports are up. */
         uam_link_node_set_lost(n);
         CHECK(g.lines == 1 && uam_link_port_up(uam_link_node_port(n, 0))
@@ -670,6 +698,39 @@ static void test_grants(void)
     CHECK(!uam_link_node_poll(n) && uam_link_node_lost(n), "lost on poll");
     CHECK(!uam_link_node_timed(n) && uam_sched_next(&s) == UINT64_MAX, "no grant timer left");
     CHECK(sa.downs == 1, "down event");
+    uam_link_node_destroy(n);
+}
+
+/* An instruction ran over a delivery (47), an input entry (48) and the grant (50): the delivery
+ * waits for the hub, but stays before the entry, as in a replay, which waits for none. */
+static void test_grant_run_over(void)
+{
+    uint64_t icount = 0;
+    uam_sched s;
+    uam_clock clk = { .sched = &s };
+    uam_sched_init(&s, &icount);
+    uam_link_node *n = uam_link_node_create("n0");
+    fake_hub h = { .node = n, .step = 10000, .granted = 50000 };
+    sink sa = { .ready = true };
+    uam_link_port_set_frontend(uam_link_node_add_port(n, "a", "bus0", 1000), sink_can, sink_rx,
+                               sink_ev, &sa);
+    uam_link_node_set_clock(n, &clk, 1000000000u);
+    uam_link_node_set_transport(n, &fh_waiting, &h);
+    uam_link_node_set_sync(n, UAM_LINK_EXACT, 0);
+    uam_link_node_grant(n, 50000);
+    uam_link_msg a = msg(47000, 1, 0, "a");
+    uam_link_node_input(n, 0, &a);
+    other_timer o = { .s = &sa };
+    uam_timer ot;
+    uam_timer_init(&ot, other_fire, &o);
+    ot.order = UAM_TIMER_ORDER_INPUT;
+    uam_timer_arm(&s, &ot, 48);
+    icount = 53;
+    uam_sched_run_due(&s);
+    CHECK(o.fired && o.seen_at_fire == 1 && sa.n == 1, "the delivery before the input entry");
+    CHECK(h.polls == 1 && uam_link_node_grant_tick(n) == 60 && uam_sched_next(&s) == 60,
+          "one wait for the grant, and on");
+    CHECK(uam_sched_check(&s), "timer list sane");
     uam_link_node_destroy(n);
 }
 
@@ -1436,6 +1497,7 @@ int main(void)
     test_same_tick();
     test_gate_queue();
     test_grants();
+    test_grant_run_over();
     test_grants_stall();
     test_state();
     test_input_records();

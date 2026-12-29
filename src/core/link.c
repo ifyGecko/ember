@@ -61,6 +61,9 @@ struct uam_link_node {
     qmsg           *pend;          /* not yet due, sorted by (tick, time, src, seq) */
     size_t          n_pend, cap_pend;
     uam_timer       deliver_t, grant_t;
+    qmsg           *kept;          /* came after a save at its tick (keep_msg), as they came */
+    size_t          n_kept, cap_kept;
+    uam_timer       kept_t;        /* the host's, at the earliest tick one is due */
     unsigned        rank;          /* its place among the nodes bound to its machine */
     uint64_t        grant_time, grant_tick;
     uam_link_tap_fn tap;
@@ -185,7 +188,8 @@ static int pend_cmp(const qmsg *a, const qmsg *b)
     return a->port < b->port ? -1 : a->port > b->port;
 }
 
-static bool pend_insert(uam_link_node *n, qmsg q)
+/* `as_read`: q comes from a snapshot, whose order among those of a tick is the queue's. */
+static bool pend_insert(uam_link_node *n, qmsg q, bool as_read)
 {
     if (n->n_pend == n->cap_pend) {
         size_t cap = n->cap_pend ? n->cap_pend * 2 : 16;
@@ -196,7 +200,7 @@ static bool pend_insert(uam_link_node *n, qmsg q)
         n->cap_pend = cap;
     }
     size_t i = n->n_pend;
-    while (i && pend_cmp(&q, &n->pend[i - 1]) < 0)
+    while (i && (as_read ? q.tick < n->pend[i - 1].tick : pend_cmp(&q, &n->pend[i - 1]) < 0))
         i--;
     memmove(n->pend + i + 1, n->pend + i, (n->n_pend - i) * sizeof(qmsg));
     n->pend[i] = q;
@@ -236,17 +240,27 @@ static void arm_delivery(uam_link_node *n)
 /* Hand over everything due. A delivery comes after every timer of an earlier order
  * (UAM_TIMER_ORDER_*): with one due, step behind it, so that the order does not depend on
  * when the message was read from the host. What sorts after a delivery (an input entry) or
- * beside it (another node's) is not waited for: it would wait for this one in turn. */
+ * beside it (another node's) is not waited for: it would wait for this one in turn. A hub's
+ * grant reached is waited for here, in place: behind its timer, which a replay has none of, the
+ * delivery would come after input entries due between the two. */
 static void delivery_fire(void *ctx)
 {
     uam_link_node *n = ctx;
     uint64_t now = uam_sched_due_now(uam_clock_sched(n->clock), uam_clock_now(n->clock));
-    for (const uam_timer *t = uam_clock_sched(n->clock)->head; t && t->when <= now; t = t->next) {
-        if (t->order < UAM_TIMER_ORDER_DELIVERY) {
+    uam_timer *t = uam_clock_sched(n->clock)->head;
+    while (t && t->when <= now) {
+        if (t->fn == grant_fire) {
+            uam_clock_cancel(n->clock, t);
+            grant_fire(t->ctx);          /* armed past the clock's time again, if at all */
+            t = uam_clock_sched(n->clock)->head;
+        } else if (t->order < UAM_TIMER_ORDER_DELIVERY) {
             arm_at(n, t->when);
             return;
+        } else {
+            t = t->next;
         }
     }
+    uam_clock_cancel(n->clock, &n->deliver_t);   /* (armed by what came in the wait) */
     size_t due = 0;
     while (due < n->n_pend && n->pend[due].tick <= now) {
         qmsg q = n->pend[due++];
@@ -272,7 +286,7 @@ static uam_status enqueue(uam_link_port *p, const uam_link_msg *m, uint64_t tick
         return UAM_ERR_NOMEM;
     uint64_t now = n->clock ? uam_sched_on_time(uam_clock_sched(n->clock), uam_clock_now(n->clock)) : 0;
     if (n->clock && tick >= now && tick != 0) {
-        if (!pend_insert(n, q)) {
+        if (!pend_insert(n, q, false)) {
             free_msg(&q);
             return UAM_ERR_NOMEM;
         }
@@ -329,12 +343,85 @@ uam_status uam_link_node_take(uam_link_node *n, unsigned port, const uam_link_ms
         order_pending(n);
     if (!copy_msg(&q, m))
         return UAM_ERR_NOMEM;
-    if (!pend_insert(n, q)) {
+    if (!pend_insert(n, q, false)) {
         free_msg(&q);
         return UAM_ERR_NOMEM;
     }
     arm_delivery(n);
     return UAM_OK;
+}
+
+static uint64_t kept_due(const uam_link_node *n)
+{
+    uint64_t t = UINT64_MAX;
+    for (size_t i = 0; i < n->n_kept; i++)
+        t = n->kept[i].tick < t ? n->kept[i].tick : t;
+    return t;
+}
+
+/* The message goes into the queue, having come at tick `at`, and the recorder hears of it. */
+static void enter_msg(uam_link_node *n, unsigned port, const uam_link_msg *m, uint64_t due,
+                      bool at_once, uint64_t at)
+{
+    if (uam_link_node_take(n, port, m, due, at_once) != UAM_OK) {
+        uam_log(UAM_LOG_ERROR, "link", "%s: out of memory: a message is lost", n->name);
+        return;
+    }
+    if (n->gate)
+        n->gate->message(n->gate, port, m, !at_once, due, at);
+}
+
+/* Kept messages come, at tick `at`: those due after `now`, or, where `fired`, those due by it. */
+static void kept_come(uam_link_node *n, uint64_t now, uint64_t at, bool fired)
+{
+    size_t left = 0;
+    for (size_t i = 0; i < n->n_kept; i++) {
+        qmsg q = n->kept[i];
+        if (fired ? q.tick <= now : q.tick > now) {
+            enter_msg(n, q.port, &q.m, q.tick, q.at_once, at);
+            free_msg(&q);
+        } else {
+            n->kept[left++] = q;
+        }
+    }
+    n->n_kept = left;
+    if (left)
+        uam_clock_arm(n->clock, &n->kept_t, kept_due(n));
+    else
+        uam_clock_cancel(n->clock, &n->kept_t);
+}
+
+/* All that is due by now comes at once, as from a replay's feed: a timer left behind for the
+ * rest would send the delivery behind it (delivery_fire), and past a line event between. */
+static void kept_fire(void *ctx)
+{
+    uam_link_node *n = ctx;
+    uam_sched *s = uam_clock_sched(n->clock);
+    s->grants++;   /* no stall round of its own: a replay has none */
+    kept_come(n, uam_sched_due_now(s, uam_clock_now(n->clock)), kept_due(n), true);
+}
+
+/* A message that came with the clock at the tick its machine was last saved at: no time would
+ * tell it from those the snapshot holds. It counts as come once the clock has gone on (the next
+ * poll), at the latest at the tick it is due, which can be this one. */
+static void keep_msg(uam_link_node *n, unsigned port, const uam_link_msg *m, uint64_t due,
+                     bool at_once)
+{
+    qmsg q = { .tick = due, .port = port, .at_once = at_once };
+    if (n->n_kept == n->cap_kept) {
+        const size_t cap = n->cap_kept ? 2 * n->cap_kept : 16;
+        qmsg *v = realloc(n->kept, cap * sizeof(*v));
+        if (v) {
+            n->kept = v;
+            n->cap_kept = cap;
+        }
+    }
+    if (n->n_kept == n->cap_kept || !copy_msg(&q, m)) {
+        uam_log(UAM_LOG_ERROR, "link", "%s: out of memory: a message is lost", n->name);
+        return;
+    }
+    n->kept[n->n_kept++] = q;
+    uam_clock_arm(n->clock, &n->kept_t, kept_due(n));
 }
 
 /* uam_link_node_input under a recorder: the message waits in the node's queue whatever the
@@ -345,7 +432,7 @@ static void gated_input(uam_link_node *n, unsigned port, const uam_link_msg *m, 
     if (n->gate->closed || m->len > UAM_LINK_MAX_MSG)
         return;
     const uint64_t now = uam_clock_now(n->clock);
-    uint64_t at = uam_sched_on_time(uam_clock_sched(n->clock), now);
+    const uint64_t at = uam_sched_on_time(uam_clock_sched(n->clock), now);
     /* On a loose hub one due this very tick may come before or after the tick's timers fired:
      * the host's timing, so it goes by its arrival. On an exact hub it comes before. */
     const bool in_time = tick && (tick > at || (tick == at && n->sync == UAM_LINK_EXACT));
@@ -354,16 +441,13 @@ static void gated_input(uam_link_node *n, unsigned port, const uam_link_msg *m, 
         v.flags |= UAM_LINK_F_LATE;
         n->ports[port]->st.late++;
     }
-    uint64_t due = in_time ? tick : now + 1;
-    if (now == n->gate->saved && due > at) {   /* after a save at this tick: the next one's */
-        at = now + 1;
-        due = in_time ? tick : now + 2;
-    }
-    if (uam_link_node_take(n, port, &v, due, !in_time) != UAM_OK) {
-        uam_log(UAM_LOG_ERROR, "link", "%s: out of memory: a message is lost", n->name);
+    const uint64_t due = in_time ? tick : now + 1;
+    if (now == n->gate->saved) {
+        keep_msg(n, port, &v, due, !in_time);
         return;
     }
-    n->gate->message(n->gate, port, &v, in_time, due, at);
+    const uint64_t kept = kept_due(n);   /* (one to come yet: the log does not go back) */
+    enter_msg(n, port, &v, due, !in_time, kept < at ? kept : at);
 }
 
 static void port_events(uam_link_node *n, uam_link_event ev);
@@ -551,6 +635,9 @@ uam_link_node *uam_link_node_create(const char *name)
     uam_timer_init(&n->deliver_t, delivery_fire, n);
     n->deliver_t.order = UAM_TIMER_ORDER_DELIVERY;
     uam_timer_init(&n->grant_t, grant_fire, n);
+    uam_timer_init(&n->kept_t, kept_fire, n);
+    n->kept_t.host = true;
+    n->kept_t.order = UAM_TIMER_ORDER_FEED;
     n->grant_t.host = true;   /* the hub's progress, not the guest's: never saved */
     return n;
 }
@@ -560,6 +647,11 @@ static void drop_queues(uam_link_node *n)
     for (size_t i = 0; i < n->n_pend; i++)
         free_msg(&n->pend[i]);
     n->n_pend = 0;
+    for (size_t i = 0; i < n->n_kept; i++)
+        free_msg(&n->kept[i]);
+    n->n_kept = 0;
+    if (n->clock)
+        uam_clock_cancel(n->clock, &n->kept_t);
     for (unsigned i = 0; i < n->n_ports; i++) {
         uam_link_port *p = n->ports[i];
         for (size_t k = 0; k < p->r_len; k++)
@@ -584,6 +676,7 @@ void uam_link_node_destroy(uam_link_node *n)
     }
     free(n->ports);
     free(n->pend);
+    free(n->kept);
     free(n);
 }
 
@@ -660,6 +753,7 @@ void uam_link_node_clear_clock(uam_link_node *n)
         return;
     uam_clock_cancel(n->clock, &n->deliver_t);
     uam_clock_cancel(n->clock, &n->grant_t);
+    uam_clock_cancel(n->clock, &n->kept_t);
     for (unsigned i = 0; i < n->n_ports; i++)
         uam_clock_cancel(n->clock, &n->ports[i]->retry_t);
     n->clock = NULL;
@@ -809,8 +903,16 @@ bool uam_link_node_poll(uam_link_node *n)
         uam_link_node_line(n, UAM_LINK_EV_DOWN);
     if (!n->ops || n->lost)
         return !n->lost;
-    if (n->gate && (n->gate->closed || (!n->waiting && n->gate->hold(n->gate))))
-        return true;                /* the recording is ending, or not ready: nothing is read */
+    if (n->gate) {
+        if (n->gate->closed || (!n->waiting && n->gate->hold(n->gate)))
+            return true;            /* the recording is ending, or not ready: nothing is read */
+        const uint64_t now = uam_clock_now(n->clock);
+        if (n->n_kept && !n->waiting && now != n->gate->saved) {
+            if (kept_due(n) < now)
+                return true;        /* one to come at a tick past: the same */
+            kept_come(n, now, now, false);
+        }
+    }
     if (n->ops->poll && !n->ops->poll(n->ops_ctx, 0)) {
         uam_link_node_set_lost(n);
         return false;
@@ -1023,7 +1125,7 @@ void uam_link_node_restore(uam_link_node *n, uam_state_reader *r)
         if (!get_msg(r, n, &q))
             break;
         q.at_once = n->ordered && by_arrival(n, &q);
-        if (!pend_insert(n, q))
+        if (!pend_insert(n, q, true))
             free_msg(&q);
     }
     uam_state_get_timer(r, &n->deliver_t);

@@ -96,9 +96,11 @@ const char    *uam_machine_bound_name(const struct uam_machine *m, const uam_lin
  * destroyed. `closed`: nothing more is taken from the hub, nor waited for. `hold`: whether the
  * hub is not read just now (not asked where the node waits for a grant, which only reading
  * brings). `saved`: the tick the
- * machine was last saved at (UINT64_MAX: not yet); what arrives with its clock there still
- * counts as of the next, so that a time tells what a snapshot had of what it had not. Only a
- * message due at its very arrival is on neither side: the node hands it over in that tick.
+ * machine was last saved at (UINT64_MAX: not yet). What is read with its clock there still
+ * is kept apart, in no snapshot, and counts as arrived once the clock has gone on: at
+ * the next poll, or as it falls due. So the time of an arrival tells what a snapshot at a tick
+ * had: what arrived by then and was due later. (One due at its very arrival is handed over in
+ * that tick, or left to it.)
  */
 struct uam_link_gate {
     void (*message)(struct uam_link_gate *g, unsigned port, const uam_link_msg *m, bool in_time,

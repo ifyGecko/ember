@@ -422,13 +422,17 @@ static port *port_new(uam_machine *m, const char *name)
 
 /* ---- a link node on a hub (uam/link.h, REDESIGN 25.7) --------------------------------- */
 
+#define NPAUSE 4
+static const uint64_t pause_at[NPAUSE] = { 30000, 90000, 160000, 240000 };
+
 #define HUB_PORTS 2
 #define HUB_BURST 40
 
 /* A hub of the test's own at the far end of a transport, keeping time as `sync` says: at a poll
  * the generator picks (at each the node waits in) it sends a few messages, two or a burst at a
  * time, and grants more. Its times are drawn around the node's: past ones on a loose hub, and on
- * every timed one many at the ticks the drives' and cards' own timers use. With `drops` it goes
+ * every timed one many at the ticks the drives' and cards' own timers use, or
+ * at the very tick the node waits at. With `drops` it goes
  * away after so many polls that gave. */
 typedef struct hub {
     uam_link_node *n;
@@ -462,7 +466,10 @@ static bool hub_poll(void *ctx, int timeout_ms)
         return false;
     const unsigned n = ++h->g.given == 2 ? HUB_BURST : (unsigned)(rng_next(&h->g.rng) % 4);
     const uint64_t from = h->granted > now ? h->granted : now;
-    const uint64_t span = 1 + rng_next(&h->g.rng) % 3000;
+    uint64_t span = 1 + rng_next(&h->g.rng) % 3000;
+    for (unsigned i = 0; i < NPAUSE; i++)   /* some grants end where the runs are cut */
+        if (from < pause_at[i] && pause_at[i] < from + span && rng_next(&h->g.rng) & 1)
+            span = pause_at[i] - from;
     for (unsigned i = 0; i < n; i++) {
         uint8_t b[48];
         const size_t len = rng_next(&h->g.rng) % (sizeof(b) + 1);
@@ -471,6 +478,8 @@ static bool hub_poll(void *ctx, int timeout_ms)
         uint64_t t = from + rng_next(&h->g.rng) % span;
         if (sync == UAM_LINK_LOOSE && rng_next(&h->g.rng) & 1)
             t = now + rng_next(&h->g.rng) % 40 - (now > 20 ? 20 : now);
+        else if (rng_next(&h->g.rng) % 4 == 0)
+            t = from;               /* due as it comes, where the node waited there */
         else if (rng_next(&h->g.rng) & 1)
             t = from + (613 - from % 613) < from + span ? from + (613 - from % 613) : from;
         const uam_link_msg m = { .time = uam_link_node_from_ticks(h->n, t),
@@ -1204,6 +1213,7 @@ static void rig_free(rig *g)
 {
     if (g->host)
         uam_host_destroy(g->host);
+    uam_link_node_clear_clock(g->hub.n);   /* (before the machine it is on) */
     uam_world_free(g->w);
     links_free(g);
     if (g->pipe[0] >= 0) {
@@ -1232,9 +1242,6 @@ static uint64_t digest_now(uam_world *w)
     }
     return d;
 }
-
-#define NPAUSE 4
-static const uint64_t pause_at[NPAUSE] = { 30000, 90000, 160000, 240000 };
 
 /* Run to time `t`: a world of one machine by its time limit, a world of two by the world's
  * run to that time. */
@@ -1492,8 +1499,12 @@ static void test_snapshots(const opts *base)
     CHECK(!strcmp(uam_recorder_log(g_rec), log1), "the next log is %s (%s)", log1,
           uam_recorder_log(g_rec));
     CHECK(digest_now(g.w) == rd[1], "restored: the state of pause 1");
+    const uint32_t heard = g.tail ? g.tail->events : 0;
     ad[1] = rd[1];
     run_pauses(&g, ad, 2);
+    CHECK(!g.tail || uam_link_node_lost(g.hub.n) || 
+          g.tail->events == heard + (o.link == 1 + UAM_LINK_EXACT ? 0 : HUB_PORTS),
+          "the restored node's ports heard of it (%u, %u)", heard, g.tail ? g.tail->events : 0);
     const uint64_t next_entries = uam_recorder_entries(g_rec);
     CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
     rig_free(&g);
