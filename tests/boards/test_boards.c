@@ -62,6 +62,11 @@
  * interrupt to PLIC source 21; and the slot's control "slotctl" at 0x10060000, whose
  * interrupt, a card gone or come, is PLIC source 22. The firmware is
  * tests/firmware/slottest.c; uam-run --plug slot0=card2@TICK changes the slot too.
+ * -o i2c=1 places an I2C bus "i2c0" (uam/i2c.h) with a controller "i2cctl" at 0x10070000,
+ * its interrupt PLIC source 23; the memories "mem0" and "mem3", both at address 0x50; and a
+ * slot "i2cslot" at a position of the bus, with "mem1" (in at power-on) and "mem2", both at
+ * 0x51 (i2c_dev.h). The slot's control "i2cslotctl" is at 0x10071000, its interrupt PLIC
+ * source 24. The firmware is tests/firmware/i2ctest.c.
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
@@ -115,6 +120,7 @@
 #include "uam/world.h"
 
 #include "card.h"
+#include "i2c_dev.h"
 #include "test_boards.h"
 #include "tone.h"
 
@@ -798,18 +804,27 @@ static uam_status window_add(uam_machine *m, const uam_board_config *cfg)
 #define RV32TEST_SLOTCTL_BASE UINT64_C(0x10060000)
 #define RV32TEST_SLOT_BASE    UINT64_C(0x22000000)
 
+/* -o PREFIXWHAT=1: asked for (*on). Anything but 1 or 0 is refused. */
+static uam_status asked(const uam_board_config *cfg, const char *prefix, const char *what,
+                        const char *board, bool *on)
+{
+    char key[UAM_NAME_MAX + 16];
+    snprintf(key, sizeof(key), "%s%s", prefix, what);
+    const char *v = uam_board_config_option(cfg, key);
+    *on = v && !strcmp(v, "1");
+    if (!v || *on || !strcmp(v, "0"))
+        return UAM_OK;
+    uam_log(UAM_LOG_ERROR, board, "bad -o %s=%s: 1 or 0", key, v);
+    return UAM_ERR_INVALID;
+}
+
 static uam_status slot_add(uam_machine *m, const uam_board_config *cfg, const char *prefix,
                            const char *board)
 {
-    char key[UAM_NAME_MAX + 16];
-    snprintf(key, sizeof(key), "%sslot", prefix);
-    const char *v = uam_board_config_option(cfg, key);
-    if (!v || !strcmp(v, "0"))
-        return UAM_OK;
-    if (strcmp(v, "1")) {
-        uam_log(UAM_LOG_ERROR, board, "bad -o %s=%s: 1 or 0", key, v);
-        return UAM_ERR_INVALID;
-    }
+    bool on;
+    const uam_status ask = asked(cfg, prefix, "slot", board, &on);
+    if (!on)
+        return ask;
     uam_space *space = uam_machine_space(m);
     uam_slot *s = test_card_slot(m, "slot0", space, RV32TEST_SLOT_BASE);
     uam_device *ctl = s ? test_slotctl_create(m, "slotctl", s) : NULL;
@@ -824,6 +839,32 @@ static uam_status slot_add(uam_machine *m, const uam_board_config *cfg, const ch
         || (st = uam_port_join_named(m, "slotctl:total", "slot0:total")) != UAM_OK)
         return st;
     return uam_port_join_named(m, "slot0:tick", "slotctl:tick");
+}
+
+/* -o PREFIXi2c=1: an I2C bus, its controller, memories and a slot at one of its positions
+ * (i2c_dev.h), with the slot's control. */
+#define RV32TEST_I2CCTL_BASE     UINT64_C(0x10070000)
+#define RV32TEST_I2CSLOTCTL_BASE UINT64_C(0x10071000)
+
+static uam_status i2c_add(uam_machine *m, const uam_board_config *cfg, const char *prefix,
+                          const char *board)
+{
+    bool on;
+    uam_status st = asked(cfg, prefix, "i2c", board, &on);
+    if (!on)
+        return st;
+    uam_space *space = uam_machine_space(m);
+    uam_slot *s = test_i2c_add(m);
+    uam_device *ctl = s ? test_slotctl_create(m, "i2cslotctl", s) : NULL;
+    if (!ctl)
+        return UAM_ERR_INVALID;
+    if ((st = uam_space_map_device(space, uam_brick_device(uam_machine_find(m, "i2cctl")),
+                                   RV32TEST_I2CCTL_BASE, TEST_I2CCTL_SIZE, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, ctl, RV32TEST_I2CSLOTCTL_BASE, 0x100, NULL)) != UAM_OK
+        || (st = uam_wire_named(m, "i2cctl:irq", "plic:in23")) != UAM_OK
+        || (st = uam_wire_named(m, "i2cslotctl:irq", "plic:in24")) != UAM_OK)
+        return st;
+    return uam_wire_named(m, "i2cslot:present", "i2cslotctl:present");
 }
 
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
@@ -882,7 +923,8 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
     }
     if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK
         || (st = kbd_add(w, m, cfg, "", "rv32-test")) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK
-        || (st = window_add(m, cfg)) != UAM_OK || (st = slot_add(m, cfg, "", "rv32-test")) != UAM_OK)
+        || (st = window_add(m, cfg)) != UAM_OK || (st = slot_add(m, cfg, "", "rv32-test")) != UAM_OK
+        || (st = i2c_add(m, cfg, "", "rv32-test")) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
 }
@@ -896,7 +938,8 @@ const uam_board test_board_rv32 = {
                    "sample-generating device, the board's audio (--audio), and with -o kbd=1 "
                    "an 8042 keyboard controller taking the board's input (--input), and with "
                    "-o window=1 two windows a register places, and with -o slot=1 a slot "
-                   "\"slot0\" for the cards card and card2 (tests only)",
+                   "\"slot0\" for the cards card and card2, and with -o i2c=1 an I2C bus "
+                   "\"i2c0\" with memories and a slot at a position (tests only)",
     .build = rv32_test_build,
 };
 
@@ -1175,7 +1218,8 @@ const uam_board test_board_rv32_domain = {
  * --video SINK), the VGA presenter at -o M/vga-hz=N frames a second (default 60).
  * -o M/kbd=1 places rv32-test's 8042 in machine M, at its addresses, taking the world's
  * input stream "/input" (uam-run --input FILE; one machine can). Its firmware is kbdtest.c.
- * -o M/slot=1 puts rv32-test's slot0, its two cards and its slot control in machine M.
+ * -o M/slot=1 puts rv32-test's slot0, its two cards and its slot control in machine M, and
+ * -o M/i2c=1 its I2C bus with what is on it.
  *
  * "rv32-mips-pair-test": machine rv as a's above, and machine mips, a big-endian MIPS32
  * at 80 MHz (rv at 100 MHz): 1 MiB of RAM at physical 0, the finisher at 0x00100000, the
@@ -1416,7 +1460,8 @@ static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const cha
     snprintf(prefix, sizeof(prefix), "%s/", name);
     if ((st = vga_mmio_add(m, cfg, prefix, board)) != UAM_OK
         || (st = kbd_add(w, m, cfg, prefix, board)) != UAM_OK
-        || (st = slot_add(m, cfg, prefix, board)) != UAM_OK)
+        || (st = slot_add(m, cfg, prefix, board)) != UAM_OK
+        || (st = i2c_add(m, cfg, prefix, board)) != UAM_OK)
         return st;
     return pair_image(board, m, h, cfg);
 }

@@ -114,6 +114,17 @@ void uam_port_need(uam_brick *b, const char *name, const uam_port_type *type,
     }
 }
 
+void uam_port_watch_(uam_brick *b, const char *name, void (*fn)(void *ctx, unsigned k),
+                     void *ctx, unsigned k)
+{
+    uam_port *p = find_port(b, name);
+    if (p) {   /* (none: declaring it was refused, logged) */
+        p->moved = fn;
+        p->moved_ctx = ctx;
+        p->moved_k = k;
+    }
+}
+
 uam_port *uam_port_of(uam_brick *b, const char *name)
 {
     char path[200];

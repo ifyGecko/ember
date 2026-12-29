@@ -19,6 +19,7 @@
 #   domains       reset domains (rv32-domain-test): a domain's members reset, the rest
 #                 not, interpreter, JIT and split by a snapshot
 #   slot          what is in a slot changed by the guest and by --plug (uam/slot.h)
+#   i2c           an I2C bus with a slot at one of its positions (uam/i2c.h)
 #   kept          harts whose caches are kept: x86 with PAE paging, four MIPS processors with
 #                 a TLB each, through snapshots, restores and fuzz iterations
 #   example       the out-of-tree example board (examples/external-board)
@@ -190,7 +191,7 @@ summary({
 # uam-run plus the boards only ember's tests use (tests/boards/): the reference boards with
 # the generic components they leave out (the 0xB2 SMI port, storage, VGA, printer, virtio-net).
 uam_test_run = executable('uam-test-run',
-  'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c',
+  'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c',
   'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c', dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
@@ -273,7 +274,7 @@ test('audio', executable('test_audio', 'unit/test_audio.c', 'boards/tone.c',
 # source recorded and replayed (one machine, a world of two, threads), the recorder naming the
 # script.
 test('input', executable('test_input', 'unit/test_input.c', 'boards/test_boards.c',
-    'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', include_directories: include_directories('boards'),
+    'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', include_directories: include_directories('boards'),
     dependencies: core_dep),
   args: have_rv ? [fw_rv['kbdtest']] : [], suite: 'unit', kwargs: std)
 # uam-run --audio end to end (runner/audio-run.sh): rv32-test -o tone=1 and a few raw
@@ -317,6 +318,11 @@ test('trace_bus', executable('test_trace_bus', 'unit/test_trace_bus.c', '../src/
 test('plug', executable('test_plug', 'unit/test_plug.c', '../src/runner/plug.c', 'boards/card.c',
     include_directories: include_directories('../src/runner', 'boards'), dependencies: core_dep),
   suite: ['unit', 'slot'], kwargs: std)
+
+# The I2C bus (unit/test_i2c.c, uam/i2c.h): every call against scripted targets, a slot at a
+# position, snapshots inside a transaction, and the test devices (boards/i2c_dev.c).
+test('i2c', executable('test_i2c', 'unit/test_i2c.c', 'boards/i2c_dev.c', dependencies: core_dep),
+  suite: ['unit', 'i2c'], kwargs: std)
 
 # The runner's prefix streams (src/runner/prefix.c): each line onto the target whole, in one
 # call, however many calls wrote it, beside another stream's (REDESIGN 22.9).
@@ -518,7 +524,7 @@ executable('fpbench', 'bench/fpbench.c', dependencies: uam_dep)
 # The world bench (tests/bench/wbench.c, REDESIGN 21.1 and 21.10): several machines in one
 # process, timed by tools/xbench.sh --world; its `smoke` shape, sixteen machines in every
 # time mode on both backends, each run twice to the same digest, is a unit test.
-wbench = executable('wbench', 'bench/wbench.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c',
+wbench = executable('wbench', 'bench/wbench.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c',
   include_directories: include_directories('unit'), dependencies: uam_dep)
 test('world-smoke', wbench, args: ['smoke'], suite: 'unit', kwargs: std)
 # Step 9's shapes (REDESIGN 22.11, 22.12: tbusy, tapart, tbeacon, twire), small: on the turn
@@ -562,7 +568,7 @@ if not cc.has_multi_link_arguments(dt_wrap) or get_option('b_lto')
 endif
 dt_args = dt_wrap != [] ? ['-DDT_TURNS'] : []
 dtester = executable('dtester', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/busram.c', include_directories: include_directories('unit'),
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/busram.c', include_directories: include_directories('unit'),
   c_args: dt_args, link_args: dt_wrap, dependencies: core_dep)
 # The test boards' worlds (pair-test, rv32-mips-pair-test) take their firmware.
 dtester_images = []
@@ -629,12 +635,12 @@ foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot']
     suite: 'unit', kwargs: std)
 endforeach
 wbench_queued = executable('wbench_queued', 'bench/wbench.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', c_args: '-DUAM_TEST_QUEUED',
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', c_args: '-DUAM_TEST_QUEUED',
   include_directories: include_directories('unit'), dependencies: core_dep)
 test('world-smoke-queued', wbench_queued, args: ['smoke'], suite: 'unit', kwargs: std)
 test('world-threads-shapes-queued', wbench_queued, args: ['tsmoke'], suite: 'unit', kwargs: std)
 dtester_queued = executable('dtester_queued', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/busram.c', c_args: ['-DUAM_TEST_QUEUED'] + dt_args, link_args: dt_wrap,
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/busram.c', c_args: ['-DUAM_TEST_QUEUED'] + dt_args, link_args: dt_wrap,
   include_directories: include_directories('unit'), dependencies: core_dep)
 test('tester-reference-queued', dtester_queued, args: ['check'] + dtester_images, suite: 'unit',
   kwargs: std)
@@ -1076,7 +1082,7 @@ if have_rv
   # verdict and coverage for an input whatever ran before it on either backend, partial
   # restores against the begin snapshot's digest, coverage of the target alone, refusals.
   test('world-fuzz', executable('test_world_fuzz', 'unit/test_world_fuzz.c',
-      'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', dependencies: core_dep),
+      'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', dependencies: core_dep),
     args: [fw_rv['fuzzpair-a'], fw_rv['fuzzpair-b']], suite: 'world', kwargs: std)
   # ... and uam-run's (tests/world/world-fuzz.sh): replays, --fuzz-snapshot, a campaign of
   # the brain that must find the bug the two machines reach together, refusals, a board of one.
@@ -1600,6 +1606,9 @@ endforeach
 if have_rv
   snapshots += [['rv32-slot', uam_test_run, 'rv32-test', rv['slottest'],
                  ['1', '3000', '3600', '20000', '50000', '--', '-o', 'slot=1']]]
+  # ... and one driving an I2C bus, a slot at one of its positions (-o i2c=1, uam/i2c.h).
+  snapshots += [['rv32-i2c', uam_test_run, 'rv32-test', rv['i2ctest'],
+                 ['1', '9000', '9001', '20000', '50000', '--', '-o', 'i2c=1']]]
 endif
 
 # A run split by --save-snapshot / --load-snapshot must equal the uninterrupted run, on the
@@ -1632,7 +1641,7 @@ custom_target('identity-list', output: 'identity.list',
 # that table, and each row of several harts on cycle clocks (19.9; and the mixed rows on
 # them), built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
-test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c',
+test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c',
   dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
 # digest, on every backend and host. A change that moves the rounds' interleaving moves it
@@ -1745,6 +1754,32 @@ if have_rv
   test('slot-run', sh, args: [files('runner/slot-run.sh'), uam_test_run, rv['slottest'],
     rv['consoletest']], suite: ['slot', 'runner'], kwargs: std)
 endif
+# An I2C bus with a slot at one of its positions (rv32-test -o i2c=1, tests/firmware/i2ctest.c,
+# uam/i2c.h), its guest changing what is in the slot between and inside transactions: its own
+# run is a row of the snapshot table above. Here the run on each backend, alone and with --plug
+# changes beside the guest's, those split by snapshots around them, fuzz iterations begun
+# between two transactions and inside one.
+if have_rv
+  i2c = ['-b', 'rv32-test', '-o', 'i2c=1']
+  plugs = ['--plug', 'i2cslot=mem2@5310', '--plug', 'i2cslot=@6000', '--plug', 'i2cslot=mem1@6001',
+           '--plug', 'i2cslot=@47000', '--plug', 'i2cslot=mem2@61003']
+  foreach mode : both
+    jit = mode == 'jit' ? ['--jit'] : []
+    test('rv32-i2c-' + mode, uam_test_run, args: i2c + jit + [rv['i2ctest']], suite: 'i2c',
+      kwargs: std)
+    test('rv32-i2c-plug-' + mode, uam_test_run, args: i2c + plugs + jit + [rv['i2ctest']],
+      suite: 'i2c', kwargs: std)
+  endforeach
+  test('rv32-i2c-plug-snapshot', sh,
+    args: [snapshot_check, uam_test_run, 'rv32-test', rv['i2ctest'], '1', '5305', '5309', '5310',
+           '5311', '5999', '30000', '47000', '--', '-o', 'i2c=1'] + plugs,
+    suite: 'i2c', kwargs: std)
+  foreach r : [['', 'work'], ['-midway', 'midway']]
+    test('restore-repeat-i2c' + r[0], sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
+      rv['i2ctest'], 'sym:' + r[1]] + i2c + plugs + ['--fuzz-input', 'mem:0x80f00000,max=4'],
+      suite: ['fuzz', 'i2c'], kwargs: std)
+  endforeach
+endif
 # Harts whose caches are kept, on self-checking images made for it (kept out of the identity
 # gate's table): PAE paging with global pages under three roots (firmware-x86/pae.asm), and
 # four MIPS processors with three address spaces each (firmware-mips/tlbsmp.c; on the
@@ -1790,7 +1825,7 @@ endforeach
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
 # as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).
 test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', dependencies: core_dep)
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', dependencies: core_dep)
 foreach s : snapshots
   extra = []
   past = false

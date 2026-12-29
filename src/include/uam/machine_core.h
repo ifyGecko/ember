@@ -419,6 +419,9 @@ struct uam_port {
     const void          *ops;       /* an offer's */
     void                *ctx;
     uam_port_ref        *ref;       /* a need's */
+    void               (*moved)(void *ctx, unsigned k);   /* a need's: uam_port_watch_ */
+    void                *moved_ctx;
+    unsigned             moved_k;
 };
 
 typedef struct uam_port_set {   /* a brick's ports, in the order declared */
@@ -432,6 +435,10 @@ void       uam_brick_ports_free(uam_brick *b);
  * context. UAM_ERR_INVALID (logged) for ends the wrong way round, of unlike types or of
  * two machines, which only a join drawn while sealing runs the seal ops reaches. */
 uam_status uam_port_carry_out(uam_join *j);
+/* For the brick b that needs `name`: fn(ctx, k) is called whenever a slot changes, in the run,
+ * what that end is joined to, its reference written. Sealing and a restore call nothing. */
+void       uam_port_watch_(uam_brick *b, const char *name, void (*fn)(void *ctx, unsigned k),
+                           void *ctx, unsigned k);
 /* Device b is leaving machine m (uam_machine_remove_device): every port join to or from
  * its ends goes, and each reference joined to one of its offers reads NULL. */
 void       uam_machine_ports_drop(uam_machine *m, uam_brick *b);
@@ -595,6 +602,7 @@ struct uam_machine {
     struct uam_slot  **slots;
     uint32_t           n_slots;
     uam_subs           slot_obs;
+    uam_subs           i2c_obs;     /* who is told of its I2C buses' calls (i2c.c) */
 };
 
 /* Slots (slot.c). Sealing: once every join is carried out, the initial occupants' regions

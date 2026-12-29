@@ -156,21 +156,24 @@ static void from_occupant(void *ctx, unsigned input, int level)
         uam_signal_set(&t->l->sig, level);
 }
 
-static void port_set(const slot_port *p, uint32_t in);
+static void port_set(const slot_port *p, uint32_t in, bool run);
 
 /* Reference *ref of needing end q changed: q is a brick's, or a slot's towards the board,
- * whose occupant's own references follow. */
-static void ref_changed(const uam_port *q)
+ * whose occupant's own references follow. `run`: by a change, which a brick that watches the
+ * end is told of (uam_port_watch_); not by sealing or a restore. */
+static void ref_changed(const uam_port *q, bool run)
 {
+    if (run && q->moved)
+        q->moved(q->moved_ctx, q->moved_k);
     const uam_slot *o = uam_device_slot(uam_brick_device(q->brick));
     for (uint32_t i = 0; o && i < o->n_ports; i++)
         if (o->port[i]->end == q)
-            port_set(o->port[i], o->in);
+            port_set(o->port[i], o->in, run);
 }
 
 /* Port p with occupant `in` in (0: none): the needing ends' references. The slot's own
  * offering end holds what it offers now too, for a join a seal op draws. */
-static void port_set(const slot_port *p, uint32_t in)
+static void port_set(const slot_port *p, uint32_t in, bool run)
 {
     if (p->offer) {
         uam_port_ref r = { 0 };
@@ -183,7 +186,7 @@ static void port_set(const slot_port *p, uint32_t in)
         for (unsigned k = 0; (q = uam_port_peer(p->end, k)); k++)
             if (q->ref) {
                 *q->ref = r;
-                ref_changed(q);
+                ref_changed(q, run);
             }
         return;
     }
@@ -193,15 +196,17 @@ static void port_set(const slot_port *p, uint32_t in)
         near->ops = r.ops;
         near->ctx = r.ctx;
         for (unsigned k = 0; (q = uam_port_peer(near, k)); k++)
-            if (q->ref)
+            if (q->ref) {
                 *q->ref = r;
+                ref_changed(q, run);
+            }
     }
 }
 
-static void ports_set(const uam_slot *s, uint32_t in)
+static void ports_set(const uam_slot *s, uint32_t in, bool run)
 {
     for (uint32_t i = 0; i < s->n_ports; i++)
-        port_set(s->port[i], in);
+        port_set(s->port[i], in, run);
 }
 
 /* The regions of occupant k on or off. One refused (moved since onto another's place, or
@@ -249,7 +254,7 @@ static void take_out(uam_slot *s)
             if (l->tail[j]->occ == k)
                 uam_signal_set(&l->tail[j]->sig, l->idle);
     }
-    ports_set(s, 0);
+    ports_set(s, 0, true);
     regions_set(s, k, false);
     detach(s, k);
 }
@@ -260,7 +265,7 @@ static void put_in(uam_slot *s, uint32_t k)
     if (dev->brick.type->reset)
         dev->brick.type->reset(&dev->brick, UAM_RESET_SYSTEM);
     regions_set(s, k, true);
-    ports_set(s, k);
+    ports_set(s, k, true);
     s->in = k;
     for (uint32_t i = 0; i < s->n_lines; i++) {
         slot_line *l = s->line[i];
@@ -506,7 +511,7 @@ static void slot_restore(uam_brick *b, uam_state_reader *r)
     }
     if (uam_state_ok(r) && in != s->in) {
         s->in = in;
-        ports_set(s, in);
+        ports_set(s, in, false);
     }
 }
 
@@ -942,7 +947,7 @@ uam_status uam_machine_slots_connect(uam_machine *m)
         const uam_slot *s = m->slots[i];
         if (s->in && regions_set(s, s->in, true) != UAM_OK)
             st = UAM_ERR_INVALID;
-        ports_set(s, s->in);
+        ports_set(s, s->in, false);
     }
     return st;
 }
