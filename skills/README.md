@@ -70,7 +70,8 @@ Scaffolds a project for every ISA and model, builds each warning-free and checks
 registers; runs ember's own self-test firmware on each bare board (each must end at the
 board's console UART); runs a fixture firmware that exercises every example device (UART,
 word-spaced 16550, timer, interrupt controller, reset block, NOR flash as ROMD, an HLE hook,
-a guest-triggered chip reset, an `--mmio-rule`), and on the PC template the PC examples as a
+a guest-triggered chip reset, an `--mmio-rule`; a card in a slot, memories on an I2C and an SPI
+bus, a disk whose medium changes), and on the PC template the PC examples as a
 Q35-class chipset from the reset vector (and OVMF to the UEFI shell when it is installed);
 splits runs with `--save-snapshot` / `--load-snapshot` across the interpreter and the JIT
 (every example device must save and restore its state exactly); replays fuzz inputs through
@@ -119,7 +120,8 @@ skills/
                                  steered with uam-mon), board-skeleton, device-anatomy, snapshots,
                                  links (emulations connected through a link hub),
                                  several-machines (a board of several machines in one process),
-                                 pc-platform,
+                                 pc-platform, record-replay, bus-timing,
+                                 slots-buses-media (slots, I2C and SPI buses, drives),
                                  examples/ (tested device models;
                                  examples/pc/ a Q35-class chipset)
   ember-fuzz/       SKILL.md

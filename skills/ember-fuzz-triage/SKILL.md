@@ -565,7 +565,11 @@ Sometimes the crash was not found by the fuzzer but in a session someone typed (
 menu) and recorded with `--record` (ember-dev-build's `references/record-replay.md`). The
 log takes the place of the input file: `RUN --replay session.log` is the crashing run,
 instruction for instruction, every time. Same rules: the recording's board, options and
-image, and stdin is not read. With ember's test target, a session that typed `FUZ!`:
+image, and stdin is not read. If the run was connected to another emulation (`--link
+PORT=HUB`), you need neither it nor the hub: give the same `--link` option with `none` in the
+hub's place (`--link net0=none,bus=wire,latency=50us`) and the same `--link-name`; the messages
+come from the log. A card or disk changed from the monitor is in the log too; `--plug` and
+`--medium` options are not, repeat them. With ember's test target, a session that typed `FUZ!`:
 
 ```bash
 R="build/uam-run -b rv32-ref --unknown-mmio fault"; T=build/tests/firmware/fuzztarget.elf

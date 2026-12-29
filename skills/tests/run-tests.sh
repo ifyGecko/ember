@@ -23,7 +23,12 @@
 #      and JIT on either side) equal the uninterrupted run, so every example device saves
 #      and restores its state; ember-fuzz: the harness replays inputs through the board's
 #      named input (uart0) from a snapshot at a begin pc, and replay_summary.py groups them;
-#      a --guard read guard gives the crash-guard verdict (exit 25), grouped by guard
+#      a --guard read guard gives the crash-guard verdict (exit 25), grouped by guard;
+#      the board's -o parts=1 (testbrd_parts_board.c: a card in a slot, a memory and a slot on
+#      an I2C bus, a memory on an SPI bus, a drive on the media base) with fixture/fw/parts.c:
+#      interpreter and --jit, --plug and --medium, cuts inside a transaction and a request,
+#      --trace slot,i2c,spi, a recording and its replay, the image file left as it was,
+#      a change in each fuzz input, a store written through refused
 #   4. the PC platform: the x86 template with the PC examples (references/examples/pc) wired
 #      in as a Q35-class chipset (fixture/pc/pcbrd_board.c) runs fixture/pc/fw from the reset
 #      vector: Super I/O deciding COM1's decode, PCI IDs, ECAM through PCIEXBAR, PAM
@@ -48,7 +53,7 @@
 #   7. recording and the media streams: a console session recorded and replayed (with a
 #      trace and --history; --backtrace refused; a --break keeps exit 127; cut into a snapshot and
 #      replayed on; refused with fuzzing), a recorded crash replayed, cut and fuzzed from the
-#      cut; --input through the rv32-test 8042 and the PC template's (refused without a
+#      cut; a run on a hub recorded and replayed with --link PORT=none; --input through the rv32-test 8042 and the PC template's (refused without a
 #      taker); --audio digest the same in two runs; --video digest the same in two runs, the
 #      state digest the one without it
 #   8. bus timing: the 6502 scaffold on fixture/bus's board (a cycle clock, the example DMA
@@ -333,6 +338,74 @@ if command -v mips-linux-gnu-gcc >/dev/null; then
     python3 "$P/scripts/log_summary.py" "$P/build/fx.log" > "$P/build/fx-sum.txt"
     grep -q "resets: {'system': 1}" "$P/build/fx-sum.txt" && grep -q "interrupt entries: 1" "$P/build/fx-sum.txt" \
         && ok "log_summary reports reset + interrupt" || bad "log_summary reports reset + interrupt"
+    # slots-buses-media.md: a slot, an I2C and an SPI bus and a drive on the media base
+    # (testbrd_parts_board.c, -o parts=1), driven by fixture/fw/parts.c
+    mips-linux-gnu-gcc -march=mips32r2 -mabi=32 -EB -O2 -std=gnu11 -ffreestanding -fno-builtin \
+        -fno-pic -mno-abicalls -fno-stack-protector -nostdlib -nostartfiles -G0 -static -no-pie \
+        -Wl,-T,"$HERE/fixture/fw/link.ld" -Wl,--build-id=none -Wl,--no-warn-rwx-segments \
+        "$HERE/fixture/fw/start.S" "$HERE/fixture/fw/parts.c" -o "$T/fw/parts.elf"
+    mips-linux-gnu-objcopy -O binary "$T/fw/parts.elf" "$T/fw/parts.bin"
+    # one run: its console in $T/pt.txt, its stderr in $T/pt.log, its status in $rc
+    parts() { rc=0; (cd "$P" && TRACE= IMAGE="$T/fw/parts.bin" timeout -k 5 60 ./run.sh -o parts=1 -n 5000000 "$@" \
+        > "$T/pt.txt" 2> "$T/pt.log" < /dev/null) || rc=$?; }
+    pdigest() { sed -n 's/^uam-run: state digest //p' "$T/pt.log"; }
+    head_="$(printf 'parts\ni2c 50 TB-1 51 none\nspi PRM! ok\ndisk 00000040 ok beyond refused\ncard ca4d0001 present\ncard irq\nwatching')"
+    changed="$head_"$'\ncard 00000000 absent\nmodule MOD7\ndisk 00000028\ncard ca4d0002 present\nend'
+    PLUG=(--plug slot0=@9000 --plug slot0=card2@14000 --plug slot1=module@11000 --medium disk0.a=blue@12000)
+    for j in "" --jit; do
+        parts $j
+        [[ $rc -eq 0 && "$(cat "$T/pt.txt")" == "$head_"$'\nend' ]] \
+            && ok "parts: the I2C and SPI memories, the drive and the card answer${j:+ ($j)}" \
+            || { bad "parts: the devices${j:+ ($j)}: exit $rc"; cat "$T/pt.txt"; tail -3 "$T/pt.log"; }
+        parts $j "${PLUG[@]}" --state-digest
+        [[ $rc -eq 0 && "$(cat "$T/pt.txt")" == "$changed" ]] \
+            && ok "parts: --plug and --medium: the card, the module and the medium change${j:+ ($j)}" \
+            || { bad "parts: --plug and --medium${j:+ ($j)}: exit $rc"; cat "$T/pt.txt"; tail -3 "$T/pt.log"; }
+    done
+    whole="$(pdigest)"
+    # cut inside the I2C transaction, with a write under way, with the slot empty, after the medium
+    split=""
+    for n in 300 2700 10500 13000; do
+        rm -f "$T/pt.snap"; parts "${PLUG[@]}" -n $n --save-snapshot "$T/pt.snap"; cp "$T/pt.txt" "$T/pt1.txt"
+        parts "${PLUG[@]}" --jit --load-snapshot "$T/pt.snap" --state-digest
+        [[ $rc -eq 0 && "$(cat "$T/pt1.txt" "$T/pt.txt")" == "$changed" && -n "$whole" && "$(pdigest)" == "$whole" ]] \
+            || split="$split $n"
+    done
+    [[ -z "$split" ]] && ok "parts: runs cut in a transaction, in a disk request and with the slot empty end as the whole" \
+        || { bad "parts: cut at$split"; tail -3 "$T/pt.log"; }
+    parts "${PLUG[@]}" -t slot,i2c,spi
+    grep -q '^slot: slot0: card out at tick 900[0-9] ' "$T/pt.log" && grep -q '^slot: slot1: module in at tick 1100[0-9] ' "$T/pt.log" \
+        && grep -q '^i2c: i2c0: start 0x50 write: ack t0 at tick ' "$T/pt.log" \
+        && grep -q '^i2c: i2c0: start 0x51 write: nack nobody at tick ' "$T/pt.log" \
+        && grep -q '^i2c: i2c0: start 0x51 write: ack t1 at tick ' "$T/pt.log" \
+        && grep -q '^spi: spi0: select0 up: t0 at tick ' "$T/pt.log" \
+        && ok "parts: --trace slot,i2c,spi names the changes and who answered" \
+        || { bad "parts: --trace slot,i2c,spi"; grep '^slot\|^i2c\|^spi' "$T/pt.log" | head -5; }
+    parts "${PLUG[@]}" --record "$T/pt.rec"; parts "${PLUG[@]}" --replay "$T/pt.rec"
+    [[ $rc -eq 0 ]] && grep -q "every machine's state digest agrees" "$T/pt.log" \
+        && ok "parts: a recording with --plug and --medium replays" || { bad "parts: replay with --plug: exit $rc"; tail -3 "$T/pt.log"; }
+    parts --replay "$T/pt.rec"
+    [[ $rc -eq 2 ]] && grep -q "machine main's altering instruments differ from the log's" "$T/pt.log" \
+        && ok "parts: a replay without the recording's --plug is refused" || bad "parts: a replay without --plug: exit $rc"
+    # the image file: unchanged by default; written through on request, and then no recording
+    head -c 32768 /dev/zero > "$T/disk.img"
+    parts -o disk="$T/disk.img"; rc1=$rc; cmp -s <(head -c 32768 /dev/zero) "$T/disk.img" && same=1 || same=0
+    parts -o disk="$T/disk.img" -o disk-mode=rw --record "$T/ptw.rec"; rc2=$rc
+    [[ $rc1 -eq 0 && $same -eq 1 && $rc2 -eq 2 ]] \
+        && grep -q 'the store /disk (blockdev-file), taken by main/disk0, writes through to its host file' "$T/pt.log" \
+        && ok "parts: a disk image is not written by default; --record refuses one written through" \
+        || { bad "parts: the disk image: exit $rc1, same $same, --record exit $rc2"; tail -3 "$T/pt.log"; }
+    # ember-fuzz's gate: changes after the begin come in every input, a write-through store refused
+    W0="0x$(mips-linux-gnu-nm "$T/fw/parts.elf" | awk '$3=="parts_watch" {print $1}')"
+    FZ=(--fuzz-begin "$W0" --fuzz-input uart0 --fuzz-iter-insns 200000 -t slot --fuzz-replay "$T/in")
+    parts "${PLUG[@]}" "${FZ[@]}"
+    [[ $rc -eq 0 && "$(grep -c '^replay: .*: ok' "$T/pt.txt")" -eq 2 \
+        && "$(grep -c '^slot: slot0: card out at tick ' "$T/pt.log")" -eq 2 ]] \
+        && ok "ember-fuzz: a --plug after the begin is made in each input" \
+        || { bad "ember-fuzz: --plug after the begin: exit $rc"; cat "$T/pt.txt"; grep '^slot' "$T/pt.log" | head; tail -3 "$T/pt.log"; }
+    parts -o disk="$T/disk.img" -o disk-mode=rw "${FZ[@]}"
+    [[ $rc -eq 2 ]] && grep -q '^.*fit: main (machine) and the fuzz harness: ' "$T/pt.log" \
+        && ok "ember-fuzz: a store written through is refused (exit 2)" || { bad "ember-fuzz: a store written through: exit $rc"; tail -3 "$T/pt.log"; }
 else
     echo "skip  fixture firmware (no mips-linux-gnu-gcc)"
 fi
@@ -686,6 +759,25 @@ if [[ -x "$RR" && -x "$WR" && -f "$WF/echotest.elf" && -f "$WF/kbdtest.elf" && -
     [[ $rc -eq 20 ]] && grep -q "replay: .*in1: crash-fault pc=0x800003a6" "$T/fz.log" \
         && ok "fuzz: from a snapshot cut out of a replayed session" \
         || { bad "fuzz: from a snapshot cut out of a replayed session"; tail -n 3 "$T/cut.log" "$T/fz.log"; }
+    # a session with another emulation on a hub, recorded at the node, replayed with no hub
+    HUB="${EMBER_BUILD:-$UP/build}/uam-link-hub"
+    if [[ -x "$HUB" && -f "$WF/linktest.elf" ]]; then
+        node() { echo "--link net0=$1,bus=wire,latency=50us --nic net0=link:net0 -o net0.mac=02:00:00:14:00:$2 --link-name $3"; }
+        "$HUB" "unix:$T/hub" --sync exact --nodes 2 > "$T/hub.log" 2>&1 & hubpid=$!
+        for i in $(seq 100); do [[ -S "$T/hub" ]] && break; sleep 0.1; done
+        timeout 60 "$WR" -b rv32-test $(node "unix:$T/hub" 02 p) "$WF/linktest.elf" < /dev/null > /dev/null 2>&1 & peer=$!
+        rc=0; timeout 60 "$WR" -b rv32-test $(node "unix:$T/hub" 01 q) --record "$T/lk.log" --state-digest \
+            "$WF/linktest.elf" < /dev/null > "$T/lk.out" 2> "$T/lk.err" || rc=$?
+        kill "$hubpid" "$peer" 2> /dev/null || true; wait "$hubpid" "$peer" 2> /dev/null || true
+        rc2=0; timeout 60 "$WR" -b rv32-test $(node none 01 q) --replay "$T/lk.log" --state-digest \
+            "$WF/linktest.elf" < /dev/null > "$T/lk2.out" 2> "$T/lk2.err" || rc2=$?
+        [[ $rc -eq 0 && $rc2 -eq 0 ]] && grep -q "recorded [1-9][0-9]* entries" "$T/lk.err" \
+            && grep -q "every machine's state digest agrees" "$T/lk2.err" && cmp -s "$T/lk.out" "$T/lk2.out" \
+            && ok "triage: a run recorded on a hub replays with --link net0=none" \
+            || { bad "triage: a hub's recording, --link net0=none: exit $rc, $rc2"; tail -n 3 "$T/lk.err" "$T/lk2.err"; }
+    else
+        echo "skip  a hub's recording ($HUB or linktest.elf missing)"
+    fi
     # scripted keys to the test board's 8042, and the tone device's sound
     printf 'expect kbd: ready\nwait 1ms\npress a\ntype Hi\npress enter\nexpect prompt>\\x20\nclick 0\nmove 10 -3\npress escape\n' \
         > "$T/keys.txt"
@@ -793,6 +885,8 @@ grep -q 'references/several-machines.md' "$SK/SKILL.md" && ok "SKILL.md links se
     || bad "SKILL.md links several-machines.md"
 grep -q 'references/record-replay.md' "$SK/SKILL.md" && ok "SKILL.md links record-replay.md" \
     || bad "SKILL.md links record-replay.md"
+grep -q 'references/slots-buses-media.md' "$SK/SKILL.md" && ok "SKILL.md links slots-buses-media.md" \
+    || bad "SKILL.md links slots-buses-media.md"
 grep -q 'references/bus-timing.md' "$SK/SKILL.md" && ok "SKILL.md links bus-timing.md" \
     || bad "SKILL.md links bus-timing.md"
 

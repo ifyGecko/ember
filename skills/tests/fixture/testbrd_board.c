@@ -25,6 +25,7 @@
 #include "soc_uart.h"
 #include "testbrd_board.h"
 #include "testbrd_hle.h"
+#include "testbrd_parts_board.h"
 
 /* Memory map: PHYSICAL addresses (ember's bus is physical). */
 #define BOARD_RAM_BASE   UINT64_C(0x0)
@@ -197,6 +198,8 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         return st;
     if (!uam_board_config_option(cfg, "noirq")       /* -o noirq=1: the deadlock test */
         && (st = uam_wire_named(m, "intc:out", "hart0:hw0")) != UAM_OK)
+        return st;
+    if ((st = testbrd_parts_install(m, cfg)) != UAM_OK)   /* -o parts=1 */
         return st;
     if (!uam_machine_resets(m))   /* the machine's reset inputs "reset:system", "reset:cpu" */
         return UAM_ERR_INVALID;

@@ -1126,7 +1126,7 @@ architecture maps, then describe your hardware. `examples/external-board/emulati
 3. **One hardware component, one file.** Each device is a `.c` with a `.h` for its create
    function and its lines. A device includes only ember's device-side interfaces
    (`uam/common.h access.h device.h signal.h wire.h port.h clock.h backend.h chardev.h netdev.h
-   blockdev.h media.h i2c.h spi.h state.h space.h`, stock device headers `uam/dev/*.h`): never the CPU, an ISA,
+   blockdev.h media.h i2c.h spi.h slot.h state.h space.h`, stock device headers `uam/dev/*.h`): never the CPU, an ISA,
    the machine or the board. What it needs from them the board passes to its create
    function (the machine's clock, its address space for DMA, a character device, a
    callback), wires to one of its lines, or joins to one of its ports (a call with a

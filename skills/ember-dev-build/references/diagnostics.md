@@ -47,6 +47,7 @@ depends on what kind of address X is. All of them name the pc and the icount of 
 | an address nothing decodes | the first access, stopped before it happens | `--unknown-mmio stop` (exit 131); `zero` logs each first access and goes on |
 | a system register (CSR, CP0, CP15, SPR, MSR) | who reads or writes it, and what | `-t sysreg` (first of each) or `-t sysreg-all` |
 | a message to or from another emulation (`--link`) | every one a port sends or hands to its device, with its time and the guest pc | `-t link` on each emulation; `uam-link-hub --log` for what the hub routed and refused |
+| a part on an I2C or SPI bus | every transaction, and which position answered | `-t i2c`, `-t spi` (`slots-buses-media.md`); `nack nobody`: no part has that address |
 
 What `--watch` and `--guard` cover: data accesses of the processors, on any kind of
 region (RAM, ROM, a ROM device, a device's registers). They do not see instruction
@@ -113,7 +114,10 @@ instruction that made it (`pc=0x.. icount=N`): decompile that pc.
 | `blocks` | `blk 0xPC icount=N` per block executed (narrow it: `--trace-range LO:HI`, `--trace-after N`) | | control flow through a region |
 | `ir` | the IR of each translated block | | ember lifter questions (reports, not bring-up) |
 | `link` | `link PORT tx\|rx time=T key=0xK flags=0xF kind=N len=L data=HEX.. [at=T] pc=.. icount=N` for every message a `--link` port sends (`tx`) or hands to its device (`rx`; `at`: this emulation's time then). Times are in the hub's unit, picoseconds by default | | what two emulations said to each other, and when (`links.md`) |
-| `all` | `exc,mmio,sysreg,irq,console,dma,link` | | a first look at a *short* run |
+| `slot` | `slot: SLOT: OUT out, IN in at tick T icount=N (HART at pc=..)` for every change of what is in a slot (a drive's medium has no line) | | was the card there when the driver looked (`slots-buses-media.md`) |
+| `i2c` | `i2c: BUS: start 0xADDR read\|write: ack tN` (or `nack nobody`), `write 0xB: ack tN`, `read 0xB, more\|last: tN`, `stop: tN`, each `at tick T icount=N (HART at pc=..)` | | which parts a driver looks for, at which addresses, and what it reads from them |
+| `spi` | `spi: BUS: selectN up\|down: tN`, `0xOUT out, 0xIN in, B bits, mode M: tN`, each `at tick T ...` | | the commands a driver sends to a flash or converter; words sent with no select up |
+| `all` | `exc,mmio,sysreg,irq,console,dma,link,slot,i2c,spi` | | a first look at a *short* run |
 
 An unknown name is an error (exit 2) and lists the valid ones. `--trace-after N` holds
 back every trace but `ir` until icount N, and the summaries and sysreg's "first" count

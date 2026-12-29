@@ -36,7 +36,10 @@ refused. **When a run needs input typed live** (a login, a menu, a shell session
 be seen again exactly, or the board has a keyboard, a pointer, sound or a display, read
 `references/record-replay.md`: `--record` / `--replay` of a session, what a replay needs and
 which tools it takes, cutting a replay into a snapshot, scripted keys (`--input`), audio
-sinks (`--audio`) and a VGA's frames (`--video`, the VGA presenter). **When 6502 or Z80
+sinks (`--audio`) and a VGA's frames (`--video`, the VGA presenter). **When the board has an I2C or
+SPI controller with parts behind it, a card or module that comes and goes, or a disk** read
+`references/slots-buses-media.md`: ember's buses, slots (`--plug`) and drives (`--medium`), with a
+tested controller and part for each. **When 6502 or Z80
 firmware depends on what a device sees inside an instruction** (a timer read a cycle before
 its expiry, a read-modify-write of a device register, a DMA that halts the processor, wait
 states) read `references/bus-timing.md`: bus timing on a cycle clock, a device that stalls
@@ -203,7 +206,7 @@ built, not the project's `subprojects/ember`).
    - *interrupts?* `-t irq,exc` (did the line rise, is one pending and enabled at the stop,
      which handlers run); *exceptions?* `-t exc` (its summary: first icount per kind, cause
      and pc); *how did it get here?* `--history N`;
-   - *system registers, CPU identity?* `-t sysreg`; *DMA?* `-t dma`; *where was a console
+   - *system registers, CPU identity?* `-t sysreg`; *DMA?* `-t dma`; *which I2C or SPI part does it look for?* `-t i2c,spi`; *where was a console
      line printed?* `-t console`;
    - *which call fails, what does a loop check?* `--log-pc ADDR,REG,...` with the registers
      as gdb names them (RISC-V `a0,a1,ra`; MIPS `r4,r5,r31`; ARM `r0,r1,lr`; an unknown name

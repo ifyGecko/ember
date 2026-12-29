@@ -149,7 +149,7 @@ Ember's dependency rules (its `docs/architecture.md`, section 3) apply to your f
 
 | file | may include |
 |---|---|
-| device files | `uam/common.h access.h device.h regs.h signal.h wire.h port.h clock.h backend.h chardev.h netdev.h link.h blockdev.h state.h space.h machine.h`, stock device headers `uam/dev/*.h`, an ISA's port types `uam/isa/*_port.h`, other device headers of the project |
+| device files | `uam/common.h access.h device.h regs.h signal.h wire.h port.h clock.h backend.h chardev.h netdev.h link.h blockdev.h media.h i2c.h spi.h slot.h state.h space.h machine.h`, stock device headers `uam/dev/*.h`, an ISA's port types `uam/isa/*_port.h`, other device headers of the project |
 | `*_board.[ch]`, `*_hle.[ch]`, `*_heap.[ch]`, `main.c` | any public ember header except `uam/host.h` |
 
 A device is created in its machine: its create function takes the machine and a name

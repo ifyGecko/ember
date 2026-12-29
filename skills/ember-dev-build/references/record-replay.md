@@ -39,7 +39,7 @@ with a timeout times out before a human types: add `--realtime` to the recording
 replay does not need it; pacing only sleeps).
 
 What the replay needs: the same board build, the same `run.sh` line (images, `-o`,
-`--mmio-rule`, `UNKNOWN_MMIO`), the same scripted consoles and `--input` file. It does not
+`--mmio-rule`, `--plug`, `--medium`, `UNKNOWN_MMIO`), the same scripted consoles and `--input` file. It does not
 need the same console for output (`stdio`, `stdout`, `null`, `pty` all replay a recorded
 console) or the same executor (`--jit` replays a log recorded on the interpreter). Anything
 else is refused before the run (exit 2), naming the first difference: `the world's state
@@ -68,7 +68,8 @@ The monitor (`references/monitor.md`) and gdb **read** freely under a recorder o
 replayer. **Writes** (memory, registers, `send`, `input`, `irq`, `reset`, `rule`,
 `mmio-rule`) are refused while recording, and during a replay they end it as diverged (exit
 133, `replay of ... diverged: write: ...`): from there on the run is no longer the
-recording's.
+recording's. `slot` and `medium` with a change are input: a recording logs them and the replay
+makes them again (`slots-buses-media.md`); one given during a replay ends it the same way.
 
 ## Cutting a replay into a snapshot
 

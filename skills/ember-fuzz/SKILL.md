@@ -57,7 +57,10 @@ Before anything else, check and **stop and hand back to ember-dev-build** if one
   otherwise. Nor does it start while the board writes through to a host file that a restore
   does not undo (a disk image under `-o KEY-mode=rw`, a flash under `-o persist=1`): it names the item
   and the fix (drop the option). A volatile disk, the default, is in the
-  snapshot, so each input sees the disk as it was at the begin pc;
+  snapshot, so each input sees the disk as it was at the begin pc. So is what sits in each slot
+  and drive: a card the handler takes out is back for the next input. A `--plug` or `--medium`
+  whose tick falls after the begin is made again in every input that runs that long: put it
+  before the begin, unless the change is what you are testing;
 - the run is **not connected to a link hub**. Each input starts from the snapshot, and the
   emulation at the other end of a hub does not go back with it; ember refuses such a run
   (exit 2). A device that talks over a link is fuzzed through its port instead: leave the

@@ -23,6 +23,7 @@ it through, and the client `uam-mon` is built with ember:
 | a console dialog the firmware needs (login, menu) before the part you are working on | `--console script:` written up front, rerun when it is wrong | `send console "root\n"; expect console "# " 10`, interactively, then write the script from what worked |
 | experiments from the same point | `--snapshot-at/--save-snapshot`, one rerun per experiment | `snap save here`; try; `snap load here`; try something else |
 | a device model's state while the guest drives it | prints in the model, rebuild | `dev NAME` (its `describe` op; write one for your devices, `device-anatomy.md`) |
+| what a driver does when a card or a disk goes, or comes back | `--plug`, `--medium` at a known tick | `slot`, `slot NAME OCCUPANT\|-`, `medium`, `medium DEVICE.DRIVE STORE\|-` |
 | two emulations on a link: what is in flight | `-t link` on both, read afterwards | `link`, `link tap on`, `link inject PORT DATA` |
 
 **Not the right tool** for questions a whole-run trace answers better: the order of every
@@ -205,7 +206,7 @@ $M $S -c "quit"
 
 - **Commands that read or change the machine need it stopped** (`stop` first): registers,
   memory, `step`, `history`, `bt`, `break`, `guard`, `watch`, `rule`, `mmio-rule`, `input`.
-  `status`, `map`, `hart`, `wait`, `send`, `expect`, `tap`, `link`, `trace` (but `blocks`,
+  `status`, `map`, `hart`, `wait`, `send`, `expect`, `tap`, `slot`, `medium`, `link`, `trace` (but `blocks`,
   `ir`) and `help` work while it runs.
   Commands sent while it runs take effect between blocks, not at an exact instruction:
   for exactness use `break`, `until` or `step`.

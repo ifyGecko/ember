@@ -152,8 +152,10 @@ before this instruction". ADDR may be an ELF symbol (`--break parse`, `--break m
 | `console` | line the firmware prints, with when and from where | `console: icount=312 pc=0x8000042e "ready"` |
 | `dma` | transfer a device makes into or out of guest memory | `dma: w 64 0x80001720 dram+0x1720 by eth0 pc=.. icount=N` |
 | `link` | message on a `--link` port | `link p0 rx time=.. key=0x0 len=17 data=.. pc=.. icount=N` |
+| `slot` | change of what is in a slot | `slot: slot0: card out at tick 9001 icount=9001 (hart0 at pc=0x800003a0)` |
+| `i2c`, `spi` | call of a bus, with the positions that answered | `i2c: i2c0: start 0x51 write: nack nobody at tick 1207 icount=1207 (hart0 at pc=0x80000298)` |
 | `ir` | translated block, as ember's intermediate code | for suspected ember bugs only |
-| `all` | `exc,mmio,sysreg,irq,console,dma,link` | a first look at a short run |
+| `all` | `exc,mmio,sysreg,irq,console,dma,link,slot,i2c,spi` | a first look at a short run |
 
 In a replay, `exc` prints the line of the exception that ended an input and then a
 summary saying `0 exceptions taken`: both are right. The harness judged the exception a
@@ -370,8 +372,8 @@ list, with what each core does on a bad instruction.
 --load-snapshot FILE                        start from it (same board and options)
 ```
 "Same options" includes the `--unknown-mmio` policy, `--backtrace`, `--guard-returns`,
-`--fuzz-uninit`, `--link` ports, `--mmio-rule` rules and rules with `count=` or `delay=`:
-each adds state to the machine. An instrument that changes what the guest computes (an
+`--fuzz-uninit`, `--link` ports, `--plug`, `--medium`, `--mmio-rule` rules and rules with
+`count=` or `delay=`: each adds state to the machine. An instrument that changes what the guest computes (an
 `--mmio-rule`, an `--on` rule that stores, the guarded heap, `--fuzz-uninit`) is named in
 the snapshot's brick list, and a difference is refused first: `the snapshot was taken with
 the altering instrument mmio-rule "rule0-0x...", which the machine does not have`, or `the

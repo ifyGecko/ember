@@ -13,6 +13,10 @@ compiled and run against ember by `skills/tests/run-tests.sh` (in the ember repo
 | `reg_stride.c/.h` | putting a byte-register device for a word-spaced SoC bus behind an adapter (the stock 16550 has this built in, below); a device reaching another device of its machine |
 | `nor_flash.c/.h` | flash as a ROMD region: XIP reads from the array, commands to the device; the array is memory, so snapshots cover it |
 | `soc_dma.c/.h` | a DMA engine behind wait states: `uam_device_stall` in its own access ops around the table's, `uam_device_max_stall` declared at create, a steal of the processor's cycles through a hook the board gives (`bus-timing.md`, whose worked example runs it on a 6502) |
+| `soc_i2c.c/.h`, `i2c_mem.c/.h` | an I2C controller (a command a byte, a timer for its length, NAK) and a memory on its bus (`slots-buses-media.md`, for these and the next four) |
+| `soc_spi.c/.h`, `spi_mem.c/.h` | an SPI controller with chip-select outputs and a memory read by commands |
+| `slot_card.c/.h` | a card for a slot: the `detach` op, a periodic timer, an interrupt |
+| `soc_disk.c/.h` | a disk controller on the media base: a drive whose medium changes, requests that take time, DMA |
 
 Copy one into `emulation/`, rename, and change it to the semantics the firmware shows.
 The PC examples (`examples/pc/`, `pc-platform.md`) follow the same shapes: `i801_smbus.c` and
@@ -277,7 +281,7 @@ when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
 Only the device-side interfaces: `uam/common.h access.h device.h regs.h signal.h wire.h port.h clock.h backend.h chardev.h
-netdev.h link.h blockdev.h state.h space.h`, `uam/machine.h` for its create function
+netdev.h link.h blockdev.h media.h i2c.h spi.h slot.h state.h space.h`, `uam/machine.h` for its create function
 (`uam_device_new`, `uam_reg_device_new`), `uam_device_clock` (`uam/device.h`) in its seal op, the stock device headers `uam/dev/*.h`, an
 ISA's port types (`uam/isa/*_port.h`: a flash controller serving AVR's SPM, say), and other
 device headers of the project (`check-layering.sh` enforces this). Everything else comes from
@@ -294,6 +298,8 @@ the board as a parameter:
 | another emulation, over any channel | `uam_link_port *` | `uam_link_send`, `uam_link_port_set_frontend` (in `seal`), `uam_link_accept_input` (`links.md`) |
 | guest memory (DMA) | `uam_space *` (the board passes `uam_machine_space(m)`) | `uam_space_dma_read/write(space, &s->dev, addr, buf, len)` (physical addresses; the device names itself as the transfer's master) |
 | who made an access (rarely) | nothing | `uam_device_access(&s->dev)` while serving one: the master (the hart, NULL for a tool) and its flags |
+| an I2C or SPI bus | a port end it declares at create (`uam_port_need_i2c_bus`, `uam_port_offer_i2c_target`; `uam/i2c.h`, `uam/spi.h`) | the controller calls the bus, the bus calls the target; the board joins them (`slots-buses-media.md`) |
+| a disk whose medium may change | stores (`uam_blockdev *`), declared in its `uam_media` before sealing | `uam_media_read`, `_write`, `_cancel`, `_save`, `_restore` (`uam/media.h`) |
 | a call to another brick (an acknowledge, a notice, a value it reads) | a port end it declares at create (`uam/port.h`): `uam_port_need_notify(&s->dev.brick, "finish", &s->finish, 0)` | `if (uam_port_joined(&s->finish.ref)) uam_port_call_notify(&s->finish, arg)`; the board joins it (`uam_port_join_named`) |
 | a call another brick makes to it | a port offer at create: `uam_port_offer_notify(&s->dev.brick, "ack", &ops, s)` with a `static const` ops struct | the board joins the caller's end to it |
 | end the run, reset the chip | a notify port end | the board joins it to the machine's `stop:status` (`uam_machine_stops`) or `reset:system` (`uam_machine_resets`) |
@@ -413,7 +419,7 @@ reset" tricks work as on hardware.
 |---|---|
 | read-only/XIP window | `uam_space_map_rom` (+ `uam_space_map_alias` for mirrors); a guest write faults |
 | NOR with a command interface | ROMD region + a flash device (`examples/nor_flash.c`) |
-| SPI NOR behind a controller | a controller device that decodes the SPI commands the driver sends against a backing buffer; optionally a ROMD/ROM "memory-mapped read" window over the same buffer |
+| SPI NOR behind a controller | a controller that hands words to the SPI bus and a flash target that decodes the commands the driver sends (`examples/soc_spi.c`, `spi_mem.c`; `slots-buses-media.md`); a controller that runs whole flash commands by itself, or also shows the flash in a memory-mapped window, keeps it as one device with a backing buffer and a ROMD/ROM region over it (`examples/pc/pch_spi.c`) |
 
 ROMD essentials (`examples/nor_flash.c`, board side in `skills/tests/fixture/testbrd_board.c`):
 
@@ -496,11 +502,12 @@ when its FIFO has room again. Ember carries the bytes, a 64-bit key and flags an
 protocol; framing, addressing, acknowledges and error states are the model's. `links.md`
 has the pattern, the hub, and how time is kept between the emulations.
 
-## Buses without MMIO (MDIO, I2C-like side channels)
+## Buses without MMIO
 This is about two devices **inside one board** (a MAC and its PHY, a controller and an
-EEPROM); for a device on another emulated board, see the section above. Inside a board
-ember has no generic side bus. Define a tiny C interface in its own header (a device
-header, so both sides may include it):
+EEPROM); for a device on another emulated board, see the section above. **I2C and SPI are
+ember's** (`uam/i2c.h`, `uam/spi.h`): `slots-buses-media.md`. For any other side bus (MDIO, a
+vendor's own) define a tiny C interface in its own header (a device header, so both sides may
+include it):
 
 ```c
 /* mdio_bus.h */
@@ -519,7 +526,8 @@ both devices first, then hands each the other's interface pointer.
 
 ## Device granularity (restating the rule)
 - each peripheral block (UART, timer/reset block, interrupt controller, GPIO, flash
-  controller, Ethernet MAC, switch, radio, FPGA) → its own `.c` / `.h`
+  controller, Ethernet MAC, switch, radio, FPGA) → its own `.c` / `.h`; a bus controller and each
+  part on its bus likewise
 - bus glue (an interface header, maybe a small `.c`) → its own file
 - function replacements (PC hooks) → `<board>_hle.c`, never inside a device
 - the board → `<board>_board.c` (wires only)
