@@ -57,6 +57,11 @@
  * 0x21000000 + 0x1000 * slot); both off at slot 0 after a reset. Its restore puts its
  * registers back and deliberately does not place the windows again: a snapshot's places do
  * (snapshot.c, "places"). The firmware is tests/firmware/windowtest.c.
+ * -o slot=1 places a slot "slot0" (uam/slot.h) with two cards, "card" (in at power-on) and
+ * "card2" (card.h): the registers of the one in at 0x22000000, its memory at 0x22001000, its
+ * interrupt to PLIC source 21; and the slot's control "slotctl" at 0x10060000, whose
+ * interrupt, a card gone or come, is PLIC source 22. The firmware is
+ * tests/firmware/slottest.c; uam-run --plug slot0=card2@TICK changes the slot too.
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
@@ -109,6 +114,7 @@
 #include "uam/name.h"
 #include "uam/world.h"
 
+#include "card.h"
 #include "test_boards.h"
 #include "tone.h"
 
@@ -788,6 +794,38 @@ static uam_status window_add(uam_machine *m, const uam_board_config *cfg)
                                 &(uam_map_attrs){ .disabled = true }, NULL);
 }
 
+/* -o PREFIXslot=1 (PREFIX "" or "M/"): a slot, two cards for it and its control (card.h). */
+#define RV32TEST_SLOTCTL_BASE UINT64_C(0x10060000)
+#define RV32TEST_SLOT_BASE    UINT64_C(0x22000000)
+
+static uam_status slot_add(uam_machine *m, const uam_board_config *cfg, const char *prefix,
+                           const char *board)
+{
+    char key[UAM_NAME_MAX + 16];
+    snprintf(key, sizeof(key), "%sslot", prefix);
+    const char *v = uam_board_config_option(cfg, key);
+    if (!v || !strcmp(v, "0"))
+        return UAM_OK;
+    if (strcmp(v, "1")) {
+        uam_log(UAM_LOG_ERROR, board, "bad -o %s=%s: 1 or 0", key, v);
+        return UAM_ERR_INVALID;
+    }
+    uam_space *space = uam_machine_space(m);
+    uam_slot *s = test_card_slot(m, "slot0", space, RV32TEST_SLOT_BASE);
+    uam_device *ctl = s ? test_slotctl_create(m, "slotctl", s) : NULL;
+    uam_status st;
+    if (!ctl)
+        return UAM_ERR_INVALID;
+    if ((st = uam_space_map_device(space, ctl, RV32TEST_SLOTCTL_BASE, 0x100, NULL)) != UAM_OK
+        || (st = uam_wire_named(m, "slot0:irq", "plic:in21")) != UAM_OK
+        || (st = uam_wire_named(m, "slotctl:irq", "plic:in22")) != UAM_OK
+        || (st = uam_wire_named(m, "slot0:present", "slotctl:present")) != UAM_OK
+        || (st = uam_wire_named(m, "slotctl:hold", "slot0:hold")) != UAM_OK
+        || (st = uam_port_join_named(m, "slotctl:total", "slot0:total")) != UAM_OK)
+        return st;
+    return uam_port_join_named(m, "slot0:tick", "slotctl:tick");
+}
+
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
@@ -844,7 +882,7 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
     }
     if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK
         || (st = kbd_add(w, m, cfg, "", "rv32-test")) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK
-        || (st = window_add(m, cfg)) != UAM_OK)
+        || (st = window_add(m, cfg)) != UAM_OK || (st = slot_add(m, cfg, "", "rv32-test")) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
 }
@@ -857,7 +895,8 @@ const uam_board test_board_rv32 = {
                    "stop-at=TICK a timer stopping the machine, with -o tone=1 a "
                    "sample-generating device, the board's audio (--audio), and with -o kbd=1 "
                    "an 8042 keyboard controller taking the board's input (--input), and with "
-                   "-o window=1 two windows a register places (tests only)",
+                   "-o window=1 two windows a register places, and with -o slot=1 a slot "
+                   "\"slot0\" for the cards card and card2 (tests only)",
     .build = rv32_test_build,
 };
 
@@ -1136,6 +1175,7 @@ const uam_board test_board_rv32_domain = {
  * --video SINK), the VGA presenter at -o M/vga-hz=N frames a second (default 60).
  * -o M/kbd=1 places rv32-test's 8042 in machine M, at its addresses, taking the world's
  * input stream "/input" (uam-run --input FILE; one machine can). Its firmware is kbdtest.c.
+ * -o M/slot=1 puts rv32-test's slot0, its two cards and its slot control in machine M.
  *
  * "rv32-mips-pair-test": machine rv as a's above, and machine mips, a big-endian MIPS32
  * at 80 MHz (rv at 100 MHz): 1 MiB of RAM at physical 0, the finisher at 0x00100000, the
@@ -1375,7 +1415,8 @@ static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const cha
     char prefix[UAM_NAME_MAX + 2];
     snprintf(prefix, sizeof(prefix), "%s/", name);
     if ((st = vga_mmio_add(m, cfg, prefix, board)) != UAM_OK
-        || (st = kbd_add(w, m, cfg, prefix, board)) != UAM_OK)
+        || (st = kbd_add(w, m, cfg, prefix, board)) != UAM_OK
+        || (st = slot_add(m, cfg, prefix, board)) != UAM_OK)
         return st;
     return pair_image(board, m, h, cfg);
 }

@@ -172,7 +172,8 @@ static void domain_reset(uam_machine *m, uam_brick *d)
 {
     for (uam_brick *b = m->bricks; b; b = b->next) {
         const uam_kind kind = b->type->kind;
-        if ((kind != UAM_KIND_DEVICE && kind != UAM_KIND_HART) || !under(m, b, d))
+        if ((kind != UAM_KIND_DEVICE && kind != UAM_KIND_HART) || !under(m, b, d)
+            || uam_brick_parked(b))
             continue;
         uam_hart *h = uam_brick_hart(b);
         if (h)

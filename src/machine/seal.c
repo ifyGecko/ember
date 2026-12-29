@@ -12,6 +12,7 @@
 
 #include "uam/backend.h"
 #include "uam/machine_core.h"
+#include "uam/slot.h"
 #include "uam/name.h"
 #include "uam/stepped.h"
 
@@ -391,6 +392,9 @@ static void fit_ports(uam_machine *m, uam_fit *f)
                         need->type->name, offer->type->name);
             continue;
         }
+        if (need->flags & UAM_PORT_REQUIRED && uam_slot_port_outer(offer))
+            refuse_port(f, need, offer, "a required end cannot run into a slot, which may be "
+                        "empty");
         for (uint32_t e = 0; e < k; e++) {
             const uam_join *x = &m->joins[e];
             if (x->kind != UAM_JOIN_PORT)
@@ -407,8 +411,19 @@ static void fit_ports(uam_machine *m, uam_fit *f)
     for (uam_brick *b = m->bricks; b; b = b->next)
         for (unsigned i = 0; i < uam_brick_nports(b); i++) {
             const uam_port *q = b->ports->v[i];
-            if (!q->offer && q->flags & UAM_PORT_REQUIRED && !port_joined(f->w, q))
+            if (q->offer || !(q->flags & UAM_PORT_REQUIRED))
+                continue;
+            /* An occupant's, joined to its slot: what counts is the slot's end behind it. */
+            const uam_port *o = uam_port_peer(q, 0), *behind = o ? uam_slot_port_behind(o) : NULL;
+            const uam_port *to = behind ? uam_port_peer(behind, 0) : NULL;
+            if (!port_joined(f->w, q))
                 refuse_port(f, q, NULL, "a required %s port is left open", q->type->name);
+            else if (behind && !to)
+                refuse_port(f, q, behind, "a required %s port is left open: nothing is joined "
+                            "to the slot's end", q->type->name);
+            else if (to && uam_slot_port_outer(to))
+                refuse_port(f, q, to, "a required end cannot run into a slot, which may be "
+                            "empty");
         }
 }
 
@@ -1119,6 +1134,9 @@ uam_status uam_world_seal(uam_world *w)
     for (unsigned i = 0; i < w->n; i++) {
         w->machines[i]->joined = true;
         uam_machine_clocks_seal(w->machines[i]);
+        uam_status s = uam_machine_slots_connect(w->machines[i]);
+        if (st == UAM_OK)
+            st = s;
     }
     if (st == UAM_OK)
         st = uam_world_bind_nodes(w);
@@ -1132,8 +1150,10 @@ uam_status uam_world_seal(uam_world *w)
     }
 
     /* 4. Seal ops, in the order placed. */
-    for (unsigned i = 0; i < w->n; i++)
+    for (unsigned i = 0; i < w->n; i++) {
         machine_seal_ops(w->machines[i]);
+        uam_machine_slots_park(w->machines[i]);
+    }
     /* The threaded runner and host input (REDESIGN 22.9, decision 8): a live backend a
      * device of a machine took (a stream's taker is set by its device's seal op). */
     if (w->runner && w->runner->thr) {

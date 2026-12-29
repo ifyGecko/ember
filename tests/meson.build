@@ -189,7 +189,7 @@ summary({
 # uam-run plus the boards only ember's tests use (tests/boards/): the reference boards with
 # the generic components they leave out (the 0xB2 SMI port, storage, VGA, printer, virtio-net).
 uam_test_run = executable('uam-test-run',
-  'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
+  'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c',
   'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c', dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
@@ -207,7 +207,7 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
              'instrument',
              'backends', 'name',
              'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80',
-             'cycles_6502', 'cycles_pic', 'record', 'video', 'bus_offsets', 'code_pages', 'reg_key']
+             'cycles_6502', 'cycles_pic', 'record', 'video', 'bus_offsets', 'code_pages', 'reg_key', 'slot']
   # (test_record replays the logs of older formats kept in unit/record-logs)
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep,
       c_args: n == 'record' ? ['-DRECORD_LOGS="' + src_root / 'tests/unit/record-logs' + '"'] : []),
@@ -269,7 +269,7 @@ test('audio', executable('test_audio', 'unit/test_audio.c', 'boards/tone.c',
 # source recorded and replayed (one machine, a world of two, threads), the recorder naming the
 # script.
 test('input', executable('test_input', 'unit/test_input.c', 'boards/test_boards.c',
-    'boards/heap_hooks.c', 'boards/tone.c', include_directories: include_directories('boards'),
+    'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', include_directories: include_directories('boards'),
     dependencies: core_dep),
   args: have_rv ? [fw_rv['kbdtest']] : [], suite: 'unit', kwargs: std)
 # uam-run --audio end to end (runner/audio-run.sh): rv32-test -o tone=1 and a few raw
@@ -508,7 +508,7 @@ executable('fpbench', 'bench/fpbench.c', dependencies: uam_dep)
 # The world bench (tests/bench/wbench.c, REDESIGN 21.1 and 21.10): several machines in one
 # process, timed by tools/xbench.sh --world; its `smoke` shape, sixteen machines in every
 # time mode on both backends, each run twice to the same digest, is a unit test.
-wbench = executable('wbench', 'bench/wbench.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
+wbench = executable('wbench', 'bench/wbench.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c',
   include_directories: include_directories('unit'), dependencies: uam_dep)
 test('world-smoke', wbench, args: ['smoke'], suite: 'unit', kwargs: std)
 # Step 9's shapes (REDESIGN 22.11, 22.12: tbusy, tapart, tbeacon, twire), small: on the turn
@@ -552,7 +552,7 @@ if not cc.has_multi_link_arguments(dt_wrap) or get_option('b_lto')
 endif
 dt_args = dt_wrap != [] ? ['-DDT_TURNS'] : []
 dtester = executable('dtester', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/busram.c', include_directories: include_directories('unit'),
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/busram.c', include_directories: include_directories('unit'),
   c_args: dt_args, link_args: dt_wrap, dependencies: core_dep)
 # The test boards' worlds (pair-test, rv32-mips-pair-test) take their firmware.
 dtester_images = []
@@ -618,12 +618,12 @@ foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot']
     suite: 'unit', kwargs: std)
 endforeach
 wbench_queued = executable('wbench_queued', 'bench/wbench.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', c_args: '-DUAM_TEST_QUEUED',
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', c_args: '-DUAM_TEST_QUEUED',
   include_directories: include_directories('unit'), dependencies: core_dep)
 test('world-smoke-queued', wbench_queued, args: ['smoke'], suite: 'unit', kwargs: std)
 test('world-threads-shapes-queued', wbench_queued, args: ['tsmoke'], suite: 'unit', kwargs: std)
 dtester_queued = executable('dtester_queued', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/busram.c', c_args: ['-DUAM_TEST_QUEUED'] + dt_args, link_args: dt_wrap,
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/busram.c', c_args: ['-DUAM_TEST_QUEUED'] + dt_args, link_args: dt_wrap,
   include_directories: include_directories('unit'), dependencies: core_dep)
 test('tester-reference-queued', dtester_queued, args: ['check'] + dtester_images, suite: 'unit',
   kwargs: std)
@@ -1065,7 +1065,7 @@ if have_rv
   # verdict and coverage for an input whatever ran before it on either backend, partial
   # restores against the begin snapshot's digest, coverage of the target alone, refusals.
   test('world-fuzz', executable('test_world_fuzz', 'unit/test_world_fuzz.c',
-      'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', dependencies: core_dep),
+      'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', dependencies: core_dep),
     args: [fw_rv['fuzzpair-a'], fw_rv['fuzzpair-b']], suite: 'world', kwargs: std)
   # ... and uam-run's (tests/world/world-fuzz.sh): replays, --fuzz-snapshot, a campaign of
   # the brain that must find the bug the two machines reach together, refusals, a board of one.
@@ -1585,6 +1585,12 @@ foreach r : runs
   endforeach
 endforeach
 
+# A guest that changes what is in a slot (rv32-test -o slot=1, uam/slot.h).
+if have_rv
+  snapshots += [['rv32-slot', uam_test_run, 'rv32-test', rv['slottest'],
+                 ['1', '3000', '3600', '20000', '50000', '--', '-o', 'slot=1']]]
+endif
+
 # A run split by --save-snapshot / --load-snapshot must equal the uninterrupted run, on the
 # stock boards and on the out-of-tree example board.
 foreach s : snapshots
@@ -1615,7 +1621,7 @@ custom_target('identity-list', output: 'identity.list',
 # that table, and each row of several harts on cycle clocks (19.9; and the mixed rows on
 # them), built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
-test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
+test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c',
   dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
 # digest, on every backend and host. A change that moves the rounds' interleaving moves it
@@ -1743,7 +1749,7 @@ endforeach
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
 # as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).
 test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', dependencies: core_dep)
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', dependencies: core_dep)
 foreach s : snapshots
   extra = []
   past = false

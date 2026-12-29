@@ -590,7 +590,34 @@ struct uam_machine {
     /* Every region's base when sealed, at its seal_idx (bus.h, uam_bus_seal_places). Last,
      * likewise. */
     uint64_t          *seal_bases;
+    /* Its slots (slot.h, slot.c), in the order placed; NULL: none. And who is told of their
+     * changes. Last, likewise. */
+    struct uam_slot  **slots;
+    uint32_t           n_slots;
+    uam_subs           slot_obs;
 };
+
+/* Slots (slot.c). Sealing: once every join is carried out, the initial occupants' regions
+ * and ports connected (uam_machine_slots_connect); after the seal ops, the occupants out of
+ * their slots detached (uam_machine_slots_park). uam_machine_slots_free: the slots' memory,
+ * after the bricks whose lines run into them. */
+uam_status uam_machine_slots_connect(uam_machine *m);
+void       uam_machine_slots_park(uam_machine *m);
+void       uam_machine_slots_free(uam_machine *m);
+/* Whether b, a brick of a machine that has slots, is an occupant out of its slot: no reset
+ * reaches it. */
+bool       uam_brick_parked_(const uam_brick *b);
+static inline bool uam_brick_parked(const uam_brick *b)
+{
+    return b->machine->slots && uam_brick_parked_(b);
+}
+/* The slot device `dev` is an occupant of, or NULL. */
+struct uam_slot *uam_slot_of_occupant(const uam_device *dev);
+/* A slot's port ends, for sealing's checks: whether p is an end of a slot's that faces the
+ * board, and the end that faces the board of one that faces an occupant (NULL: p is not
+ * one). */
+bool            uam_slot_port_outer(const uam_port *p);
+const uam_port *uam_slot_port_behind(const uam_port *p);
 
 /* A cycle machine's timeline brought up to its hart's cycles before it is read: native code
  * and its bridges leave the shadow behind (sched.h, uam_cycle_node); nothing on any other

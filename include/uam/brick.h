@@ -100,6 +100,11 @@ typedef struct uam_brick_type {
      * port ends, the harts and the wires are still there, so the op may lower its lines
      * or ask its ends for their peers. */
     void (*destroy)(uam_brick *b);
+    /* Optional: the brick is taken out of its slot (slot.h). It cancels every timer it owns
+     * and drops what it had under way. Its lines and regions are the slot's to switch. What
+     * survives being unplugged (a memory's contents) stays. Also called once, by sealing,
+     * for a brick that starts out of its slot. A brick without it cannot be put in one. */
+    void (*detach)(uam_brick *b);
 } uam_brick_type;
 
 struct uam_brick {              /* first member of every brick; authors read, never write */

@@ -11,6 +11,7 @@
 
 #include "uam/instrument.h"
 #include "uam/machine_core.h"
+#include "uam/slot.h"
 #include "uam/stepped.h"
 
 /* ---- the namespace ---------------------------------------------------------- */
@@ -728,6 +729,7 @@ void uam_machine_destroy(uam_machine *m)
     }
     uam_machine_cross_fini(m);    /* the ends of the cross wires into it, the wired-ORs gone */
     uam_machine_crossings_fini(m);   /* its crossing queues (crossing.c) */
+    uam_machine_slots_free(m);
     m->n_wires = 0;
     m->bricks = m->bricks_last = m->sealed_upto = NULL;
     for (uint32_t i = 0; i < m->n_joins; i++) {
@@ -984,6 +986,13 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
                 "world's time", uam_brick_path(&dev->brick, path, sizeof(path)));
         return UAM_ERR_INVALID;
     }
+    if (m->slots && (uam_device_slot(dev) || uam_slot_of_occupant(dev))) {
+        char path[200];
+        uam_log(UAM_LOG_ERROR, "machine", "removing %s: it is %s",
+                uam_brick_path(&dev->brick, path, sizeof(path)),
+                uam_device_slot(dev) ? "a slot" : "a slot's occupant");
+        return UAM_ERR_INVALID;
+    }
     /* Every join that names it goes with it, carried out or not: first its wires and ports,
      * whose other ends let go of it, then the rest, and those another machine of the world
      * recorded (which sealing refuses). A device placed later may have its address. */
@@ -1059,7 +1068,7 @@ uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
     if (m->n_driven)   /* what tools held goes back to the wires, as the bricks reset */
         uam_machine_lines_release(m, true);
     for (uam_brick *b = m->bricks; b; b = b->next)
-        if (b->type->reset)
+        if (b->type->reset && !uam_brick_parked(b))
             b->type->reset(b, UAM_RESET_SYSTEM);
     uam_machine_instruments_reset(m);
     for (uint32_t i = 0; i < m->nharts; i++)
