@@ -61,10 +61,9 @@ struct uam_timer {              /* the clock's to link and unlink: owners read n
                           * after uam_timer_init, which clears it. */
     uint8_t      order;  /* its place among the timers of one tick: 0 (most) in the order
                           * armed; one of a larger order after them, whenever it was armed
-                          * (UAM_TIMER_ORDER_*: the cross wires' changes, then a link node's
-                          * deliveries, then a recorder's or replayer's input, each the last
-                          * thing of its tick). Set by its owner after uam_timer_init, which
-                          * clears it. */
+                          * (UAM_TIMER_ORDER_*, below: cross wires, a replayed link node's
+                          * messages, a link node's deliveries, input from outside). Set by its
+                          * owner after uam_timer_init, which clears it. */
     uam_timer   *next;   /* sorted by when, then order, ties in the order armed; owned by
                           * the clock */
     uam_clock   *clock;  /* the clock it was last armed on; NULL: the root */
@@ -73,10 +72,11 @@ struct uam_timer {              /* the clock's to link and unlink: owners read n
 
 /* uam_timer.order: the cross wires' changes handed to their inputs (wire.h), a replayer
  * putting a log's messages into a link node's queue (record.h), a link node's deliveries
- * (link.h), and live input entering under a recorder or from a replayer
- * (record.h), the last things of their tick in this order, so that the timer list (and a
- * snapshot's ranks) does not depend on the moment they were armed: when a message, a
- * change or a host's input was read in, which no guest sees. */
+ * (link.h), and input: live input entering under a recorder or from a replayer
+ * (record.h), a slot's or a drive's change from outside the run (slot.h, media.h,
+ * with a recorder or without one). The last things of their tick in this order, so that the
+ * timer list (and a snapshot's ranks) does not depend on the moment they were armed: when a
+ * message, a change or a host's input was read in, which no guest sees. */
 enum { UAM_TIMER_ORDER_CROSS = 1, UAM_TIMER_ORDER_FEED = 2, UAM_TIMER_ORDER_DELIVERY = 3,
        UAM_TIMER_ORDER_INPUT = 4 };
 

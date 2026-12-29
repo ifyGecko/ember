@@ -154,7 +154,7 @@ uam_status  uam_slot_port(uam_slot *s, const char *end, const uam_port_type *typ
 uam_status  uam_slot_port_to(uam_slot *s, const char *end, uam_device *dev, const char *theirs);
 
 /*
- * In the run (a device's callback, a rule, a script) of the slot's machine: put dev in, or
+ * In the run (a device's callback, a board's hook) of the slot's machine: put dev in, or
  * NULL: take out what is in, at tick `when` of the machine's clock; at or before now: the
  * next tick. One request stands at a time, and a later one replaces it, whatever its tick.
  * It is part of the run: a snapshot holds it, and a recording needs no entry for it

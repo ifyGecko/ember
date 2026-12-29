@@ -25,7 +25,7 @@
  * (uam_slot_change: a person, a tool, the host program) is input. It enters by the same rule,
  * a tick after it was asked for, with a recorder or without one; a recorder writes an entry,
  * and a replay makes the change at the entry's tick. A change made in the run (a device's
- * request, a rule, uam-run's --plug) is no entry: the replay's run makes it again. Every slot
+ * request, a hook, uam-run's --plug) is no entry: the replay's run makes it again. Every slot
  * of the world is taken, with no call to watch it. So is every drive (media.h): a change of its
  * medium from outside (uam_media_change) is an entry, one the run asks for (uam_media_request,
  * uam-run's --medium) is not. What a guest reads from a store is in no entry: the replay's
@@ -120,8 +120,9 @@
  * does not read, truncated, or without its closing record; and (at uam_replayer_begin) a
  * world whose machines or brick lists differ from the log's, whose start differs (the kind,
  * or the digest), without a stream the log names (of its class, taken by a device of the
- * machine the log names), without a slot the log names or with another occupant where a change
- * of the log puts one (by its place among the slot's occupants and its name), without a link node
+ * machine the log names), without a slot or a drive the log names, with one it does not name
+ * (format 4), or with another occupant or medium where a change of the log puts one (by its place
+ * in the order declared and its name), without a link node
  * the log names or with one of other ports, or with a node on a hub the log has not (but one whose
  * hub keeps no time and whose ports feed streams of the log: older logs), whose scripted
  * stream has another digest, whose stores a device took
@@ -132,9 +133,9 @@
  * The place. Each source a recorder or a replayer takes counts the entries it entered and
  * chains a hash over them (time, length, bytes; for another source than a stream the bytes are
  * the entry's after its source index, and their count the length): its PLACE, state of the taking machine,
- * saved in its snapshots as the record "replay/STREAM", a slot's "replay/slot:NAME", a link
- * node's "replay/node:NAME", which counts the messages that came, handed over or not (u64
- * entries, u64 hash; none while it entered nothing). A recorder and a replayer write the same records at the same point of
+ * saved in its snapshots as the record "replay/STREAM", a slot's "replay/slot:NAME", a drive's
+ * "replay/media:DEVICE.DRIVE", a link node's "replay/node:NAME", which counts the messages that
+ * came, handed over or not (u64 entries, u64 hash; none while it entered nothing). A recorder and a replayer write the same records at the same point of
  * a run, so the state digests of a recording and of its replay are equal at every pause
  * point. A snapshot taken during a recording or a replay, restored before
  * uam_replayer_begin, puts the replay in the middle of the log: begin finds each machine's
@@ -192,9 +193,10 @@
  * monitor `write`, `load`, `send`, `input`, `link inject`, `irq`, `reset`, `rule`,
  * `mmio-rule`) is refused while recording, naming the recorder, and ends a replay as
  * "diverged": the replayer enters nothing more, and its streams take host input again from
- * then on. uam_record_tool_write is the check a tool makes. A change of a slot (the monitor's
- * `slot`) is input, which a log holds: it is taken while recording, and ends a replay as a
- * write does before it is made (uam_record_tool_input). A restore is the place's (above).
+ * then on. uam_record_tool_write is the check a tool makes. A change of a slot or a drive (the
+ * monitor's `slot` and `medium`) is input, which a log holds: it is taken while recording, and
+ * ends a replay as a write does before it is made (uam_record_tool_input). A restore is the
+ * place's (above).
  *
  * Stopping a recording from outside (a signal): uam_recorder_stop_input lets go of what is
  * kept, reads no more input, and the caller runs on to a bound of its choosing (uam-run: one
@@ -270,8 +272,8 @@ uam_status    uam_recorder_script_spec(uam_recorder *r, uam_backend *b, const ch
  * once for its identity) and takes the watched streams.
  * UAM_ERR_INVALID with the reason logged (above, or the file). */
 uam_status    uam_recorder_begin(uam_recorder *r, uam_record_start start);
-/* End: the streams are let go (what is kept and not entered is dropped; a slot's change from
- * outside not entered yet enters after, in no log), the closing record
+/* End: the streams are let go (what is kept and not entered is dropped; a slot's or a drive's
+ * change from outside not entered yet enters after, in no log), the closing record
  * written (a snapshot of the world for the digests), the log closed. Once; a world freed
  * with its recorder begun ends it. UAM_ERR_INVALID: not begun, or writing failed (logged). */
 uam_status    uam_recorder_end(uam_recorder *r);
@@ -280,7 +282,8 @@ uint64_t      uam_recorder_entries(const uam_recorder *r);
 /* The current log's path: PATH, or PATH.N after N restores while recording (above). */
 const char   *uam_recorder_log(const uam_recorder *r);
 /* Read no more host input: what is kept and not entered is dropped, and the streams take
- * nothing more (as a replay's past its last entry), nor the slots a change from outside. For a recording that must end where the
+ * nothing more (as a replay's past its last entry), nor the slots and the drives a change from
+ * outside. For a recording that must end where the
  * host stopped it (a signal): run it on to a time bound after this, then end it; the
  * replay ends at that bound in the same state. UAM_ERR_INVALID: not begun, or ended. */
 uam_status    uam_recorder_stop_input(uam_recorder *r);
@@ -343,8 +346,8 @@ void          uam_replayer_result(uam_replayer *p, uam_replay_result *out);
  * the reason in why[n] naming the recorder. Free without a recorder or replayer. */
 bool          uam_record_tool_write(uam_world *w, const char *tool, const char *what, char *why,
                                     size_t n);
-/* A tool is about to give w's machines input a log can hold (`what`: "slot"): a recorder takes
- * it; a replay ends as diverged, as for a write, and the call that gives it goes ahead. Free
+/* A tool is about to give w's machines input a log can hold (`what`: "slot", "medium"): a
+ * recorder takes it; a replay ends as diverged, as for a write, and the call that gives it goes ahead. Free
  * without either. */
 void          uam_record_tool_input(uam_world *w, const char *tool, const char *what);
 

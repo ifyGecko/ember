@@ -27,7 +27,7 @@
  * with it while it is out.
  *
  * Changing it goes the way a change of a slot goes, by the same code (REDESIGN 25.8):
- *   - in the run (a register write, a rule, uam-run's --medium): uam_media_request, made by a
+ *   - in the run (a register write, a hook, uam-run's --medium): uam_media_request, made by a
  *     timer of the machine's root clock, between two blocks. One request stands at a time; it
  *     is part of the run and in every snapshot; a reset leaves it standing;
  *   - from outside the run (a person, a tool, the host program): uam_media_change, which is

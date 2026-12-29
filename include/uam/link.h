@@ -43,10 +43,12 @@
  * In the last two a node stops at its grant and waits for the hub; a latency
  * of 0 is refused, since nothing could then ever be granted.
  *
- * Delivery. At a message's tick it is handed to the frontend after every other
- * timer due at that tick, so that the order does not depend on when the host
- * happened to read it. `receive` is never called from inside uam_link_send on
- * the same node.
+ * Delivery. At a message's tick it is handed to the frontend by a timer of the
+ * class UAM_TIMER_ORDER_DELIVERY (clock.h): after the tick's ordinary timers and
+ * its cross wires' changes and before live input that enters at it, so that the
+ * order does not depend on when the host happened to read it. Nodes of one
+ * machine with a message for one tick deliver in the order they were bound to
+ * it. `receive` is never called from inside uam_link_send on the same node.
  *
  * State. A node saves its queues and timers (uam_link_node_save); binding it to
  * its machine registers that with the machine (uam_link_node_bind, world.h), so
