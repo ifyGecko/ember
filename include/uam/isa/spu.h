@@ -5,7 +5,8 @@
  * of 128 bits, every instruction a SIMD one, big-endian, no address translation and no
  * privilege levels. References are to its two public documents: "Synergistic Processor Unit
  * Instruction Set Architecture" Version 1.2 (the ISA) and "Cell Broadband Engine
- * Architecture" Version 1.02 (the CBEA).
+ * Architecture" Version 1.02 (the CBEA). "The ABI" is the "SPU Application Binary Interface
+ * Specification", Version 1.9.
  *
  * Memory. An SPU executes from and loads and stores in its local store alone, which the
  * board maps as RAM at address 0 of the hart's address space (a space of the hart's own,
@@ -95,6 +96,12 @@ typedef struct uam_spu_config {
     uint32_t    outbox;          /* CBEA leaves them to the implementation */
     uint32_t    outbox_intr;
     uint32_t    signal_or;       /* UAM_SPU_SIGNAL_OR_* a reset sets */
+    bool        abi_start;       /* a reset leaves r1 as the ABI gives it to a program: the
+                                  * stack pointer ls_size - 0x30 in word 0, and that many
+                                  * bytes of available stack in word 1. False: 0, as every
+                                  * other register but the next two */
+    uint32_t    args[2];         /* what a reset puts in word 0 of r3 and r4, the ABI's first
+                                  * two argument registers */
 } uam_spu_config;
 
 /* 256 KiB of local store, no optional instruction, running from reset, a decrementer at the

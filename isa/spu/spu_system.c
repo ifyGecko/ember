@@ -30,7 +30,6 @@ const uam_spu_config uam_spu_base = {
     .name = "spu-base", .ls_size = 256u << 10, .dec_div = 1, .inbox = 4, .outbox = 1, .outbox_intr = 1,
 };
 
-
 uam_status uam_spu_configure(uam_hart *hart, const uam_spu_config *cfg)
 {
     uam_cpu *cpu = spu_cpu(hart);
@@ -260,11 +259,19 @@ static void spu_fini(uam_cpu *cpu)
     cpu->isa_state = NULL;
 }
 
-/* The documents leave the registers undefined: zeros. */
+/* The documents leave the registers undefined: zeros, but for what the model asks for. The
+ * ABI's program start (2.5.1) wants a minimal stack at the top of the local store; the back
+ * chain there reads 0, its end, where nothing was loaded. */
 static void spu_reset(uam_cpu *cpu, uint64_t entry)
 {
     spu_state *s = spu_st(cpu);
     memset(cpu->regfile, 0, cpu->regfile_size);
+    if (s->cfg.abi_start) {
+        uam_cpu_reg_write(cpu, SPU_R_WORD(1, 0), 32, s->cfg.ls_size - 0x30);
+        uam_cpu_reg_write(cpu, SPU_R_WORD(1, 1), 32, s->cfg.ls_size - 0x30);
+    }
+    uam_cpu_reg_write(cpu, SPU_R_WORD(3, 0), 32, s->cfg.args[0]);
+    uam_cpu_reg_write(cpu, SPU_R_WORD(4, 0), 32, s->cfg.args[1]);
     s->running = !s->cfg.start_stopped;
     s->why = 0;
     s->srr0 = 0;

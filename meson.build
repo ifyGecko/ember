@@ -154,7 +154,7 @@ modules = {
     'boards/x86_64_ref.c', 'boards/ppc_ref.c', 'boards/ppc64_ref.c', 'boards/avr_ref.c',
     'boards/avr32_ref.c',
     'boards/pic_ref.c', 'boards/mcs51_ref.c', 'boards/pic32_ref.c', 'boards/m6502_ref.c',
-    'boards/z80_ref.c', 'boards/xtensa_ref.c', 'boards/stock.c', 'boards/mmio_rules.c'),
+    'boards/z80_ref.c', 'boards/xtensa_ref.c', 'boards/spu_ref.c', 'boards/stock.c', 'boards/mmio_rules.c'),
   'fuzz': files('fuzz/harness.c', 'fuzz/frontend_replay.c', 'fuzz/stock_exts.c',
     'fuzz/cov_scheme.c', 'fuzz/site_list.c', 'fuzz/cov_cli.c', 'fuzz/frontend_net.c',
     'fuzz/cov_region.c', 'fuzz/mutate.c', 'fuzz/campaign.c', 'fuzz/i2s.c'),
