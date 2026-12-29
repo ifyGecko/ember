@@ -507,7 +507,8 @@ endforeach
 test('vprofile-baseline', test_vprofile, env: {'UAM_JIT_BASELINE': '1'}, suite: 'unit', kwargs: std)
 # Every instruction the native V ops are made of, as a disassembler reads what the code
 # generator's encoder writes (tests/unit/vop_enc.py; no host of that kind is needed).
-objdumps = {'x86': ['objdump', 'x86_64-linux-gnu-objdump']}
+objdumps = {'x86': ['objdump', 'x86_64-linux-gnu-objdump'],
+            'a64': ['aarch64-linux-gnu-objdump', 'objdump']}
 foreach a, names : objdumps
   test('vop-enc-' + a, python, args: ['-B', files('unit/vop_enc.py'), a,
       executable('vop_enc_' + a, 'unit/vop_enc_' + a + '.c', dependencies: core_dep), names],

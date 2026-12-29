@@ -1453,39 +1453,6 @@ unsigned uam_jit_fnative(const uam_jit *j) { return j ? j->fnative : 0; }
 void     uam_jit_fp_count(uam_jit *j) { j->fnative |= UAM_JIT_FN_COUNT; j->jc.fp_counting = 1; }
 uint64_t uam_jit_fp_cold(const uam_jit *j) { return j ? j->jc.fp_cold : 0; }
 
-unsigned uam_jit_vlevel(const uam_jit *j) { return j ? j->v.level : 0; }
-void uam_jit_vops(const uam_jit *j, unsigned long *native, unsigned long *called)
-{
-    *native = j ? j->v.n_native : 0;
-    *called = j ? j->v.n_called : 0;
-}
-
-#if defined(__x86_64__)   /* the code generator with native V ops */
-void jit_vop_after(uam_jit *j, const uam_insn *in)
-{
-    switch ((uam_opcode)in->op) {
-    case UAM_OP_PUT:
-        jit_vop_put(j, in->aux, in->width);
-        return;
-    case UAM_OP_VOP:                                      /* saw to it itself */
-    case UAM_OP_LD:                                       /* its bridge path refills */
-    case UAM_OP_IMARK: case UAM_OP_COST: case UAM_OP_GET: case UAM_OP_FENCE: case UAM_OP_FENV:
-    case UAM_OP_EXIT:                                     /* a taken one does not come back */
-        return;
-    case UAM_OP_ST:
-        if (!(in->flags & UAM_ACC_X))                     /* as LD; a conditional one is a call */
-            return;
-        break;
-    default:
-        if (!(uam_opinfo_table[in->op].props & (UAM_P_EFFECT | UAM_P_GUARD))
-            && jit_host_pure_inline(j, (uam_opcode)in->op))
-            return;
-        break;
-    }
-    jit_vop_forget(j);   /* its code may call C, or use the vector registers itself */
-}
-#endif
-
 void uam_jit_destroy(uam_jit *j)
 {
     if (!j)

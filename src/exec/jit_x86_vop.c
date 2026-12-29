@@ -7,19 +7,11 @@
  * Levels. SSE2 is always there. What a host has beyond it is one number, each level all of
  * those before it: SSSE3, SSE4.1, SSE4.2, AVX2. UAM_JIT_VNATIVE=N (0: none, 1: SSE2, ... 5:
  * AVX2) and UAM_JIT_BASELINE=1 (SSE2) lower it, for the tests. An operation with no sequence
- * at the host's level is a call of its function in vop.c (jit_x86.c, emit_vop): level_of has
- * them all.
+ * at the host's level is a call of its function in vop.c (jit_x86.c, emit_vop): jit_host_vop_level
+ * has them all.
  *
- * Registers: xmm0 to xmm5 are the templates' scratch, xmm6 to xmm15 hold slots (below); of
+ * Registers: xmm0 to xmm5 are the templates' scratch, xmm6 to xmm15 hold slots (jit_vop.c); of
  * the general ones only rax and rcx (scratch everywhere) are written, and the result's.
- *
- * Slots in registers. A register file slot a V op read or wrote stays in its xmm register for
- * the V ops after it in the block. The register file is never behind: a result is stored
- * where it is computed, so that nothing about where a block may stop, fault or be observed
- * changes, and what is known is only that a register equals its slot. It is forgotten when
- * something else writes the slot (a PUT, done or deferred), and altogether at an op whose
- * code may call C (every xmm register is the callee's); the bridge path of a load or store,
- * which rejoins the code of the inline path, loads the registers again (jit_vop_refill).
  *
  * Notation: lanes are numbered from the most significant end in the IR, so the "even" lane of
  * a pair is its upper half here, and a's lanes of a pack or merge are the upper ones.
@@ -158,7 +150,7 @@ static void vex(uam_jit *j, uint32_t opc, int d, int v, int s)
 static void mov(uam_jit *j, int d, int s) { if (d != s) op(j, MOVAPS, d, s); }
 
 /* Between xmm_x and the slot at `off` (r15 + off): whole, or a load in two halves, which a
- * host can forward from two stores of 8 bytes still on their way (jit_vop_put). */
+ * host can forward from two stores of 8 bytes still on their way (jit_vop.c). */
 enum { LOAD_WHOLE = 1 << 8 | 0x10, STORE_WHOLE = 1 << 8 | 0x11,          /* movups */
        LOAD_LOW = 0xF3 << 16 | 1 << 8 | 0x7E, LOAD_HIGH = 1 << 8 | 0x16 };   /* movq, movhps */
 #define R_CTX 3
@@ -198,99 +190,13 @@ static void op_k(uam_jit *j, uint32_t opc, int d, enum vconst k)
     mem(j, opc, d, R_CTX, (uint32_t)(OFF(vconst) + 16 * (int)k));
 }
 
-/* ---- what is where ---------------------------------------------------------------- */
-
+/* the templates' scratch */
 #define T0 0
 #define T1 1
 #define T2 2
 #define T3 3
 #define T4 4
 #define T5 5
-#define POOL 6          /* xmm6 up to xmm15 hold slots */
-#define NO_SLOT 0xFFFFu
-#define HALVES(j, slot) ((j)->v.halves[(slot) / 16 / 64] >> ((slot) / 16 % 64) & 1)
-
-static void set_halves(uam_jit *j, uint32_t slot, bool yes)
-{
-    const uint64_t bit = UINT64_C(1) << (slot / 16 % 64);
-    uint64_t *w = &j->v.halves[slot / 16 / 64];
-    *w = yes ? *w | bit : *w & ~bit;
-}
-
-static void vload(uam_jit *j, int x, uint32_t slot)
-{
-    if (HALVES(j, slot)) {
-        mem(j, LOAD_LOW, x, R_RF, slot);
-        mem(j, LOAD_HIGH, x, R_RF, slot + 8);
-    } else {
-        mem(j, LOAD_WHOLE, x, R_RF, slot);
-    }
-}
-
-/* A register for a slot: a free one, else the one used longest ago by an earlier op. */
-static int take(uam_jit *j)
-{
-    int best = -1;
-    for (int x = POOL; x < 16; x++) {
-        if (j->v.slot[x] == NO_SLOT && j->v.used[x] != j->v.now)
-            return x;
-        if (j->v.used[x] != j->v.now && (best < 0 || j->v.used[x] < j->v.used[best]))
-            best = x;
-    }
-    return best;   /* an op holds four at most */
-}
-
-/* The register that holds slot `slot`, loaded if none does; not to be written. */
-static int src(uam_jit *j, uint32_t slot)
-{
-    int x;
-    for (x = POOL; x < 16; x++)
-        if (j->v.slot[x] == slot)
-            break;
-    if (x == 16) {
-        x = take(j);
-        vload(j, x, slot);
-        j->v.slot[x] = (uint16_t)slot;
-        j->v.held = true;
-    }
-    j->v.used[x] = j->v.now;
-    return x;
-}
-
-void jit_vop_begin(uam_jit *j)
-{
-    memset(j->v.slot, 0xFF, sizeof(j->v.slot));
-    memset(j->v.used, 0, sizeof(j->v.used));
-    memset(j->v.halves, 0, sizeof(j->v.halves));
-    j->v.now = 0;
-    j->v.held = false;
-}
-void jit_vop_forget(uam_jit *j)
-{
-    memset(j->v.slot, 0xFF, sizeof(j->v.slot));
-    j->v.held = false;
-}
-void jit_vop_put(uam_jit *j, uint32_t off, unsigned width)
-{
-    const uint32_t end = off + (width + 7) / 8;
-    for (uint32_t s = off & ~15u; s < end && s < 4096; s += 16) {
-        for (int x = POOL; x < 16; x++)
-            if (j->v.slot[x] == s)
-                j->v.slot[x] = NO_SLOT;
-        set_halves(j, s, true);
-    }
-}
-void jit_vop_called(uam_jit *j, const uam_insn *in)
-{
-    jit_vop_forget(j);
-    set_halves(j, uam_vop_slot(in, 0), true);   /* how the compiler stores is not known */
-}
-void jit_vop_refill(uam_jit *j)
-{
-    for (int x = POOL; j->v.held && x < 16; x++)
-        if (j->v.slot[x] != NO_SLOT)
-            mem(j, LOAD_WHOLE, x, R_RF, j->v.slot[x]);
-}
 
 /* ---- pieces ------------------------------------------------------------------------ */
 
@@ -472,7 +378,7 @@ static void splat32(uam_jit *j, int x, uint32_t v)
 /* ---- the operations --------------------------------------------------------------------- */
 
 /* The least level at which operation `in` has a sequence; UAM_JIT_V_NEVER: none has one. */
-static unsigned level_of(const uam_insn *in)
+unsigned jit_host_vop_level(const uam_insn *in)
 {
     const unsigned w = in->width, imm = uam_vop_imm(in);
     switch (uam_vop_kind(in)) {
@@ -979,7 +885,7 @@ static uint32_t min_max(const uam_jit *j, uam_vop_op k, unsigned w)
 }
 
 /* The result of `in` in d, which is none of a, b, c; its summary, if it has one, in rd. */
-static void compute(uam_jit *j, const uam_insn *in, int rd, int d, int a, int b, int c)
+void jit_host_vop(uam_jit *j, const uam_insn *in, int rd, int d, int a, int b, int c)
 {
     static const uint32_t adds[4][2] = { { PADDUSB, PADDUSW }, { PADDSB, PADDSW },
                                          { PSUBUSB, PSUBUSW }, { PSUBSB, PSUBSW } };
@@ -1163,37 +1069,21 @@ static void compute(uam_jit *j, const uam_insn *in, int rd, int d, int a, int b,
     }
 }
 
-bool jit_vop_native(uam_jit *j, const uam_insn *in, int rd)
+void jit_host_vop_load(uam_jit *j, int x, uint32_t slot, bool halves)
 {
-    if (j->v.level < level_of(in)) {
-        j->v.n_called++;
-        return false;
+    if (halves) {
+        mem(j, LOAD_LOW, x, R_RF, slot);
+        mem(j, LOAD_HIGH, x, R_RF, slot + 8);
+    } else {
+        mem(j, LOAD_WHOLE, x, R_RF, slot);
     }
-    const uam_vopinfo *vi = &uam_vopinfo_table[uam_vop_kind(in)];
-    const uint32_t slot = uam_vop_slot(in, 0);
-    int s[3] = { -1, -1, -1 };
-    j->v.now++;
-    j->v.n_native++;
-    for (unsigned k = 0; k < vi->n_src; k++)
-        s[k] = src(j, uam_vop_slot(in, k + 1));
-    const int d = take(j);
-    j->v.slot[d] = NO_SLOT;
-    j->v.used[d] = j->v.now;
-    compute(j, in, rd, d, s[0], s[1], s[2]);
-    mem(j, STORE_WHOLE, d, R_RF, slot);
-    for (int x = POOL; x < 16; x++)
-        if (j->v.slot[x] == slot)
-            j->v.slot[x] = NO_SLOT;
-    j->v.slot[d] = (uint16_t)slot;
-    j->v.held = true;
-    set_halves(j, slot, false);
-    return true;
 }
+void jit_host_vop_store(uam_jit *j, int x, uint32_t slot) { mem(j, STORE_WHOLE, x, R_RF, slot); }
 
 /* ---- creation ------------------------------------------------------------------------- */
 
 #ifdef __x86_64__
-void jit_vop_init(uam_jit *j, bool baseline)
+void jit_host_vop_init(uam_jit *j, bool baseline)
 {
     static const struct { uint8_t w; uint64_t v; } k[K__COUNT] = {
 #define X(name, w, v) [name] = { w, v },
@@ -1215,9 +1105,8 @@ void jit_vop_init(uam_jit *j, bool baseline)
         if (level == UAM_JIT_V_SSE42 && __builtin_cpu_supports("avx2"))
             level = UAM_JIT_V_AVX2;
     }
-    const char *e = getenv("UAM_JIT_VNATIVE");
-    if (e && *e && strtoul(e, NULL, 0) < level)
-        level = (unsigned)strtoul(e, NULL, 0);
+    j->v.first = 6;
+    j->v.last = 15;
     j->v.level = level;
 }
 #endif
