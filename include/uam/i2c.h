@@ -62,8 +62,14 @@
  *
  * Snapshots: which positions are selected and the direction, in the bus's record; what a
  * target has under way is in the target's, and what the controller waits for in its own. A
- * machine with another number of positions refuses it. A reset ends the transaction
- * without a stop: a target under the same reset forgets it too.
+ * machine with another number of positions refuses it.
+ *
+ * Resets. A reset of the bus ends the transaction without a stop: a target under the same
+ * reset forgets it too. One outside it, where a reset domain (machine.h) holds the bus and
+ * not its targets, is not touched, so it is told nothing: it keeps what it had under way until
+ * the next start, which every target sees and which ends it, as after a stop that never
+ * came. A domain that holds a target and not the bus leaves it selected: what it answers
+ * then, before the next start, is its own to decide.
  *
  * Dependencies: brick.h, device.h, port.h.
  */

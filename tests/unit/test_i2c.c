@@ -4,9 +4,10 @@
  * repeated start, a direction the start did not give, a byte refused, nobody at an address,
  * two targets at one, an address of 10 bits, 64 positions); a slot at a position changed in
  * the middle of a transaction, by taking out, by an exchange and by one that comes back; the
- * bus itself in a slot; resets; what is refused, each with its line; the observer; what the
- * monitor shows; snapshots inside a transaction restored over other states, into a fresh
- * machine, across a change of the slot and partially, refused by a bus of another size.
+ * bus itself in a slot; resets, those of domains that hold the bus or a target alone among
+ * them; what is refused, each with its line; the observer; what the monitor shows; snapshots
+ * inside a transaction restored over other states, into a fresh machine, across a change of
+ * the slot and partially, refused by a bus of another size.
  * Then the test devices (boards/i2c_dev.h): the controller's time, interrupt and commands, the
  * memory's rules, a command under way in a snapshot taken at every tick of a transaction.
  */
@@ -416,6 +417,30 @@ static void test_reset(void)
     CHECK(!uam_i2c_write(&r.h->bus, 1), "a reset ends it");
     uam_i2c_stop(&r.h->bus);
     SAW("", "without a word to the target");
+    uam_world_free(r.w);
+
+    /* A domain that holds the bus and not its targets touches nothing else: they are told
+     * nothing until the next start, which they all see. One that holds a target alone leaves it
+     * selected. */
+    r = rig_add(uam_world_new(), "main", 5, 1);
+    const uam_port_i2c_ref *b = &r.h->bus;
+    uam_brick *bus = uam_reset_domain(r.m, "busdom", NULL), *tgt = uam_reset_domain(r.m, "tdom", NULL);
+    CHECK(uam_reset_domain_add(bus, &r.bus->brick) == UAM_OK
+          && uam_reset_domain_add(tgt, &r.b->dev.brick) == UAM_OK, "two domains");
+    tm_sealed(r.m);
+    CHECK(uam_i2c_start(b, 0x11, true) && uam_i2c_read(b, true) == 0x20, "under way");
+    events[0] = 0;
+    CHECK(uam_machine_perform_reset(r.m, UAM_RESET_DOMAIN, bus) == UAM_OK, "the bus's reset");
+    CHECK(uam_i2c_read(b, true) == 0xFF && !uam_i2c_write(b, 1), "the transaction is over");
+    uam_i2c_stop(b);
+    SAW("", "the target is told nothing");
+    CHECK(r.b->n == 1, "and keeps what it had under way");
+    CHECK(uam_i2c_start(b, 0x11, true) && uam_i2c_read(b, true) == 0x20
+          && uam_i2c_read(b, true) == 0x21, "until the next start");
+    events[0] = 0;
+    CHECK(uam_machine_perform_reset(r.m, UAM_RESET_DOMAIN, tgt) == UAM_OK, "a target's reset");
+    CHECK(uam_i2c_read(b, true) == 0x20, "it is selected still, and has forgotten");
+    SAW("b:Ra;", "untold");
     uam_world_free(r.w);
 }
 
