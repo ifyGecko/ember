@@ -322,6 +322,10 @@ every class above exists; what the policy leaves out goes to the firmware's hand
   `xlate`. `trap` also catches software `INT n`, which legacy BIOS code runs all the
   time: there, crash pcs at the firmware's exception handler are the oracle. ember's own
   fuzz-check does not run on `x86_64-ref`.
+- **SPU**: no address faults (a wild one lands in the local store), and no handler: halts, which
+  are what bounds checks and assertions compile to, and invalid instructions and channels are
+  class `trap` with cause 2, 1 and 3. Give `--fuzz-crash-exc trap`; without it a halt on `spu-ref`
+  shows as the board's stop (`crash-oracle status=120`), without its pc.
 - **SMM handlers (SW SMI through port 0xB2, a comm buffer)**: turn on SMM code-fetch
   confinement (`uam_x86_set_smm_confine` in the board; `-o smm-confine=1` on the PC template and `x86_64-ref`).
   An SMM instruction fetch outside SMRAM (SMRR, and on AMD the TSeg/ASeg) is then a
@@ -382,6 +386,7 @@ reference boards' wiring):
 | 6502 | 0..29 wired-OR into IRQ, 30 NMI |
 | Z80 | 0 /INT, 1 /NMI |
 | Xtensa | the interrupt of that number in the model's table |
+| SPU | none: its one interrupt has no line |
 
 ## Guards (`--guard`, `--watch`)
 

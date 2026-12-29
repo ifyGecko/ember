@@ -624,6 +624,7 @@ case "$ISA" in
         # SMRR-protected memory): for "fault" the board installs a master abort that also
         # logs each first access (emulation/master_abort_log.c, from templates/).
         UNKNOWN_DEFAULT="fault";;
+    spu) die "--isa spu: no scaffold: an SPU has no device at an address, only channels. Start the board from ember's boards/spu_ref.c and docs/spu.md, in a project scaffolded for another ISA";;
     *) die "--isa: mips32be mips32le rv32 arm armeb x86_64 ppc avr avr32 pic pic32 mcs51 m6502 z80 xtensa xtensaeb (ember has no other ISA module)";;
 esac
 RAM_SIZE="${RAM_SIZE:-0x2000000}"

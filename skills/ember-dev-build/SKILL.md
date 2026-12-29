@@ -1,6 +1,6 @@
 ---
 name: ember-dev-build
-description: "Build an ember (UAM) board for a firmware image and bring it up, iteratively. Use to emulate/boot firmware on ember (uam-run, libuam), write an ember board or device (UART, timer, interrupt controller, flash; PC chipset: LPC, SMI, SPI, SMBus, Super I/O), boot UEFI/BIOS on an x86-64 PC, answer unmodelled registers (--mmio-rule), hook a firmware function, run -o cpus=N, connect emulations (--link, uam-link-hub) or put several machines on one board, make a board snapshot-capable or bus-timed, steer a live run (--monitor, uam-mon), or debug a stalled bring-up (exit 124-132, livelock, triple fault, abi error). ISAs: MIPS32 BE/LE, RV32IMAC, ARMv7-A LE/BE8, x86-64, PowerPC, AVR, AVR32, PIC, PIC32, 8051, 6502, Z80, Xtensa LE/BE. Input: RECON.md (ember-dev-recon). Keeps emulation code out of ember (meson, a file per device); one blocker an iteration. Triggers: 'emulate this firmware with ember', 'boot this BIOS/UEFI on ember', 'write an ember board/device', 'it hangs in ember'. Fuzzing a working board: ember-fuzz."
+description: "Build an ember (UAM) board for a firmware image and bring it up, iteratively. Use to emulate/boot firmware on ember (uam-run, libuam), write an ember board or device (UART, timer, interrupt controller, flash; PC chipset: LPC, SMI, SPI, SMBus, Super I/O), boot UEFI/BIOS on an x86-64 PC, answer unmodelled registers (--mmio-rule), hook a firmware function, run -o cpus=N, connect emulations (--link, uam-link-hub) or put several machines on one board, make a board snapshot-capable or bus-timed, steer a live run (--monitor, uam-mon), or debug a stalled bring-up (exit 124-132, livelock, triple fault, abi error). ISAs: MIPS32 BE/LE, RV32IMAC, ARMv7-A LE/BE8, x86-64, PowerPC, AVR, AVR32, PIC, PIC32, 8051, 6502, Z80, Xtensa, SPU. Input: RECON.md (ember-dev-recon). Keeps emulation code out of ember (meson, a file per device); one blocker an iteration. Triggers: 'emulate this firmware with ember', 'boot this BIOS/UEFI on ember', 'write an ember board/device', 'it hangs in ember'. Fuzzing a working board: ember-fuzz."
 ---
 
 # ember-dev-build: iterative firmware bring-up on ember
@@ -70,8 +70,9 @@ of working around it**:
   option) or Book E (no SPE, 40x/8xx), 64-bit PowerPC (SLB, hashed page table, AltiVec as an
   option; big-endian, no hypervisor state, no VSX), 8-bit AVR (AVRe, AVRe+, AVRxm, AVRxt, AVRrc), AVR32A/B, 8-bit PIC
   (baseline, mid-range, enhanced, PIC18; no PIC24/dsPIC), 8051 (8051, 8052, CIP-51-style), 6502
-  (NMOS, 2A03, 65C02; no 65816), Z80 (NMOS, CMOS) and Xtensa LX106/LX6/LX7 LE and BE (no
-  TIE instructions, one privilege ring). Check `include/uam/isa/` of the pinned checkout, in
+  (NMOS, 2A03, 65C02; no 65816), Z80 (NMOS, CMOS), Xtensa LX106/LX6/LX7 LE and BE (no
+  TIE instructions, one privilege ring) and the SPU (the whole ISA with its channels; a board
+  starts from `boards/spu_ref.c` and `docs/spu.md`, there is no scaffold). Check `include/uam/isa/` of the pinned checkout, in
   case more were added;
 - the Ghidra MCP server is down, or has the wrong program open (`get_program_info` shows a
   different name, base or hash). The MCP tools cannot open or switch programs. Say so once
