@@ -40,6 +40,8 @@
  * opts.drives gives each machine a device whose drive holds two media (uam/media.h), which reads
  * and writes them by itself with requests always waiting: the HAND changes its medium too, and
  * the same is checked of it, and a replay on a world with other drives or media is refused.
+ * opts.floppy puts the floppy controller (uam/dev/fdc.h) in that drive's place, worked through
+ * its registers: transfers through the FIFO in pieces, so that a change finds one under way.
  * Refusals: a log not read, the
  * world's brick list, start or script, a tool's write while recording, a write during a
  * replay ends it as diverged, recording on threads.
@@ -61,6 +63,8 @@
 #include "test_machine.h"
 #include "uam/blockdev.h"
 #include "uam/chardev.h"
+#include "uam/dev/fdc.h"
+#include "uam/dev/i8237.h"
 #include "uam/host.h"
 #include "uam/input.h"
 #include "uam/isa/m6502.h"
@@ -509,6 +513,121 @@ static unit *unit_make(uam_machine *m, unsigned i, bool quiet, unsigned order, u
     return u;
 }
 
+/* ---- the floppy controller, worked by a device (opts.floppy) ---------------------------- */
+
+#define FDC_BASE 0xD020u
+
+/* Every 613 ticks one step: the disk-change flag, then what the controller's status asks for (a
+ * part of a sector in or out, a result, the next command of a read, a step and a write). All
+ * that is read goes into its sum. */
+typedef struct pilot {
+    uam_device dev;
+    uam_timer  t;
+    bool       quiet;
+    uint32_t   n;
+    uint64_t   sum;
+} pilot;
+
+static pilot *pilot_of(uam_brick *b) { return UAM_CONTAINER_OF(uam_device_of(b), pilot, dev); }
+
+static uint8_t fdc_rd(pilot *p, unsigned at)
+{
+    uint64_t v = 0;
+    CHECK(uam_space_read(uam_machine_space(p->dev.brick.machine), FDC_BASE + at, 1, UAM_ACC_LE, &v)
+          == UAM_OK, "a read of the controller");
+    p->sum = (p->sum ^ v ^ at << 8) * UINT64_C(0x100000001b3);
+    return (uint8_t)v;
+}
+static void fdc_wr(pilot *p, unsigned at, uint8_t v)
+{
+    CHECK(uam_space_write(uam_machine_space(p->dev.brick.machine), FDC_BASE + at, 1, UAM_ACC_LE, v)
+          == UAM_OK, "a write to it");
+}
+
+static void pilot_fire(void *ctx)
+{
+    pilot *p = ctx;
+    const uint8_t cyl = (uint8_t)(p->n % 3), sec = (uint8_t)(1 + p->n % 5);
+    const uint8_t cmds[4][9] = {
+        { 0x46, 0, cyl, 0, sec, 2, sec, 0x1B, 0xFF }, { 0x0F, 0, cyl },
+        { 0x45, 0, cyl, 0, sec, 2, sec, 0x1B, 0xFF }, { 0x04, 0 },
+    };
+    static const uint8_t len[4] = { 9, 3, 9, 2 };
+    if (!p->n++) {   /* out of reset, no DMA */
+        fdc_wr(p, 2, 0x0C);
+        fdc_wr(p, 5, 0x03), fdc_wr(p, 5, 0xDF), fdc_wr(p, 5, 0x03);
+    }
+    fdc_rd(p, 7);
+    const uint8_t msr = fdc_rd(p, 4);
+    for (unsigned i = 0; i < 200 && (msr & 0x20) && fdc_rd(p, 4) == msr; i++) {   /* data */
+        if (msr & 0x40)
+            fdc_rd(p, 5);
+        else
+            fdc_wr(p, 5, (uint8_t)(p->n + i));
+    }
+    for (unsigned i = 0; i < 10 && (msr & 0xF0) == 0xD0 && (fdc_rd(p, 4) & 0x40); i++)
+        fdc_rd(p, 5);
+    if (msr == 0x80)
+        for (unsigned i = 0, k = p->n % 4; i < len[k]; i++)
+            fdc_wr(p, 5, cmds[k][i]);
+    uam_clock_arm(uam_device_clock(&p->dev), &p->t, uam_device_now(&p->dev) + 613);
+}
+
+static void pilot_reset(uam_brick *b, uam_reset_kind kind)
+{
+    (void)kind;
+    pilot *p = pilot_of(b);
+    p->n = 0;
+    p->sum = 0;
+    if (!p->quiet)
+        uam_clock_arm(uam_device_clock(&p->dev), &p->t, uam_device_now(&p->dev) + 613);
+}
+static void pilot_save(uam_brick *b, uam_state_writer *w)
+{
+    pilot *p = pilot_of(b);
+    uam_state_put_timer(w, &p->t);
+    uam_state_put_u32(w, p->n);
+    uam_state_put_u64(w, p->sum);
+}
+static void pilot_restore(uam_brick *b, uam_state_reader *r)
+{
+    pilot *p = pilot_of(b);
+    uam_state_get_timer(r, &p->t);
+    p->n = uam_state_get_u32(r);
+    p->sum = uam_state_get_u64(r);
+}
+static const uam_device_ops pilot_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,pilot", .reset = pilot_reset,
+               .save = pilot_save, .restore = pilot_restore },
+};
+
+/* Machine m's controller "fdc" at FDC_BASE with two disks of other sizes for drive a (the first
+ * in at power-on), and its pilot. The drive. */
+static uam_media *floppy_make(uam_machine *m, unsigned i, bool quiet)
+{
+    uam_space *sp = uam_machine_space(m);
+    uam_device *dma = uam_i8237_create(m, "dma", sp), *fdc = uam_fdc_create(m, "fdc");
+    pilot *p = uam_device_new(m, "pilot", sizeof(*p), &pilot_ops);
+    CHECK(dma && fdc && p && uam_port_join_named(m, "fdc:dma", "dma:ch2") == UAM_OK
+          && uam_space_map_device(sp, uam_fdc_regs(fdc), FDC_BASE, 6, NULL) == UAM_OK
+          && uam_space_map_device(sp, uam_fdc_dir(fdc), FDC_BASE + 7, 1,
+                                  &(uam_map_attrs){ .name = "fdc-dir" }) == UAM_OK, "a controller");
+    uam_timer_init(&p->t, pilot_fire, p);
+    p->quiet = quiet;
+    for (unsigned k = 0; k < 2; k++) {
+        char name[16];
+        uint8_t s[512];
+        snprintf(name, sizeof(name), "f%u-%c", i, k ? 'y' : 'x');
+        uam_blockdev *bd = uam_blockdev_create_memory(uam_machine_world(m), name, k ? 360 : 320, 512);
+        for (unsigned n = 0; bd && n < 32; n++) {
+            memset(s, (int)(n + 64 * k + 1), sizeof(s));
+            CHECK(uam_blockdev_write(bd, n, s, 1) == UAM_OK, "its contents");
+        }
+        CHECK(bd && uam_fdc_declare(fdc, 0, bd, !k) == UAM_OK, "a disk");
+    }
+    return uam_fdc_drive(fdc, 0);
+}
+
 /* ---- the machines --------------------------------------------------------------------- */
 
 /* At 0x0400: take a byte (mixed with the time of a read into $10, which drives the output
@@ -630,6 +749,7 @@ typedef struct rig {
     uam_world   *w;
     uam_slot    *slot[2];   /* opts.slot */
     unit        *unit[2];   /* opts.drives */
+    uam_media   *drive[2];  /* theirs, or opts.floppy's */
     bool         hand;      /* asks for changes of them from outside */
     bool         pester;    /* at every poll, of the last */
     gen          hg;
@@ -658,6 +778,7 @@ typedef struct opts {
     unsigned    disk_flags;  /* UAM_BLK_* */
     bool        slot;        /* a slot in each machine */
     unsigned    drives;      /* a device with that many drives in each */
+    bool        floppy;      /* a floppy controller in each, in a unit's place */
     bool        shuffled;    /* ... whose occupants (its media) are declared the other way round */
     bool        still;       /* ... that no hand changes */
     bool        pester;      /* ... of the last machine, changed at every poll of the host */
@@ -762,6 +883,7 @@ static void machine_make(rig *g, unsigned i, const opts *o)
         g->slot[i] = slot_make(m, sp, o->shuffled);
     if (o->drives)
         g->unit[i] = unit_make(m, i, sleeper_m, o->shuffled, o->drives);
+    g->drive[i] = o->floppy ? floppy_make(m, i, sleeper_m) : o->drives ? &g->unit[i]->a : NULL;
     if (o->extra && i == 0)
         CHECK(uam_device_new(m, "extra", sizeof(port), &port_ops) != NULL, "the extra");
     uam_machine_set_reset_pc(m, 0x0400);
@@ -781,7 +903,7 @@ static bool rig_make(rig *g, const opts *o)
     g->nm = o->shape >= SHAPE_PAIR ? 2 : 1;
     if (o->shape == SHAPE_SLEEPER) {
         /* (with a slot it stays quiet: the machine then parks, and a change wakes it) */
-        CHECK(pipe(g->pipe) == 0 && (o->slot || o->drives || write(g->pipe[1], "x", 1) == 1),
+        CHECK(pipe(g->pipe) == 0 && (o->slot || o->drives || o->floppy || write(g->pipe[1], "x", 1) == 1),
               "the sleeper's descriptor");
     }
     for (unsigned i = 0; i < g->nm; i++)
@@ -831,7 +953,7 @@ static bool rig_make(rig *g, const opts *o)
         for (unsigned i = 0; i < g->nm; i++)
             CHECK(uam_host_add_chardev(g->host, &g->cd[i]->cd) == UAM_OK, "a chardev");
         CHECK(uam_host_attach(g->host, g->w) == UAM_OK, "the host loop attached");
-        if ((o->slot || o->drives) && !o->still && o->place == PLACE_RECORDER) {
+        if ((o->slot || o->drives || o->floppy) && !o->still && o->place == PLACE_RECORDER) {
             g->hand = true;
             g->pester = o->pester;
             gen_seed(&g->hg, 7);
@@ -845,15 +967,15 @@ static bool rig_make(rig *g, const opts *o)
  * the k-th thing it may hold (0: nothing). */
 static uam_status change_of(rig *g, unsigned i, bool drive, unsigned k)
 {
-    if (g->unit[i] && (drive || !g->slot[i]))
-        return uam_media_change(&g->unit[i]->a, k ? uam_media_at(&g->unit[i]->a, k - 1) : NULL);
+    if (g->drive[i] && (drive || !g->slot[i]))
+        return uam_media_change(g->drive[i], k ? uam_media_at(g->drive[i], k - 1) : NULL);
     return uam_slot_change(g->slot[i], k ? uam_slot_occupant_at(g->slot[i], k - 1) : NULL);
 }
 
 /* Whether one asked of machine i has not entered, and when it does. */
 static bool asked_of(const rig *g, unsigned i, bool drive, uint64_t *when)
 {
-    return drive ? g->unit[i] && uam_media_asked(&g->unit[i]->a, NULL, when)
+    return drive ? g->drive[i] && uam_media_asked(g->drive[i], NULL, when)
                  : g->slot[i] && uam_slot_asked(g->slot[i], NULL, when);
 }
 
@@ -1061,7 +1183,7 @@ static void set_where(char *buf, size_t n, const opts *o, const char *what)
 {
     snprintf(buf, n, "%s: %s, %s, %s%s%s%s%s%s%s", what, kind_name[o->k],
              o->jit ? "jit" : "interpreter", shape_name[o->shape],
-             o->slot ? ", slots" : "", o->drives ? ", drives" : "", o->timed ? ", its bus timed" : "",
+             o->slot ? ", slots" : "", o->drives ? ", drives" : o->floppy ? ", floppies" : "", o->timed ? ", its bus timed" : "",
              o->input ? ", an input stream" : "", o->threads ? ", replayed on threads" : "",
              o->cut ? ", cut anywhere" : "");
     where = buf;
@@ -1367,10 +1489,9 @@ static void test_stopped(const opts *base)
         for (unsigned k = 0; k < 2 * g.nm; k++)
             none = none && !asked_of(&g, k / 2, k & 1, NULL);
         const char *said = log_release();
-        CHECK(none && strstr(said, g.unit[0] ? "disk.a: a change from outside is refused: the "
-                                               "recorder /rec takes no more input"
-                                             : "slot0: a change from outside is refused: the "
-                                               "recorder /rec takes no more input"),
+        CHECK(none && strstr(said, ": a change from outside is refused: the recorder /rec takes "
+                             "no more input")
+              && strstr(said, g.drive[0] ? uam_media_name(g.drive[0]) : "slot0:"),
               "no change after it: %s", said);
     }
     const uint64_t bound = pause_at[0] + 1 + (host_ns() >> 4) % 5000;
@@ -1436,6 +1557,11 @@ static void test_loop(unsigned rounds)
         { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_PAIR, .drives = 1, .slot = true },
         { .k = CLOCK_UNIT, .jit = true, .shape = SHAPE_SLEEPER, .drives = 1 },
         { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_SLEEPER, .drives = 1, .slot = true },
+        /* disks of the floppy controller, transfers under way */
+        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_ONE, .floppy = true },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_HARTS, .floppy = true, .cut = true },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_PAIR, .floppy = true },
+        { .k = CLOCK_UNIT, .jit = false, .shape = SHAPE_SLEEPER, .floppy = true, .slot = true },
     };
     const uint64_t t0 = host_ns();
     const int failed0 = n_failed;
@@ -2411,6 +2537,10 @@ int main(int argc, char **argv)
                 dr.slot = shape & 1;
                 set_where(buf, sizeof(buf), &dr, "media from outside");
                 round_trip(&dr, 2, false);
+                dr.drives = 0;
+                dr.floppy = true;
+                set_where(buf, sizeof(buf), &dr, "disks from outside");
+                round_trip(&dr, 2, false);
                 s.timed = true;
                 if (k == CLOCK_CYCLE && shape == SHAPE_ONE) {
                     set_where(buf, sizeof(buf), &s, "changes from outside");
@@ -2440,10 +2570,15 @@ int main(int argc, char **argv)
         d.drives = 1;
         test_snapshots(&d);
         test_stopped(&d);
+        opts f = o;
+        f.floppy = true;
+        test_snapshots(&f);
+        test_stopped(&f);
         if (shape >= SHAPE_PAIR) {
-            s.threads = d.threads = true;
+            s.threads = d.threads = f.threads = true;
             test_snapshots(&s);
             test_snapshots(&d);
+            test_snapshots(&f);
         }
     }
     test_refusals();
