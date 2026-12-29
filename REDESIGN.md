@@ -13315,9 +13315,6 @@ What the stages find and leave, each entry saying how it is known (seen, read, n
   (a deadlock). The digests agree. *(read)*
 - **A figure for four busy harts** (19.15's note) needs an image with a stack and data per
   hart. *(read)*
-- **A reset domain that holds an I2C bus and not its targets** ends the bus's transaction without
-  a word to them: a target hears the next start as after a missing stop. What a real one does is
-  its own rule; no test covers the shape. *(read)*
 - **`--quantum 3` and `4` can livelock a load-reserved / store-conditional loop too**, where
   the loop and the slices keep step: the RISC-V self-test of several harts ends at 3 and not
   at 4, the MIPS one at neither. The document says so; nothing was changed. *(seen)*
@@ -13547,3 +13544,55 @@ test devices and rows, `1f8989c` `--trace i2c`, `bcdb162` the bench, and this se
    under the thread sanitizer. Nine planted faults were each caught, among them an address match
    left out, a byte refused turned into one acknowledged, the selection not saved and a target
    still reachable after its slot emptied.
+
+**S5** (2026-12-29, ABI 99, snapshot format 6, record log format 4; commits `e2c6849` what a reset of
+an I2C bus alone does, `8f98d4e` the bus, its test devices and rows, `74cde23` `--trace spi`, `80cef76`
+the bench, and this section's commit).
+
+1. *The interface* is 25.5's, in `include/uam/spi.h`. Beside it: `UAM_SPI_POSITIONS_MAX`, 64, and an
+   observer of the selects and words for tools (`uam_machine_add_spi_observer`), as the I2C bus has.
+2. *What 25.5 left open*, settled so: what is above `bits` is cut from what is sent and from what
+   comes back, so "all ones" is as many as were asked for; a call for no bits or for more than 32
+   reaches no target and gives 0xFFFFFFFF; the mode is cut to two bits; a target may leave `select`
+   out; one that has nothing to send returns ones, since the bus takes the AND. A select nothing
+   is wired to is 0.
+3. *A slot at a position.* The mask holds the levels of the select lines, whatever is at their
+   positions, so a change of a slot leaves it alone: what goes out is reached no more, its
+   reference being cleared, and is told by its `detach` and not by its select; what comes in under
+   a select that is up is told so by the bus, from the positions' `moved`, after its reset and
+   before any word. It hears the words from there on as the first of a frame of its own: a word
+   under way in the controller at the change is one of them, whole, since a word is a call made
+   when it is done. The positions code is S4's, unchanged.
+4. *Resets, for both buses* (the point S4 left in 25.18). 16.9 rules: a domain's reset touches what is
+   under it and nothing else. So a bus reset without its targets tells them nothing. The I2C bus
+   forgets its transaction, which is its own record, and the targets end theirs at the next start,
+   which all of them see. The SPI bus has no reset op: its record is the levels of lines, which are
+   their drivers', so a select that stays up selects on, and a controller whose reset lowers its
+   selects tells the targets by that. A target reset alone stays selected on either bus and is not
+   told again; what it answers then is its own. No code of the I2C bus changed: both headers
+   state the rule and both tests hold it.
+5. *A select up before the world is sealed* is in the bus's record and is told to nobody: wires are
+   carried out before joins. A target's reset leaves it as if just selected, so nothing is missed.
+6. *The record:* the count of positions and the levels of the selects. The bus arms no timer; a
+   snapshot falls inside a frame wherever its select is up. A restore tells the targets nothing.
+7. *Tests.* `test_spi`; `spitest.c` on `rv32-test -o spi=1` (`pair-test` takes `-o M/spi=1`), whose guest
+   sends words of 8, 16 and 32 bits to one memory or several at once, selects one of them by a
+   pin of another device (the output `hold` of the slot's control) and changes the slot under a
+   select: rows in the snapshot, identity, cut and cycle tables, the suite `spi`, restore-repeat rows
+   begun between two frames and inside one, and `spi-run`, which checks in the trace that the slot
+   is reached exactly while its select is up and something is in it.
+8. *Figures.* `regbench`, medians of five rounds at a load of 1.6 to 1.9: a byte read costs 12.4 ns over
+   the bus and 10.1 with the memory built into the controller, a byte written 12.4 and 10.3, 32 bits
+   read 14.7 and 11.6: 2.1 to 3.1 ns a word (bar 20), with one target on the bus or eight. A select
+   put up and down again costs 22.1 ns and 19.1 built in. The I2C bus's figures are those of the
+   binary built before S5, run in turn with it, within 0.2 ns.
+9. *Gates.* The full suite 880 (15 new rows) and the one expected failure; the repeat sets with the SPI
+   rows, `slot`, `i2c`, `spi`, `world`, `cut`, `kept`, `places`, `threads-long`, `fuzz` and
+   `test_record 1000` without a failure; the generated code identical to `3cb9d5c`'s but for the new
+   rows `rv32-slot`, `rv32-i2c` and `rv32-spi`; the base set's differences the 14 files of before beside
+   those three rows; skills 198; no bar of the world bench missed. gcc and clang build without a
+   compiler warning; the SPI, I2C and slot suites clean under the address and undefined-behaviour
+   sanitizers, `spi-run`, `i2c-run`, `threaded` and two of the cut rows under the thread sanitizer.
+   Thirteen planted faults were each caught, among them the selects not saved, a word handed to a
+   target not selected, a target still reachable after its slot emptied, one put in under a select
+   and not told, and the reset rule broken four ways.
