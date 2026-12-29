@@ -16,6 +16,9 @@
 #                 interpreter and JIT
 #   mixed         an RV32 and a big-endian MIPS32 hart in one machine (tests/mixed),
 #                 interpreter, JIT and split by a snapshot
+#   joined        a 64-bit PowerPC hart and SPUs with memory flow controllers in one machine
+#                 (tests/firmware-ppc64-spu), interpreter and JIT, transfers at once and late,
+#                 as fuzz iterations, coverage, and what looks into a run
 #   domains       reset domains (rv32-domain-test): a domain's members reset, the rest
 #                 not, interpreter, JIT and split by a snapshot
 #   kept          harts whose caches are kept: x86 with PAE paging, four MIPS processors with
@@ -142,6 +145,7 @@ subdir('firmware-6502')
 subdir('firmware-z80')
 subdir('firmware-xtensa')
 subdir('firmware-spu')
+subdir('firmware-ppc64-spu')
 subdir('mixed')
 # alias_target needs at least one target: with no guest toolchain at all, `firmware` builds nothing.
 if firmware_all.length() > 0
@@ -195,7 +199,7 @@ summary({
 uam_test_run = executable('uam-test-run',
   'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
   'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c',
-  'boards/spu_mfc_test.c', dependencies: uam_dep)
+  'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c', dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
 # unit
@@ -1602,6 +1606,68 @@ if have_rv and have_mips
     suite: 'world', kwargs: std)
 endif
 
+# A 64-bit PowerPC hart and SPUs with their memory flow controllers in one machine
+# (ppc64-spu-test, tests/firmware-ppc64-spu/joined.c): every program on each backend, with
+# transfers at once and late, in short and long turns and on cycle clocks; split by
+# snapshots with SPUs parked on channels and transfers under way; as fuzz iterations; and
+# what looks into a run (runner/joined-check.py).
+if have_joined
+  joined = ['-b', 'ppc64-spu-test']
+  joined_late = ['-o', 'delay=300']
+  foreach name, harts : {
+    'jobs': ['-o', 'spus=2'],
+    'mailbox': ['-o', 'spus=2'],
+    'atomic': ['-o', 'spus=2'],
+    'atomic-smp': ['-o', 'cpus=2', '-o', 'spus=4'],
+    'interrupts': ['-o', 'spus=2'],
+    'runcontrol': ['-o', 'spus=2'],
+  }
+    image = fw_joined[name]
+    runs += [
+      ['joined', 'joined-' + name, uam_test_run, joined + harts, image, both],
+      ['joined', 'joined-' + name + '-late', uam_test_run, joined + harts + joined_late, image, both],
+      ['joined', 'joined-' + name + '-unit', uam_test_run, joined + harts + ['-o', 'delay=40', '-o', 'clock=unit'], image, both],
+    ]
+    foreach q, d : {'7': '17', '50': '40', '997': '111'}
+      runs += [['joined', 'joined-' + name + '-q' + q, uam_test_run,
+        joined + harts + ['--quantum', q, '-o', 'delay=' + d], image, both]]
+    endforeach
+    test('restore-repeat-joined-' + name, sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run, image,
+      'sym:' + name.split('-')[0]] + joined + harts + joined_late
+      + ['--fuzz-crash-exc', 'none', '--fuzz-input', 'mem:0x800000,max=4'],
+      suite: ['fuzz', 'joined'], kwargs: std)
+    test('cov-joined-' + name, sh, args: [cov_check, uam_test_run, 'ppc64-spu-test', image, '--'] + harts,
+      suite: ['cov', 'joined'], kwargs: std)
+  endforeach
+  # the splits of `jobs`: transfers of both SPUs under way, the main processor computing
+  snapshots += [
+    ['ppc64-spu-jobs', uam_test_run, 'ppc64-spu-test', fw_joined['jobs'],
+     ['5000', '400001', '900000', '--', '-o', 'spus=2'] + joined_late + ['--quantum', '97']],
+    ['ppc64-spu-jobs-unit', uam_test_run, 'ppc64-spu-test', fw_joined['jobs'],
+     ['400001', '--', '-o', 'spus=2'] + joined_late + ['--quantum', '97', '-o', 'clock=unit']],
+    ['ppc64-spu-mailbox', uam_test_run, 'ppc64-spu-test', fw_joined['mailbox'],
+     ['30000', '34567', '--', '-o', 'spus=2'] + joined_late + ['--quantum', '97']],
+    ['ppc64-spu-atomic', uam_test_run, 'ppc64-spu-test', fw_joined['atomic-smp'],
+     ['30000', '60001', '200000', '--', '-o', 'cpus=2', '-o', 'spus=4', '-o', 'delay=40', '--quantum', '97']],
+    ['ppc64-spu-atomic-unit', uam_test_run, 'ppc64-spu-test', fw_joined['atomic-smp'],
+     ['60001', '--', '-o', 'cpus=2', '-o', 'spus=4', '-o', 'delay=40', '--quantum', '97', '-o', 'clock=unit']],
+    ['ppc64-spu-interrupts', uam_test_run, 'ppc64-spu-test', fw_joined['interrupts'],
+     ['23000', '25000', '27001', '--', '-o', 'spus=2'] + joined_late],
+    ['ppc64-spu-interrupts-unit', uam_test_run, 'ppc64-spu-test', fw_joined['interrupts'],
+     ['25000', '--', '-o', 'spus=2'] + joined_late + ['--quantum', '97', '-o', 'clock=unit']],
+    ['ppc64-spu-runcontrol', uam_test_run, 'ppc64-spu-test', fw_joined['runcontrol'],
+     ['3000', '20000', '47000', '--', '-o', 'spus=2'] + joined_late],
+  ]
+  test('fuzz-check-joined', sh,
+    args: [files('fuzz/fuzz-check.sh'), uam_test_run, 'ppc64-spu-test', fw_joined['fuzztarget']],
+    env: no_traps + {'FUZZ_CHECK_ARGS': '-o spus=2 -o delay=40 --fuzz-crash-exc trap', 'FUZZ_CHECK_FAULT': 'trap'},
+    suite: ['fuzz', 'joined'], kwargs: std)
+  test('joined-tools', python,
+    args: [files('runner/joined-check.py'), uam_test_run, uam_mon, fw_joined['jobs'], fw_joined['mailbox'],
+      fw_joined['fuzztarget'], fw_joined_spu['jobs']],
+    suite: ['runner', 'joined'], kwargs: std)
+endif
+
 # Reset domains (rv32-domain-test, tests/firmware/domaintest.c): a guest write resets what
 # a domain holds and nothing else, on each backend, split by a snapshot (kept out of the
 # identity gate's table, like the mixed rows), and the monitor's reset and bricks.
@@ -1783,7 +1849,7 @@ custom_target('identity-list', output: 'identity.list',
 # that table, and each row of several harts on cycle clocks (19.9; and the mixed rows on
 # them), built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
-test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c', 'boards/heap_hooks.c', 'boards/tone.c',
+test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c', 'boards/heap_hooks.c', 'boards/tone.c',
   dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
 # digest, on every backend and host. A change that moves the rounds' interleaving moves it
@@ -1797,6 +1863,9 @@ cut_pins = {
   'ppc64-smptest-unit': '4a4d30dd3907c5fe',
   'rv32-mips-unit': 'ec4370478b26163b',
   'rv32-mips-div2': '48af617a577fe2bc',
+  'ppc64-spu-jobs-unit': '1dc9fda27bff9e8b',
+  'ppc64-spu-atomic-unit': '56849f12dc6df3d6',
+  'ppc64-spu-interrupts-unit': '1ea6db54e06c5ec2',
 }
 foreach s : snapshots
   extra = []
@@ -1810,7 +1879,7 @@ foreach s : snapshots
   endforeach
   smp = false
   foreach a : extra
-    smp = smp or a.startswith('cpus=')
+    smp = smp or a.startswith('cpus=') or a.startswith('spus=')
   endforeach
   # (several harts: on cycle clocks only, whose rounds of time end alike however cut)
   if not s[0].startswith('example-') and (not smp or 'clock=unit' in extra)
@@ -1911,7 +1980,7 @@ endforeach
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
 # as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).
-test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c',
+test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c',
   'boards/heap_hooks.c', 'boards/tone.c', dependencies: core_dep)
 foreach s : snapshots
   extra = []
@@ -1925,7 +1994,7 @@ foreach s : snapshots
   endforeach
   smp = false
   foreach a : extra
-    smp = smp or a.startswith('cpus=')
+    smp = smp or a.startswith('cpus=') or a.startswith('spus=')
   endforeach
   if not s[0].startswith('example-') and not smp and not ('clock=cycle' in extra)
     test('cycles-' + s[0], test_unit_cost, args: [s[0], s[2], s[3]] + extra, suite: 'cycles',

@@ -428,6 +428,7 @@ static int run_row(const row *rw)
     uam_board_register(&test_board_x86_64);
     uam_board_register(&test_board_rv32);
     uam_board_register(&test_board_spu_mfc);
+    uam_board_register(&test_board_ppc64_spu);
 
     ending e[N_WAYS];
     for (int w = 0; w < N_WAYS; w++)
