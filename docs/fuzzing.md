@@ -863,6 +863,15 @@ the symbol's value, when you give numbers. In an ELFv1 image, whose symbols name
 a name means the code its descriptor names; the generators do not read such an image's symbols,
 so name its functions with `--symbols`.
 
+**The SPU** (`spu-ref`). No address faults: a wild load or store lands in the local store. What
+its programs have instead is the halt instructions (a bounds check, an assertion) and invalid
+instructions. Both are the class `trap`, which is not a crash by default: give
+`--fuzz-crash-exc trap`. On `spu-ref` they also end the run, so without the option they show as
+a crash by the board's stop, without a pc. There is no handler behind them, and no interrupt
+line. The input `uart0` reaches the first SPU's inbound mailbox, a byte a word. Compare logging
+sees the word compares and the halts, not those of bytes and halfwords or of floating point.
+Neither rizin nor Ghidra reads the SPU: use block coverage, not site lists.
+
 A site on an instruction ember runs as part of the one before it (a branch delay slot, an
 instruction inside a Thumb IT block) cannot be instrumented. The run stops with an error
 naming the site-list record and module. The generators never place one, so such a site

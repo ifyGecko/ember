@@ -858,6 +858,20 @@ four elements (`vflt`, `smat`). The integer kernels run a multiple of the scalar
 (`isa/ppc32/ppc_vec.c`), where a scalar instruction is a host instruction or two. Lifting
 those to IR is open.
 
+**The SPU** (`tests/firmware-spu/bench.s`, three kernels over 4 KiB of words, 20 000 rounds; best of
+five runs, on a busy host):
+
+| kernel | instructions | interpreter | JIT | JIT, MIPS |
+|---|---|---|---|---|
+| INT: `lqx`, `roti`, `a`, `mpyu`, `xor`, `shlhi` | 51.3M | 2.917 s | 0.050 s | 1025 |
+| SHUFFLE: `shufb`, `rotqbyi`, `selb`, `stqx` | 51.3M | 2.351 s | 0.233 s | 220 |
+| FLOAT: `fma`, `fa`, `stqx` | 35.9M | 2.008 s | 0.620 s | 58 |
+
+An instruction there works on 128 bits. `shufb` is one helper call, a single-precision
+instruction one that computes four elements in integers; the rest is IR on two 64-bit halves.
+To repeat it: `build/tests/firmware-spu/spuasm -D FLOAT -D ROUNDS=20000 tests/firmware-spu/bench.s
+b.elf`, then `uam-run -b spu-ref --jit --stats b.elf`.
+
 ## Not done yet
 
 - **The x86 gap** (x86 at about 1.35-1.65x RV32's kernel time): writes live at block exits.

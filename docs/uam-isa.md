@@ -1414,7 +1414,8 @@ are to the SPU ISA document, Version 1.2.
 - **IR for nearly every integer instruction**: the insertion controls (`cbd` to `cdx`, shifts
   by the address), sums, differences, carries and borrows (`addx`, `cg`, `cgx`, `sfx`, `bg`,
   `bgx`: a carry out is the majority of the top bits), the compares (a borrow or a carry in
-  the top bit, spread over the element), the multiplies (two 64-bit `MUL`s a half), the sign
+  the top bit, spread over the element; but the left half of a word compare is two `EQ`, `SLT`
+  or `ULT` and a `SELECT` each, which costs no more and which the compare pass, 7.6, sees), the multiplies (two 64-bit `MUL`s a half), the sign
   extensions, `clz`, `cntb`, `avgb`, `sumb`, the masks and gathered bits (`fsm*`, `gb*`: a
   multiplication copies or collects the bits), every shift and rotate by an immediate, those of
   words by a register, and those of the quadword, where the IR's rule that a count of 64 or
