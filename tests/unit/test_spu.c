@@ -1131,9 +1131,9 @@ static void test_stops(void)
         EQ(uam_spu_run(hart(m), 0x1100), UAM_OK, "again");
     }
 
-    /* Invalid: no instruction, and one this module does not have yet. */
-    const uint32_t bad[] = { 0x00800000u, 0xFFE00000u & ~0xE0000000u, spu_bisled(3, 4, 0) };
-    for (unsigned k = 0; k < 3; k++) {
+    /* Invalid: no instruction. */
+    const uint32_t bad[] = { 0x00800000u, 0xFFE00000u & ~0xE0000000u };
+    for (unsigned k = 0; k < 2; k++) {
         put32(m, 0x1200, spu_nop(0));
         put32(m, 0x1204, bad[k]);
         uam_hart_set_pc(hart(m), 0x1200);

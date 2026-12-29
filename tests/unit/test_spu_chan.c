@@ -13,6 +13,10 @@
  *     and collecting; what wakes a hart that waits for each
  *   - events: pending, mask, acknowledge and the count of channel 0, phantom events included
  *   - the decrementer: values, its event to the tick, stopping it, a divided clock
+ *   - bisled; the interrupt: at every instruction of a program and in its waits, at the target of
+ *     the branches that enable it, not past one that disables it, nested by SRR0's channels
+ *   - run control: the status of a hart that waits, stops, is stopped, the notice of it, and
+ *     single steps
  *   - two harts that pass values through their mailboxes, on the instruction clock and on
  *     cycle clocks of different rates
  *   - snapshots cut at every instruction and while the hart waits, into the other backend
@@ -191,11 +195,20 @@ static const uam_device_ops far_ops = {
 };
 
 /* what the notify ends were last given, and how often */
-static struct { unsigned n[3]; uint64_t arg[3]; } told;
+static struct { unsigned n[4]; uint64_t arg[4]; uint32_t npc; } told;
 static void told_0(void *ctx, uint64_t arg) { (void)ctx; told.n[0]++; told.arg[0] = arg; }
 static void told_1(void *ctx, uint64_t arg) { (void)ctx; told.n[1]++; told.arg[1] = arg; }
 static void told_2(void *ctx, uint64_t arg) { (void)ctx; told.n[2]++; told.arg[2] = arg; }
-static const uam_port_notify_ops told_ops[3] = { { told_0 }, { told_1 }, { told_2 } };
+/* a stop: the state is there to be read, and the hart is not to be started from here */
+static void told_3(void *ctx, uint64_t arg)
+{
+    uam_hart *h = ctx;
+    told.n[3]++;
+    told.arg[3] = arg;
+    told.npc = uam_spu_next_pc(h);
+    CHECK(uam_spu_status(h) == arg && uam_spu_run(h, 0) == UAM_ERR_INVALID, "inside the notice");
+}
+static const uam_port_notify_ops told_ops[4] = { { told_0 }, { told_1 }, { told_2 }, { told_3 } };
 
 /* ---- machines ---------------------------------------------------------------------------- */
 
@@ -233,9 +246,11 @@ static uam_machine *machine_on(bool on_jit, const uam_spu_config *cfg, far **f)
     uam_port_offer_notify(t, "inbox", &told_ops[0], NULL);
     uam_port_offer_notify(t, "outbox", &told_ops[1], NULL);
     uam_port_offer_notify(t, "outbox-intr", &told_ops[2], NULL);
+    uam_port_offer_notify(t, "stopped", &told_ops[3], hart(m));
     CHECK(uam_port_join_named(m, "hart0:inbox-read", "told:inbox") == UAM_OK
           && uam_port_join_named(m, "hart0:outbox-written", "told:outbox") == UAM_OK
-          && uam_port_join_named(m, "hart0:outbox-intr-written", "told:outbox-intr") == UAM_OK, "join the notices");
+          && uam_port_join_named(m, "hart0:outbox-intr-written", "told:outbox-intr") == UAM_OK
+          && uam_port_join_named(m, "hart0:stopped", "told:stopped") == UAM_OK, "join the notices");
     memset(&told, 0, sizeof(told));
     return tm_seal_at(m, CODE);
 }
@@ -313,9 +328,9 @@ static void test_map(void)
             EQ(uam_machine_run(m, 10), UAM_STOP_DEADLOCK, "to the end");
             const bool exists = way && (write ? (way | 32) == 'w' : (way | 32) == 'r');
             const bool waits = exists && !count;
-            const uint32_t want = !exists ? UAM_SPU_STATUS_CHANNEL : waits ? UAM_SPU_STATUS_RUNNING
+            const uint32_t want = !exists ? UAM_SPU_STATUS_CHANNEL : waits ? UAM_SPU_STATUS_RUNNING | UAM_SPU_STATUS_WAITING
                                                                          : UAM_SPU_STATUS_STOPPED | 1u << 16;
-            CHECK((uam_spu_status(hart(m)) & ~8u) == want, "channel %u %s: status %08x want %08x", ch,
+            CHECK(uam_spu_status(hart(m)) == want, "channel %u %s: status %08x want %08x", ch,
                   write ? "written" : "read", uam_spu_status(hart(m)), want);
             EQ(uam_hart_pc(hart(m)), exists && !waits ? CODE + 8 : CODE, "where it stands");
             EQ(uam_hart_icount(hart(m)) - before, exists && !waits ? 2 : 1, "its instructions");
@@ -682,6 +697,241 @@ static void test_decrementer(void)
     tm_free(m);
 }
 
+/* ---- bisled and the interrupt ------------------------------------------------------------------------- */
+
+static uint32_t reg(uam_machine *m, unsigned n) { return (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), 16 * n + 12, 32); }
+
+static void test_bisled(void)
+{
+    uam_machine *m = machine(NULL);
+    uam_hart *h = hart(m);
+    for (unsigned k = 0; k < 8; k++) {   /* an event or not; no feature, E, D; the link in RA */
+        const bool event = k & 1;
+        const int feature = k < 2 ? 0 : k < 4 ? (int)SPU_F_E : k < 6 ? (int)SPU_F_D : 0;
+        const int link = k < 6 ? 6 : 5;
+        const uint32_t ie = feature == SPU_F_D;   /* before: the other state */
+        CHECK(uam_machine_reset(m, CODE) == UAM_OK, "reset");
+        if (event)
+            wr(m, 1, UAM_SPU_EVENT_A);
+        set(m, 5, 0x40802);
+        set(m, 6, 0x66);
+        put32(m, 0, spu_nop(0));
+        put32(m, 0x200, spu_bisled(link, 5, feature));
+        uam_spu_request_stop(h);
+        EQ(uam_spu_run(h, 0x200 | ie), UAM_OK, "start");
+        if (event && ie) {   /* with interrupts enabled an event is an interrupt before the bisled */
+            uam_spu_raise_events(h, UAM_SPU_EVENT_A);
+            EQ(uam_machine_run(m, 1), UAM_STOP_INSN_LIMIT, "one instruction, at 0");
+            uint64_t v = 0;
+            CHECK(uam_hart_reg_read(h, "srr0", &v) == UAM_OK && v == 0x200, "SRR0: the bisled");
+            EQ(reg(m, 6), 0x66, "which has not run");
+            continue;
+        }
+        if (event)
+            uam_spu_raise_events(h, UAM_SPU_EVENT_A);
+        EQ(uam_machine_run(m, 1), UAM_STOP_INSN_LIMIT, "the bisled");
+        EQ(uam_spu_next_pc(h), event ? 0x800u | (feature == SPU_F_E) : 0x204u | ie, "where it went, and the enable bit");
+        EQ(get(m, (unsigned)link), 0x204, "the link, taken or not");
+        if (event && !feature)
+            EQ(cnt(m, 0), 1, "the count is not taken");
+    }
+    tm_free(m);
+}
+
+/* At 0: takes the event, counts in register 71, and notes SRR0 and the machine state. */
+static void load_handler(uam_machine *m)
+{
+    LOAD(m, 0, spu_rdch(70, 0), spu_wrch(70, 2), spu_ai(71, 71, 1), spu_rdch(72, 15), spu_rdch(73, 13),
+         spu_iret(0, SPU_F_E));
+}
+#define HANDLER_INSNS 6
+
+static void test_interrupt(void)
+{
+    /* an event at every tick of a program with a loop, stores, calls and two waits */
+    uint64_t end = 0;
+    uint32_t sum = 0;
+    for (unsigned at = 0; !at || at < end + 5; at++) {   /* at 0: none, for the program's own time */
+        far *f;
+        uam_machine *m = machine(&f);
+        uam_hart *h = hart(m);
+        load_handler(m);
+        LOAD(m, CODE, spu_ila(3, UAM_SPU_EVENT_TG), spu_wrch(3, 1), spu_ila(4, CODE + 16), spu_bi(4, SPU_F_E),
+             spu_ila(5, 6),
+             /* 0x114 */ spu_a(6, 6, 5), spu_stqa(6, 0x800), spu_lqa(7, 0x800), spu_brsl(8, 6), spu_ai(5, 5, -1),
+             spu_brnz(5, -5), spu_br(4), spu_nop(0), spu_nop(0),
+             /* 0x138: the call */ spu_bi(8, 0),
+             /* 0x13C */ spu_rdch(9, 40), spu_wrch(9, 41), spu_wrch(9, 41), spu_stop(1));
+        arm(f, &f->put40, 90);
+        if (at)
+            arm(f, &f->tag, at);
+        EQ(uam_machine_run(m, 1000), UAM_STOP_DEADLOCK, "to the stop");
+        EQ(uam_spu_status(h), 0x00010002, "its code");
+        if (!at) {
+            end = told.n[3] ? uam_hart_icount(h) + 60 : 0;   /* past what it waited */
+            sum = reg(m, 6);
+            EQ(sum, 21, "the loop");
+            tm_free(m);
+            continue;
+        }
+        EQ(reg(m, 6), sum, "the same result");
+        EQ(reg(m, 9), 0x100, "and the value it waited for");
+        EQ(f->seen41, 0x400, "written twice");
+        if (reg(m, 71)) {
+            EQ(reg(m, 71), 1, "one interrupt");
+            EQ(reg(m, 70), UAM_SPU_EVENT_TG, "its event");
+            EQ(reg(m, 73), 0, "interrupts are disabled in the handler");
+            const uint32_t srr0 = reg(m, 72);
+            CHECK(srr0 >= CODE + 16 && srr0 <= CODE + 0x48, "SRR0 0x%x at tick %u", srr0, at);
+            EQ(uam_spu_next_pc(h) & 1, 1, "and enabled again");
+            if (at <= 4)
+                EQ(srr0, CODE + 16, "taken as soon as interrupts are enabled, before the target");
+            if (at > 60 && at < 90)
+                EQ(srr0, CODE + 0x3C, "in the wait: SRR0 is the instruction that waits");
+        } else {
+            CHECK(at > 90, "no interrupt at tick %u", at);
+        }
+        tm_free(m);
+    }
+
+    /* what enables an interrupt while an event is counted, one after the other */
+    uam_machine *m = machine(NULL);
+    uam_hart *h = hart(m);
+    load_handler(m);
+    LOAD(m, 0x200, spu_ila(3, UAM_SPU_EVENT_A), spu_wrch(3, 1), spu_nop(0), spu_stop(2));
+    uam_spu_raise_events(h, UAM_SPU_EVENT_A);
+    uam_spu_request_stop(h);
+    EQ(uam_spu_run(h, 0x201), UAM_OK, "enabled from the start, the event masked");
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "to the stop");
+    CHECK(reg(m, 71) == 1 && reg(m, 72) == 0x208, "the mask let it in, before the next instruction: 0x%x", reg(m, 72));
+
+    set(m, 71, 0);
+    uam_spu_raise_events(h, UAM_SPU_EVENT_A);
+    EQ(uam_spu_run(h, 0x20C), UAM_OK, "started with interrupts disabled");
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "to the stop");
+    EQ(reg(m, 71), 0, "none");
+    EQ(uam_spu_run(h, 0x20D), UAM_OK, "started with them enabled");
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "to the stop");
+    CHECK(reg(m, 71) == 1 && reg(m, 72) == 0x20C, "before the first instruction");
+
+    /* a D branch while none is due, then an event: nothing until E */
+    set(m, 71, 0);
+    LOAD(m, 0x300, spu_ila(4, 0x308), spu_bi(4, SPU_F_D), spu_ila(5, 0x400), spu_nop(0), spu_wrch(3, 7), spu_ila(4, 0x320),
+         spu_nop(0), spu_bi(4, SPU_F_E), spu_stop(3));
+    LOAD(m, 0x200, spu_ila(3, UAM_SPU_EVENT_TM), spu_wrch(3, 1), spu_ila(3, 0), spu_br(61));
+    EQ(uam_spu_run(h, 0x201), UAM_OK, "start");
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "to the stop");
+    CHECK(reg(m, 71) == 1 && reg(m, 70) == UAM_SPU_EVENT_TM && reg(m, 72) == 0x320, "at the target of the E branch: 0x%x",
+          reg(m, 72));
+
+    /* nesting: a handler that saves SRR0, enables interrupts, is interrupted, and restores it */
+    LOAD(m, 0, spu_rdch(70, 0), spu_wrch(70, 2), spu_ai(71, 71, 1), spu_rdch(72, 15), spu_ila(74, 0x500), spu_ceqi(75, 71, 1),
+         spu_binz(75, 74, SPU_F_E), spu_iret(0, SPU_F_E));
+    LOAD(m, 0x500, spu_ori(76, 72, 0), spu_ila(77, 0x510), spu_rdch(78, 3), spu_nop(0), spu_ila(79, 0x518),
+         spu_bi(79, SPU_F_D), spu_wrch(76, 14), spu_sync(SPU_F_C), spu_iret(0, SPU_F_E));
+    LOAD(m, 0x200, spu_ila(3, UAM_SPU_EVENT_A | UAM_SPU_EVENT_S1), spu_wrch(3, 1), spu_nop(0), spu_ila(50, 0x50), spu_stop(4));
+    set(m, 71, 0);
+    EQ(uam_spu_run(h, 0x201), UAM_OK, "start");
+    uam_spu_raise_events(h, UAM_SPU_EVENT_A);
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "the first handler waits for a signal");
+    EQ(uam_hart_pc(h), 0x508, "there");
+    uam_spu_signal(h, 1, 0x51);
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "to the stop");
+    CHECK(uam_spu_status(h) == 0x00040002 && reg(m, 71) == 2, "two interrupts, and back");
+    CHECK(reg(m, 72) == 0x508 && reg(m, 76) == 0x208 && reg(m, 78) == 0x51 && reg(m, 50) == 0x50,
+          "their SRR0s: 0x%x 0x%x", reg(m, 72), reg(m, 76));
+    tm_free(m);
+}
+
+/* ---- run control ------------------------------------------------------------------------------------- */
+
+static void test_run_control(void)
+{
+    uam_machine *m = machine(NULL);
+    uam_hart *h = hart(m);
+    /* waiting, stopped while it waits, going on with the same instruction */
+    LOAD(m, CODE, spu_rdch(3, 29), spu_stop(0x1234));
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "it waits");
+    EQ(uam_spu_status(h), UAM_SPU_STATUS_RUNNING | UAM_SPU_STATUS_WAITING, "R and W");
+    EQ(told.n[3], 0, "which is no stop");
+    uam_spu_request_stop(h);
+    EQ(uam_spu_status(h), UAM_SPU_STATUS_WAITING, "stopped, W kept");
+    CHECK(told.n[3] == 1 && told.arg[3] == UAM_SPU_STATUS_WAITING && told.npc == CODE, "the notice");
+    CHECK(uam_spu_inbox_put(h, 9), "put");
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "a stopped hart is not woken");
+    EQ(uam_spu_status(h), UAM_SPU_STATUS_WAITING, "nor its status changed");
+    EQ(uam_spu_run(h, uam_spu_next_pc(h)), UAM_OK, "start");
+    EQ(uam_spu_status(h), UAM_SPU_STATUS_RUNNING, "R alone");
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "to the stop");
+    CHECK(uam_spu_status(h) == 0x12340002 && reg(m, 3) == 9, "stop's code, the value");
+    CHECK(told.n[3] == 2 && told.arg[3] == 0x12340002 && told.npc == CODE + 8, "the notice, with the next pc");
+    LOAD(m, 0x200, spu_heq(0, 3, 3), 0, spu_wrch(3, 29));
+    put32(m, 0x204, 0x00800000u);
+    static const uint32_t why[3] = { UAM_SPU_STATUS_HALTED, UAM_SPU_STATUS_INVALID, UAM_SPU_STATUS_CHANNEL };
+    static const uint32_t npc[3] = { 0x204, 0x204, 0x208 };
+    for (unsigned k = 0; k < 3; k++) {
+        EQ(uam_spu_run(h, 0x200 + 4 * k), UAM_OK, "start");
+        EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "to the stop");
+        CHECK(told.n[3] == 3 + k && told.arg[3] == why[k] && told.npc == npc[k], "stop %u: %llx at 0x%x", k,
+              (unsigned long long)told.arg[3], told.npc);
+    }
+
+    /* single steps through a loop, a wait and what stops by itself */
+    uam_spu_set_single_step(h, true);
+    LOAD(m, 0x300, spu_ila(3, 2), spu_ai(3, 3, -1), spu_brnz(3, -1), spu_rdch(4, 3), spu_stop(5), spu_heq(0, 5, 5));
+    static const uint32_t path[] = { 0x304, 0x308, 0x304, 0x308, 0x30C, 0x310, 0x314, 0x318 };
+    uint32_t at = 0x300;
+    for (unsigned k = 0; k < 8; k++) {
+        const uint64_t n = uam_hart_icount(h);
+        const unsigned stops = told.n[3];
+        EQ(uam_spu_run(h, at), UAM_OK, "start");
+        EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "a step");
+        if (k == 5) {
+            EQ(uam_spu_status(h), UAM_SPU_STATUS_RUNNING | UAM_SPU_STATUS_WAITING, "it waits, and has not stepped");
+            /* a snapshot in the middle of a step, into the other backend */
+            uam_snapshot *s = NULL;
+            CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take");
+            uam_machine *o = machine_on(!jit, NULL, NULL);
+            CHECK(uam_snapshot_restore(o, s) == UAM_OK, "restore");
+            uam_spu_signal(hart(o), 1, 7);
+            EQ(uam_machine_run(o, 100), UAM_STOP_DEADLOCK, "a step there");
+            EQ(uam_spu_status(hart(o)), UAM_SPU_STATUS_STEPPED, "S");
+            EQ(uam_spu_next_pc(hart(o)), 0x310, "behind the instruction");
+            uam_snapshot_free(s);
+            tm_free(o);
+            uam_spu_signal(h, 1, 7);
+            memset(&told.n, 0, sizeof(told.n));
+            told.n[3] = stops;
+            EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "done now");
+        }
+        const uint32_t also = k == 6 ? 0x00050002 : k == 7 ? UAM_SPU_STATUS_HALTED : 0;
+        EQ(uam_spu_status(h), UAM_SPU_STATUS_STEPPED | also, "S, with the instruction's own reason");
+        EQ(uam_spu_next_pc(h), path[k], "one instruction on");
+        EQ(uam_hart_icount(h) - n, k == 5 ? 2 : 1, "one instruction");
+        EQ(told.n[3], stops + 1, "one notice");
+        at = path[k];
+    }
+    CHECK(uam_machine_run(m, 100) == UAM_STOP_DEADLOCK && told.n[3], "it stays stopped");
+
+    /* an interrupt comes before the instruction, and is no step by itself */
+    load_handler(m);
+    uam_spu_set_single_step(h, false);
+    EQ(uam_spu_run(h, 0x400), UAM_OK, "start, the mode off");
+    LOAD(m, 0x400, spu_ila(3, UAM_SPU_EVENT_A), spu_wrch(3, 1), spu_stop(1));
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "to the stop");
+    EQ(uam_spu_status(h), 0x00010002, "more than one instruction");
+    uam_spu_raise_events(h, UAM_SPU_EVENT_A);
+    uam_spu_set_single_step(h, true);
+    EQ(uam_spu_run(h, 0x401), UAM_OK, "start, interrupts enabled");
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "a step");
+    EQ(uam_spu_status(h), UAM_SPU_STATUS_STEPPED, "S");
+    EQ(uam_spu_next_pc(h), 4, "in the handler");
+    CHECK(uam_machine_reset(m, 0x400) == UAM_OK, "reset");
+    EQ(uam_machine_run(m, 100), UAM_STOP_DEADLOCK, "to the stop");
+    EQ(uam_spu_status(h), 0x00010002, "a reset ends the mode");
+    tm_free(m);
+}
+
 /* ---- snapshots ------------------------------------------------------------------------------------- */
 
 static uint64_t digest(uam_machine *m)
@@ -851,6 +1101,9 @@ int main(void)
         test_signals();
         test_events();
         test_decrementer();
+        test_bisled();
+        test_interrupt();
+        test_run_control();
         test_snapshots();
         test_two(false);
         test_two(true);
