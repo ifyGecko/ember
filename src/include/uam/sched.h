@@ -74,6 +74,8 @@ typedef struct uam_sched {
                                  * time rests past it (a clock slower than its root, a branch's
                                  * delay slot: at most an instruction); else UINT64_MAX. In no
                                  * snapshot */
+    uint32_t          grants;   /* grant timers fired (a link node's wait for its hub, link.c)
+                                 * since the run loop last looked: no stall rounds (run.c) */
 } uam_sched;
 
 /* A clock brick: the machine's clock (the root: type "instruction-clock", name "clock")

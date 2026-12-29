@@ -1041,9 +1041,14 @@ static bool stalled(const uam_run *r)
  * stopped there short of the next (a message taken in between runs, due at the tick the
  * turn ended on: T4b). Waiting on host input alone (no timer firing) is not a round. Only
  * saved state decides it (waiting, the instructions, stall_icount): a run restored from a
- * snapshot counts as the one it was taken from. */
-static void stall_fired(uam_run *x)
+ * snapshot counts as the one it was taken from. Nor is a firing of grant timers alone (`fired`
+ * timers, link.c): where they stand the host's timing decides. */
+static void stall_fired(uam_run *x, unsigned fired)
 {
+    const uint32_t grants = x->sched->grants;
+    x->sched->grants = 0;
+    if (grants >= fired)
+        return;
     uint64_t progress = 0;
     for (uint32_t i = 0; i < x->n_harts; i++) {
         if (!x->harts[i]->cpu->waiting)
@@ -1088,6 +1093,7 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit, bool count)
     uint64_t ticks = next == UINT64_MAX ? UINT64_MAX : (next > now ? next - now : 0);
     uint64_t skip = ticks;
     stall_rounds(x);
+    x->sched->grants = 0;   /* (of those that fired while a hart ran) */
     if (stalled(x) && input_armed(x->sched))
         x->stall = 0;   /* the host input the wait below waits for is armed already: a
                          * recorder's or replayer's entry (record.h) */
@@ -1798,8 +1804,9 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
         if (!ran) {
             /* every processor waits: skip time (or wait for the host) */
             run_on(x, NULL);
-            if (uam_sched_run_due(s))
-                stall_fired(x);
+            const unsigned fired = uam_sched_run_due(s);
+            if (fired)
+                stall_fired(x, fired);
             bool woke = false;
             for (uint32_t i = 0; i < x->n_harts && !woke; i++)
                 woke = x->harts[i]->cpu->isa->irq_wakeup(x->harts[i]->cpu) ||

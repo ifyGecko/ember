@@ -100,7 +100,7 @@
 #endif
             if (fired) {
                 if (cpu->waiting)
-                    stall_fired(c);
+                    stall_fired(c, fired);
                 if (fired == UAM_SCHED_MAX_FIRE
                     && uam_sched_next(x->sched) <= uam_sched_now(x->sched)) {
                     /* No host input is delivered in here: a storm is stuck either way. */

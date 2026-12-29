@@ -562,12 +562,51 @@ static void test_grants(void)
     CHECK(uam_link_node_idle(n, UINT64_MAX, true) == -1, "quiescent");
     h.quiesce = false;
 
+    /* Granted all time (the others have left) and nothing armed: a node nothing but the hub
+     * can wake goes to the run's time limit; without a limit, or with host input to come, it
+     * waits as a machine does. */
+    const uint64_t was = uam_sched_now(&s);
+    uam_link_node_grant(n, UAM_LINK_NEVER);
+    CHECK(uam_link_node_idle(n, UINT64_MAX, true) == 0, "no limit: the machine's own wait");
+    CHECK(uam_link_node_idle(n, was + 500, false) == 0, "host input may come: likewise");
+    CHECK(uam_link_node_idle(n, was + 500, true) == 1 && uam_sched_now(&s) == was + 500,
+          "alone: on to the limit");
+
     /* The hub goes away: the node runs on alone. */
     h.gone = true;
     CHECK(!uam_link_node_poll(n) && uam_link_node_lost(n), "lost on poll");
     CHECK(!uam_link_node_timed(n) && uam_sched_next(&s) == UINT64_MAX, "no grant timer left");
     CHECK(sa.downs == 1, "down event");
     uam_link_node_destroy(n);
+}
+
+/* A hart asleep with nothing armed, on a hub that grants `step` more at every wait: however
+ * often it waited, no stall round is counted (they are saved state, and the grants' ticks the
+ * host's timing). */
+static void test_grants_stall(void)
+{
+    static const uint32_t code[] = { 0x10500073u, 0xffdff06fu };   /* wfi; j . - 4 */
+    for (uint64_t step = 1000; step <= 9000; step += 4000) {
+        uam_machine *m = tm_new(&uam_isa_rv32);
+        CHECK(m != NULL, "machine");
+        uam_bus_map_ram(uam_machine_bus(m), "ram", 0x80000000u, 0x1000);
+        uam_link_node *n = uam_link_node_create("n0");
+        uam_link_node_add_port(n, "a", "bus0", 1000);
+        fake_hub h = { .node = n, .step = step };
+        CHECK(uam_link_node_bind(n, m, 1000000000u) == UAM_OK, "bind");
+        uam_link_node_set_transport(n, &fh_waiting, &h);
+        uam_link_node_set_sync(n, UAM_LINK_EXACT, 0);
+        CHECK(tm_seal_at(m, 0x80000000u) != NULL, "seal");
+        for (unsigned i = 0; i < 2; i++)
+            uam_bus_write(uam_machine_bus(m), 0x80000000u + 4 * i, 4, 0, code[i]);
+        uam_machine_set_max_time(m, 200);
+        CHECK(uam_machine_run(m, 0) == UAM_STOP_TIME_LIMIT, "runs to the limit");
+        CHECK(h.polls >= 200000 / step / 2, "waited: %u", h.polls);
+        CHECK(m->run.stall == 0, "%llu stall rounds with grants of %llu",
+              (unsigned long long)m->run.stall, (unsigned long long)step);
+        uam_link_node_destroy(n);
+        tm_free(m);
+    }
 }
 
 /* ---- saved state ------------------------------------------------------------- */
@@ -1303,6 +1342,7 @@ int main(void)
     test_timed();
     test_same_tick();
     test_grants();
+    test_grants_stall();
     test_state();
     test_input_records();
     test_hub_routing();

@@ -704,6 +704,7 @@ static bool wait_once(uam_link_node *n)
 static void grant_fire(void *ctx)
 {
     uam_link_node *n = ctx;
+    uam_clock_sched(n->clock)->grants++;
     if (!uam_link_node_timed(n))
         return;
     uint64_t now = uam_clock_now(n->clock);
@@ -736,7 +737,11 @@ int uam_link_node_idle(uam_link_node *n, uint64_t limit, bool promise)
         return 0;
     uam_clock *c = n->clock;
     uint64_t now = uam_clock_now(c), g = n->grant_tick, event = next_own_event(n);
-    if (event <= g)
+    /* Granted all time with nothing of its own to come (the others have left), and nothing
+     * but the hub to wake it: a run with a time limit ends there, not waiting for ever. */
+    const bool alone = promise && event == UINT64_MAX && g == UINT64_MAX && now < limit
+                    && limit < UAM_SCHED_TIME_MAX;
+    if (event <= g && !alone)
         return 0;
     uam_clock_cancel(c, &n->grant_t);
     if (now < g) {

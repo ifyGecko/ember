@@ -21,6 +21,7 @@ void uam_sched_init(uam_sched *s, const uint64_t *icount)
     s->passive_firing = NULL;
     s->due_to = UINT64_MAX;
     s->ran_to = UINT64_MAX;
+    s->grants = 0;
 }
 
 void uam_sched_set_kick(uam_sched *s, uam_sched_kick_fn fn, void *ctx)
