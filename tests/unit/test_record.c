@@ -37,6 +37,9 @@
  * snapshots in the middle. Apart from the hand: the tick a change enters, with a recorder and
  * without one; one asked for and not entered in no snapshot, dropped by a restore, its time
  * pending in the log; what refuses one; the log's own checks on a log the recorder wrote.
+ * opts.drives gives each machine a device whose drive holds two media (uam/media.h), which reads
+ * and writes them by itself with requests always waiting: the HAND changes its medium too, and
+ * the same is checked of it, and a replay on a world with other drives or media is refused.
  * Refusals: a log not read, the
  * world's brick list, start or script, a tool's write while recording, a write during a
  * replay ends it as diverged, recording on threads.
@@ -62,6 +65,7 @@
 #include "uam/input.h"
 #include "uam/isa/m6502.h"
 #include "uam/isa/riscv.h"
+#include "uam/media.h"
 #include "uam/monitor.h"
 #include "uam/netdev.h"
 #include "uam/record.h"
@@ -407,6 +411,104 @@ static port *port_new(uam_machine *m, const char *name)
     return p;
 }
 
+/* ---- a device with a drive (uam/media.h) ------------------------------------------------ */
+
+/* Reads and writes by itself, a request every 613 ticks that takes 700, so that most changes
+ * find some waiting: what came back and how each ended go into its sum. With `quiet` it asks
+ * for nothing and arms nothing (a machine asleep). */
+typedef struct unit {
+    uam_device dev;
+    uam_media  a, spare;     /* spare: only of opts.drives == 2 */
+    uam_timer  t;
+    bool       quiet;
+    uint32_t   n;
+    uint64_t   sum, changes;
+} unit;
+
+static unit *unit_of(uam_brick *b) { return UAM_CONTAINER_OF(uam_device_of(b), unit, dev); }
+
+static void unit_done(void *ctx, uint32_t tag, uam_status st, const uint8_t *data, uint32_t len)
+{
+    unit *u = ctx;
+    u->sum = (u->sum ^ tag ^ (uint64_t)st << 32) * UINT64_C(0x100000001b3);
+    for (uint32_t i = 0; i < len; i += 64)
+        u->sum = (u->sum ^ data[i]) * UINT64_C(0x100000001b3);
+}
+
+static void unit_changed(void *ctx, uam_blockdev *now)
+{
+    unit *u = ctx;
+    u->changes++;
+    unit_done(u, now ? (uint32_t)now->sectors : 0, UAM_OK, NULL, 0);
+}
+
+static void unit_fire(void *ctx)
+{
+    unit *u = ctx;
+    uint8_t s[512];
+    memset(s, (int)(u->n * 7 + 1), sizeof(s));
+    const uint64_t lba = u->n % 5;
+    const uam_status st = u->n & 1 ? uam_media_read(&u->a, u->n, lba, 2)
+                                   : uam_media_write(&u->a, u->n, lba, s, 1);
+    if (st != UAM_OK)
+        unit_done(u, u->n, st, NULL, 0);
+    u->n++;
+    uam_clock_arm(uam_device_clock(&u->dev), &u->t, uam_device_now(&u->dev) + 613);
+}
+
+static void unit_reset(uam_brick *b, uam_reset_kind kind)
+{
+    (void)kind;
+    unit *u = unit_of(b);
+    uam_media_cancel(&u->a);
+    if (!u->quiet)
+        uam_clock_arm(uam_device_clock(&u->dev), &u->t, uam_device_now(&u->dev) + 613);
+}
+static void unit_save(uam_brick *b, uam_state_writer *w)
+{
+    unit *u = unit_of(b);
+    uam_state_put_timer(w, &u->t);
+    uam_state_put_u32(w, u->n);
+    uam_state_put_u64(w, u->sum);
+    uam_state_put_u64(w, u->changes);
+    uam_media_save(&u->a, w);
+}
+static void unit_restore(uam_brick *b, uam_state_reader *r)
+{
+    unit *u = unit_of(b);
+    uam_state_get_timer(r, &u->t);
+    u->n = uam_state_get_u32(r);
+    u->sum = uam_state_get_u64(r);
+    u->changes = uam_state_get_u64(r);
+    uam_media_restore(&u->a, r);
+}
+static const uam_device_ops unit_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,unit", .reset = unit_reset,
+               .save = unit_save, .restore = unit_restore },
+};
+
+/* The drive "disk.a" of machine m, with media mN-x (in at power-on) and mN-y; `order` 1: y
+ * declared first; `drives` 2: a second drive "disk.b", never used. */
+static unit *unit_make(uam_machine *m, unsigned i, bool quiet, unsigned order, unsigned drives)
+{
+    unit *u = uam_device_new(m, "disk", sizeof(*u), &unit_ops);
+    CHECK(u, "the unit");
+    uam_timer_init(&u->t, unit_fire, u);
+    u->quiet = quiet;
+    uam_media_init(&u->a, &u->dev, "a", 512, unit_done, unit_changed, u);
+    uam_media_set_latency(&u->a, 700, 0);
+    for (unsigned k = 0; k < 2; k++) {
+        const bool y = k ^ order;
+        char name[16];
+        snprintf(name, sizeof(name), "m%u-%c", i, y ? 'y' : 'x');
+        uam_blockdev *bd = uam_blockdev_create_memory(uam_machine_world(m), name, y ? 5 : 8, 512);
+        CHECK(bd && uam_media_declare(&u->a, bd, !y) == UAM_OK, "a medium");
+    }
+    if (drives > 1)
+        uam_media_init(&u->spare, &u->dev, "b", 512, unit_done, NULL, u);
+    return u;
+}
+
 /* ---- the machines --------------------------------------------------------------------- */
 
 /* At 0x0400: take a byte (mixed with the time of a read into $10, which drives the output
@@ -527,6 +629,7 @@ static void hand_tick(void *ctx);
 typedef struct rig {
     uam_world   *w;
     uam_slot    *slot[2];   /* opts.slot */
+    unit        *unit[2];   /* opts.drives */
     bool         hand;      /* asks for changes of them from outside */
     bool         pester;    /* at every poll, of the last */
     gen          hg;
@@ -554,7 +657,8 @@ typedef struct opts {
     const char *disk;        /* a store "disk" of this image, taken by the port */
     unsigned    disk_flags;  /* UAM_BLK_* */
     bool        slot;        /* a slot in each machine */
-    bool        shuffled;    /* ... whose occupants are declared the other way round */
+    unsigned    drives;      /* a device with that many drives in each */
+    bool        shuffled;    /* ... whose occupants (its media) are declared the other way round */
     bool        still;       /* ... that no hand changes */
     bool        pester;      /* ... of the last machine, changed at every poll of the host */
     bool        timed;       /* one hart, its bus timed (CLOCK_CYCLE) */
@@ -656,6 +760,8 @@ static void machine_make(rig *g, unsigned i, const opts *o)
     }
     if (o->slot)
         g->slot[i] = slot_make(m, sp, o->shuffled);
+    if (o->drives)
+        g->unit[i] = unit_make(m, i, sleeper_m, o->shuffled, o->drives);
     if (o->extra && i == 0)
         CHECK(uam_device_new(m, "extra", sizeof(port), &port_ops) != NULL, "the extra");
     uam_machine_set_reset_pc(m, 0x0400);
@@ -675,7 +781,7 @@ static bool rig_make(rig *g, const opts *o)
     g->nm = o->shape >= SHAPE_PAIR ? 2 : 1;
     if (o->shape == SHAPE_SLEEPER) {
         /* (with a slot it stays quiet: the machine then parks, and a change wakes it) */
-        CHECK(pipe(g->pipe) == 0 && (o->slot || write(g->pipe[1], "x", 1) == 1),
+        CHECK(pipe(g->pipe) == 0 && (o->slot || o->drives || write(g->pipe[1], "x", 1) == 1),
               "the sleeper's descriptor");
     }
     for (unsigned i = 0; i < g->nm; i++)
@@ -725,7 +831,7 @@ static bool rig_make(rig *g, const opts *o)
         for (unsigned i = 0; i < g->nm; i++)
             CHECK(uam_host_add_chardev(g->host, &g->cd[i]->cd) == UAM_OK, "a chardev");
         CHECK(uam_host_attach(g->host, g->w) == UAM_OK, "the host loop attached");
-        if (o->slot && !o->still && o->place == PLACE_RECORDER) {
+        if ((o->slot || o->drives) && !o->still && o->place == PLACE_RECORDER) {
             g->hand = true;
             g->pester = o->pester;
             gen_seed(&g->hg, 7);
@@ -735,14 +841,29 @@ static bool rig_make(rig *g, const opts *o)
     return true;
 }
 
-/* A change of some slot of the world, or two of which the later counts. */
+/* A change from outside, of machine i's drive if it has one and `drive`, else of its slot: to
+ * the k-th thing it may hold (0: nothing). */
+static uam_status change_of(rig *g, unsigned i, bool drive, unsigned k)
+{
+    if (g->unit[i] && (drive || !g->slot[i]))
+        return uam_media_change(&g->unit[i]->a, k ? uam_media_at(&g->unit[i]->a, k - 1) : NULL);
+    return uam_slot_change(g->slot[i], k ? uam_slot_occupant_at(g->slot[i], k - 1) : NULL);
+}
+
+/* Whether one asked of machine i has not entered, and when it does. */
+static bool asked_of(const rig *g, unsigned i, bool drive, uint64_t *when)
+{
+    return drive ? g->unit[i] && uam_media_asked(&g->unit[i]->a, NULL, when)
+                 : g->slot[i] && uam_slot_asked(g->slot[i], NULL, when);
+}
+
+/* A change of some slot or drive of the world, or two of which the later counts. */
 static void hand_asks(rig *g)
 {
     for (unsigned n = 1 + rng_next(&g->hg.rng) % 2; n; n--) {
-        uam_slot *s = g->slot[rng_next(&g->hg.rng) % g->nm];
+        const unsigned i = (unsigned)(rng_next(&g->hg.rng) % g->nm);
         const unsigned k = (unsigned)(rng_next(&g->hg.rng) % 3);
-        CHECK(uam_slot_change(s, k ? uam_slot_occupant_at(s, k - 1) : NULL) == UAM_OK,
-              "a change asked for");
+        CHECK(change_of(g, i, rng_next(&g->hg.rng) & 1, k) == UAM_OK, "a change asked for");
     }
     g->hg.given++;
 }
@@ -751,9 +872,8 @@ static void hand_tick(void *ctx)
 {
     rig *g = ctx;
     if (g->hand && g->pester) {   /* (the quiet card or none: the machine can park) */
-        uam_slot *s = g->slot[g->nm - 1];
-        CHECK(uam_slot_change(s, ++g->hg.given & 1 ? uam_slot_find(s, "card2") : NULL)
-              == UAM_OK, "a change asked for");
+        CHECK(change_of(g, g->nm - 1, false, ++g->hg.given & 1 ? 2 : 0) == UAM_OK,
+              "a change asked for");
     } else if (g->hand && gen_gives(&g->hg)) {
         hand_asks(g);
     }
@@ -831,11 +951,13 @@ static uint64_t run_to(rig *g, unsigned i)
         CHECK(!ended, "pause %u: the world's run ended before its bound", i);
     }
     /* A change that waits for its machine to be woken: the machine is asleep, and marked. */
-    for (unsigned k = 0; g->hand && k < g->nm; k++) {
+    for (unsigned k = 0; g->hand && k < 2 * g->nm; k++) {
+        uam_machine *m = g->m[k / 2];
         uint64_t when = 0;
-        CHECK(!uam_slot_asked(g->slot[k], NULL, &when) || when != UINT64_MAX
-              || (uam_world_machine_parked_(g->m[k]) && g->m[k]->run.host_input),
-              "pause %u: a change of %s's slot waits for nothing", i, uam_machine_name(g->m[k]));
+        CHECK(!asked_of(g, k / 2, k & 1, &when) || when != UINT64_MAX
+              || (uam_world_machine_parked_(m) && m->run.host_input),
+              "pause %u: a change of %s's %s waits for nothing", i, uam_machine_name(m),
+              k & 1 ? "drive" : "slot");
     }
     return digest_now(g->w);
 }
@@ -937,9 +1059,9 @@ static void write_all(const char *path, const uint8_t *data, size_t len)
 
 static void set_where(char *buf, size_t n, const opts *o, const char *what)
 {
-    snprintf(buf, n, "%s: %s, %s, %s%s%s%s%s%s", what, kind_name[o->k],
+    snprintf(buf, n, "%s: %s, %s, %s%s%s%s%s%s%s", what, kind_name[o->k],
              o->jit ? "jit" : "interpreter", shape_name[o->shape],
-             o->slot ? ", slots" : "", o->timed ? ", its bus timed" : "",
+             o->slot ? ", slots" : "", o->drives ? ", drives" : "", o->timed ? ", its bus timed" : "",
              o->input ? ", an input stream" : "", o->threads ? ", replayed on threads" : "",
              o->cut ? ", cut anywhere" : "");
     where = buf;
@@ -1240,11 +1362,16 @@ static void test_stopped(const opts *base)
     if (g.hand) {
         g.hand = false;
         log_capture(UAM_LOG_ERROR);
-        const bool none = !uam_slot_asked(g.slot[0], NULL, NULL)
-                          && uam_slot_change(g.slot[0], NULL) == UAM_ERR_ILLEGAL;
+        bool none = change_of(&g, 0, true, 0) == UAM_ERR_ILLEGAL
+                    && change_of(&g, 0, false, 0) == UAM_ERR_ILLEGAL;
+        for (unsigned k = 0; k < 2 * g.nm; k++)
+            none = none && !asked_of(&g, k / 2, k & 1, NULL);
         const char *said = log_release();
-        CHECK(none && strstr(said, "slot0: a change from outside is refused: the recorder /rec "
-                                   "takes no more input"), "no change after it: %s", said);
+        CHECK(none && strstr(said, g.unit[0] ? "disk.a: a change from outside is refused: the "
+                                               "recorder /rec takes no more input"
+                                             : "slot0: a change from outside is refused: the "
+                                               "recorder /rec takes no more input"),
+              "no change after it: %s", said);
     }
     const uint64_t bound = pause_at[0] + 1 + (host_ns() >> 4) % 5000;
     if (g.nm == 1) {
@@ -1303,6 +1430,12 @@ static void test_loop(unsigned rounds)
         { .k = CLOCK_UNIT, .jit = true, .shape = SHAPE_SLEEPER, .slot = true, .pester = true },
         /* (its slot left alone: a machine asleep that only the other's wire wakes) */
         { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_SLEEPER, .slot = true, .still = true },
+        /* media changed from outside, requests waiting; beside slots */
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE, .drives = 1 },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_HARTS, .drives = 1, .cut = true },
+        { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_PAIR, .drives = 1, .slot = true },
+        { .k = CLOCK_UNIT, .jit = true, .shape = SHAPE_SLEEPER, .drives = 1 },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_SLEEPER, .drives = 1, .slot = true },
     };
     const uint64_t t0 = host_ns();
     const int failed0 = n_failed;
@@ -1906,6 +2039,90 @@ static bool begin_refused(const opts *base, const char *log, bool asked, const c
     return no;
 }
 
+/* The same of a drive: a change is made the tick after, an entry each, and at that tick in the
+ * replay; what a replay refuses of a world whose drives are not the log's. */
+static void test_media_changes(void)
+{
+    where = "changes of a medium";
+    char log[128], none[128];
+    path_of(log, sizeof(log), "c.log");
+    path_of(none, sizeof(none), "bad.log");
+    opts o = { .k = CLOCK_CYCLE, .jit = true, .drives = 1, .still = true };
+    opts r = o;
+    r.place = PLACE_RECORDER;
+    r.log = log;
+    rig g;
+    if (!rig_make(&g, &r))
+        return;
+    begin_rec(&g, UAM_RECORD_POWER_ON);
+    static const unsigned what[] = { 2, 0, 1, 1, 0, 2 };
+    uam_media *a = &g.unit[0]->a;
+    uint64_t at[UAM_ARRAY_LEN(what)], sums[UAM_ARRAY_LEN(what)];
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(what); k++) {
+        run_until(&g, 5000 * (k + 1) + 7 * k);
+        uam_blockdev *want = what[k] ? uam_media_at(a, what[k] - 1) : NULL, *bd;
+        const uint64_t changes = g.unit[0]->changes;
+        CHECK(uam_media_change(a, want) == UAM_OK && uam_media_asked(a, &bd, &at[k]) && bd == want
+              && at[k] == now_of(&g) + 1, "it enters a tick after");
+        run_until(&g, at[k] + 20);
+        CHECK(uam_media_now(a) == want && g.unit[0]->changes == changes + (k != 3), "made");
+        sums[k] = g.unit[0]->sum;
+    }
+    run_until(&g, 40000);
+    const uint64_t d = digest_now(g.w);
+    CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+    rig_free(&g);
+
+    r.place = PLACE_REPLAYER;
+    for (int jit = 0; jit < 2; jit++) {
+        char why[300];
+        r.jit = jit;
+        if (!rig_make(&g, &r) || !g_rep) {
+            CHECK(false, "the replay's world");
+            return;
+        }
+        a = &g.unit[0]->a;
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK, "%s", why);
+        for (unsigned k = 0; k < UAM_ARRAY_LEN(what); k++) {
+            /* (an instruction takes up to 7 ticks: before it, before the tick) */
+            run_until(&g, at[k] - 1);
+            const uam_blockdev *was = k ? what[k - 1] ? uam_media_at(a, what[k - 1] - 1) : NULL
+                                        : uam_media_at(a, 0);
+            CHECK(uam_media_now(a) == was, "change %u is not made before its tick", k);
+            run_until(&g, at[k] + 20);
+            CHECK(uam_media_now(a) == (what[k] ? uam_media_at(a, what[k] - 1) : NULL)
+                  && g.unit[0]->sum == sums[k], "change %u is made at it", k);
+        }
+        log_capture(UAM_LOG_ERROR);
+        const uam_status st = uam_media_change(a, NULL);
+        const char *said = log_release();
+        CHECK(st == UAM_ERR_ILLEGAL && strstr(said, "disk.a: a change from outside is refused: "
+              "the replay /rep follows its log"), "refused: %s", said);
+        run_until(&g, 40000);
+        uam_replay_result res;
+        uam_replayer_result(g_rep, &res);
+        CHECK(res.agree && digest_now(g.w) == d, "the replay agrees: %s", res.why);
+        rig_free(&g);
+    }
+
+    /* Media in another order; one asked for before; a drive more than the log has; one less. */
+    opts x = o;
+    x.shuffled = true;
+    begin_refused(&x, log, false, "the drive disk.a's medium 2 is m0-y in the log, m0-x in the world");
+    x = o;
+    x.drives = 2;
+    begin_refused(&x, log, false, "the drive disk.b of machine main is not in the log");
+    x.place = PLACE_RECORDER;
+    x.log = none;
+    if (!rig_make(&g, &x))
+        return;
+    begin_rec(&g, UAM_RECORD_POWER_ON);
+    run_until(&g, 1000);
+    CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+    rig_free(&g);
+    begin_refused(&o, none, false, "the log's drive disk.b is no drive of machine main");
+}
+
 /* What the source's index and name stand for, and what is refused. */
 static void test_changes(bool jit)
 {
@@ -2189,6 +2406,11 @@ int main(int argc, char **argv)
                 char buf[200];
                 set_where(buf, sizeof(buf), &s, "changes from outside");
                 round_trip(&s, 2, false);
+                opts dr = o;
+                dr.drives = 1;
+                dr.slot = shape & 1;
+                set_where(buf, sizeof(buf), &dr, "media from outside");
+                round_trip(&dr, 2, false);
                 s.timed = true;
                 if (k == CLOCK_CYCLE && shape == SHAPE_ONE) {
                     set_where(buf, sizeof(buf), &s, "changes from outside");
@@ -2214,9 +2436,14 @@ int main(int argc, char **argv)
         s.slot = true;
         test_snapshots(&s);
         test_stopped(&s);
+        opts d = o;
+        d.drives = 1;
+        test_snapshots(&d);
+        test_stopped(&d);
         if (shape >= SHAPE_PAIR) {
-            s.threads = true;
+            s.threads = d.threads = true;
             test_snapshots(&s);
+            test_snapshots(&d);
         }
     }
     test_refusals();
@@ -2224,11 +2451,12 @@ int main(int argc, char **argv)
     test_format4();
     test_changes(false);
     test_changes(true);
+    test_media_changes();
     test_stores();
     test_placing();
     test_loop(rounds);
     const char *names[] = { "a.log", "b.log", "r.log", "bad.log", "n.log", "s.log", "s.log.1",
-                            "s.snap", "s2.snap", "h.log" };
+                            "s.snap", "s2.snap", "h.log", "c.log" };
     for (size_t i = 0; i < UAM_ARRAY_LEN(names); i++) {
         char p[128];
         path_of(p, sizeof(p), names[i]);
