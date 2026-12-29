@@ -35,7 +35,8 @@
  * command written to the test controller's register (boards/i2c_dev.h) and made inside the
  * write, over the bus (`bus`, with 1 and with 8 positions taken) and with the same memory built
  * into the controller (`built-in`); a byte read, one written, and a start, which every target
- * is offered.
+ * is offered. Then the SPI bus (uam/spi.h) likewise: words of 8 and 32 bits read, a byte
+ * written, and a select put up and down again.
  *
  * Each measure is a batch whose size is chosen once (doubled until a batch takes 20 ms),
  * then timed --runs times; the best run is printed in nanoseconds per operation, and the
@@ -90,6 +91,7 @@
 #include "uam/regs.h"
 
 #include "../boards/i2c_dev.h"
+#include "../boards/spi_dev.h"
 #include "../unit/regs_mini_uart.h"
 
 static unsigned    runs = 10;
@@ -1121,6 +1123,75 @@ static void i2c_bus(unsigned targets)
     bm_free(&b);
 }
 
+/* ---- the SPI bus -------------------------------------------------------------------------- */
+
+typedef struct spib {
+    bm      *b;
+    uint32_t cmd, bits;     /* cmd 0: the select, up and down */
+} spib;
+
+static void spi_wr(bm *b, uint32_t off, uint32_t v) { bus_wr(b, BASE(0) + off, 4, UAM_ACC_LE, v); }
+
+static uint64_t spi_n(void *ctx, uint64_t n)
+{
+    const spib *x = ctx;
+    spi_wr(x->b, TEST_SPICTL_SELECT, 0);
+    if (x->cmd) {
+        spi_wr(x->b, TEST_SPICTL_SELECT, 1);
+        spi_wr(x->b, TEST_SPICTL_CTRL, TEST_SPI_CTRL(16, 0, 0));
+        spi_wr(x->b, TEST_SPICTL_DATA, x->cmd << 8);
+        spi_wr(x->b, TEST_SPICTL_CTRL, TEST_SPI_CTRL(x->bits, 0, 0));
+    }
+    const uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++) {
+        if (x->cmd) {
+            uam_bus_write(x->b->bus, BASE(0) + TEST_SPICTL_DATA, 4, UAM_ACC_LE, i);
+        } else {
+            uam_bus_write(x->b->bus, BASE(0) + TEST_SPICTL_SELECT, 4, UAM_ACC_LE, 1);
+            uam_bus_write(x->b->bus, BASE(0) + TEST_SPICTL_SELECT, 4, UAM_ACC_LE, 0);
+        }
+    }
+    return ns_now() - t;
+}
+
+/* targets 0: the memory built into the controller. */
+static void spi_bus(unsigned targets)
+{
+    static const struct { const char *name; uint32_t cmd, bits; } cmds[] = {
+        { "read a byte", TEST_SPI_READ, 8 }, { "read 32 bits", TEST_SPI_READ, 32 },
+        { "write a byte", TEST_SPI_WRITE, 8 }, { "select, up and down", 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    uam_device *c = test_spictl_create(b.m, "ctl");
+    if (!c || !uam_spi_bus_create(b.m, "spi0", 8)
+        || uam_port_join_named(b.m, "ctl:bus", "spi0:bus") != UAM_OK
+        || (targets && uam_wire_named(b.m, "ctl:select0", "spi0:select0") != UAM_OK))
+        fail("an SPI bus");
+    for (unsigned k = 0; k < (targets ? targets : 1); k++) {
+        char name[8], need[16], offer[16];
+        snprintf(name, sizeof(name), "mem%u", k);
+        snprintf(need, sizeof(need), "spi0:t%u", k);
+        snprintf(offer, sizeof(offer), "%s:spi", name);
+        uam_device *t = test_spimem_create(b.m, name, 0);
+        if (!t || uam_port_join_named(b.m, need, offer) != UAM_OK)
+            fail("an SPI target");
+        if (!targets)
+            test_spictl_builtin(c, t);
+    }
+    bm_map(&b, c, BASE(0), TEST_SPICTL_SIZE, NULL);
+    bm_seal(&b);
+    spi_wr(&b, TEST_SPICTL_TIME, 0);
+    for (unsigned k = 0; k < NB(cmds); k++) {
+        char label[120], how[24] = "built-in";
+        if (targets)
+            snprintf(how, sizeof(how), "bus, %u target%s", targets, targets > 1 ? "s" : "");
+        snprintf(label, sizeof(label), "test,spi-ctl\ttransfer\t%s\t%s\tbus", cmds[k].name, how);
+        measure(label, spi_n, &(spib){ .b = &b, .cmd = cmds[k].cmd, .bits = cmds[k].bits });
+    }
+    bm_free(&b);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -1176,6 +1247,9 @@ int main(int argc, char **argv)
     i2c_bus(0);
     i2c_bus(1);
     i2c_bus(8);
+    spi_bus(0);
+    spi_bus(1);
+    spi_bus(8);
     mini_uart(0);
     mini_uart(2);
     return 0;

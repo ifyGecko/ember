@@ -518,7 +518,7 @@ test('device_pins',
 
 # The register bench (tests/bench/regbench.c): a host program, built always, never run by
 # `meson test` (see the header comment of this file).
-executable('regbench', 'bench/regbench.c', 'boards/i2c_dev.c', dependencies: core_dep)
+executable('regbench', 'bench/regbench.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', dependencies: core_dep)
 # The recorder's bench (tests/bench/recbench.c, REDESIGN 23.8): what a recorder and a
 # replayer cost an entry; built always, never run by meson test.
 executable('recbench', 'bench/recbench.c', dependencies: core_dep)
