@@ -19,7 +19,9 @@
 #include "uam/isa/mips32.h"
 #include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
+#include "uam/isa/spu.h"
 #include "uam/snapshot.h"
+#include "spu_asm.h"
 
 static int n_checks, n_failed;
 
@@ -148,6 +150,33 @@ static prog ppc_prog(void)
     p.f = p.base + 0x10; p.g = p.base + 0x18;
     p.ret_f = p.base + 4; p.ret_g = p.base + 8;
     p.bad_pc = p.base + 0x24; p.bad_target = p.base + 0x0C;
+    return p;
+}
+
+static prog ppc64_prog(void)         /* the same words */
+{
+    prog p = ppc_prog();
+    p.name = "ppc64";
+    p.isa = &uam_isa_ppc64;
+    return p;
+}
+
+static prog spu_prog(void)
+{
+    prog p = { .name = "spu", .isa = &uam_isa_spu, .be = true, .base = 0x1000, .phys = 0x1000 };
+    uint32_t *w = p.w;
+    w[0] = spu_brsl(0, 4);           /* 00  f */
+    w[1] = spu_brsl(0, 5);           /* 04  g */
+    w[2] = spu_br(0);                /* 08 */
+    w[3] = spu_nop(0);               /* 0c  the bad target */
+    w[4] = spu_ai(3, 3, 1);          /* 10  f */
+    w[5] = spu_bi(0, 0);             /* 14 */
+    w[6] = spu_ai(0, 0, 4);          /* 18  g */
+    w[7] = spu_bi(0, 0);             /* 1c  to 0c */
+    p.n = 8;
+    p.f = p.base + 0x10; p.g = p.base + 0x18;
+    p.ret_f = p.base + 4; p.ret_g = p.base + 8;
+    p.bad_pc = p.base + 0x1C; p.bad_target = p.base + 0x0C;
     return p;
 }
 
@@ -863,7 +892,8 @@ static void test_heap_snapshot(void)
 
 int main(void)
 {
-    const prog progs[] = { rv_prog(), mips_prog(true), mips_prog(false), arm_prog(), ppc_prog() };
+    const prog progs[] = { rv_prog(), mips_prog(true), mips_prog(false), arm_prog(), ppc_prog(), ppc64_prog(),
+                           spu_prog() };
     for (size_t i = 0; i < sizeof(progs) / sizeof(progs[0]); i++) {
         for (int bk = BK_INTERP; bk <= BK_JIT_NOCHAIN; bk++) {
             test_return_guard(&progs[i], (backend)bk);

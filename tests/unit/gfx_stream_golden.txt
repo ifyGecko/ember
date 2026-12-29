@@ -1,0 +1,4 @@
+# test_gfx_stream: the bytes of three streams, version 1
+stream 0: 670138 bytes ae3eace750fe84f0
+stream 1: 1094553 bytes 701dad7b0788b387
+stream 2: 874078 bytes 335a4b961c0242bb

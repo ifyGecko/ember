@@ -567,7 +567,7 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
         h->exec = x;
         h->name = nm;
     }
-    if (!h || !core || (name && !nm) || !(cpu->regfile = calloc(1, isa->regfile_size))) {
+    if (!h || !core || (name && !nm) || !(cpu->regfile = calloc(1, isa->regfile_size + isa->regfile_scratch))) {
         if (h)
             hart_free(h);
         else {

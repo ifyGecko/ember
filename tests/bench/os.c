@@ -469,6 +469,104 @@ static void arch_frame_init(uint32_t p, ureg *f, uint32_t entry, uint32_t sp)
     f[FRAME_FLAGS] = 0x202;   /* IF */
 }
 
+#elif defined(__powerpc64__)
+
+/* ---- ppc64-ref: a segment for the kernel and one per process, a hashed page table - */
+
+#include "../firmware-ppc64/mmu.h"
+
+#define KPHYS(pa)   (pa)
+#define FRAME_NO    0u       /* r0 */
+#define FRAME_ARG   3u       /* r3 */
+#define FRAME_RET   3u
+#define FRAME_SP    1u
+#define FRAME_PC    36u      /* SRR0 */
+#define FRAME_MSR   37u      /* SRR1 */
+#define TIMER_PERIOD 20000u
+#define VSID(p)     (0x100ul + (p))
+
+static ureg msr_kernel;      /* as at the start, and IR and DR */
+static volatile uint64_t *upte[NPROC][UPAGES];   /* each data page's table entry */
+
+static void __attribute__((noreturn)) board_finish(uint32_t v)
+{
+    *(volatile uint32_t *)0xf0000100u = v;
+    for (;;)
+        ;
+}
+
+static void set_dec(void) { __asm__ volatile("mtdec %0" : : "r"(TIMER_PERIOD)); }
+
+static void arch_init(void)
+{
+    /* The kernel: 64 MiB of RAM at 0 in 16 MiB pages and the UART's page, supervisor only. */
+    for (volatile uint64_t *p = (volatile uint64_t *)HTAB; p < (volatile uint64_t *)(HTAB + 0x40000); p++)
+        *p = 0;
+    for (uint64_t a = 0; a < 0x4000000u; a += 0x1000000u)
+        mmu_map(0, a, a, 24, PTE_R | PTE_C);
+    mmu_map(15, 0xF0000000ul, 0xF0000000ul, 12, PTE_R | PTE_C | PTE_IG);
+    const uint32_t code = (uint32_t)(uintptr_t)__utext_lma;
+    for (uint32_t p = 0; p < NPROC; p++)
+        for (uint32_t i = 0; i < U_CODE_PAGES; i++)
+            mmu_map(VSID(p), U_PAGE_VA(i), CODE_FRAME(p, code) + i * PAGE, 12, PTE_R | PTE_RO);
+    __asm__ volatile("ptesync; mtsdr1 %0; isync; slbia; isync" :: "r"(HTAB) : "memory");
+    slbmte(0, 0, 0, SLB_KP | SLB_L);
+    slbmte(1, 0xF0000000ul, 15, SLB_KP);
+    __asm__ volatile("mfmsr %0" : "=r"(msr_kernel));
+    msr_kernel |= 0x30;
+    __asm__ volatile("mtmsrd %0; isync" : : "r"(msr_kernel) : "memory");
+    set_dec();
+}
+
+static void arch_map(uint32_t p, uint32_t pg)
+{
+    if (!upte[p][pg])
+        upte[p][pg] = mmu_map(VSID(p), U_PAGE_VA(U_DATA_PAGE + pg), frame_of[p][pg], 12, PTE_R | PTE_C | PTE_RW);
+    else
+        upte[p][pg][1] = frame_of[p][pg] | PTE_R | PTE_C | PTE_RW;
+    if (!upte[p][pg])
+        kernel_fatal(0xF00);
+}
+static void arch_map_stack(uint32_t p, uint32_t frame)
+{
+    mmu_map(VSID(p), U_PAGE_VA(U_STACK_PAGE), frame, 12, PTE_R | PTE_C | PTE_RW);
+}
+
+static void arch_unmap_page(uint32_t p, uint32_t pg)
+{
+    __asm__ volatile("ptesync; tlbie %0; eieio; tlbsync; ptesync"
+                     : : "r"(VSID(p) << 28 | (U_PAGE_VA(U_DATA_PAGE + pg) & 0xFFFFFFFu)) : "memory");
+}
+
+static void arch_switch(uint32_t p)
+{
+    slbie(U_BASE);
+    slbmte(2, U_BASE, VSID(p), SLB_KP);
+}
+
+static void arch_frame_init(uint32_t p, ureg *f, uint32_t entry, uint32_t sp)
+{
+    f[FRAME_SP] = sp;
+    f[FRAME_ARG] = p;
+    f[FRAME_PC] = entry;
+    f[FRAME_MSR] = msr_kernel | 0xC000;   /* and EE and PR */
+}
+
+void kernel_trap(ureg vec);
+void kernel_trap(ureg vec)
+{
+    if (vec == 0xC00) {
+        kernel_syscall();
+        return;
+    }
+    if (vec == 0x900) {
+        kernel_tick();
+        set_dec();
+        return;
+    }
+    kernel_fatal((uint32_t)vec << 16 | (g_frame[FRAME_PC] & 0xFFFFu));
+}
+
 #elif defined(__powerpc__)
 
 /* ---- ppc-ref: BATs for the kernel, a hashed page table for the processes -------- */

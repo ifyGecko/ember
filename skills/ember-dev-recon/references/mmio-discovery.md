@@ -74,7 +74,7 @@ PIC32 image, which the raw scan does not decode).
 - **x86** (PC): most devices are I/O ports, PCI functions and MSRs, not MMIO pages:
   `FindX86Io.java` and `uefi-recon.md`. Fixed MMIO sits mostly in 0xFEC00000-0xFEDFFFFF
   (plus the local APIC at 0xFEE00000) and in the windows the firmware programs into BARs.
-- **PowerPC** (`uam_isa_ppc32`): registers often hang off a CCSRBAR/IMMR base. Find where
+- **PowerPC** (`uam_isa_ppc32`, `uam_isa_ppc64`): registers often hang off a CCSRBAR/IMMR base. Find where
   that base is programmed, then treat accesses as offsets from it. Registers can also be SPRs
   (`mfspr`/`mtspr` of implementation SPRs such as HID0) and, on 4xx/Book E parts, DCRs
   (`mfdcr`/`mtdcr`): list those numbers too, they become the board's SPR and DCR handlers, not

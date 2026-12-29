@@ -51,6 +51,7 @@ uam-run with --fuzz-net, and checks, frame by frame (docs/fuzz-formats.md "Fuzz 
 Exit status 0 when everything holds.
 """
 import os
+import shlex
 import socket
 import struct
 import subprocess
@@ -73,12 +74,14 @@ CMP_EQ = 1
 FUZZ_MAGIC = 0x6A3C91E5
 MAGIC_IN = b"Mabc" + struct.pack("<I", FUZZ_MAGIC)
 NEAR_IN = b"Mabc" + struct.pack("<I", FUZZ_MAGIC ^ 0x01000000)   # one bit off
-BIG_ENDIAN_BOARDS = ("mips-ref", "armeb-ref", "ppc-ref")
+BIG_ENDIAN_BOARDS = ("mips-ref", "armeb-ref", "ppc-ref", "ppc64-ref", "spu-ref")
 FAULT, GUARD, ORACLE, HANG, TIMEOUT, REJECTED, MALFORMED = 1, 2, 3, 4, 5, 6, 7
 # RAM the fuzz target does not use: rv32-ref and the MIPS boards (kseg0) reach it at
-# 0x81f00000; the ARM and PowerPC boards' RAM starts at 0.
-SCRATCH_OF = {"arm-ref": 0x03f00000, "armeb-ref": 0x03f00000, "ppc-ref": 0x03f00000}
+# 0x81f00000; the ARM and PowerPC boards' RAM starts at 0, as an SPU's local store does.
+SCRATCH_OF = {"arm-ref": 0x03f00000, "armeb-ref": 0x03f00000, "ppc-ref": 0x03f00000,
+              "ppc64-ref": 0x03f00000, "spu-ref": 0x00030000}
 SCRATCH_DEFAULT = 0x81f00000
+EXTRA = shlex.split(os.environ.get("FUZZ_CHECK_ARGS", ""))   # further runner options
 FLAG_SCHEME = 0x1
 FLAG_BLOCK = 0x8
 
@@ -92,12 +95,11 @@ def check(cond, what):
 
 
 def sym(fw, name):
-    out = subprocess.run([os.environ.get("READELF", "readelf"), "-sW", fw], capture_output=True, text=True, check=True).stdout
-    for line in out.splitlines():
-        f = line.split()
-        if len(f) >= 8 and f[7] == name:
-            return int(f[1], 16)
-    sys.exit(f"fake_brain: no symbol {name} in {fw}")
+    out = subprocess.run(["sh", os.path.join(os.path.dirname(os.path.abspath(__file__)), "elf-sym.sh"), fw, name],
+                         capture_output=True, text=True)
+    if out.returncode:
+        sys.exit(f"fake_brain: no symbol {name} in {fw}")
+    return int(out.stdout, 16)
 
 
 def recv_exact(c, n):
@@ -315,7 +317,7 @@ def session(run, board, fw, extra, script):
     srv.listen(1)
     srv.settimeout(0.2)
     port = srv.getsockname()[1]
-    args = [run, "-b", board, "--fuzz-crash-pc", hex(sym(fw, "fuzz_panic")), "--fuzz-input", "uart0",
+    args = [run, "-b", board, *EXTRA, "--fuzz-crash-pc", hex(sym(fw, "fuzz_panic")), "--fuzz-input", "uart0",
             "--fuzz-iter-insns", "200000", "-n", "10000000", *extra,
             "--fuzz-net", f"127.0.0.1:{port}", fw]
     proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -486,7 +488,8 @@ def main():
     sites = sys.argv[4:6] if len(sys.argv) >= 6 else None
     panic = sym(fw, "fuzz_panic")
     arch = {"rv32-ref": "rv32imac", "mips-ref": "mips32", "mipsel-ref": "mips32",
-            "arm-ref": "armv7", "armeb-ref": "armv7", "ppc-ref": "ppc32"}[board]
+            "arm-ref": "armv7", "armeb-ref": "armv7", "ppc-ref": "ppc32", "ppc64-ref": "ppc64",
+            "spu-ref": "spu"}[board]
     # --cov-blocks with the stock extensions: the block model, N=2 (HELLO says so)
     modes = [("blocks", ["--cov-blocks", "--fuzz-begin", hex(sym(fw, "fuzz_iteration"))],
               FLAG_SCHEME | FLAG_BLOCK | (2 << 8))]
@@ -539,7 +542,7 @@ def main():
 
             fault = crash(2, b"FUZ!", FAULT)
             check(fault not in (None, 0), f"{tag}: FAULT status is the pc")
-            crash(3, b"FUZ?", ORACLE, panic & 0xffffffff)
+            crash(3, b"FUZ?", ORACLE, panic)
             crash(4, b"Lxx", TIMEOUT, 0)
             check(crash(5, b"FUZ!", FAULT) == fault, f"{tag}: FAULT status is stable")
 
@@ -578,7 +581,7 @@ def main():
                 check(idx == sorted(idx) and len(set(idx)) == len(idx), f"{tag}: input {iid}: indices ascending")
                 check(insns > 0, f"{tag}: input {iid}: SPARSE carries the instruction count")
                 check(m == want_map, f"{tag}: input {iid}: SPARSE list equals the COVERAGE map")
-            check(crash(12, b"FUZ?", ORACLE, panic & 0xffffffff) is not None, f"{tag}: CRASH while SPARSE")
+            check(crash(12, b"FUZ?", ORACLE, panic) is not None, f"{tag}: CRASH while SPARSE")
 
             # compare logging on (SPARSE stays on)
             send_frame(c, OPTIONS, struct.pack(">I", OPT_SPARSE | OPT_CMP_LOG))

@@ -14,7 +14,8 @@
  *      - register forwarding: a GET of a register whose value is known from an earlier
  *        GET or unguarded PUT in the block is replaced by that value, and a GET of the
  *        low bytes of a known wider value by a TRUNC of it. HELPER, SYSRD and SYSWR
- *        forget everything (their native code may touch the register file);
+ *        forget everything (their native code may touch the register file), a VOP what
+ *        lies in the slot it writes;
  *      - constant guards: a guard known false removes the op (its result becomes 0), a
  *        guard known true is dropped; an EXIT/TRAP that thereby becomes unconditional
  *        ends the block (everything after it is unreachable);
@@ -315,7 +316,8 @@ static bool is_pure(uam_opcode op)
     return !(oi->props & (UAM_P_EFFECT | UAM_P_GUARD)) && op != UAM_OP_GET;
 }
 
-/* Effectful ops whose native code might read or write the register file. */
+/* Effectful ops whose native code might read or write the register file anywhere. (A VOP
+ * reads and writes the slots it names.) */
 static bool clobbers_regfile(uam_opcode op)
 {
     return op == UAM_OP_HELPER || op == UAM_OP_SYSRD || op == UAM_OP_SYSWR;
@@ -426,6 +428,8 @@ bool uam_optimize(uam_block *blk)
                 forget_overlapping(&o, in.aux, in.width);
         } else if (clobbers_regfile(op)) {
             o.n_known = 0;
+        } else if (op == UAM_OP_VOP) {
+            forget_overlapping(&o, uam_vop_slot(&in, 0), 8 * UAM_VOP_SLOT_BYTES);
         }
 
         /* An unconditional EXIT or TRAP ends the block. */

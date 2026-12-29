@@ -191,6 +191,10 @@ typedef struct uam_isa {
      * little-endian code under big-endian data). 0: the hart's order. */
     unsigned                fetch_endian;
     size_t                  regfile_size;  /* bytes */
+    /* Optional: bytes behind them that a block's GET, PUT and VOP may use as well, for what an
+     * instruction needs between its first op and its last. They are no state: in no snapshot,
+     * digest or view of the registers, and an instruction reads there only what it wrote. */
+    size_t                  regfile_scratch;
     const uam_regdesc      *regs;
     size_t                  n_regs;
     uam_helper_table        helpers;
@@ -300,7 +304,7 @@ typedef struct uam_isa {
     const uam_isa_reg_space *reg_spaces;
     unsigned                 n_reg_spaces;
 
-    /* IR profiles this module's lifter may emit (UAM_PROFILE_F, ir.h); 0: base ops only.
+    /* IR profiles this module's lifter may emit (UAM_PROFILE_*, ir.h); 0: base ops only.
      * Every hart of the ISA gets them; sealing refuses a pass placed on such a hart that
      * does not know them (uam_pass.profiles). */
     uint32_t                 profiles;

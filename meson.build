@@ -16,7 +16,7 @@
 #   libuam-riscv.a    RISC-V ISA module
 #   libuam-mips.a     MIPS32 ISA module (its FPU computes on libuam-fp.a)
 #   libuam-arm.a      ARM (AArch32) ISA module
-#   libuam-ppc.a      32-bit PowerPC ISA module (its FPU computes on libuam-fp.a)
+#   libuam-ppc.a      PowerPC ISA module, 32- and 64-bit (its FPU computes on libuam-fp.a)
 #   libuam-x86.a      x86-64 ISA module
 #   libuam-avr.a      8-bit AVR ISA module       libuam-avr32.a  AVR32 (A and B) ISA module
 #   libuam-pic.a      8-bit PIC ISA module
@@ -24,7 +24,10 @@
 #   libuam-z80.a      Z80 ISA module
 #   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module (its FPU
 #                     computes on libuam-fp.a)
+#   libuam-spu.a      SPU (Synergistic Processor Unit) ISA module (its floating point computes
+#                     on libuam-fp.a)
 #   libuam-fp.a       the software float core (uam/fp.h; integer arithmetic only)
+#   libuam-gfx.a      3D drawing for device models (uam/gfx.h, docs/gfx.md)
 #   libuam-devices.a  stock device models        libuam-boards.a stock boards (rv32-ref, mips-ref, ...)
 #   libuam-fuzz.a     the fuzz harness and its frontends (fuzz/)
 #   libuam-host.a     host backends, links to hubs in other processes, gdb stub, the stock
@@ -90,7 +93,8 @@ core_src = files('src/core/common.c', 'src/core/bus.c', 'src/core/sched.c', 'src
   'src/core/hostwait.c')
 exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'src/exec/cpu.c',
   'src/exec/jit.c', 'src/exec/jit_x86.c', 'src/exec/jit_a64.c', 'src/exec/coverage.c',
-  'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/spin.c', 'src/exec/interp_cycles.c',
+  'src/exec/jit_vop.c', 'src/exec/jit_x86_vop.c', 'src/exec/jit_a64_vop.c',
+  'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/vop.c', 'src/exec/spin.c', 'src/exec/interp_cycles.c',
   'src/exec/run_cycles.c', 'src/exec/interp_bus.c',
   'src/exec/bus_timing.c', 'src/exec/stepped.c')
 analysis_src = files('analysis/cov.c', 'analysis/cmp.c', 'analysis/frames.c')
@@ -109,11 +113,24 @@ machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine
 # format in integer arithmetic; it needs nothing of the rest of ember. fp_call.c is its
 # entry points for the F profile's ops (src/include/uam/fp_call.h), which the executor calls.
 fp_src = files('src/fp/fp_core.c', 'src/fp/fp_conv.c', 'src/fp/fp_arch.c', 'src/fp/fp_elem.c',
-  'src/fp/fp_call.c')
+  'src/fp/fp_xr.c', 'src/fp/fp_call.c')
 # The core is integer arithmetic: where the compiler can, it is told so, and a
 # floating-point type in it then does not compile (tests/fp/no-host-float.sh checks the
 # objects as well, for a compiler that accepts the flag and calls a library instead).
 fp_args = cc.get_supported_arguments('-mgeneral-regs-only')
+# 3D drawing (uam/gfx.h): surfaces, clipping and the reference rasteriser, in the host's
+# binary32 under rules that give the same bits on every host (src/gfx/gfx_int.h). These flags
+# are two of the rules, so a compiler without them is refused; they come after a builder's
+# c_args, in this order (clang's -fno-fast-math puts the contraction default back).
+gfx_src = files('src/gfx/codec.c', 'src/gfx/surface.c', 'src/gfx/draw.c', 'src/gfx/vertex.c', 'src/gfx/raster.c',
+  'src/gfx/ir.c', 'src/gfx/exec.c', 'src/gfx/elem.c', 'src/gfx/tex.c', 'src/gfx/output.c',
+  'src/gfx/stream.c', 'src/gfx/capture.c', 'src/gfx/reader.c')
+gfx_args = ['-fno-fast-math', '-ffp-contract=off']
+foreach a : gfx_args
+  if not cc.has_argument(a)
+    error('src/gfx needs a compiler that takes ' + a)
+  endif
+endforeach
 
 modules = {
   'core': ir_src + core_src + exec_src + analysis_src + loader_src + machine_src,
@@ -128,7 +145,8 @@ modules = {
     'isa/x86/x86_mmu.c', 'isa/x86/x86_seg.c', 'isa/x86/x86_msr.c', 'isa/x86/x86_smm.c',
     'isa/x86/x86_gdb.c', 'isa/x86/x86_system.c', 'isa/x86/x86_task.c'),
   'ppc': files('isa/ppc32/ppc_lift.c', 'isa/ppc32/ppc_fpu.c', 'isa/ppc32/ppc_mmu.c',
-    'isa/ppc32/ppc_booke.c', 'isa/ppc32/ppc_system.c'),
+    'isa/ppc32/ppc64_mmu.c', 'isa/ppc32/ppc_booke.c', 'isa/ppc32/ppc_vec.c', 'isa/ppc32/ppc_vec_ops.c', 'isa/ppc32/ppc_vec_fp.c',
+    'isa/ppc32/ppc_system.c'),
   'avr': files('isa/avr8/avr_lift.c', 'isa/avr8/avr_system.c', 'isa/avr8/avr_des.c'),
   'avr32': files('isa/avr32/avr32_lift.c', 'isa/avr32/avr32_dec.c', 'isa/avr32/avr32_dsp.c',
     'isa/avr32/avr32_system.c'),
@@ -138,7 +156,10 @@ modules = {
   'z80': files('isa/z80/z80_lift.c', 'isa/z80/z80_system.c'),
   'xtensa': files('isa/xtensa/xtensa_decode.c', 'isa/xtensa/xtensa_lift.c',
     'isa/xtensa/xtensa_system.c', 'isa/xtensa/xtensa_fpu.c'),
+  'spu': files('isa/spu/spu_decode.c', 'isa/spu/spu_lift.c',
+    'isa/spu/spu_chan.c', 'isa/spu/spu_fp.c', 'isa/spu/spu_system.c'),
   'fp': fp_src,
+  'gfx': gfx_src,
   'devices': files('devices/clint.c', 'devices/plic.c', 'devices/uart16550.c',
     'devices/test_finisher.c', 'devices/unknown_mmio.c', 'devices/unimp.c', 'devices/virtio_net.c',
     'devices/gic.c', 'devices/i8259.c', 'devices/i8254.c',
@@ -147,16 +168,19 @@ modules = {
     'devices/cfi_flash.c', 'devices/pc_misc.c', 'devices/acpi_pm.c', 'devices/ipi.c',
     'devices/i8237.c', 'devices/vga.c', 'devices/vga_present.c', 'devices/fdc.c', 'devices/lpt.c', 'devices/i8042.c',
     'devices/hpet.c', 'devices/gptimer.c', 'devices/avr32_intc.c', 'devices/mcs51_timer.c',
-    'devices/mcs51_serial.c', 'devices/mcs51_port.c', 'devices/pic32_intc.c', 'devices/z80_ctc.c'),
+    'devices/mcs51_serial.c', 'devices/mcs51_port.c', 'devices/pic32_intc.c', 'devices/z80_ctc.c',
+    'devices/scanout_present.c', 'devices/gfx_capture.c', 'devices/spu_mfc.c'),
   'boards': files('boards/rv32_ref.c', 'boards/mips_ref.c', 'boards/arm_ref.c',
-    'boards/x86_64_ref.c', 'boards/ppc_ref.c', 'boards/avr_ref.c', 'boards/avr32_ref.c',
+    'boards/x86_64_ref.c', 'boards/ppc_ref.c', 'boards/ppc64_ref.c', 'boards/avr_ref.c',
+    'boards/avr32_ref.c',
     'boards/pic_ref.c', 'boards/mcs51_ref.c', 'boards/pic32_ref.c', 'boards/m6502_ref.c',
-    'boards/z80_ref.c', 'boards/xtensa_ref.c', 'boards/stock.c', 'boards/mmio_rules.c'),
+    'boards/z80_ref.c', 'boards/xtensa_ref.c', 'boards/spu_ref.c', 'boards/stock.c', 'boards/mmio_rules.c'),
   'fuzz': files('fuzz/harness.c', 'fuzz/frontend_replay.c', 'fuzz/stock_exts.c',
     'fuzz/cov_scheme.c', 'fuzz/site_list.c', 'fuzz/cov_cli.c', 'fuzz/frontend_net.c',
     'fuzz/cov_region.c', 'fuzz/mutate.c', 'fuzz/campaign.c', 'fuzz/i2s.c'),
   'host': files('src/host/chardev_backends.c', 'src/host/netdev_backends.c',
     'src/host/blockdev_file.c', 'src/host/video_backends.c', 'src/host/audio_backends.c',
+    'src/host/gfx_backends.c',
     'src/host/media_sink.c', 'src/host/link_adapters.c', 'src/host/link_wire.c',
     'src/host/script_text.c', 'src/host/input_script.c', 'src/debug/gdbstub.c',
     'src/debug/debug.c',
@@ -168,9 +192,9 @@ modules = {
 }
 
 # The modules outside the core: built with include/ alone, as an outside board would be.
-outside_modules = ['devices', 'boards', 'fuzz', 'host', 'fp']
+outside_modules = ['devices', 'boards', 'fuzz', 'host', 'fp', 'gfx']
 # Compiler arguments of one module's own sources.
-module_args = {'fp': fp_args}
+module_args = {'fp': fp_args, 'gfx': gfx_args}
 # The core's part of an outside module (the host loop is the core's side of the host
 # bridge): compiled with the core's headers, archived into that module's library.
 core_parts = {
@@ -221,6 +245,14 @@ uam_run = executable('uam-run', 'tools/uam-run.c',
 uam_link_hub = executable('uam-link-hub', 'tools/uam-link-hub.c',
   dependencies: uam_dep,
   install: true)
+
+# What a stream of 3D calls (uam-run --gfx SINK) shows, drawn by the reference rasteriser.
+uam_gfx_replay = executable('uam-gfx-replay', 'tools/uam-gfx-replay.c',
+  dependencies: uam_dep,
+  install: true)
+
+# The same stream drawn with the host's GPU, where its libraries are (-Dgfx_view).
+subdir('tools/gfx-view')
 
 # The monitor's client (uam-run --monitor SPEC); it needs nothing of libuam.
 uam_mon = executable('uam-mon', 'tools/uam-mon.c',

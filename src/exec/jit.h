@@ -125,4 +125,14 @@ unsigned uam_jit_fnative(const uam_jit *j);
 void     uam_jit_fp_count(uam_jit *j);
 uint64_t uam_jit_fp_cold(const uam_jit *j);
 
+/* The native V ops (docs/uam-isa.md 7.9): the level of host instructions they are made of,
+ * each level all of those before it; an operation without a sequence there is a call of its
+ * function in vop.c. On x86-64 the host's best, SSE2 under UAM_JIT_BASELINE; on AArch64
+ * NEON, always there. UAM_JIT_VNATIVE=N in the environment lowers it to N (0: calls only).
+ * uam_jit_vops: how many V ops this JIT compiled natively and as calls. */
+enum { UAM_JIT_V_CALLS, UAM_JIT_V_SSE2, UAM_JIT_V_SSSE3, UAM_JIT_V_SSE41, UAM_JIT_V_SSE42,
+       UAM_JIT_V_AVX2, UAM_JIT_V_NEVER, UAM_JIT_V_NEON = 1 };
+unsigned uam_jit_vlevel(const uam_jit *j);
+void     uam_jit_vops(const uam_jit *j, unsigned long *native, unsigned long *called);
+
 #endif /* UAM_JIT_H */

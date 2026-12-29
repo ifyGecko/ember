@@ -116,7 +116,7 @@ os_variants() {
     for f in "$bdir"/os-ppc*.elf "$bdir"/os-mips*.elf; do
         [ -f "$f" ] || continue
         n=$(basename "$f" .elf)
-        case $n in os-ppc*) b=ppc-ref;; *) b=mips-ref;; esac
+        case $n in os-ppc64*) b=ppc64-ref;; os-ppc*) b=ppc-ref;; *) b=mips-ref;; esac
         printf 'bench-%s\t%s\t%s\n' "$n" "$b" "$f"
     done
 }

@@ -343,11 +343,21 @@ def load_symbols(path):
 
 # ---- which functions get sites: those at a function symbol ---------------
 
+def ppc64_local_entry(machine, e_flags, st_other):
+    """How far past its symbol a 64-bit PowerPC function's local entry point is (st_other,
+    ELFv2 images only; 0 elsewhere). Every call reaches the local entry and only one through
+    a pointer runs the instructions before it, so that is where the runner, a hook by name
+    (uam/loader.h) and the lists take the function to start."""
+    n = st_other >> 5
+    return 1 << n if machine == 21 and e_flags & 3 == 2 and 2 <= n <= 6 else 0
+
+
 def elf_code_entries(data):
     """(e_machine, entries, compressed) of an ELF, or None if `data` is not
     one. `entries`: the addresses of its function symbols (STT_FUNC /
     STT_GNU_IFUNC in an executable section) and of its entry point, with
-    the state bit of ARM Thumb and MIPS16e/microMIPS addresses cleared.
+    the state bit of ARM Thumb and MIPS16e/microMIPS addresses cleared and
+    64-bit PowerPC functions at their local entry (ppc64_local_entry).
     Both generators (and their Ghidra ports) give sites only to functions
     that start at one of these (or at a --symbols address), so which
     functions have sites does not depend on the analyser. `compressed`: the
@@ -356,6 +366,7 @@ def elf_code_entries(data):
         return None
     cls, enc = struct.unpack_from("BB", data, 4)
     e = "<" if enc == 1 else ">"
+    eflags = 0
     if cls == 1:
         machine, = struct.unpack_from(e + "H", data, 18)
         entry, = struct.unpack_from(e + "I", data, 24)
@@ -366,6 +377,7 @@ def elf_code_entries(data):
         machine, = struct.unpack_from(e + "H", data, 18)
         entry, = struct.unpack_from(e + "Q", data, 24)
         shoff, = struct.unpack_from(e + "Q", data, 40)
+        eflags, = struct.unpack_from(e + "I", data, 48)
         shentsize, shnum = struct.unpack_from(e + "HH", data, 58)
         sh_fmt, sym_fmt, sym_size = e + "IIQQQQIIQQ", e + "IBBHQQ", 24
     else:
@@ -387,7 +399,7 @@ def elf_code_entries(data):
             else:
                 _n, info, other, shndx, value, _s = struct.unpack_from(sym_fmt, data, at)
             if (info & 0xf) in (2, 10) and 0 < shndx < len(secs) and secs[shndx][1] & 4:
-                out.add(value & mask)
+                out.add((value & mask) + ppc64_local_entry(machine, eflags, other))
                 # STO_MIPS16; STO_MICROMIPS, alone or with STO_MIPS_PIC
                 if machine == 8 and ((other & 0xf0) == 0xf0 or (other & 0xc0) == 0x80):
                     compressed.add(value & mask)

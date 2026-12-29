@@ -30,6 +30,10 @@
  * register file as a lifter does, shared between ops, absent for a compare), under a rule
  * set drawn per block and with something in the hart's flag words already; the flag words
  * (cpu->fp.acc, last, res) must agree too.
+ * Level V runs level B's blocks with V-profile ops among them (section 7.9): every
+ * operation on the slots the other register accesses use, so that deferred and
+ * overwritten PUTs and forwarded GETs meet them, and what calls C (which spoils the host's
+ * vector registers, spoil_vectors) comes between two uses of a slot.
  *
  *   test_jitdiff [blocks [seed]]     (default 3000 blocks, seed 1; meson compile -C build jitdiff-soak
  *                                     runs many more)
@@ -127,8 +131,29 @@ typedef struct ev { uint32_t kind, id; uint64_t a, b, h, t; } ev;   /* t: the cl
 static ev       events[MAX_EV];
 static unsigned n_ev;
 
+/* What any C function may do to the host's vector registers, and few do: other values in every
+ * one a call does not keep. Native V ops hold register file slots there. */
+static void spoil_vectors(void)
+{
+#if defined(__x86_64__)
+#define R(n) "pcmpeqd %%xmm" #n ", %%xmm" #n "\n\t"
+    __asm__ volatile(R(0) R(1) R(2) R(3) R(4) R(5) R(6) R(7) R(8) R(9) R(10) R(11) R(12) R(13) R(14) R(15)
+                     ::: "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9",
+                     "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+#undef R
+#elif defined(__aarch64__)
+#define R(n) "movi v" #n ".16b, #255\n\t"
+    __asm__ volatile(R(0) R(1) R(2) R(3) R(4) R(5) R(6) R(7) R(16) R(17) R(18) R(19) R(20) R(21) R(22) R(23)
+                     R(24) R(25) R(26) R(27) R(28) R(29) R(30) R(31)
+                     ::: "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20",
+                     "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+#undef R
+#endif
+}
+
 static void log_ev(uint32_t kind, uint32_t id, uint64_t a, uint64_t b)
 {
+    spoil_vectors();
     /* the time as a reader in the core sees it: a shadow brought up to the hart's cycles
      * first (native code leaves it behind, sched.h; uam_machine_time_sync) */
     if (cnode.cycles)
@@ -178,6 +203,7 @@ static const uam_device_ops dev_ops = {
 static uint64_t h_pure(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)env; (void)c; (void)st;
+    spoil_vectors();
     return a * 3 + b;
 }
 static uint64_t h_reads(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
@@ -282,6 +308,7 @@ typedef struct outcome {
 } outcome;
 
 static state start;      /* the state every run of the current block starts from */
+static bool  vops;       /* level V: blocks hold V ops (gen_vop) */
 static bool  fops;       /* level F, TF: blocks hold F ops (gen_fop) */
 static unsigned long f_ops, f_declined;   /* F ops generated; blocks the JIT declined there */
 static bool  with_mem;   /* level A blocks touch no memory: skip RAM copies */
@@ -434,7 +461,7 @@ static uam_block *clone_block(const uam_block *s)
 static bool verify_block(const uam_block *blk, char *err, size_t n)
 {
     uam_verify_ctx vc = { .regfile_size = REGFILE, .helpers = &test_isa.helpers,
-                          .profiles = UAM_PROFILE_F };
+                          .profiles = UAM_PROFILE_F | UAM_PROFILE_V };
     return uam_verify(blk, &vc, err, n);
 }
 
@@ -453,7 +480,7 @@ static int diff_block(const uam_block *raw, bool verbose)
     }
     uam_jit_compile(ex.jit, b0);
     uam_jit_compile(ex.jit, b1);
-    if (fops)   /* level F, TF: an F op never makes the JIT decline a block */
+    if (fops || vops)   /* level F, TF, V: neither kind of op makes the JIT decline a block */
         f_declined += (b0->backend == UAM_JIT_INTERP) + (b1->backend == UAM_JIT_INTERP);
     run_one(b0, false, false, &ref);
     for (int v = V_INTERP_OPT; v < V__COUNT && !bad; v++) {
@@ -1237,11 +1264,38 @@ static uam_ref exit_target(gen *g)
 
 static void gen_fop(gen *g);
 
+/* A V op: any operation, width, immediate, on any slots (the result not in an address
+ * slot), its summary kept as a value or not asked for. */
+static void gen_vop(gen *g)
+{
+    uam_vop_op op;
+    unsigned w, imm;
+    do {
+        op = (uam_vop_op)rn(UAM_V__COUNT);
+        w = widths[1 + rn(4)];
+    } while (!(uam_vopinfo_table[op].widths & w / 8));
+    do
+        imm = chance(50) ? 0 : rn(64);
+    while (!uam_vop_imm_ok(op, w, imm));
+    const uam_vopinfo *vi = &uam_vopinfo_table[op];
+    uint32_t s[4] = { 0 };
+    for (unsigned k = 0; k <= vi->n_src; k++)
+        s[k] = 16 * (chance(70) ? rn(2) + 4 * rn(2) : rn(k ? REGFILE / 16 : ADDR_SLOTS / 16));
+    const uam_ref sum = uam_vop(g->b, op, w, imm, s[0], s[1], s[2], s[3], vi->summary && chance(60));
+    if (!uam_ref_is_none(sum))
+        add_temp(g, 32, sum);
+    g->put_seen = true;
+}
+
 /* One op that cannot fault. */
 static void gen_safe(gen *g)
 {
     if (fops && chance(30)) {
         gen_fop(g);
+        return;
+    }
+    if (vops && chance(45)) {
+        gen_vop(g);
         return;
     }
     unsigned r = rn(20);
@@ -1552,17 +1606,18 @@ static void f_end(const char *lv)
     start.fp_acc = start.fp_last = start.fp_res = 0;
 }
 
-static void level_b(unsigned n, uint64_t seed, bool f)
+static void level_b(unsigned n, uint64_t seed, bool f, bool v)
 {
     uam_builder b32, b64;
     uam_builder_init(&b32, 32);
     uam_builder_init(&b64, 64);
     with_mem = true;
     fops = f;
-    const char *const lv = f ? "F" : "B";
+    vops = v;
+    const char *const lv = f ? "F" : v ? "V" : "B";
     unsigned made = 0, runs = 0;
     for (unsigned i = 0; i < n && failures < 5; i++) {
-        rng_state = seed * (f ? 0xD6E8FEB86659FD93ULL : 0x9E3779B97F4A7C15ULL) + i + 1;
+        rng_state = seed * (f ? 0xD6E8FEB86659FD93ULL : v ? 0xA0761D6478BD642FULL : 0x9E3779B97F4A7C15ULL) + i + 1;
         unsigned aw = chance(50) ? 32 : 64;
         uam_block *raw = gen_block(aw == 32 ? &b32 : &b64, aw);
         char err[256];
@@ -1609,6 +1664,15 @@ static void level_b(unsigned n, uint64_t seed, bool f)
     uam_builder_free(&b64);
     if (f)
         f_end(lv);
+    if (v) {
+        checks++;
+        if (f_declined) {
+            failures++;
+            fprintf(stderr, "FAIL level V: the JIT declined %lu blocks\n", f_declined);
+        }
+        f_declined = 0;
+    }
+    vops = false;
     printf("test_jitdiff: level %s: %u random blocks, %u start states, seed %llu\n", lv, made,
            runs, (unsigned long long)seed);
 }
@@ -2417,8 +2481,9 @@ int main(int argc, char **argv)
     level_d();
     level_priv();
     level_links();
-    level_b(n, seed, false);
-    level_b(n / 3, seed, true);
+    level_b(n, seed, false, false);
+    level_b(n / 3, seed, true, false);
+    level_b(n / 3, seed, false, true);
     uam_exec_fini(&ex);
     printf("test_jitdiff: %d/%d checks passed\n", checks - failures, checks);
     level_time(n, seed);

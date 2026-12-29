@@ -1,0 +1,2 @@
+# test_gfx_index: the scene's colour and depth surfaces
+hills f00367c75fa0155e 2ae12b9491515235

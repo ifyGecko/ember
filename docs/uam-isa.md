@@ -36,9 +36,9 @@ IR fits into the rest of the emulator.
 
 ### Non-goals (v0.1)
 
-- Vectors. SIMD forms are lifted through `HELPER`; a `V` (vector / 128-bit) profile is not
-  defined (§11). Scalar floating point is the `F` profile (§7.8) on the ISAs that declare it,
-  and a helper elsewhere.
+- Vectors in the base set, and vectors of floats at all. Integer lanes in 128-bit registers are
+  the `V` profile (§7.9) and scalar floating point the `F` profile (§7.8), on the ISAs that
+  declare them; elsewhere, and for lanes of floats that are not one F op each, a `HELPER`.
 - Cycle accuracy. The IR models architectural behaviour, not pipelines.
 
 ---
@@ -84,8 +84,8 @@ be the same as running the loop.
 
 ### 3.1 Widths
 
-Every value is a fixed-width bit-vector. Legal widths are **1, 8, 16, 32 and 64 bits**. Width 128
-is reserved for the `V` profile.
+Every value is a fixed-width bit-vector. Legal widths are **1, 8, 16, 32 and 64 bits**. There
+are no 128-bit values: the `V` profile (§7.9) works on 128-bit slots of the register file.
 
 - Width **1** is the boolean type. Comparisons and flag ops produce it, and `SELECT`, guards and
   `EXIT` consume it.
@@ -104,6 +104,11 @@ Each ISA module publishes a table of the registers it keeps in the register file
 names for trace printing (the gdb stub has its own, `uam_gdb_arch`). The IR itself only sees offsets.
 Hardwired registers such as RISC-V `x0` are the lifter's job: `GET x0` is replaced by the
 immediate 0, and writes to `x0` are dropped.
+
+An ISA may ask for bytes behind its register file (`uam_isa.regfile_scratch`) that `GET`, `PUT`
+and `VOP` reach as well: a place for what one instruction needs between its ops, a V op's
+constant operand for example. They are no state. No snapshot, digest or register view has them,
+and an instruction reads there only what it wrote.
 
 ### 3.3 Operands
 
@@ -175,6 +180,7 @@ Ops that accept a guard: `PUT, LD, ST, AMO, CAS, SYSRD, SYSWR, HELPER (effectful
 | Time | `COST` (only on blocks of a hart that charges costs on a cycle clock, §7.3) | 1 |
 | Instrumentation | `COV CMPLOG FRAME` (inserted by passes only, §7.5, §7.6, §7.7) | 3 |
 | **Total, base set** | | **51** (48 + 3) |
+| Profile V (§7.9, §11) | `VOP` (one opcode, 56 operations; only in blocks of an ISA that declares V) | 1 |
 | Profile F (§7.8, §11) | `FADD FSUB FMUL FDIV FSQRT FMA FCVT FTOI FFROMI FCMP FCLASS FENV` (only in blocks of an ISA that declares F) | 12 |
 
 Some opcodes are left out on purpose. `NOT`, `NEG`, `MOV`, `SGT`/`UGT`, `ROTL`, `MULHSU`, and
@@ -363,7 +369,8 @@ T-state whose change the sample sees).
   reservation is cleared.
 - A reservation is not snooped. With several processors it is dropped at the end of each
   scheduling slice, so a store-conditional may always fail; stores from devices do not clear
-  it. The ISA's exception and interrupt entry and return clear it.
+  it, unless the device says so (`uam_space_break_reservations`, `uam/space.h`). The ISA's
+  exception and interrupt entry and return clear it.
 
 Guest conventions differ (RISC-V `sc` writes 0 on success). Lifters invert as needed.
 
@@ -496,7 +503,8 @@ hist[depth-1..1] = hist[depth-2..0]; hist[0] = B
 rotl(v, r) = ((v << r) | (v >> (bits - r))) & mask      // 32-bit arithmetic
 ```
 
-`A` and `B` are 32-bit immediates chosen when the block is translated. The history shape
+`A` and `B` are 32-bit immediates chosen when the block is translated (the `A` of a split
+`COV`, below, is a pc of the block's address width). The history shape
 (`depth`, `rot`, `bits`, set with `uam_cov_state_init` and checked by
 `uam_exec_set_coverage`) and `mask` are fixed while coverage is on: the JIT compiles the
 shape in (the default shape costs exactly what the one-predecessor op always did), and
@@ -675,6 +683,117 @@ otherwise (`src/exec/jit_x86.c`); what a block computes is the same either way. 
 that does not know the F ops declines a block that holds one, which then runs on the
 interpreter.
 
+### 7.9 The V profile: integer lanes in the register file
+
+`VOP` computes on 128-bit **slots of the register file**. A slot is 16 bytes at an offset that
+is a multiple of 16, below 4096, and is one little-endian 128-bit integer, the way an x86 XMM
+register and a PowerPC vector register lie there. The operands and the result are slots, not
+temporaries:
+
+| Field | |
+|---|---|
+| `W` | the lane width, 8 to 64 |
+| `flags` | the operation (`uam_vop_op`) in bits 0 to 7, its immediate in bits 8 to 15 |
+| `aux` | four slot numbers (offset / 16), a byte each: `d`, `a`, `b`, `c` from bit 0 on; 0 for those the operation does not read |
+| `dst` | none, or the operation's 32-bit summary |
+| `guard`, `a`, `b`, `c` | none |
+
+**Order.** A `VOP` reads its sources whole, then writes `d`, which may be one of them, and
+touches no other byte of the register file. It never faults. It is an effect at its place in the
+block, as a `PUT` is: it counts as one for the commit rule (§8.5), a `GET` of the slot before
+and after it reads the value before and after it, and it is never removed, merged or folded.
+The optimizer forgets what it knew of `d`'s bytes, and the JIT brings the register writes it
+has deferred to `a`, `b` and `c` to the register file first. A machine that stops at an
+`IMARK` or takes a fault finds the slots as every instruction before it left them.
+
+**Numbering.** Lanes and bytes are numbered from the most significant end of the slot, 0
+first, as PowerPC numbers its elements. An ISA that counts from the other end converts the
+number, or swaps even for odd and high for low, when it lifts.
+
+**Operations.** `x`, `y`, `z` are the same lane of `a`, `b`, `c`. Results are cut to the lane
+unless it says otherwise; *limited* is replaced by the nearest value the lane can hold.
+
+| Operation | Lanes | Result |
+|---|---|---|
+| `and` `andc` `or` `xor` `nor` | 64 | `x & y`, `x & ~y`, `x \| y`, `x ^ y`, `~(x \| y)` |
+| `sel` | 64 | `y`'s bit where `z`'s is 1, else `x`'s |
+| `add` `sub` | 8-64 | the sum, the difference |
+| `addus` `addss` `subus` `subss` | 8-64 | the same, limited as unsigned (`us`) or signed (`ss`) numbers; summary S |
+| `addc` `subc` | 8-64 | 1 or 0: the carry out of `x + y`, and of `x + ~y + 1` (1 if `x >= y`) |
+| `avgu` `avgs` | 8-64 | `(x + y + 1) >> 1`, the sum exact, unsigned or signed |
+| `minu` `mins` `maxu` `maxs` | 8-64 | the lesser, the greater |
+| `absdu` | 8-64 | the greater less the lesser, unsigned |
+| `cmpeq` `cmpgtu` `cmpgts` | 8-64 | all ones if equal, greater unsigned, greater signed, else 0; summary C |
+| `shl` `shr` `sar` | 8-64 | `x` shifted by the count `y`: as `SHL`, `LSHR` and `ASHR` (§7.1), `W` or more giving 0 or the sign; with the immediate `UAM_V_MODULO` by `y mod W`, with `UAM_V_MODULO_2W` by `y mod 2W`, with `UAM_V_NEGATED_2W` by `-y mod 2W` |
+| `rotl` | 8-64 | `x` rotated left by `y mod W` |
+| `shli` `shri` `sari` `rotli` | 8-64 | the same by the immediate, below `W` |
+| `bshl` `bshr` | 8 | the whole slot shifted by 0 to 15 bytes, zeros in |
+| `concat` | 8 | 16 bytes from byte `imm` (0 to 15) of `a` followed by `b` |
+| `splat` | 8-64 | lane `imm` of `a` in every lane |
+| `perm` | 8 | of the 32 bytes of `a` followed by `b`, the one the low five bits of `z` number. With the immediate `UAM_V_CONSTANTS` a `z` from 0x80 up stands for a byte itself: 0 below 0xC0, 0xFF below 0xE0, else 0x80 |
+| `mergeh` `mergel` | 8-64 | the lanes of `a`'s and `b`'s upper (lower) halves in turn, `a`'s first |
+| `pack` | 16-64 | `a`'s lanes, then `b`'s, in `W / 2` bits: the low half |
+| `packuu` `packsu` `packss` | 16-64 | the same, limited: from unsigned to unsigned, signed to unsigned, signed to signed; summary S |
+| `unpackh` `unpackl` | 8-32 | the lanes of `a`'s upper (lower) half, sign-extended to `2W` bits |
+| `mul` `muladd` | 8-64 | `x * y`, `x * y + z`, the low `W` bits |
+| `muleu` `mules` `mulou` `mulos` | 8-32 | the whole products, in `2W` bits, of the even lanes (0, 2, ...) or the odd ones, unsigned or signed |
+| `mulaeu` `mulaes` `mulaou` `mulaos` | 8-32 | the same products, each plus `c`'s lane of `2W` bits there, cut to `2W` bits |
+| `msum` | 8, 16 | in each 32 bits: `c`'s plus the products of `a`'s and `b`'s lanes there. The immediate: `a` and `c` signed (`UAM_V_A_SIGNED`), `b` signed (`UAM_V_B_SIGNED`), the exact sum limited, as signed as `a` (`UAM_V_SATURATE`), rather than cut; summary S |
+
+**Summary.** An op that asks for it defines `dst`, 32 bits. S: `UAM_V_SATURATED` (1) if any
+lane was limited, else 0, made to be ORed into a sticky flag (PowerPC: into the VSCR, whose
+SAT is that bit). C: `UAM_V_ALL` (1) if every bit of the result is 1, `UAM_V_NONE` (2) if none
+is, else 0 (PowerPC: CR6). An op not asked for one computes the same slot.
+
+**Memory.** There is no 128-bit access. `uam_vld` and `uam_vst` (`ir.h`) emit two 64-bit `LD`s or
+`ST`s and the `PUT`s or `GET`s of the slot's halves, so that every rule of §6 (faults, order,
+byte order, watchpoints, bus timing) is that of ops which already exist. A load writes the
+slot after both accesses.
+
+**Why slots and not 128-bit values.** Values of 128 bits would want a second register class in
+both JITs' allocators, two words a temporary in the interpreter and in everything that walks
+temporaries, and a bridge for them at every call, for an op that in the common case reads its
+operands from the register file and writes its result there. Measured on PowerPC, what the helper
+cost was the way to it (the call through the ABI, the instruction word decoded again, VSCR and
+CR6 read and written through the state's accessors): an op that names its slots is a direct call
+of a function that does the one operation, without any new kind of value. The IR also says enough
+for a code generator to keep slots in host registers within a block, so that a chain of ops need
+not wait on the store of the one before; both JITs' do (`src/exec/jit_vop.c`).
+
+**V op or base IR.** A lifter should use the V op wherever there is one, also for what a few
+64-bit ops on the two halves would do (logic, modulo sums, merges): it is one host instruction or
+two where the code generator has them and one call in the interpreter. Base IR remains for what
+moves between slots and temporaries, loads and stores first of all. A slot written as two halves
+and then read as a whole costs a host that loads 16 bytes a failed store forwarding, unless its
+code generator loads such a slot by halves, as both do.
+
+**No floats.** AltiVec's float lanes have rules of their own (NaN choice, flush of subnormals by
+VSCR[NJ], no flags), which neither an F op nor a host instruction gives alone; they are a helper's.
+
+**Passes.** A pass that walks register accesses must take a `VOP`'s slots into account
+(`uam_vop_slot`), which is why a pass has to declare that it knows the profile (§11). The passes
+ember ships look at `IMARK`s, `EXIT`s and scalar compares only; a `cmpeq` of lanes is not logged.
+
+**Backends.** One function per operation and lane width in portable C (`src/exec/vop.c`) is the
+definition. The interpreter calls it, and so do both JITs, directly, with the addresses of the
+slots and the immediate, where they have no host instructions for the operation. The AArch64 JIT
+has them for every one (`src/exec/jit_a64_vop.c`: Advanced SIMD, which every AArch64 host has),
+the x86-64 JIT for nearly all (`src/exec/jit_x86_vop.c`), by what the host offers:
+
+| Host | Operations that become native with it |
+|---|---|
+| SSE2 (every x86-64) | all but the ones below |
+| SSSE3 | `perm`; `shl`, `shr`, `sar`, `rotl` of 8- and 16-bit lanes |
+| SSE4.1, SSE4.2 | none; shorter code for minimum, maximum, 64-bit compares, 32-bit products and `packsu` |
+| AVX2 | `shl`, `shr`, `sar`, `rotl` of 32- and 64-bit lanes |
+| never | `msum` of 16-bit lanes with one of `a` and `b` signed, and of 8-bit lanes with only `b` signed and the sum limited |
+
+`UAM_JIT_VNATIVE=N` in the environment lowers the level (0 none, 1 SSE2, 2 SSSE3, 3 SSE4.1,
+4 SSE4.2, 5 AVX2; on AArch64 0 or 1) and `UAM_JIT_BASELINE=1` makes it SSE2, for the tests; what a block computes is
+the same at every level. The native code keeps the slots it uses in host registers from one V op
+to the next and stores every result at once, so the register file is never behind. A block with a
+`VOP` is not a wait loop to skip (`spin.c`).
+
 ---
 
 ## 8. Block well-formedness
@@ -688,7 +807,7 @@ The verifier (run on every lifted block unless disabled with `--no-verify`) enfo
 3. **Widths.** Operand and result widths follow §7. Immediates fit their width.
 4. **Register bounds.** `GET`/`PUT` stay inside the register file.
 5. **Commit rule (precise exceptions).** Within one instruction (from one `IMARK` to the next),
-   no `PUT` may come before an op that can fault: `LD`, `ST`, `AMO`, `CAS`, `SYSRD`, `SYSWR`,
+   no `PUT` or `VOP` may come before an op that can fault: `LD`, `ST`, `AMO`, `CAS`, `SYSRD`, `SYSWR`,
    `TRAP`, or a `MAY_FAULT` helper. In other words, an instruction does all of its checks into
    temporaries first, then commits register writes. A fault therefore always leaves the register
    file exactly as it was before the faulting instruction, so rollback costs nothing. (Partially
@@ -723,7 +842,10 @@ The verifier (run on every lifted block unless disabled with `--no-verify`) enfo
     guard and no `flags`, only the aux bits its op takes (`RF32` at width 64 only; `WIDEN`
     with `RF32`, or on an `FCVT` of width 64; not `REPORT` and `REPORT_OR` together), the
     operands and the result width of the table in §7.8, an environment of 32 bits; an `FENV`
-    is directly followed by an `FMA` and every `FMA` directly follows an `FENV`.
+    is directly followed by an `FMA` and every `FMA` directly follows an `FENV`. A `VOP` (§7.9)
+    has an operation of the table at a lane width it has, an immediate in its range, its slots
+    inside the register file and the unread ones 0, no guard and no operands, and a
+    destination, of 32 bits, only where the operation has a summary.
 14. **Access offsets.** An `LD` or `ST` with a nonzero `aux` (an offset, §6.2) is refused in a
     block not built with bus timing, on a store-conditional, and where the offset is not
     below its instruction's static cost plus the `COST`s that can run after it up to the next
@@ -887,7 +1009,7 @@ all are ISA-neutral and unused by ISAs that do not need them.
   whose translation stopped at a fetch that failed (MIPS `TLBWI`/`TLBWR`). Such an
   ISA reports in `uam_xlate.page_shift` the size of every mapping larger than a page, so
   that a large page goes whole (x86-64 `INVLPG`; MIPS `TLBWI`/`TLBWR` of 4 KiB pages, larger ones use
-  the full call; PowerPC `tlbie`; ARM's TLB maintenance by MVA). An answer that came from
+  the full call; PowerPC `tlbie`, at 64 bits for each segment that maps the page; ARM's TLB maintenance by MVA). An answer that came from
   the processor's registers alone (a TLB or protection unit held in registers, translation
   switched off) is also marked `regs_only`; one that read a table in guest memory is not.
   A snapshot restore puts memory back without the guest having said that a mapping
@@ -927,7 +1049,7 @@ all are ISA-neutral and unused by ISAs that do not need them.
   or one with translation off of scope 17; a segment register written with a new value
   changes its scope alone (its software-TLB entries that did not come from a BAT go too),
   one written with the value it holds changes nothing; BAT and SDR1 writes, `tlbia`,
-  reset and restore stay full changes. Book E keeps nothing.
+  reset and restore stay full changes. Book E keeps nothing, nor does 64-bit PowerPC.
   x86 keeps global pages: an answer whose leaf has G, with CR4.PGE set, is of its
   region's scope (the 1 GiB of `va >> 30` under 4-level and PAE paging, the 4 MiB of
   `va >> 22` under 32-bit paging; the first 64 regions seen get scopes 1..64), every other
@@ -1027,7 +1149,7 @@ ARM needed no new IR; these are conventions of its lifter (`isa/arm`).
   taken at such a boundary (the IT state goes to SPSR, as on the hardware). A pc set from
   outside the guest (`isa->pc_moved`) ends it.
 
-## 10c. Condition register fields and lift-time privilege (32-bit PowerPC)
+## 10c. Condition register fields and lift-time privilege (PowerPC, 32- and 64-bit)
 
 PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32`).
 
@@ -1053,6 +1175,48 @@ PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32
   helper).
 - **No delay slots, no IT state**: every branch ends its block with guarded `EXIT`s;
   `bc` decrements CTR with a `PUT` before them.
+- **Vector registers as pairs of doublewords** (`isa/ppc32/ppc_vec.c`). A
+  vector register is a 128-bit little-endian integer in the register file, as an x86 XMM
+  register is, so the architecture's byte element k lies at offset 15 - k. The loads and
+  stores, the splats of immediates, `lvsl`/`lvsr` and the VSCR moves are 64-bit `GET`/`PUT`/`LD`/`ST` and pure ops on the two halves. An element
+  load or store shifts by the address's place in its quadword: a shift of 64 or more gives
+  0, so each half takes one shift and nothing is tested. MSR[VEC] is in `cpu->priv`, as
+  MSR[FP] is. The descriptors differ in where the registers lie and in the width of an
+  effective address, which in a 64-bit processor's 32-bit mode has a zero high half.
+- **Vector integer arithmetic: one V op each** (§7.9; the table is in `isa/ppc32/ppc_vec.h`):
+  the logical instructions and `vsel`, the sums and differences, modulo and saturating, the
+  carries (`vaddcuw`, `vsubcuw`), averages, minimum, maximum, the compares, and the shifts and
+  rotates by element, modulo the width. `vsl`, `vsr`, `vslo` and `vsro` are pure ops that shift
+  the two halves as one 128-bit integer. A saturating op's summary is ORed into the VSCR, a recording compare's
+  gives CR6. For `vsl` and `vsr` the architecture leaves the result undefined
+  unless every byte of vB has the same three low bits; here the last byte's always count.
+- **Vector permutes, packs and multiplies: the same.** One V op each: `vperm`, `vsldoi`,
+  `vsplt*` of an element, the merges, the packs, the unpacks of signed elements, the even and
+  odd multiplies, `vmladduhm` and the multiply-sums. One `HELPER` with the instruction word
+  (`isa/ppc32/ppc_vec_ops.c`, plain integer C), which reads and writes the vector registers and
+  the VSCR itself: what no V op is, the pixel packs and unpacks, the sums across and
+  `vmhaddshs`, `vmhraddshs`. A sum is exact until it is whole; only then does it saturate or
+  wrap.
+- **Vector floating point: the helper, on the software floating-point core**
+  (`isa/ppc32/ppc_vec_fp.c`), not F ops: an F op's flags end up in the FPSCR, which no vector
+  instruction may touch. Four binary32 elements, rounded to nearest, nothing raised but
+  VSCR[SAT] by the conversions to integers. `vmaddfp` and `vnmsubfp` round once. A NaN operand
+  is the result, quieted, vA's before vB's before vC's (vB is the addend); an invalid operation
+  gives 0x7FC00000. With VSCR[NJ] set a denormal operand is a zero of its sign, and so is a
+  result below 2^-126 before rounding. The editions of the manual differ on whether `vrfip` and
+  `vrfim` flush their operand; they do here, as its general rule has it. -2^31 converts to a
+  signed word without SAT, being in range.
+- **The estimates are ember's own definition**, one value on every host, where the architecture
+  only bounds the error: `vrefp` is the correctly rounded 1/x; `vrsqrtefp` the correctly
+  rounded reciprocal of the correctly rounded square root, within 1.5 units in the last place;
+  `vexptefp` the correctly rounded 2^x and `vlogefp` the correctly rounded log2(x), from the
+  core's 80-bit functions (every operand was checked: none lies near enough to a tie for their
+  error to matter). NJ applies as to the arithmetic. A processor's own estimates are coarser
+  and differ from these, so a guest that depends on their exact bits does too.
+- **Unaligned vector loads and stores** (`UAM_PPC_EXTRA_VLX`). `lvlx` and `lvrx` load the
+  aligned quadword and shift it as one 128-bit integer, `lvrx` of an aligned address under a
+  false guard, since it accesses nothing. `stvlx` and `stvrx` are guarded `ST`s of 1, 2, 4 and 8
+  bytes, one for each bit of the number of bytes, so that no byte beside them is written.
 
 ## 10d. Two address spaces and registers in memory (8-bit AVR)
 
@@ -1357,6 +1521,65 @@ lifter, the optimiser and each backend. A JIT needs nothing from the module: eve
 a call of the core on both hosts, and the x86-64 JIT's host instructions apply only to ops
 that report nothing (REDESIGN 20.4).
 
+## 10m. Registers of 128 bits and nothing else (SPU)
+
+These are conventions of its lifter (`isa/spu`), whose references
+are to the SPU ISA document, Version 1.2.
+
+- **A register is a slot of the V profile** (7.9), one 128-bit little-endian integer in the
+  register file as PowerPC's vector registers are (10c), and an instruction on elements is a V op,
+  or two or three. The counts of its shifts are `shl`, `shr` and `sar`'s modulo twice the element's
+  width, for the right shifts ("rotate and mask") negated first, and `shufb` is `perm` with
+  `UAM_V_CONSTANTS`. A V op's operand that is an immediate, and what `mpyh` has between its ops,
+  is in a scratch slot behind the register file (`regfile_scratch`, 3.2).
+- **The rest is lifted on the register's two 64-bit halves** (the `sv_` functions of `spu_lift.c`):
+  loads and stores, constants, the insertion controls (`cbd` to `cdx`, shifts by the address), sums
+  with a carry in (`addx`, `cgx`, `sfx`, `bgx`: a carry out is the majority of the top bits), `clz`,
+  `cntb`, `sumb`, the masks and gathered bits (`fsm*`, `gb*`: a multiplication copies or collects
+  the bits), and the shifts of the quadword by a register, where the IR's rule that a count of 64 or
+  more gives 0 makes a 128-bit shift three shifts a half without a test. So are the compares of
+  words: the left half of one is two `EQ`, `SLT` or `ULT` and a `SELECT` each, which the compare
+  pass (7.6) sees.
+- **Logic, and sums with an immediate, follow their operands**: V ops where one of the same block
+  left an operand, else ops on the halves. They are a program's counters, addresses and tests as
+  well as parts of a computation, and a value that changes sides goes through memory
+  ([`jit-perf.md`](jit-perf.md), "The SPU").
+- **Single precision is a helper** (`spu_fp.c`), not F ops: it is no IEEE arithmetic
+  (exponent 255 is an ordinary one, denormal operands and results are 0, results are cut), and
+  its flags are kept per element in the FPSCR, which one accumulator could not tell apart. The
+  helper computes the four elements on `uam_fpxr_*` (`src/fp/fp_xr.c`, integers only) and ORs
+  their flags into the FPSCR itself; `fscrrd` and `fscrwr` are IR, with a mask for the bits that
+  exist. The compares and conversions, though they raise nothing, are the helper's too.
+- **Double precision is another** (`spu.fp64`), on the shared core's binary64 (`uam/fp.h`) with
+  a rounding mode of each doubleword's own. It is IEEE 754's but for denormal operands, which
+  read as zeros with a flag, and NaN results, always the default NaN with one. The compares and
+  `dftsv`, optional in the ISA, are in models with `UAM_SPU_OPT_DFCMP` and invalid without.
+- **The estimates are ember's own definition** where the document leaves them open. It fixes
+  the form of the result of `frest` and `frsqest` (a base of 13 bits, a step of 10), what `fi`
+  computes from it, and the accuracy after one step of Newton-Raphson; it prints no table.
+  Each of the 32 (for the root 64) entries is the line with the least largest error over its
+  part of the range, but one that the document's text for zeros pins down. An estimate of a
+  zero is 0x7FFFFFFF (`frest`, for either sign) or the table's entry with exponent 255
+  (`frsqest`); a reciprocal below the format is 0.
+- **Addresses and the pc are taken modulo the local store** by `AND` with a constant, so no
+  access faults or crosses a page.
+- **A channel instruction is a helper, an `EXIT` and a `WAIT`** (`spu_chan.c`). The helper does
+  an `rdch` or a `wrch` whole, registers included, or finds the channel's count 0 and only
+  notes the channel; a guarded `EXIT` goes on behind the instruction, and the `WAIT` that
+  follows names the instruction itself. `irq_wakeup` then asks the count, so a change of it
+  wakes the hart at the first point at which the run loop looks, the same in every run, and
+  the instruction is lifted and counted as any other each time it is attempted. Where the
+  channel map (CBEA Table 9-2) says that a channel never blocks, the block goes on; where it
+  says that the channel goes the other way, the instruction is a `TRAP`. `rchcnt` is the
+  helper alone.
+- **Stopping is waiting.** `stop` is a `SYSWR` and a `WAIT`; `irq_wakeup` says no until the hart
+  is started again. Halts and invalid instructions are `TRAP`s first.
+- **The interrupt's condition is a count**, that of channel 0. `irq_take` looks at it and at the
+  enable bit, `bisled` reads it with a `SYSRD`, and every change that can set it requests an
+  exit. Interrupted while it waits for a channel, the hart keeps that instruction's address.
+- **Single-step mode is a `code_key`**: its blocks are one instruction that begins with a
+  `SYSWR`, after which `irq_take` stops the hart.
+
 ## 11. Opcode numbering and extension profiles
 
 Opcode numbers are the order of the one table in `ir.h` (`UAM_OPCODES`); they appear in no
@@ -1369,13 +1592,13 @@ its lifter may emit (`uam_isa.profiles`), and a pass the ones it knows (`uam_pas
 |---|---|---|---|
 | **Base** | | `IMARK` to `COST` (§5) | every ISA, every backend |
 | **F**: scalar binary32 and binary64 floating point (§7.8) | `UAM_PROFILE_F`, ops `UAM_P_PROF_F` | `FADD` to `FENV`, appended after `COST` | declared by x86-64 (SSE), MIPS32 (CP1), PowerPC and Xtensa; the interpreter and both JITs run every op, the x86-64 JIT some as host instructions |
-| **V**: 128-bit and vector lanes | none yet | none | not defined |
+| **V**: integer lanes in 128-bit slots of the register file (§7.9) | `UAM_PROFILE_V`, op `UAM_P_PROF_V` | `VOP`, after `FENV` | declared by PowerPC with the vector facility (`uam_isa_ppc32v`, `uam_isa_ppc64`); the interpreter calls `vop.c`, and both JITs where they have no host instructions for the operation: the x86-64 one has them for nearly all, the AArch64 one for all |
 
 The verifier rejects an opcode at or above `UAM_OP__COUNT`, and an op of a profile the
 block's ISA did not declare. Sealing refuses a hart whose ISA declares a profile that a pass
 placed on it does not know (a `fit:` line naming the hart and the pass), and placing such a
 pass on a sealed world's hart is refused the same way. The interpreter knows every profile,
-and both JIT emitters every F op; a JIT emitter that lacks an op declines the block, which
+and both JIT emitters every F op and `VOP`; a JIT emitter that lacks an op declines the block, which
 the interpreter then runs.
 
 ---
@@ -1401,7 +1624,7 @@ The guard, if any, comes first in its own column, then the result, then the op.
 
 Each block starts with a `block 0x...: N guest insns, N ops, N temps` line. An `imark` shows
 `,cont` or `,break`, and `,cost=N` where it carries a static cost; an access with an offset
-ends with `{at=N}`. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W a, b, c {call|ret|eret}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one. An F op prints its operands up to the last present one and its aux bits by name (`t3:32  = fadd.64 t1, t2, t0 {rf32,report}`, `fma.64 t1, t2, t3 {neg=2}`, `ffromi.32 t1, _, t0 {i64,scale=-3}`).
+ends with `{at=N}`. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W a, b, c {call|ret|eret}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one. An F op prints its operands up to the last present one and its aux bits by name (`t3:32  = fadd.64 t1, t2, t0 {rf32,report}`, `fma.64 t1, t2, t3 {neg=2}`, `ffromi.32 t1, _, t0 {i64,scale=-3}`). A `VOP` prints its operation and its slots by their offsets, and an immediate that is not 0 (`t0:32  = vop.8 msum v[16] = v[32], v[48], v[64] {imm=5}`).
 Immediates below 10 are decimal and the rest hex. A register offset prints by name when the
 ISA's table has one of that width (`{reg+N}` otherwise), and a system register as `{sys 0xN}`.
 

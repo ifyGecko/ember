@@ -3,7 +3,8 @@
 contexts, and symbol names for the pc options (docs/fuzzing.md "Block coverage").
 
 BUILD is the build directory (its tests/firmware*/fuzztarget*.elf and tests/firmware/irqtarget.elf).
-  - On RV32, MIPS32 BE, ARM and PowerPC fuzz targets, --cov-blocks --cov-ngram 3
+  - On RV32, MIPS32 BE, ARM and PowerPC (32- and, where it
+    was built, 64-bit) fuzz targets, --cov-blocks --cov-ngram 3
     --cov-rotate: the map of every input is the same, byte for byte, with blocks cut at 32
     or 2 instructions, on the interpreter and the JIT (splits do not make blocks).
   - irqtarget (RV32, a timer interrupting a parser at a period the first input byte sets):
@@ -61,6 +62,12 @@ def main():
         # Splits: the map does not depend on where ember cuts blocks.
         targets = [("rv32-ref", "tests/firmware/fuzztarget.elf"), ("mips-ref", "tests/firmware-mips/fuzztarget-be.elf"),
                    ("arm-ref", "tests/firmware-arm/fuzztarget.elf"), ("ppc-ref", "tests/firmware-ppc/fuzztarget.elf")]
+        ppc64 = "tests/firmware-ppc64/fuzztarget-high.elf"      # pcs above 4 GiB
+        if os.path.exists(os.path.join(build, ppc64)):
+            targets.append(("ppc64-ref", ppc64))
+        spu = "tests/firmware-spu/fuzztarget.elf"
+        if os.path.exists(os.path.join(build, spu)):
+            targets.append(("spu-ref", spu))
         inputs = [b"hello", b"ok", b"Mabcdefgh", b"hello world, a longer input " * 3, b"FUZ?"]
         for board, rel in targets:
             fw = os.path.join(build, rel)
@@ -170,8 +177,9 @@ def main():
         for f in failures:
             print("cov_blocks_check: FAIL: " + f, file=sys.stderr)
         return 1
-    print("cov_blocks_check: block coverage by default; maps independent of block size (4 ISAs, "
-          "both backends) and of interrupt timing; ranges and symbols")
+    print("cov_blocks_check: block coverage by default; maps independent of block size (%s; "
+          "both backends) and of interrupt timing; ranges and symbols"
+          % ", ".join(b for b, _ in targets))
     return 0
 
 

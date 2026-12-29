@@ -476,7 +476,8 @@ static bool pass_misfit(const uam_cpu *cpu, const uam_pass *p, char *who, char *
     else
         snprintf(who, 200, "cpu%u", cpu->index);
     snprintf(other, 200, "pass %s", p->name ? p->name : "?");
-    snprintf(reason, 200, "profile %s not known", (unknown & UAM_PROFILE_F) ? "F" : "?");
+    snprintf(reason, 200, "profile %s not known",
+             (unknown & UAM_PROFILE_F) ? "F" : (unknown & UAM_PROFILE_V) ? "V" : "?");
     return true;
 }
 

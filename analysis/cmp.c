@@ -198,7 +198,8 @@ uam_status uam_cmp_pass_create(uam_cmp_pass **out)
     if (!cp)
         return UAM_ERR_NOMEM;
     cp->pass = (uam_pass){ .name = "compare", .run = cmp_run, .ctx = cp,
-                           .profiles = UAM_PROFILE_F };   /* FCMP is not logged (20.17) */
+                           .profiles = UAM_PROFILE_F | UAM_PROFILE_V };   /* FCMP is not logged
+                                       * (20.17), nor the compares of lanes */
     return UAM_OK;
 }
 

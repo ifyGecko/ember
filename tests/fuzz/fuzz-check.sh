@@ -16,9 +16,11 @@
 #     store), and a value one bit off (7-near) is not.
 # FUZZ_CHECK_NO_MAGIC=1: a target without the magic value (the PIC assembly one).
 # FUZZ_CHECK_ARGS: further runner options for every run (a board whose memory is all RAM
-# leaves a hole for the planted bad store with --ram).
+# leaves a hole for the planted bad store with --ram). FUZZ_CHECK_FAULT: the exception the
+# planted FAULTs end in, where it is not a store-fault (trap: the SPU's halts).
 set -eu
 
+fault=${FUZZ_CHECK_FAULT:-store-fault}
 run=$1
 board=$2
 fw=$3
@@ -27,16 +29,13 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Symbols from the ELF file, or for an image with no ELF from FIRMWARE.syms ("name hex").
 sym() {
-    # The name is the last field (MIPS adds a [MIPS16] / [MICROMIPS] column); code in
-    # those ISAs runs at the odd address (the ISA mode in pc bit 0), as Thumb's does.
-    if [ -f "$fw.syms" ]; then
-        v=$(awk -v n="$1" '$1 == n { print $2, 0; exit }' "$fw.syms")
-    else
-        v=$("${READELF:-readelf}" -sW "$fw" | awk -v n="$1" '$NF == n { print $2, ($0 ~ /\[(MIPS16|MICROMIPS)\]/); exit }')
+    if [ ! -f "$fw.syms" ]; then
+        sh "$(dirname "$0")/elf-sym.sh" "$fw" "$1"
+        return
     fi
+    v=$(awk -v n="$1" '$1 == n { print $2; exit }' "$fw.syms")
     [ -n "$v" ] || { echo "fuzz-check: no symbol $1 in $fw" >&2; exit 1; }
-    set -- $v
-    printf '0x%x\n' $(( 0x$1 | $2 ))   # readelf pads with zeros; the runner prints pcs without
+    printf '0x%x\n' "0x$v"   # the runner prints pcs without leading zeros
 }
 begin=$(sym fuzz_iteration)
 panic=$(sym fuzz_panic)
@@ -89,12 +88,12 @@ expect() {
     fi
 }
 expect 1-ok ok
-expect 2-store "crash-fault pc=0x[0-9a-f]* (store-fault"
+expect 2-store "crash-fault pc=0x[0-9a-f]* ($fault"
 expect 3-panic "crash-oracle pc=$panic"
 expect 4-loop timeout
 expect 5-ok ok
 if [ -z "${FUZZ_CHECK_NO_MAGIC:-}" ]; then
-    expect 6-magic "crash-fault pc=0x[0-9a-f]* (store-fault"
+    expect 6-magic "crash-fault pc=0x[0-9a-f]* ($fault"
     expect 7-near ok
     # its own bad store: another address (an 8-bit core's stores may share one helper's pc)
     p2=$(sed -n 's/^replay: 2-store: \(crash-fault [^)]*)\).*/\1/p' "$out")

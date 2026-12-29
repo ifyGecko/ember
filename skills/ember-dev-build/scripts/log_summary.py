@@ -34,7 +34,7 @@ Prints, in order:
      (pc=..., icount): shown with each event. --log-stamp prefixes are ignored.
 
 usage: log_summary.py [build/emu.log] [--isa mips|riscv|arm|x86|other] [--first 20] [--top 15]
-(default: from the project's run.sh ISA=; ppc, avr, avr32, pic, mcs51, m6502, z80 and xtensa
+(default: from the project's run.sh ISA=; ppc, ppc64, avr, avr32, pic, mcs51, m6502, z80 and xtensa
 are "other"; pic32 is mips)
 """
 import argparse

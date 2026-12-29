@@ -29,7 +29,7 @@ trap 'rm -rf "$tmp"' EXIT
 fail=0
 
 n=$(python3 "$here/mk_lists.py" "$fw" "$tmp")
-panic=$(printf '0x%x' "0x$("${READELF:-readelf}" -sW "$fw" | awk '$8 == "fuzz_panic" { print $2; exit }')")   # unpadded, as the runner prints pcs
+panic=$(sh "$here/elf-sym.sh" "$fw" fuzz_panic)
 
 # 1. A plain run: every site is where the list says.
 rc=0
@@ -54,7 +54,7 @@ for mode in interp jit jit-nochain; do
     esac
     rc=0
     # shellcheck disable=SC2086
-    "$run" -b "$board" $flags --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
+    "$run" -b "$board" ${FUZZ_CHECK_ARGS:-} $flags --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
         --cov-strict --fuzz-crash-pc "$panic" --fuzz-input uart0 --cov-out "$tmp/$mode.map" \
         --fuzz-replay "$tmp/in" "$fw" < /dev/null > "$tmp/$mode.raw" 2> "$tmp/$mode.err" || rc=$?
     grep '^replay: ' "$tmp/$mode.raw" | sed "s|$tmp/in/||" > "$tmp/$mode.out" || true
@@ -98,7 +98,7 @@ for scheme in "3 --cov-rotate" "8 --cov-rotate"; do
         esac
         rc=0
         # shellcheck disable=SC2086
-        "$run" -b "$board" $flags --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
+        "$run" -b "$board" ${FUZZ_CHECK_ARGS:-} $flags --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
             --cov-ngram $scheme --cov-strict --fuzz-crash-pc "$panic" --fuzz-input uart0 \
             --cov-out "$tmp/$tag-$mode.map" --fuzz-replay "$tmp/in" "$fw" \
             < /dev/null > "$tmp/$tag-$mode.raw" 2> "$tmp/$tag-$mode.err" || rc=$?
@@ -137,7 +137,7 @@ done
 # two agree here; the golden maps (test_cov_formats) cover the deeper histories.
 for scheme in 2 "3 --cov-rotate"; do
     # shellcheck disable=SC2086
-    "$run" -b "$board" --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
+    "$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
         --cov-ngram $scheme --cov-map-size 4096 --fuzz-input uart0 \
         --cov-out "$tmp/ok-n${scheme%% *}.map" --fuzz-replay "$tmp/in/1-ok" "$fw" \
         < /dev/null > /dev/null 2>&1 || true
@@ -148,20 +148,23 @@ if cmp -s "$tmp/ok-n2.map" "$tmp/ok-n3.map"; then
 fi
 
 # 2c. Two END markers (paired.uamb: fuzz_panic and trap_handler). Each ends an iteration
-# cleanly; an input that reaches neither runs out of budget.
+# cleanly; an input that reaches neither runs out of budget. Where a fault goes to no handler
+# (FUZZ_CHECK_NO_TRAPS) the store ends the run its own way.
+store=ok ends=23
+[ -z "${FUZZ_CHECK_NO_TRAPS:-}" ] || { store=crash-oracle ends=21; }
 rc=0
-"$run" -b "$board" --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/paired.uamb" \
+"$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/paired.uamb" \
     --fuzz-crash-exc none --fuzz-input uart0 --fuzz-iter-insns 100000 --fuzz-replay "$tmp/in" "$fw" \
     < /dev/null > "$tmp/ends.raw" 2> "$tmp/ends.err" || rc=$?
 grep '^replay: ' "$tmp/ends.raw" | sed "s|$tmp/in/||" > "$tmp/ends.out" || true
-if [ $rc -ne 23 ] || ! grep -q '^replay: 1-ok: timeout' "$tmp/ends.out" \
-   || ! grep -q '^replay: 2-store: ok' "$tmp/ends.out" || ! grep -q '^replay: 3-panic: ok' "$tmp/ends.out"; then
+if [ $rc -ne $ends ] || ! grep -q '^replay: 1-ok: timeout' "$tmp/ends.out" \
+   || ! grep -q "^replay: 2-store: $store" "$tmp/ends.out" || ! grep -q '^replay: 3-panic: ok' "$tmp/ends.out"; then
     echo "formats-check: $board: two END markers (exit $rc):" >&2
     cat "$tmp/ends.out" "$tmp/ends.err" >&2
     fail=1
 fi
 rc=0
-"$run" -b "$board" --cov-boundary "$tmp/paired.uamb" --fuzz-end 0x4 --fuzz-input uart0 \
+"$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --cov-boundary "$tmp/paired.uamb" --fuzz-end 0x4 --fuzz-input uart0 \
     --fuzz-replay "$tmp/in" "$fw" < /dev/null > /dev/null 2> "$tmp/conflict.err" || rc=$?
 if [ $rc -ne 2 ]; then
     echo "formats-check: $board: --fuzz-end with --cov-boundary was not refused (exit $rc)" >&2
@@ -174,12 +177,12 @@ cp "$tmp/in/1-ok" "$tmp/shm-in/1-ok"
 cp "$tmp/in/2-store" "$tmp/shm-in/2-store"
 printf 'okay' > "$tmp/shm-in/3-ok"
 for i in 1-ok 3-ok; do
-    "$run" -b "$board" --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
+    "$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
         --fuzz-input uart0 --cov-out "$tmp/shm-$i.map" --fuzz-replay "$tmp/shm-in/$i" "$fw" \
         < /dev/null > /dev/null 2>&1 || true
 done
 rc=0
-"$run" -b "$board" --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
+"$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
     --fuzz-input uart0 --cov-shm "$tmp/region" --cov-shm-ring 4 --fuzz-replay "$tmp/shm-in" "$fw" \
     < /dev/null > /dev/null 2> "$tmp/shm.err" || rc=$?
 # flags: SCHEME | N=2 (site model, no rotation)

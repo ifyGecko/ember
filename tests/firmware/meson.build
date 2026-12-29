@@ -4,7 +4,8 @@
 # harness on one), a machine that sleeps until console input comes (echotest.c), a
 # guest reading an 8042 keyboard controller (kbdtest.c), one moving windows at run time
 # (windowtest.c), one changing what is in a slot (slottest.c), one driving an I2C bus
-# (i2ctest.c), one an SPI bus (spitest.c) and one a disk (disktest.c).
+# (i2ctest.c), one an SPI bus (spitest.c), one a disk (disktest.c) and
+# one drawing with a 3D device (gfxtest.c).
 # Any riscv64 GCC works (rv64 toolchains build rv32 freestanding code fine).
 
 rv_prefixes = get_option('riscv_cross') != '' ? [get_option('riscv_cross')] : [
@@ -41,6 +42,14 @@ if have_rv
       depend_files: files('link.ld', '../fuzz/fuzztarget.h', '../smp/smp_test.h'),
       command: [rv_gcc, rv_flags, '@INPUT@', '-o', '@OUTPUT@'])}
   endforeach
+  # A guest of the tests' 3D device (boards/gfxtoy.h), with the library's instruction format.
+  fw_rv += {'gfxtest': custom_target('rv32-gfxtest',
+    output: 'gfxtest.elf',
+    input: files('start.S', 'gfxtest.c'),
+    depend_files: files('link.ld', '../boards/gfxtoy_regs.h', '../../include/uam/gfx_ir.h',
+                        '../../include/uam/gfx.h'),
+    command: [rv_gcc, rv_flags, '-I' + rv_dir / '../boards', '-I' + rv_dir / '../../include',
+              '@INPUT@', '-o', '@OUTPUT@'])}
   # The RV32 machines of the test boards of several machines (pair.h): the first machine's
   # side, and the second's.
   foreach name, defs : {'pairtest-a': [], 'pairtest-b': ['-DPAIR_SECOND']}

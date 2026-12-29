@@ -201,5 +201,9 @@ Generated both ways and compared with `cmp` (Ghidra 12.2, rizin 0.9.0):
   rebases) and ARM Thumb; for ARM, MIPS32 and PowerPC the lists differ in
   exactly the seven case blocks, which only Ghidra finds.
 
+On 64-bit PowerPC (ELFv2) both tools start a function at its local entry point, under its
+name, but the lists differ: Ghidra ends the flow at an `rfid`, where rizin reads on, and
+splits some loops differently. Each list passes `--cov-strict`.
+
 On AVR the two analysers split blocks differently (conditional skips), so
 the lists differ there.

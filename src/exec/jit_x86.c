@@ -46,6 +46,7 @@
 #include <string.h>
 #include "uam/fp.h"
 #include "uam/hot.h"
+#include "vop.h"
 
 /* ---- the compiler ------------------------------------------------------ */
 
@@ -1553,8 +1554,9 @@ static void fn_seq(uam_jit *j, const uam_block *blk, uint32_t i, const jit_fop *
  * INEXACT, rule 6 on the float operands, then fn_op_dir in that mode; where a rule fails,
  * the core's call, as the reference path makes it (saving the pool's caller-saved
  * registers around it, and counting it under uam_jit_fp_count). It clobbers rax, rcx, rdx,
- * r11 and xmm0..12, as the inline code does rax..r11 (no other native code uses an xmm
- * register). A block gives each op the call alone: the bytes it runs per op are few.
+ * r11 and xmm0..12, as the inline code does rax..r11 (the V ops', which alone keep values in
+ * xmm registers between ops, know that an F op takes them: jit_vop_after). A block gives
+ * each op the call alone: the bytes it runs per op are few.
  */
 static int fn_thunk(const uam_jit *j, const uam_insn *in)
 {
@@ -1803,6 +1805,33 @@ static __attribute__((noinline, cold)) void emit_fop(uam_jit *j, const uam_block
         mov_rr(j, rd, RAX);
 }
 
+/*
+ * A V op (docs/uam-isa.md section 7.9): host vector instructions (jit_x86_vop.c), or where
+ * the host has none for it a call of its function in vop.c on the addresses of its slots,
+ * fn(d, a, b, c, imm), and its summary, if it has one, into rd. No bridge, as an F op's call
+ * is none: nothing but the slots is touched and nothing fails. The arguments are no temps,
+ * so nothing is moved before they are written. Those the operation does not read are left as
+ * they are.
+ */
+static __attribute__((noinline, cold)) void emit_vop(uam_jit *j, const uam_insn *in, int rd)
+{
+    if (jit_vop_native(j, in, rd))
+        return;
+    static const int arg[4] = { RDI, RSI, RDX, RCX };
+    const uam_vopinfo *vi = &uam_vopinfo_table[uam_vop_kind(in)];
+    const uam_vop_entry *e = uam_vop_entry_of(in);
+    jit_ra_save(j, false);
+    for (unsigned k = 0; k <= vi->n_src; k++)
+        lea_disp(j, 64, arg[k], R15, (int32_t)uam_vop_slot(in, k));
+    if (vi->imm != UAM_VI_NONE)
+        mov_imm(j, R8, uam_vop_imm(in));
+    call_bridge_(j, (const void *)e->fn, e->name);
+    jit_ra_save(j, true);
+    jit_vop_called(j, in);
+    if (!uam_ref_is_none(in->dst))
+        mov_rr32(j, rd, RAX);
+}
+
 /* Store a block result into jc and jump to the epilogue. */
 static void set_res_pc(uam_jit *j, uint32_t kind, const uam_block *blk, uam_ref target, unsigned aw)
 {
@@ -1955,6 +1984,8 @@ static bool op_supported(const uam_jit *j, uam_opcode op)
     case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
     case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS: case UAM_OP_FENV:
         return true;   /* the F profile: calls of the core (emit_fop) */
+    case UAM_OP_VOP:
+        return true;   /* the V profile (emit_vop) */
     default:
         break;
     }
@@ -2430,11 +2461,16 @@ static bool emit_replays(uam_jit *j, const uam_block *blk, uint32_t i, unsigned 
 bool jit_host_compile(uam_jit *j, const uam_block *blk)
 {
     const unsigned aw = blk->addr_width;
+    j->v.active = false;
     for (uint32_t i = 0; i < blk->n_insn; i++) {
         uam_opcode op = (uam_opcode)blk->insn[i].op;
         if (!op_supported(j, op))
             return false;
+        if (op == UAM_OP_VOP)
+            j->v.active = true;
     }
+    if (j->v.active)
+        jit_vop_begin(j);
 
     /* prologue */
     jit_mark(j, MK_PROLOGUE, 0);
@@ -2473,8 +2509,11 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
         const unsigned W = in->width;
         const bool has_dst = !uam_ref_is_none(in->dst);
         j->cur_i = i;
-        if (j->dfr[i] || j->cold[i])
+        if (j->dfr[i] || j->cold[i]) {
+            if (j->v.active)
+                jit_vop_after(j, in);
             continue;                          /* replayed on the cold paths, if at all */
+        }
         j->fuse = jit_fusable(j, blk, i);
         jit_mark(j, MK_OP, i);
         /* the flags' value (jit_hf) is gone unless this op's template keeps it; a guard
@@ -2651,6 +2690,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             if (j->cyc)
                 cyc_after(j, fast || guarded);
             jit_ra_save(j, true);
+            if (j->v.active)
+                jit_vop_refill(j);
             ld_mem(j, rd, RBX, OFF(scratch));
             if (fast)
                 patch(j, done);
@@ -2741,6 +2782,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             if (j->cyc)
                 cyc_after(j, fast || guarded);
             jit_ra_save(j, true);
+            if (j->v.active)
+                jit_vop_refill(j);
             if (fast) {
                 patch(j, done);
                 patch(j, done_code);
@@ -2893,6 +2936,9 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
         case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS:
             emit_fop(j, blk, i, rd);
             break;
+        case UAM_OP_VOP:
+            emit_vop(j, in, rd);
+            break;
         case UAM_OP_FENV:   /* nothing: its FMA, right after it, reads its operand */
             break;
         default:
@@ -2911,6 +2957,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 patch(j, guard_skip);
             }
         }
+        if (j->v.active)
+            jit_vop_after(j, in);
         /* the paths have joined: free what this insn read last, define its result */
         jit_ra_free_dead(j, blk);
         if (j->fuse)
@@ -3015,6 +3063,7 @@ bool jit_host_init(uam_jit *j)
         if ((lo & 6) == 6)
             j->fnative |= UAM_JIT_FN_FMA;
     }
+    jit_vop_init(j, baseline);
     j->pool = ra_regs;
     j->pool_max = RA_POOL_MAX;
     j->pool_kept = 1;                              /* r12 */

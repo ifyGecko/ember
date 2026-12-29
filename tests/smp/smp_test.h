@@ -24,8 +24,9 @@
  *   static void arch_send_ipi(unsigned target);
  *   static void arch_putc(char c);
  *   static void arch_finish(int pass, unsigned code); never returns
- * and its interrupt handler calls smp_on_timer(id) / smp_on_ipi(id) after
- * silencing the source.
+ * and may define smp_word, the type of the atomic index and the counter (uint32_t; a
+ * 64-bit architecture's uint64_t makes them contend with doubleword pairs). Its interrupt
+ * handler calls smp_on_timer(id) / smp_on_ipi(id) after silencing the source.
  */
 #ifndef SMP_TEST_H
 #define SMP_TEST_H
@@ -36,8 +37,14 @@
 #define SMP_NCPU 4
 #endif
 #define SMP_K    400u
+#ifndef smp_word
+#define smp_word uint32_t
+#endif
 
-static volatile uint32_t smp_arrived, smp_next, smp_done, smp_acked, smp_cas;
+static volatile uint32_t smp_arrived;     /* in this order: the images' layout is in recorded digests */
+static volatile smp_word smp_next;
+static volatile uint32_t smp_done, smp_acked;
+static volatile smp_word smp_cas;
 static volatile uint32_t smp_timer_seen[SMP_NCPU], smp_ipi_seen[SMP_NCPU];
 static volatile uint8_t  smp_log[SMP_NCPU * SMP_K];
 
@@ -88,11 +95,11 @@ void smp_main(unsigned id)
         arch_wait();
 
     for (uint32_t i = 0; i < SMP_K; i++) {
-        uint32_t at = __atomic_fetch_add(&smp_next, 1u, __ATOMIC_SEQ_CST);
+        smp_word at = __atomic_fetch_add(&smp_next, 1u, __ATOMIC_SEQ_CST);
         if (at < SMP_NCPU * SMP_K)
             smp_log[at] = (uint8_t)id;
         /* a compare-and-swap loop: a load-reserved / store-conditional pair */
-        uint32_t old = smp_cas;
+        smp_word old = smp_cas;
         while (!__atomic_compare_exchange_n(&smp_cas, &old, old + 1u, 0, __ATOMIC_SEQ_CST,
                                             __ATOMIC_SEQ_CST))
             ;

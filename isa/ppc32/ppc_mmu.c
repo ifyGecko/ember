@@ -13,7 +13,7 @@
  * translation sets the PTE's referenced bit, and its changed bit on a store,
  * in memory.
  *
- * (Book E translation is in ppc_booke.c.)
+ * (Book E translation is in ppc_booke.c, the 64-bit descriptor's in ppc64_mmu.c.)
  *
  * Like a hardware TLB, successful translations are kept (the software TLB below)
  * until tlbie, tlbia, or a change of the segment registers, SDR1 or a BAT, each under
@@ -38,6 +38,8 @@ void ppc_tlb_flush(ppc_state *s)
 {
     for (unsigned i = 0; i < PPC_TLB_SETS; i++)
         s->itlb[i].vpage = s->dtlb[i].vpage = PPC_TLB_NONE;
+    if (s->m64)
+        ppc64_tlb_flush(s->m64);
 }
 
 void ppc_tlb_flush_segment(ppc_state *s, unsigned n)
@@ -52,11 +54,11 @@ void ppc_tlb_flush_segment(ppc_state *s, unsigned n)
     }
 }
 
-void ppc_tlb_flush_page(ppc_state *s, uint32_t ea)
+void ppc_tlb_flush_page(ppc_state *s, uint64_t ea)
 {
     /* tlbie: the page's entries, and (like the hardware's congruence class) any entry
      * of the same set, in either TLB. */
-    unsigned k = tlb_set(ea >> 12);
+    unsigned k = tlb_set((uint32_t)(ea >> 12));
     s->itlb[k].vpage = s->dtlb[k].vpage = PPC_TLB_NONE;
 }
 
@@ -68,7 +70,7 @@ static unsigned access_of(unsigned pp, unsigned key)
     return pp == 0 ? 0 : pp == 2 ? 2 : 1;
 }
 
-static bool pa_read32(uam_cpu *cpu, uint32_t pa, uint32_t *v)
+static bool pa_read32(uam_cpu *cpu, uint64_t pa, uint32_t *v)
 {
     uint64_t x = 0;
     if (uam_bus_read(cpu->bus, pa, 4, UAM_ACC_BE | UAM_ACC_PHYS | UAM_ACC_DEBUG, &x) != UAM_OK)
@@ -105,7 +107,7 @@ static uint32_t pte_search(uam_cpu *cpu, const ppc_state *s, uint32_t vsid, uint
                            uint32_t *pte_pa, uint32_t *w1)
 {
     uint32_t pidx = (ea >> 12) & 0xFFFF, api = pidx >> 10;
-    uint32_t org = s->s.sdr1 & 0xFFFF0000u, hmask = s->s.sdr1 & 0x1FF;
+    uint32_t sdr1 = (uint32_t)s->s.sdr1, org = sdr1 & 0xFFFF0000u, hmask = sdr1 & 0x1FF;
     uint32_t hash = (vsid & 0x7FFFF) ^ pidx;
     for (unsigned h = 0; h < 2; h++, hash = ~hash & 0x7FFFF) {
         uint32_t pteg = (org & 0xFE000000u)
@@ -131,7 +133,7 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
                         uam_xlate *out)
 {
     ppc_state *s = ppc_st(cpu);
-    const uint32_t msr = s->s.msr;
+    const uint64_t msr = s->s.msr;
     const bool pr = !debug && (msr & MSR_PR);
 
     /* The mapping depends on MSR, BATs, segments and SDR1, which all may change. */
@@ -230,7 +232,7 @@ static __attribute__((noinline)) uam_status xlate_scoped(uam_cpu *cpu, uint32_t 
 void ppc_xmode_update(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
-    s->xmode = ppc_booke(s) ? PPC_XMODE_BOOKE : cpu->dtlb_scope ? PPC_XMODE_KEPT : PPC_XMODE_CLASSIC;
+    s->xmode = ppc_is64(s) ? PPC_XMODE_OEA64 : ppc_booke(s) ? PPC_XMODE_BOOKE : cpu->dtlb_scope ? PPC_XMODE_KEPT : PPC_XMODE_CLASSIC;
 }
 
 /* One test of xmode, where there was one of the model: a classic hart that does not keep
@@ -242,6 +244,9 @@ uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_
         if (s->xmode == PPC_XMODE_BOOKE)
             return ppc_booke_translate(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH,
                                        kind == UAM_XLATE_STORE, kind == UAM_XLATE_DEBUG, out);
+        if (s->xmode == PPC_XMODE_OEA64)
+            return ppc64_translate(cpu, vaddr, kind == UAM_XLATE_FETCH, kind == UAM_XLATE_STORE,
+                                   kind == UAM_XLATE_DEBUG, out);
         return xlate_scoped(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH,
                             kind == UAM_XLATE_STORE, kind == UAM_XLATE_DEBUG, out);
     }
@@ -249,19 +254,21 @@ uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_
                  kind == UAM_XLATE_DEBUG, out);
 }
 
-bool ppc_peek_insn(uam_cpu *cpu, uint32_t pc, uint32_t *insn)
+bool ppc_peek_insn(uam_cpu *cpu, uint64_t pc, uint32_t *insn)
 {
     uam_xlate xl = { 0 };
-    uam_status st = ppc_booke(ppc_st(cpu)) ? ppc_booke_translate(cpu, pc, true, false, true, &xl)
-                                           : xlate(cpu, pc, true, false, true, &xl);
-    return st == UAM_OK && pa_read32(cpu, (uint32_t)xl.paddr, insn);
+    const uint32_t ea = (uint32_t)pc;   /* the 32-bit descriptor's MMUs */
+    uam_status st = ppc_is64(ppc_st(cpu)) ? ppc64_translate(cpu, pc, true, false, true, &xl)
+                  : ppc_booke(ppc_st(cpu)) ? ppc_booke_translate(cpu, ea, true, false, true, &xl)
+                                           : xlate(cpu, ea, true, false, true, &xl);
+    return st == UAM_OK && pa_read32(cpu, xl.paddr, insn);
 }
 
 /*
  * A data access on behalf of a helper (lswx, stswx): translated and performed like
  * the executor's, with the failure recorded for take_exception.
  */
-uam_status ppc_mem_rw(uam_cpu *cpu, uint32_t ea, unsigned size, bool store, uint64_t *val)
+uam_status ppc_mem_rw(uam_cpu *cpu, uint64_t ea, unsigned size, bool store, uint64_t *val)
 {
     ppc_state *s = ppc_st(cpu);
     uam_xlate xl = { 0 };

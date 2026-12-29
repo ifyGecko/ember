@@ -96,7 +96,7 @@ instruction that made it (`pc=0x.. icount=N`): decompile that pc.
 | `[error] snapshot: ...`, `[error] abi: ...` | snapshots, the library check | a device without save/restore; a board built against other headers |
 | `RUNNER: REASON (status S) at pc=0x.. after N instructions` | the runner, when the run stops (only what was asked to print at the stop follows it: `history:`, `backtrace:`, the trace summaries, `--dump-mem`, `stats:`) | how the run ended: the exit code table in SKILL.md / `iteration-loop.md` |
 | `stats: ...` | `-s` / `--stats` (run.sh passes it) | instructions, exceptions, interrupts, idle ticks vs instructions (a hart that mostly idled), time; the last line, `stats: helper calls=N NAME=n ...`, the C helpers the guest ran most (on x86, PowerPC, MIPS and Xtensa scalar float is not among them: it runs as the IR's F ops) |
-| `[error] fit: main/hart0 (ISA) and pass NAME: profile F not known` | sealing, or placing a pass | an IR pass of your board on an x86, MIPS, PowerPC or Xtensa hart does not declare the float ops those lifters emit: set `.profiles = UAM_PROFILE_F` in its `uam_pass` if it handles or ignores them (docs/uam-isa.md 7.8) |
+| `[error] fit: main/hart0 (ISA) and pass NAME: profile F not known` | sealing, or placing a pass | an IR pass of your board on an x86, MIPS, PowerPC or Xtensa hart does not declare the float ops those lifters emit: set `.profiles = UAM_PROFILE_F` in its `uam_pass` if it handles or ignores them (docs/uam-isa.md 7.8). `profile V`: the same for the vector op of a PowerPC hart that can have the vector facility (every 64-bit one, `ppc32v`): add `| UAM_PROFILE_V` (7.9) |
 
 ## 2. Traces (`-t KIND[,KIND...]`, repeatable)
 

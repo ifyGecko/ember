@@ -600,7 +600,7 @@ static uam_status run_passes(uam_exec *x, uam_block *blk)
             snprintf(err, sizeof(err), "guest instruction count changed (%u -> %u)",
                      n_guest, blk->n_guest);
         if (ok && x->verify) {
-            uam_verify_ctx vc = { .regfile_size = isa->regfile_size, .helpers = &isa->helpers,
+            uam_verify_ctx vc = { .regfile_size = isa->regfile_size + isa->regfile_scratch, .helpers = &isa->helpers,
                                   .max_guest_insns = x->max_block_insns,
                                   .profiles = isa->profiles, .bus = x->b.bus };
             ok = uam_verify(blk, &vc, err, sizeof(err));
@@ -816,7 +816,7 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
     uam_print_ctx pc_ctx = print_ctx(isa);
     if (x->verify) {
         char err[256];
-        uam_verify_ctx vc = { .regfile_size = isa->regfile_size, .helpers = &isa->helpers,
+        uam_verify_ctx vc = { .regfile_size = isa->regfile_size + isa->regfile_scratch, .helpers = &isa->helpers,
                               .max_guest_insns = x->max_block_insns,
                               .profiles = isa->profiles, .bus = x->b.bus };
         if (!uam_verify(blk, &vc, err, sizeof(err))) {
@@ -836,7 +836,7 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
         }
         if (x->verify) {
             char err[256];
-            uam_verify_ctx vc = { .regfile_size = isa->regfile_size, .helpers = &isa->helpers,
+            uam_verify_ctx vc = { .regfile_size = isa->regfile_size + isa->regfile_scratch, .helpers = &isa->helpers,
                                   .max_guest_insns = x->max_block_insns,
                                   .profiles = isa->profiles, .bus = x->b.bus };
             if (!uam_verify(blk, &vc, err, sizeof(err))) {

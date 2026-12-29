@@ -209,6 +209,9 @@ A change to the JIT is checked before it is timed:
   table: a row REF's table lacks is still run on both and its differences are marked
   `new row:` (listed after the rows of both tables), and a row only REF's table has is
   named as vanished (not run).
+- a change to V ops or their native code needs `vprofile*`, `jitdiff*`, `ppc_vec*` and `vop-enc-*`
+  (every encoding read back by a disassembler), which `meson test` runs at each level of the host
+  (`UAM_JIT_VNATIVE=N` lowers it, 0 for calls only);
 - a change to F ops (the core's entry points, an FPU's lifting, the x86-64 JIT's host
   instructions) also needs `fprofile`, `fp_host` and the FPU pins' `*-lifted-*` tests,
   which `meson test` runs; `build/tests/test_fp_host --cases N` runs the host
@@ -216,15 +219,16 @@ A change to the JIT is checked before it is timed:
   (every F op on the core's call) and `UAM_JIT_BASELINE=1` leaves `FMA` on the call.
 
 `tools/xbench.sh --os` times the operating-system workload (`tests/bench/os.c`): a small
-kernel and user processes on mips-ref, x86_64-ref and ppc-ref. The default (`os-mips`,
-`os-x86`, `os-ppc`) has two processes, as below. Each process touches a
+kernel and user processes on mips-ref, x86_64-ref, ppc-ref and ppc64-ref. The default
+(`os-mips`, `os-x86`, `os-ppc`, `os-ppc64`) has two processes, as below. Each process touches a
 word in each of 192 data pages in user mode, then makes a system call in which the kernel
 touches 128 pages of its own; every 8th round the kernel moves one of the process's pages
 to another frame and invalidates that one page, every 64th round it switches address
 space, and a timer interrupts throughout. On MIPS the TLB is refilled in software (16
 entries for 98 page pairs: a refill every few accesses), x86 uses 4-level page tables with
 SYSCALL/SYSRET, INVLPG and CR3 reloads, PowerPC BATs and a hashed page table with MSR[IR],
-[DR] and [PR] switched on every exception entry and `rfi`; the x86 kernel maps itself
+[DR] and [PR] switched on every exception entry and `rfi` (at 64 bits an SLB entry per
+segment in place of the BATs, and a switch replaces the process's); the x86 kernel maps itself
 with global pages (CR4.PGE), as a kernel without page-table isolation does. The bare-metal
 bench never changes privilege; this one does it some 20 000 times per run, so it shows what
 those changes cost.
@@ -243,17 +247,20 @@ variant's):
 | `-h4p`, `-h8p` | as `-h4`, `-h8` | | | each process its own copy at the same address |
 | `-kpti` (x86-64) | 4 | 8 rounds | 192 / 128 | shared; CR3 reloaded at every kernel entry and exit, the kernel not global |
 
-`os-h4` and `os-h4p` at 200 rounds are also firmware tests on all three boards and rows
+`os-h4` and `os-h4p` at 200 rounds are also firmware tests on all four boards and rows
 of the identity table (`tests/meson.build`, `os_fw`).
 
 `tools/xbench.sh --float` times the kernels of `tests/bench/fbench.c` (dot products and
 matrix products in int32, binary32 and binary64, a square-root and division loop,
 conversions, 128-bit copies, packed integer and packed binary32 arithmetic, a DSP loop),
-each on its own: x86 SSE (`x86`), the x87 (`x87`), PowerPC (`ppc`) and PIC32MZ (`pic32mz`), at
+each on its own: x86 SSE (`x86`), the x87 (`x87`), PowerPC (`ppc`), PIC32MZ (`pic32mz`), and 64-bit
+PowerPC without and with the vector facility (`ppc64`, `ppc64v`), at
 fbench.c's full rounds unless `--rounds` says otherwise, `--interp` on the interpreter. With
 `--ref UAM_RUN` it runs a second runner's copies interleaved and prints each kernel's ratio
 to it; the bars of REDESIGN 20.11 are set on that ratio. The same kernels at 16 rounds are
-the firmware rows `x86-fbench`, `x87-fbench`, `ppc-fbench` and `pic32-fbench`.
+the firmware rows `x86-fbench`, `x87-fbench`, `ppc-fbench`, `pic32-fbench`, `ppc64-fbench` and
+`ppc64-fbench-vec`. `ppc64v` differs from `ppc64` in `sdot`: its products are rounded before
+they are added, where the scalar code fuses the two.
 
 ## External workloads used for the log below
 
@@ -814,6 +821,149 @@ How to read them for a guest of your own:
   falling is links between kept blocks that survived.
 - `remaps-failed` and `replaced` high on a default hart mean blocks of several spaces at
   one pc; `dropped-key` is always 0 now.
+
+**64-bit PowerPC** (`os-ppc64*`; one run of best times, a lightly loaded host). `tlbie` drops one
+page on every hart, by the size of each valid segment that maps it. Before, it dropped every
+translation, and the default variant took 0.118 s.
+
+| variant | ppc | ppc64 | ratio |
+|---|---|---|---|
+| (default) | 0.053 s | 0.058 s | 1.09 |
+| `-m4` | 0.110 s | 0.129 s | 1.17 |
+| `-h4` | 0.518 s | 0.624 s | 1.20 |
+| `-h8` | 0.317 s | 0.379 s | 1.20 |
+
+A switch still costs all of a hart's translations: it replaces SLB entries, and the loss of
+a valid one drops everything (`keeps_scopes` is not offered). `tests/firmware-ppc64/switch.elf`,
+400 001 exceptions and switches and nothing else, takes 5.67 s interpreted and 1.06 s on
+the JIT, the same as before.
+
+The float kernels (`--float`, the same host):
+
+| kernel | ppc | ppc64 | ppc64v |
+|---|---|---|---|
+| idot | 0.321 s | 0.319 s | 6.098 s |
+| sdot | 0.603 s | 0.605 s | 0.897 s |
+| ddot | 0.286 s | 0.275 s | 0.272 s |
+| imat | 1.319 s | 1.433 s | 25.261 s |
+| smat | 2.178 s | 2.150 s | 1.587 s |
+| dmat | 1.179 s | 1.176 s | 1.175 s |
+| dsqdiv | 0.271 s | 0.267 s | 0.266 s |
+| cvt | 1.169 s | 1.104 s | 1.103 s |
+| vcopy | 0.354 s | 0.178 s | 0.190 s |
+| vint | 0.058 s | 0.048 s | 0.338 s |
+| vflt | 0.625 s | 0.636 s | 0.330 s |
+| dsp | 0.018 s | 0.019 s | 0.020 s |
+
+`ppc64v` is the compiler's own vectorisation. It pays where one call to the float core does
+four elements (`vflt`, `smat`). In this table the integer kernels run a multiple of the scalar
+time: `vperm`, the multiplies and multiply-sums and the element shifts were each a helper call.
+
+Those are V ops now ([`uam-isa.md`](uam-isa.md) 7.9), which both JITs run by calling the
+operation's function (`src/exec/vop.c`). Before and after, best of 9 interleaved runs at 1500
+rounds (load average 2):
+
+| kernel | helper | V ops | ratio | `ppc64`, scalar |
+|---|---|---|---|---|
+| idot | 0.452 s | 0.112 s | 0.25 | 0.024 s |
+| imat | 1.855 s | 0.551 s | 0.30 | 0.106 s |
+| vint | 0.026 s | 0.008 s | 0.31 | 0.004 s |
+| vflt (float: the helper still) | 0.025 s | 0.025 s | 1.00 | 0.048 s |
+
+One instruction in a chain in which each takes the result of the one before, in ns (best of 3):
+
+| | helper | V op | | helper | V op |
+|---|---|---|---|---|---|
+| `vrlw` | 24.8 | 7.4 | `vperm` | 37.3 | 8.8 |
+| `vslw` | 23.8 | 7.4 | `vpkshss` | 49.3 | 15.6 |
+| `vsrah` | 26.6 | 8.8 | `vmulouh` | 24.8 | 7.9 |
+| `vaddubs` | 35.9 | 3.1 | `vmladduhm` | 35.4 | 2.4 |
+| `vmaxsw` | 24.4 | 2.2 | `vmsumuhm` | 35.1 | 8.9 |
+| `vcmpgtuw` | 23.6 | 2.1 | `vmsumshs` | 36.8 | 12.9 |
+
+The x86-64 JIT runs them as host vector instructions now (`src/exec/jit_x86_vop.c`; which at what
+level of the host is in `uam-isa.md` 7.9), and the lifter makes V ops of everything there is one
+for, logic, modulo sums, merges, splats and modulo packs included, which it did with 64-bit ops on
+the halves while a V op was a call. The bench at its own rounds, fastest of 7, on a host with AVX2
+(load average 9 to 4; the ratios, not the seconds, are the result):
+
+| kernel | V ops as calls | native | vector / scalar |
+|---|---|---|---|
+| idot | 1.87 s | 0.207 s | 0.64 |
+| imat | 7.6 s | 1.203 s | 0.84 |
+| vint | 0.100 s | 0.013 s | 0.27 |
+| vflt (float: the helper still) | 0.331 s | 0.331 s | 0.52 |
+
+(The calls were timed in a run of their own, at load 10 to 23, where idot's scalar code took 0.380 s
+and not 0.323.) The chain of one instruction, in ns, before and after (fastest of 5, load 4):
+
+| | call | native | | call | native |
+|---|---|---|---|---|---|
+| `vrlw` | 7.1 | 0.55 | `vperm` | 8.6 | 0.61 |
+| `vslw` | 7.1 | 0.25 | `vpkshss` | 15.0 | 0.53 |
+| `vsrah` | 8.4 | 1.6 | `vmulouh` | 7.9 | 1.0 |
+| `vaddubs` | 3.0 | 0.47 | `vmladduhm` | 2.4 | 0.81 |
+| `vmaxsw` | 2.2 | 0.25 | `vmsumuhm` | 8.8 | 1.8 |
+| `vcmpgtuw` | 2.1 | 0.46 | `vmsumshs` | 12.6 | 2.0 |
+
+and of what was 64-bit ops on the halves: `vadduwm` 0.74 to 0.25, `vcmpequb` 1.76 to 0.25, `vmrghb`
+1.66 to 0.25, `vpkuhum` 1.59 to 0.61, `vspltw` 0.71 to 0.24; `vand` (0.20 to 0.25) and `vsel` (0.36 to
+0.60) lose a little in a chain. The interpreter gains too, one call in place of ten ops: idot
+17.0 s to 9.3 s, imat 100 s to 62 s (one run each, load 3 to 7).
+
+Two things carry the kernels, tried one at a time in the same run (idot, imat):
+
+- **Slots stay in xmm registers from one V op to the next**, written through: 0.274 s and 1.525 s
+  without. Keeping results only in registers was not tried: every stop, fault and bridge would have
+  to write them back.
+- **A slot last written by halves is loaded by halves** (`movq`, `movhps`), as `lvx`'s two loads
+  leave it: 0.500 s and 2.749 s with one 16-byte load, whose store forwarding fails.
+
+The AArch64 JIT emits Advanced SIMD for every V op (`src/exec/jit_a64_vop.c`), with the same slots in
+registers and loads by halves. Its results are checked under user-mode emulation only; nothing was
+timed on an AArch64 host, so neither its gain nor whether those two choices pay there is known.
+
+**The SPU** (`tests/firmware-spu/bench.s`, three kernels over 4 KiB of words, 20 000 rounds). An
+instruction there works on 128 bits. It was 64-bit IR on the register's two halves, or a helper
+call where that would take too many ops (`shufb`, `absdb`, halfword shifts by a register); it is V
+ops now wherever there is one ([`uam-isa.md`](uam-isa.md) 10m). The whole run, fastest of 9 (the
+interpreter: of 2), on a host with AVX2, load average 8 to 11:
+
+| kernel | instructions | JIT, before | V ops | ratio | interpreter, before | V ops |
+|---|---|---|---|---|---|---|
+| INT: `lqx`, `roti`, `a`, `mpyu`, `xor`, `shlhi` | 51.3M | 0.052 s | 0.034 s | 0.64 | 3.87 s | 1.61 s |
+| SHUFFLE: `shufb`, `rotqbyi`, `selb`, `stqx` | 51.3M | 0.236 s | 0.052 s | 0.22 | 3.11 s | 1.76 s |
+| FLOAT: `fma`, `fa`, `stqx` (the helper still) | 35.9M | 0.599 s | 0.599 s | 1.00 | 2.36 s | 2.28 s |
+
+One instruction in a chain of 32, each on the result of the one before, in ns (fastest of 7, load 2
+to 8):
+
+| | before | V op | | before | V op | | before | V op |
+|---|---|---|---|---|---|---|---|---|
+| `shufb` | 32.0 | 1.15 | `shl` | 1.90 | 0.46 | `ceqb` | 2.17 | 0.47 |
+| `absdb` | 25.9 | 0.90 | `rot` | 2.31 | 0.79 | `cgtb` | 2.71 | 0.47 |
+| `shlh` | 23.6 | 1.06 | `rotma` | 1.81 | 0.48 | `clgth` | 2.39 | 0.64 |
+| `roth` | 23.8 | 1.13 | `roti` | 1.05 | 0.68 | `ceqbi` | 2.26 | 0.81 |
+| `rothm` | 22.7 | 1.54 | `rotmai` | 1.43 | 0.46 | `mpy` | 2.65 | 1.01 |
+| `rotmah` | 24.1 | 2.06 | `shlqbyi` | 0.79 | 0.65 | `mpyu` | 1.73 | 1.21 |
+| `a` | 1.01 | 0.47 | `rotqbyi` | 0.73 | 0.65 | `mpya` | 3.25 | 1.20 |
+| `sf` | 1.15 | 0.46 | `xshw` | 1.18 | 0.65 | `mpyh` | 2.29 | 1.21 |
+| `cg` | 2.33 | 1.06 | `xswd` | 1.18 | 1.38 | `avgb` | 1.15 | 0.65 |
+
+What decides is the neighbours. A value that goes from halves in general registers to a V op and
+back waits for two stores and a load by halves; with every logic and immediate form left as IR, a
+chain of `a`, `xori`, `roti`, `andi`, `ahi` took 33 ms where all IR took 7.4 and all V ops 5.3. With
+every one a V op, a loop that loads a word, ANDs and compares it took 1.9 times as long as before,
+and is no loop the executor can skip while it waits. So logic, and sums with an immediate, are V ops
+where a V op of the same block left an operand (`follows`, `spu_lift.c`), and none of the ten
+mixtures tried got slower: 0.48 (a 32-bit multiply of `mpyh`, `mpyh`, `mpyu`) to 0.94 (addresses).
+
+Tried and left: compares of words stay IR for the compare pass; loads, constants, `clz`, `cntb`,
+`sumb`, `gb*`, `fsm*`, carries in and quadword shifts by a register have no V op that would do them.
+Without AVX2 a shift of words by a register is a call, 6 to 8 ns where the IR took 2.
+
+To repeat it: `build/tests/firmware-spu/spuasm -D FLOAT -D ROUNDS=20000 tests/firmware-spu/bench.s
+b.elf`, then `uam-run -b spu-ref --jit --stats b.elf`.
 
 ## Not done yet
 

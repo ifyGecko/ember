@@ -471,6 +471,9 @@ uam_netdev_accept_input(nd);              /* the driver returned RX buffers: del
   wrong address or layout); `--dump-mem` the ring at a `--break` to read it whole.
 - Drivers often store **virtual** (kseg0/kseg1) pointers in descriptors; DMA takes physical
   addresses: mask with `& 0x1FFFFFFF` on MIPS. Bound every ring walk.
+- An engine that writes memory from a timer, on a processor whose guest locks with
+  load-reserved and store-conditional: call `uam_space_break_reservations(space, addr, len)`
+  after the write, or a store-conditional may overwrite it.
 - Several ports: the board names them (`"wan"`, `"lan1"`), one `uam_board_config_netdev`
   lookup each. A MAC behind an on-chip switch has no backend of its own: connect it to the
   switch model through a frame-port interface (below).

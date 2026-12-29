@@ -815,12 +815,14 @@ static const char *cpu_key(char *buf, size_t n, const char *base, uint32_t i)
 
 /* The world's brick b as a stream whose queue m's snapshots hold: a chardev, netdev or input
  * stream a brick of m took, whose queue is not kept elsewhere (UAM_BRICK_STATELESS). A video
- * or an audio stream holds nothing a snapshot keeps (video.h, audio.h). */
+ * or an audio stream or one of 3D calls holds nothing a snapshot keeps (video.h, audio.h,
+ * gfx_sink.h). */
 static uam_backend *machine_stream(const uam_machine *m, uam_brick *b)
 {
     uam_backend *be = uam_brick_backend(b);
     if (!be || be->cls == UAM_BACKEND_BLOCKDEV || be->cls == UAM_BACKEND_VIDEO
-        || be->cls == UAM_BACKEND_AUDIO || (b->type->flags & UAM_BRICK_STATELESS)
+        || be->cls == UAM_BACKEND_AUDIO || be->cls == UAM_BACKEND_GFX
+        || (b->type->flags & UAM_BRICK_STATELESS)
         || !be->taker || be->taker->machine != m)
         return NULL;
     return be;
@@ -984,10 +986,11 @@ static bool record_stream(const uam_machine *m, const char *name, uam_backend **
             b = o;
     uam_backend *be = uam_brick_backend(b);
     if (!be || be->cls == UAM_BACKEND_BLOCKDEV || be->cls == UAM_BACKEND_VIDEO
-        || be->cls == UAM_BACKEND_AUDIO) {
+        || be->cls == UAM_BACKEND_AUDIO || be->cls == UAM_BACKEND_GFX) {
         snap_err("the snapshot holds input queued for the stream /%s, which this run %s", bname,
                  !be ? "does not have" : be->cls == UAM_BACKEND_VIDEO ? "has as a video stream"
-                 : be->cls == UAM_BACKEND_AUDIO ? "has as an audio stream" : "has as a store");
+                 : be->cls == UAM_BACKEND_AUDIO ? "has as an audio stream"
+                 : be->cls == UAM_BACKEND_GFX ? "has as a stream of 3D calls" : "has as a store");
         return false;
     }
     if (b->type->flags & UAM_BRICK_STATELESS) {

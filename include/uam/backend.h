@@ -11,11 +11,11 @@
  * is refused, with a line naming the holder. A backend is opened at any time, before or
  * after the world's machines exist and after sealing.
  *
- * Every backend is one of six classes, each with its header: a character stream
+ * Every backend is one of seven classes, each with its header: a character stream
  * (uam_chardev, chardev.h), a network stream (uam_netdev, netdev.h), a block store
  * (uam_blockdev, blockdev.h), a video stream (uam_video, video.h: frames out of a machine),
- * an audio stream (uam_audio, audio.h: samples out of a machine; these two are output only
- * and hold nothing a snapshot keeps) or an input stream (uam_input, input.h: key, button
+ * an audio stream (uam_audio, audio.h: samples out of a machine), a stream of 3D calls
+ * (uam_gfx_sink, gfx_sink.h; these three are output only and hold nothing a snapshot keeps) or an input stream (uam_input, input.h: key, button
  * and pointer events into a machine). Each begins with a uam_backend, which
  * begins with its brick, and each type's ops begin with a uam_backend_ops, which begins with
  * its brick type ("chardev-stdio", "netdev-udp", "blockdev-file", "video-digest",
@@ -96,6 +96,7 @@ typedef enum uam_backend_class {
     UAM_BACKEND_VIDEO,      /* a video stream, output only (video.h) */
     UAM_BACKEND_AUDIO,      /* an audio stream, output only (audio.h) */
     UAM_BACKEND_INPUT,      /* an input stream: typed events (input.h) */
+    UAM_BACKEND_GFX,        /* a stream of 3D calls, output only (gfx_sink.h) */
 } uam_backend_class;
 
 typedef enum uam_store_mode {

@@ -284,6 +284,16 @@ static target ppc_target(void)
     return t;
 }
 
+/* The same words on 64-bit PowerPC, whose registers are eight bytes. */
+static target ppc64_target(void)
+{
+    target t = ppc_target();
+    t.name = "ppc64";
+    t.isa = &uam_isa_ppc64;
+    t.s0 *= 2;
+    return t;
+}
+
 typedef enum { BK_INTERP, BK_JIT, BK_JIT_NOCHAIN } backend;
 static const char *const bk_name[] = { "interp", "jit", "jit-nochain" };
 
@@ -1968,7 +1978,7 @@ int main(void)
     test_misc();
     test_nested();
     const target ts[] = { rv_target(), mips_target(true), mips_target(false), arm_target(false),
-                          arm_target(true), ppc_target() };
+                          arm_target(true), ppc_target(), ppc64_target() };
     for (size_t i = 0; i < UAM_ARRAY_LEN(ts); i++) {
         test_verdicts(&ts[i]);
         test_hits(&ts[i]);

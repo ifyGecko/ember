@@ -30,6 +30,8 @@
 #include "uam/isa/mips32.h"
 #include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
+#include "uam/isa/spu.h"
+#include "spu_asm.h"
 
 static int n_checks, n_failed;
 
@@ -412,6 +414,44 @@ static prog ppc_prog(int n)
     return p;
 }
 
+/* The same words on 64-bit PowerPC, whose registers are eight bytes, above 4 GiB: no pc of
+ * it fits 32 bits. */
+static prog ppc64_prog(int n)
+{
+    prog p = ppc_prog(n);
+    const uint64_t up = UINT64_C(1) << 32;
+    p.base += up;
+    p.phys += up;
+    p.done += up;
+    for (unsigned i = 0; i < 4; i++)
+        p.site[i] += up;
+    p.name = "ppc64";
+    p.isa = &uam_isa_ppc64;
+    p.xreg *= 2;
+    return p;
+}
+
+/* The SPU: x is r4, whose preferred slot is the last word of the pair that keeps it. */
+static prog spu_prog(int n)
+{
+    prog p = { .name = "spu", .isa = &uam_isa_spu, .base = 0x1000, .phys = 0x1000, .be = true,
+               .xreg = 4 * 16 + 12, .illegal = 0x00800000u };
+    p.w[0] = spu_il(4, 0);
+    p.w[1] = spu_il(5, n);
+    p.w[2] = spu_ai(4, 4, 1);
+    p.w[3] = spu_ceq(6, 4, 5);
+    p.w[4] = spu_brz(6, -2);                      /* to base+8 */
+    p.w[5] = spu_il(7, 7);
+    p.w[6] = spu_br(0);
+    p.n = 7;
+    p.site[0] = p.base;
+    p.site[1] = p.base + 8;
+    p.site[2] = p.base + 12;
+    p.site[3] = p.base + 20;
+    p.done = p.base + 24;
+    return p;
+}
+
 /* 8-bit AVR (the default model, AVRe+): two instructions per little-endian word; x is
  * r25:r24 (with r27:r26 zero, so a 32-bit read of it is x), n is r23:r22. */
 static prog avr_prog(int n)
@@ -646,7 +686,8 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
     CHECK(m, "%s: machine init", p->name);
     if (p->mips_cfg)
         CHECK(uam_mips_configure(uam_machine_hart(m, 0), p->mips_cfg) == UAM_OK, "%s: configure", p->name);
-    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", p->phys & ~UINT64_C(0xFFFFF), 1 << 20) == UAM_OK,
+          "map ram");
     for (unsigned i = 0; i < p->n; i++)
         put_word(m, p, p->phys + 4 * i, p->w[i]);
     if (cfg->illegal_at_s3)
@@ -994,26 +1035,26 @@ static void test_passes(const prog *p)
     run_prog(p, BK_INTERP, &none, &base);
 
     for (int bk = 0; bk < 3; bk++) {
-        uam_pass noop = { .name = "noop", .run = noop_run, .profiles = UAM_PROFILE_F };
+        uam_pass noop = { .name = "noop", .run = noop_run, .profiles = UAM_PROFILE_F | UAM_PROFILE_V };
         run_cfg c = { .mode = COV_NONE, .pass = &noop };
         run_prog(p, (backend)bk, &c, &out);
         CHECK(same_state(&out, &base), "%s/%s: a no-op pass changes nothing", p->name, bk_name[bk]);
 
         uint64_t n_imark = 0;
         uam_pass count = { .name = "count", .run = count_run, .ctx = &n_imark,
-                          .profiles = UAM_PROFILE_F };
+                          .profiles = UAM_PROFILE_F | UAM_PROFILE_V };
         c.pass = &count;
         run_prog(p, (backend)bk, &c, &out);
         CHECK(same_state(&out, &base), "%s/%s: a counting pass changes nothing", p->name, bk_name[bk]);
         CHECK(n_imark > 0 && n_imark >= p->n - 1, "%s/%s: the pass saw %llu imarks", p->name,
               bk_name[bk], (unsigned long long)n_imark);
     }
-    uam_pass fail = { .name = "failing", .run = fail_run, .profiles = UAM_PROFILE_F };
+    uam_pass fail = { .name = "failing", .run = fail_run, .profiles = UAM_PROFILE_F | UAM_PROFILE_V };
     run_cfg c = { .mode = COV_NONE, .pass = &fail };
     fprintf(stderr, "(expected pass errors follow)\n");
     run_prog(p, BK_INTERP, &c, &out);
     EQ64(out.why, UAM_STOP_ERROR, "a failing pass stops the run");
-    uam_pass brk = { .name = "breaking", .run = break_run, .profiles = UAM_PROFILE_F };
+    uam_pass brk = { .name = "breaking", .run = break_run, .profiles = UAM_PROFILE_F | UAM_PROFILE_V };
     c.pass = &brk;
     run_prog(p, BK_INTERP, &c, &out);
     EQ64(out.why, UAM_STOP_ERROR, "a pass producing invalid IR stops the run");
@@ -1021,8 +1062,8 @@ static void test_passes(const prog *p)
     /* Registration. */
     uam_machine *m = (p->big ? tm_new_order(p->isa, true) : tm_new(p->isa));
     CHECK(m, "machine init");
-    uam_pass a = { .name = "a", .run = noop_run, .profiles = UAM_PROFILE_F },
-             b = { .name = "b", .run = noop_run, .profiles = UAM_PROFILE_F };
+    uam_pass a = { .name = "a", .run = noop_run, .profiles = UAM_PROFILE_F | UAM_PROFILE_V },
+             b = { .name = "b", .run = noop_run, .profiles = UAM_PROFILE_F | UAM_PROFILE_V };
     CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &a) == UAM_OK, "add a");
     CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &a) == UAM_ERR_INVALID, "adding twice is rejected");
     CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &b) == UAM_OK, "add b");
@@ -1301,7 +1342,7 @@ static void test_cmp_on(const prog *p)
                     (unsigned long long)first.log[i].a, (unsigned long long)first.log[i].b);
     /* every ISA whose loop compares two registers: the log holds each (x, n) */
     static const char *const two_reg[] = { "rv32", "mips32be", "mips32le", "armv7", "thumb2",
-                                           "thumb2-be8", "ppc32", NULL };
+                                           "thumb2-be8", "ppc32", "spu", NULL };
     for (unsigned i = 0; two_reg[i]; i++)
         if (!strcmp(p->name, two_reg[i]))
             CHECK(log_has_loop(&first, 3), "%s: the log holds the loop's compares", p->name);
@@ -1498,12 +1539,12 @@ int main(void)
 
     const prog progs3[] = { rv_prog(3), mips_prog(3, true), mips_prog(3, false),
                             arm_prog(3, false, false), arm_prog(3, true, false),
-                            arm_prog(3, true, true), ppc_prog(3), avr_prog(3), avr32_prog(3),
+                            arm_prog(3, true, true), ppc_prog(3), ppc64_prog(3), spu_prog(3), avr_prog(3), avr32_prog(3),
                             pic_prog(3), mcs51_prog(3), mips16_prog(3), umips_prog(3),
                             m6502_prog(3), z80_prog(3), xtensa_prog(3) };
     const prog progs300[] = { rv_prog(300), mips_prog(300, true), mips_prog(300, false),
                               arm_prog(300, false, false), arm_prog(300, true, false),
-                              arm_prog(300, true, true), ppc_prog(300), avr_prog(300), avr32_prog(300),
+                              arm_prog(300, true, true), ppc_prog(300), ppc64_prog(300), spu_prog(300), avr_prog(300), avr32_prog(300),
                               pic_prog(300), mcs51_prog(300), mips16_prog(300), umips_prog(300),
                               m6502_prog(300), z80_prog(300), xtensa_prog(300) };
     for (size_t i = 0; i < UAM_ARRAY_LEN(progs3); i++) {

@@ -223,10 +223,12 @@ static void ppc_fpscr_debug(kcase *k, uam_cpu *cpu)
     debug_set(cpu, "fpscr", 0x80);
 }
 
-static void test_ppc(bool jit, enum route how)
+static void test_ppc(bool jit, enum route how, const uam_isa *isa)
 {
-    kcase k = { .name = how == IN_HOOK ? "ppc-fpscr" : "ppc-fpscr-debug", .write = ppc_fpscr_raw };
-    uam_machine *m = tm_new(&uam_isa_ppc32);
+    const bool wide = isa == &uam_isa_ppc64;
+    kcase k = { .name = how == IN_HOOK ? wide ? "ppc64-fpscr" : "ppc-fpscr"
+                                       : wide ? "ppc64-fpscr-debug" : "ppc-fpscr-debug", .write = ppc_fpscr_raw };
+    uam_machine *m = tm_new(isa);
     CHECK(m && uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x10000) == UAM_OK, "PowerPC");
     static const uint32_t code[] = {
         0x38602900u,   /* li    r3, 0x2900 (FP, FE0, FE1) */
@@ -378,8 +380,10 @@ int main(int argc, char **argv)
     for (int jit = 0; jit < 2; jit++) {
         test_mips(jit, IN_HOOK);
         test_mips(jit, DEBUG_VIEW);
-        test_ppc(jit, IN_HOOK);
-        test_ppc(jit, DEBUG_VIEW);
+        test_ppc(jit, IN_HOOK, &uam_isa_ppc32);
+        test_ppc(jit, IN_HOOK, &uam_isa_ppc64);
+        test_ppc(jit, DEBUG_VIEW, &uam_isa_ppc32);
+        test_ppc(jit, DEBUG_VIEW, &uam_isa_ppc64);
         test_x86_cs(jit, IN_HOOK);
         test_x86_cs(jit, BETWEEN);
         test_6502(jit, IN_HOOK);

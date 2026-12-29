@@ -561,11 +561,41 @@ uam_status uam_space_dma_read(uam_space *s, uam_device *dev, uint64_t addr, void
     return uam_bus_dma_read(s->bus, dev, addr, buf, len);
 }
 
+uam_status uam_space_peek_bytes(uam_space *s, uint64_t addr, void *buf, size_t len)
+{
+    return uam_bus_peek_bytes(s->bus, addr, buf, len);
+}
+
 uam_status uam_space_dma_write(uam_space *s, uam_device *dev, uint64_t addr, const void *buf,
                                size_t len)
 {
     uam_machine_touch_(s->brick.machine);
     return uam_bus_dma_write(s->bus, dev, addr, buf, len);
+}
+
+/* Do [a, a+an) and [b, b+bn) meet in some page, by their places in a page alone? */
+static bool meet_in_page(uint64_t a, uint64_t an, uint64_t b, uint64_t bn)
+{
+    const uint64_t mask = UAM_PAGE_SIZE - 1;
+    return an >= UAM_PAGE_SIZE || bn >= UAM_PAGE_SIZE
+           || ((a - b) & mask) < bn || ((b - a) & mask) < an;
+}
+
+void uam_space_break_reservations(uam_space *s, uint64_t addr, uint64_t len)
+{
+    enum { GRANULE = 128 };
+    if (!len)
+        return;
+    const uam_machine *m = s->brick.machine;
+    const uint64_t first = addr & ~(uint64_t)(GRANULE - 1);
+    const uint64_t n = ((addr - first) + len + GRANULE - 1) & ~(uint64_t)(GRANULE - 1);
+    for (uint32_t i = 0; i < m->nharts; i++) {
+        uam_reservation *r = &m->harts[i]->cpu->resv;
+        if (r->valid && uam_hart_space(m->harts[i]) == s && meet_in_page(first, n, r->addr, r->size)) {
+            uam_machine_touch_(s->brick.machine);
+            r->valid = false;
+        }
+    }
 }
 
 void uam_space_set_digest(uam_space *s, bool on) { uam_bus_set_digest(s->bus, on); }

@@ -17,5 +17,8 @@ int main(int argc, char **argv)
     uam_board_register(&test_board_rv32_mips_pair);
     uam_board_register(&test_board_m6502);
     uam_board_register(&test_board_z80);
+    uam_board_register(&test_board_rv32_gfx);
+    uam_board_register(&test_board_spu_mfc);
+    uam_board_register(&test_board_ppc64_spu);
     return uam_run_main(argc, argv);
 }

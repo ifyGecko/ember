@@ -124,6 +124,38 @@ bool media_pipe_send(media_pipe *p, size_t len)
     return !p->gone;
 }
 
+static int64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+bool media_pipe_send_all(media_pipe *p, size_t len, int timeout_ms)
+{
+    p->len = len;
+    p->done = 0;
+    pipe_push(p);
+    int64_t since = now_ms();
+    while (!p->gone && p->fd >= 0 && p->done < p->len) {
+        const int64_t left = since + timeout_ms - now_ms();
+        if (left <= 0) {
+            p->gone = true;
+            uam_log(UAM_LOG_WARN, p->dom, "/%s: the reader took nothing for %d.%d s (every later "
+                    "%s is dropped)", p->name ? p->name : "?", timeout_ms / 1000,
+                    timeout_ms % 1000 / 100, p->unit);
+            break;
+        }
+        struct pollfd pf = { .fd = p->fd, .events = POLLOUT };
+        const size_t before = p->done;
+        if (poll(&pf, 1, (int)left) > 0)
+            pipe_push(p);
+        if (p->done > before)
+            since = now_ms();
+    }
+    return !p->gone && p->done == p->len;
+}
+
 void media_pipe_close(media_pipe *p)
 {
     /* The rest of a message begun, a second at most, so that the stream ends whole. */
