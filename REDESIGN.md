@@ -13315,6 +13315,9 @@ What the stages find and leave, each entry saying how it is known (seen, read, n
   (a deadlock). The digests agree. *(read)*
 - **A figure for four busy harts** (19.15's note) needs an image with a stack and data per
   hart. *(read)*
+- **A reset domain that holds an I2C bus and not its targets** ends the bus's transaction without
+  a word to them: a target hears the next start as after a missing stop. What a real one does is
+  its own rule; no test covers the shape. *(read)*
 - **`--quantum 3` and `4` can livelock a load-reserved / store-conditional loop too**, where
   the loop and the slices keep step: the RISC-V self-test of several harts ends at 3 and not
   at 4, the MIPS one at neither. The document says so; nothing was changed. *(seen)*
@@ -13501,3 +13504,46 @@ cycle clock's rule, and this section's commit).
    An entry costs a recorder 21.2 ns over a plain one (median of five runs, load below 3, bar 30).
    No bar of the world bench missed. The tests this stage touched are clean under the address
    and undefined-behaviour sanitizers, `test_record` and the world's under the thread sanitizer.
+
+**S4** (2026-12-29, ABI 98, snapshot format 6, record log format 4; commits `472f62f` the bus, its
+test devices and rows, `1f8989c` `--trace i2c`, `bcdb162` the bench, and this section's commit).
+
+1. *The interface* is 25.4's, in `include/uam/i2c.h`. Beside it: `UAM_I2C_POSITIONS_MAX`, 64, the
+   most positions a bus takes (a mask of 64 bits holds the selected ones), and an observer of
+   the calls for tools (`uam_machine_add_i2c_observer`), as slots have one.
+2. *What 25.4 left open*, settled so: the address is cut to 7 bits before it is offered; a write in
+   a transaction that reads, and a read in one that writes, reach no target (not acknowledged,
+   0xFF); a target that did not acknowledge a byte is still selected; a stop goes to the selected
+   targets alone, and to nobody when none is; a start nobody acknowledges ends the transaction
+   before it. A reset, and the bus's own `detach` (a bus may be in a slot itself), end a
+   transaction without a stop.
+3. *The positions* (`src/include/uam/positions.h`, `src/machine/positions.c`) are the needing ends
+   `t0`.., their references, the mask, the walk over the joined ones of a mask, the save, the
+   restore with its check of the count, and the monitor's lines. They know no I2C: S5 gives its own
+   port type and its own `moved`.
+4. *A slot at a position.* A reference alone does not show that its target left and came back
+   between two calls, or that two occupants were exchanged. So a slot tells a needing end that asked
+   (`uam_port_watch_`, the core's own) when a change in the run moves what it is joined to; the bus
+   clears the position's bit. What comes in hears nothing before the next start; the other selected
+   targets go on. Sealing and a restore tell nothing: the record holds the bit. S5 needs the same
+   call, for a target put in where the select is up.
+5. *The record:* the count of positions, the selected ones, the direction. A bus of another count
+   refuses it. The bus arms no timer; a snapshot falls inside a transaction wherever the
+   controller's time lets it.
+6. *Tests.* `test_i2c`; `i2ctest.c` on `rv32-test -o i2c=1` (`pair-test` takes `-o M/i2c=1`), whose guest
+   changes the slot inside transactions: rows in the snapshot, identity, cut and cycle tables,
+   the suite `i2c`, restore-repeat rows begun between two transactions and inside one, and
+   `i2c-run`. The memory's last 16 bytes are read-only, so that a byte refused is seen.
+7. *Figures.* `regbench`, on a quiet host (load 1.0), the same in three runs: a byte read costs
+   12.1 ns over the bus and 10.4 ns with the memory built into the controller, a byte written 12.2
+   and 10.5: 1.7 ns a transfer (bar 20). A start costs 15.1 ns with one target and 20.1 to 20.4 with
+   eight, 10.1 to 10.3 built in.
+8. *Gates.* The full suite 865 (15 new rows) and the one expected failure; the repeat sets with the
+   I2C rows, `slot`, `world`, `cut`, `kept`, `places`, `threads-long`, `fuzz` and `test_record 1000`
+   without a failure; the generated code identical to `3cb9d5c`'s but for the new rows
+   `rv32-slot` and `rv32-i2c`; the base set identical to `a61e129`'s but for `rv32-i2c`; skills 198;
+   no bar of the world bench missed. gcc and clang build without a warning; the I2C and slot suites
+   clean under the address and undefined-behaviour sanitizers, `i2c-run`, `slot-run` and `threaded`
+   under the thread sanitizer. Nine planted faults were each caught, among them an address match
+   left out, a byte refused turned into one acknowledged, the selection not saved and a target
+   still reachable after its slot emptied.
