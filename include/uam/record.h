@@ -31,6 +31,16 @@
  * uam-run's --medium) is not. What a guest reads from a store is in no entry: the replay's
  * world has the same image (the store list, below).
  *
+ * So is a link node on a hub outside the process (link.h; REDESIGN 25.7), taken as a whole: what
+ * the hub sends any of its ports. A message goes into the node's queue, saved state, as it comes,
+ * and its entry into the log: for its own tick where the hub keeps time and it came before it;
+ * else for the tick after it came (a hub that keeps no time; one that is late, flagged so).
+ * The hub's loss, and a restore under a connected node, reach the ports by the streams' rule, a
+ * tick after. A console or network port on such a port is fed by the node: its bytes are in the
+ * log once, as messages, and it is watched by nobody. A replayer stands in the hub's place
+ * (uam_replayer_connect): it takes what is sent, grants all time to the log's end and hands
+ * the node the messages of the log, so the replay needs no hub.
+ *
  * Without a recorder or a replayer nothing of this runs: a stream enters its input at the
  * poll that read it, as always, and a world pays nothing.
  *
@@ -101,8 +111,6 @@
  *            frames (0 for video), u64 its running digest (0 sinks without one); then per
  *            source: u64 entries and u64 hash of its place at the log's end
  *     and nothing after the closing record.
- * Streams and slots are recorded and replayed so far: a log with a source of class 17 or 18 is
- * read whole, and uam_replayer_begin refuses it naming the first (REDESIGN 25.13, S6 and S7).
  * Formats 1 to 3 are read too. 3 has streams alone (classes and tag 1), no stores and no places
  * at the end: a replay says once, at info, that no disk image is compared. 2 has no digest
  * sinks either (a replay comparing them refuses it, as one of 1). 1 has no places at the start
@@ -113,7 +121,9 @@
  * world whose machines or brick lists differ from the log's, whose start differs (the kind,
  * or the digest), without a stream the log names (of its class, taken by a device of the
  * machine the log names), without a slot the log names or with another occupant where a change
- * of the log puts one (by its place among the slot's occupants and its name), whose scripted
+ * of the log puts one (by its place among the slot's occupants and its name), without a link node
+ * the log names or with one of other ports, or with a node on a hub the log has not (but one whose
+ * hub keeps no time and whose ports feed streams of the log: older logs), whose scripted
  * stream has another digest, whose stores a device took
  * are not the log's one for one (by name: the mode, the size, the identity), or that stands at a
  * place not in the log (below): each naming the first difference. ember's version is
@@ -122,7 +132,8 @@
  * The place. Each source a recorder or a replayer takes counts the entries it entered and
  * chains a hash over them (time, length, bytes; for another source than a stream the bytes are
  * the entry's after its source index, and their count the length): its PLACE, state of the taking machine,
- * saved in its snapshots as the record "replay/STREAM", a slot's "replay/slot:NAME" (u64
+ * saved in its snapshots as the record "replay/STREAM", a slot's "replay/slot:NAME", a link
+ * node's "replay/node:NAME", which counts the messages that came, handed over or not (u64
  * entries, u64 hash; none while it entered nothing). A recorder and a replayer write the same records at the same point of
  * a run, so the state digests of a recording and of its replay are equal at every pause
  * point. A snapshot taken during a recording or a replay, restored before
@@ -168,7 +179,9 @@
  * 2) equal to the log's. Where the recording's last run stood decides the end: a machine
  * held short of its time limit by a hart on a cost table ends at that limit (the replay run
  * to it is held at the same place); one whose harts all wait with nothing armed ("waits")
- * is given one tick more, to stop as the recording did (an idle round, then the stop); an
+ * is given one tick more, to stop as the recording did (an idle round, then the stop); a
+ * recording that stopped as its last entry entered (the handler of a lost hub asked for it) gives
+ * a replay that enters it and asks for the stop itself (UAM_STOP_REQUEST); an
  * entry armed and not entered when the log closed (a PENDING time) is a timer of the replay
  * that enters nothing, since it bounds how far harts in rounds run. Harts in rounds on a
  * cost table are not cut-insensitive where an entry falls near a cut (REDESIGN 23.19): a
@@ -193,11 +206,9 @@
  * with something that writes through to a host file as the guest runs (a persistent store a
  * device took, a disk's or a flash's: uam_machine_note_write_through), since a replay
  * would start from what the recording left there, and by uam_recorder_begin a store whose
- * backend cannot tell its image (blockdev.h, read_image); and, by uam_recorder_begin (before the log is made) and
- * uam_replayer_begin, a link port of the caller's own node (uam_link_node_bind) connected to a
- * hub outside this process, where the hub keeps time (exact or loose), or where no stream
- * watched or replayed takes the port (a device's own port): what comes over it is, in part
- * or whole, in no log. Decided from the port and its hub, whatever the guest does; the
+ * backend cannot tell its image (blockdev.h, read_image), and (before the log is made) a link node
+ * on an outside hub that keeps time (exact or loose) whose machine has several harts on cycle
+ * clocks or is one of several: where it waits for the hub would decide how they run. The
  * world's own links and a port on no hub are taken. A snapshot may be taken while recording
  * or replaying (its digest is the run's); the recorder's and the replayer's timers are the
  * host's (uam_timer.host): not in it, the places are.
@@ -237,12 +248,20 @@ uam_brick    *uam_recorder_brick(uam_recorder *r);
  * begin on, its live input enters by the recorder's timers and is logged; a place a
  * snapshot restored for it before is its place (above). Before begin.
  * UAM_ERR_INVALID (a line): not a stream, scripted (it has a digest: it is named, not
- * recorded), taken by no device, watched already. */
+ * recorded), taken by no device, on a port of a link node on an outside hub, watched already. */
 uam_status    uam_recorder_watch(uam_recorder *r, uam_backend *b);
 /* Watch every stream of the world a device took that is not scripted, in the order opened;
  * how many. Not a stream on a link port of the world's own (uam_netdev_link_create on a
- * uam_machine_add_link_port): what the machines send each other the replay makes again. */
+ * uam_machine_add_link_port): what the machines send each other the replay makes again. Nor one
+ * on a port of a node on an outside hub: the node itself is taken, and counted
+ * (uam_recorder_watch_node). */
 unsigned      uam_recorder_watch_all(uam_recorder *r);
+/* Watch link node n (link.h; bound to a machine of r's world, uam_link_node_bind, and connected
+ * to a hub outside the process): what the hub sends any of its ports, a console's, a network
+ * port's or a device's own, is logged. uam_recorder_watch_all watches every such node, and begin
+ * takes those not watched yet, so that none is left out. Before begin. UAM_ERR_INVALID (a line):
+ * not such a node, or watched already. */
+uam_status    uam_recorder_watch_node(uam_recorder *r, uam_link_node *n);
 /* The spec a scripted stream was opened with ("script:boot.txt"), written in the log beside
  * its digest. Before begin; optional. */
 uam_status    uam_recorder_script_spec(uam_recorder *r, uam_backend *b, const char *spec);
@@ -273,6 +292,14 @@ uam_status    uam_recorder_stop_input(uam_recorder *r);
  * record), the name, the world has a recorder or a replayer already. */
 uam_replayer *uam_world_add_replayer(uam_world *w, const char *name, const char *path);
 uam_brick    *uam_replayer_brick(uam_replayer *p);
+/* Connect link node n to the replay in its hub's stead: to the first node of the log of n's name
+ * and ports (names, buses, latencies) that has none yet. Its ports are up from here, how time is
+ * kept is the log's, what is sent goes nowhere. Before the consoles, network ports and devices
+ * on its ports are made, where the recording's program connected its hub; before begin, which
+ * refuses a log whose node is not in the world or not connected. Otherwise n is as it was:
+ * UAM_ERR_REJECTED, the log has no node of that name; UAM_ERR_INVALID, it has, with other ports
+ * (begin says which) or connected already. */
+uam_status    uam_replayer_connect(uam_replayer *p, uam_link_node *n);
 /* Begin, where the recording began (sealed, the same image loaded or snapshot restored), or
  * at a snapshot taken during the recording or a replay of it (restored before): checks the
  * world against the log (above), takes the streams it names, arms each machine's next entry

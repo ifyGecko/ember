@@ -771,7 +771,8 @@ static inline bool uam_gate_reads_(const uam_backend *b)
  * not begun: named in its log), which is then not live (uam_backend_live).
  * uam_record_takes_: whether a recorder or replayer begun takes a stream of machine m
  * (the turn runner's rules for such a machine, record.h "Worlds"). Snapshots (w->rec set):
- * uam_record_save_ writes machine m's places ("replay/STREAM"); a restore of m calls
+ * uam_record_saving_: machine m is about to be saved (a replay's link nodes take in what had
+ * arrived); uam_record_save_ writes machine m's places ("replay/STREAM"); a restore of m calls
  * uam_record_restore_begin_, uam_record_place_ for each such record, uam_record_restored_
  * when it succeeded; a restore of the world (or of its machine) is bracketed by
  * uam_record_before_restore_ (after every check passed) and uam_record_after_restore_.
@@ -781,6 +782,7 @@ static inline bool uam_gate_reads_(const uam_backend *b)
 void        uam_world_records_free(uam_world *w);
 bool        uam_record_replays_(const uam_backend *b);
 bool        uam_record_takes_(const uam_world *w, const uam_machine *m);
+void        uam_record_saving_(uam_machine *m);
 void        uam_record_save_(const uam_machine *m, uam_state_writer *w);
 void        uam_record_restore_begin_(uam_machine *m);
 void        uam_record_place_(uam_machine *m, const char *name, uam_state_reader *r);

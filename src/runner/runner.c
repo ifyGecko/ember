@@ -696,7 +696,7 @@ static void usage(FILE *out)
         "      --link PORT=HUB[,bus=BUS][,latency=TIME]\n"
         "                          a link port PORT (repeatable) connected to the hub at HUB\n"
         "                          (unix:PATH or tcp:HOST:PORT, see uam-link-hub; none: not\n"
-        "                          connected, for --fuzz-input PORT) on bus BUS (default: the\n"
+        "                          connected, for --fuzz-input PORT or --replay) on bus BUS (default: the\n"
         "                          port's name). Its messages take TIME (a number with ps, ns,\n"
         "                          us, ms, s; default 0) to arrive; a hub that keeps time needs\n"
         "                          one. Use the port as --console link:PORT or --nic P=link:PORT,\n"
@@ -910,9 +910,8 @@ static void usage(FILE *out)
         "                          write to the machine (monitor, gdb) are refused meanwhile.\n"
         "                          Any board (several harts, several machines on the turn\n"
         "                          runner); not with --threads (record without it, replay\n"
-        "                          with it) or fuzzing, nor with a --link port on a hub that\n"
-        "                          keeps time or one no console or --nic takes (--replay\n"
-        "                          neither). A snapshot restore ends the log and\n"
+        "                          with it) or fuzzing. What a --link hub sends is recorded\n"
+        "                          too. A snapshot restore ends the log and\n"
         "                          begins FILE.1 (then FILE.2, ...) from the snapshot; SIGINT\n"
         "                          or SIGTERM stops the input, runs on to the next tick and\n"
         "                          closes the log there (exit 130)\n"
@@ -920,7 +919,9 @@ static void usage(FILE *out)
         "                          (or --load-snapshot: the snapshot a log after a restore\n"
         "                          begins from, or one taken while recording or replaying it)\n"
         "                          and scripted console; the log's input enters at its times,\n"
-        "                          live input is not read, and the run stops where the\n"
+        "                          live input is not read and no --link hub contacted (give\n"
+        "                          the recording's --link with none for the hub and its\n"
+        "                          --link-name), and the run stops where the\n"
         "                          recording ended (as --max-time does) and says whether every\n"
         "                          state digest agrees (exit 133: it does not, or a tool's\n"
         "                          write ended the replay as diverged; a stop of its own\n"
@@ -1996,6 +1997,7 @@ typedef struct world_opts {
     const opt_mach         *map_mach;
     const char             *load_snap, *save_snap;
     const char             *record_path, *replay_path;   /* --record, --replay (record.h) */
+    uam_replayer           *replayer;            /* placed before the link nodes (run_main) */
     bool                    replay_media;                /* --replay-media */
     uam_input              *input;                     /* --input FILE (input.h; held) */
     const char             *input_path;
@@ -2615,13 +2617,9 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
     /* --record, --replay: placed before sealing (record.h); a replayed console or port is
      * no host input to --threads. */
     uam_recorder *recorder = NULL;
-    uam_replayer *replayer = NULL;
+    uam_replayer *replayer = o->replayer;
     if (o->record_path && !(recorder = uam_world_add_recorder(w, "recorder", o->record_path))) {
         fprintf(stderr, "uam-run: --record %s: cannot place the recorder\n", o->record_path);
-        return 2;
-    }
-    if (o->replay_path && !(replayer = uam_world_add_replayer(w, "replayer", o->replay_path))) {
-        fprintf(stderr, "uam-run: --replay %s: cannot read the log\n", o->replay_path);
         return 2;
     }
     if (replayer && o->replay_media)
@@ -4390,6 +4388,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fprintf(stderr, "uam-run: out of memory\n");
         goto out_host;
     }
+    /* --replay: before the link nodes, which it connects in their hubs' stead. */
+    if (replay_path && !(replayer = uam_world_add_replayer(w, "replayer", replay_path))) {
+        fprintf(stderr, "uam-run: --replay %s: cannot read the log\n", replay_path);
+        goto out_world;
+    }
     /* Link ports first: the console and the network ports may sit on them. Ports
      * that name the same hub share one connection (one node). */
     if (have_link_stop && !cfg.n_links) {
@@ -4421,7 +4424,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
     }
     for (unsigned k = 0; host && k < n_link_nodes; k++) {
         char err[200] = "";
-        if (strcmp(link_hubs[k], "none")
+        /* A replay needs no hub, whatever --link names: the log has what it sent, and says how
+         * a node that is not the log's differs as it begins. (A log made before nodes were
+         * recorded has none; its console's or network port's node goes on its hub.) */
+        const bool logged = replayer
+                            && uam_replayer_connect(replayer, link_nodes[k]) != UAM_ERR_REJECTED;
+        if (!logged && strcmp(link_hubs[k], "none")
             && uam_link_node_connect(link_nodes[k], link_hubs[k], err, sizeof(err)) != UAM_OK) {
             fprintf(stderr, "uam-run: --link: %s\n", err);
             goto out_world;
@@ -4639,6 +4647,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         wo.save_snap = save_snap;
         wo.record_path = record_path;
         wo.replay_path = replay_path;
+        wo.replayer = replayer;
         wo.replay_media = replay_media;
         wo.input = input;
         wo.input_path = input_path;
@@ -4709,14 +4718,9 @@ static int run_main(int argc, char **argv, const ext_set *es)
             fprintf(stderr, "uam-run: --caches: %s\n", uam_status_str(st));
             goto out_world;
         }
-    /* --record, --replay: placed before sealing, which refuses what stage B1 does not
-     * record (several harts) with the reason. */
+    /* --record: placed before sealing, which refuses a threaded world with the reason. */
     if (record_path && !(recorder = uam_world_add_recorder(w, "recorder", record_path))) {
         fprintf(stderr, "uam-run: --record %s: cannot place the recorder\n", record_path);
-        goto out_world;
-    }
-    if (replay_path && !(replayer = uam_world_add_replayer(w, "replayer", replay_path))) {
-        fprintf(stderr, "uam-run: --replay %s: cannot read the log\n", replay_path);
         goto out_world;
     }
     if (replayer && replay_media)

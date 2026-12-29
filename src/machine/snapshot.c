@@ -1186,6 +1186,8 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         }
     }
 
+    if (m->world->rec)
+        uam_record_saving_(m);
     for (uint32_t i = 0; i < m->nharts; i++) {
         uam_cpu *cpu = uam_machine_cpu(m, i);
         char key[32];

@@ -40,6 +40,9 @@
  * opts.drives gives each machine a device whose drive holds two media (uam/media.h), which reads
  * and writes them by itself with requests always waiting: the HAND changes its medium too, and
  * the same is checked of it, and a replay on a world with other drives or media is refused.
+ * opts.link gives the last machine a link node on a hub of the test's own, free, loose or exact,
+ * which sends at the host's whim and with opts.drops goes away in the middle: the node's messages
+ * and line events are the log's, and the replay has no hub.
  * opts.floppy puts the floppy controller (uam/dev/fdc.h) in that drive's place, worked through
  * its registers: transfers through the FIFO in pieces, so that a change finds one under way.
  * Refusals: a log not read, the
@@ -48,7 +51,7 @@
  *
  * The log's formats: logs of formats 1, 2 and 3, written by the embers that wrote them and kept
  * in unit/record-logs, replayed to their digests; a log of format 4 with a source and an entry
- * of every kind, put together here byte by byte (nothing records link nodes yet),
+ * of every kind, put together here byte by byte,
  * read whole and refused at begin by the source's name; every field that can be wrong
  * wrong, every prefix and every byte changed, refused or read, never worse. Stores: the log
  * names those a device took, a replay on others is refused, a store that writes through
@@ -70,6 +73,7 @@
 #include "uam/input.h"
 #include "uam/isa/m6502.h"
 #include "uam/isa/riscv.h"
+#include "uam/link.h"
 #include "uam/media.h"
 #include "uam/monitor.h"
 #include "uam/netdev.h"
@@ -415,6 +419,148 @@ static port *port_new(uam_machine *m, const char *name)
     }
     return p;
 }
+
+/* ---- a link node on a hub (uam/link.h, REDESIGN 25.7) --------------------------------- */
+
+#define HUB_PORTS 2
+#define HUB_BURST 40
+
+/* A hub of the test's own at the far end of a transport, keeping time as `sync` says: at a poll
+ * the generator picks (at each the node waits in) it sends a few messages, two or a burst at a
+ * time, and grants more. Its times are drawn around the node's: past ones on a loose hub, and on
+ * every timed one many at the ticks the drives' and cards' own timers use. With `drops` it goes
+ * away after so many polls that gave. */
+typedef struct hub {
+    uam_link_node *n;
+    gen            g;
+    int            fd;
+    unsigned       drops;
+    uint64_t       granted;   /* a tick */
+    uint32_t       seq;
+} hub;
+
+static bool hub_send(void *ctx, unsigned at, const uam_link_msg *m)
+{
+    (void)ctx; (void)at; (void)m;
+    return true;
+}
+static int hub_fd(void *ctx) { return ((hub *)ctx)->fd; }
+static void hub_report(void *ctx, uint64_t reached, uint64_t quiet, uint64_t received)
+{
+    (void)ctx; (void)reached; (void)quiet; (void)received;
+}
+
+static bool hub_poll(void *ctx, int timeout_ms)
+{
+    hub *h = ctx;
+    const uam_link_sync sync = uam_link_node_sync(h->n);
+    const uint64_t now = uam_clock_now(uam_link_node_clock(h->n));
+    const bool waited = timeout_ms || (sync != UAM_LINK_FREE && h->granted <= now + 1);
+    if (!gen_gives(&h->g) && !waited)
+        return true;
+    if (h->drops && h->g.given >= h->drops)
+        return false;
+    const unsigned n = ++h->g.given == 2 ? HUB_BURST : (unsigned)(rng_next(&h->g.rng) % 4);
+    const uint64_t from = h->granted > now ? h->granted : now;
+    const uint64_t span = 1 + rng_next(&h->g.rng) % 3000;
+    for (unsigned i = 0; i < n; i++) {
+        uint8_t b[48];
+        const size_t len = rng_next(&h->g.rng) % (sizeof(b) + 1);
+        for (size_t k = 0; k < len; k++)
+            b[k] = (uint8_t)rng_next(&h->g.rng);
+        uint64_t t = from + rng_next(&h->g.rng) % span;
+        if (sync == UAM_LINK_LOOSE && rng_next(&h->g.rng) & 1)
+            t = now + rng_next(&h->g.rng) % 40 - (now > 20 ? 20 : now);
+        else if (rng_next(&h->g.rng) & 1)
+            t = from + (613 - from % 613) < from + span ? from + (613 - from % 613) : from;
+        const uam_link_msg m = { .time = uam_link_node_from_ticks(h->n, t),
+                                 .key = rng_next(&h->g.rng) % 3, .src = 1, .seq = h->seq++,
+                                 .len = (uint32_t)len, .data = b };
+        uam_link_node_input(h->n, (unsigned)(rng_next(&h->g.rng) % HUB_PORTS), &m);
+    }
+    h->granted = from + span;
+    if (sync != UAM_LINK_FREE)
+        uam_link_node_grant(h->n, uam_link_node_from_ticks(h->n, h->granted));
+    return true;
+}
+
+static const uam_link_transport hub_ops = {
+    .type = "test-hub", .send = hub_send, .report = hub_report, .fd = hub_fd, .poll = hub_poll,
+};
+
+/* The device on the node's ports: what came, when and in which order goes into its sum. It has
+ * no room for 300 ticks after every fourth message, and wakes its machine through the port
+ * device's line. It sends what it took back. */
+typedef struct lnkdev {
+    uam_device     dev;
+    uam_link_port *lp[HUB_PORTS];
+    port          *to;
+    uam_timer      t;
+    uint32_t       n, events;
+    bool           full;
+    uint64_t       sum;
+} lnkdev;
+
+static lnkdev *lnk_of(uam_brick *b) { return UAM_CONTAINER_OF(uam_device_of(b), lnkdev, dev); }
+
+static void lnk_mix(lnkdev *t, uint64_t v) { t->sum = (t->sum ^ v) * UINT64_C(0x100000001b3); }
+
+static bool lnk_can(void *ctx) { return !((lnkdev *)ctx)->full; }
+
+static void lnk_rx(lnkdev *t, unsigned i, const uam_link_msg *m)
+{
+    lnk_mix(t, uam_device_now(&t->dev));
+    lnk_mix(t, i | (uint64_t)m->flags << 8);
+    lnk_mix(t, m->time);
+    for (uint32_t k = 0; k < m->len; k++)
+        lnk_mix(t, m->data[k]);
+    if (++t->n % 4 == 0) {
+        t->full = true;
+        uam_clock_arm(uam_device_clock(&t->dev), &t->t, uam_device_now(&t->dev) + 300);
+    }
+    uam_link_send(t->lp[i], 0, 0, UAM_LINK_DATA, m->data, m->len);
+    port_in(t->to, 0, 1);
+}
+static void lnk_rx0(void *ctx, const uam_link_msg *m) { lnk_rx(ctx, 0, m); }
+static void lnk_rx1(void *ctx, const uam_link_msg *m) { lnk_rx(ctx, 1, m); }
+
+static void lnk_event(void *ctx, uam_link_event ev)
+{
+    lnkdev *t = ctx;
+    t->events++;
+    lnk_mix(t, uam_device_now(&t->dev) ^ (uint64_t)ev << 56);
+    port_in(t->to, 0, 1);
+}
+
+static void lnk_room(void *ctx)
+{
+    lnkdev *t = ctx;
+    t->full = false;
+    for (unsigned i = 0; i < HUB_PORTS; i++)
+        uam_link_accept_input(t->lp[i]);
+}
+static void lnk_save(uam_brick *b, uam_state_writer *w)
+{
+    lnkdev *t = lnk_of(b);
+    uam_state_put_timer(w, &t->t);
+    uam_state_put_u32(w, t->n);
+    uam_state_put_u32(w, t->events);
+    uam_state_put_bool(w, t->full);
+    uam_state_put_u64(w, t->sum);
+}
+static void lnk_restore(uam_brick *b, uam_state_reader *r)
+{
+    lnkdev *t = lnk_of(b);
+    uam_state_get_timer(r, &t->t);
+    t->n = uam_state_get_u32(r);
+    t->events = uam_state_get_u32(r);
+    t->full = uam_state_get_bool(r);
+    t->sum = uam_state_get_u64(r);
+}
+static const uam_device_ops lnk_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,links", .save = lnk_save,
+               .restore = lnk_restore },
+};
 
 /* ---- a device with a drive (uam/media.h) ------------------------------------------------ */
 
@@ -767,6 +913,9 @@ typedef struct rig {
     uam_chardev *script;
     uam_host    *host;
     int          pipe[2];
+    hub          hub;       /* opts.link: the last machine's node, and its device */
+    lnkdev      *tail;
+    int          hub_pipe[2];   /* always readable */
 } rig;
 
 typedef enum { PLACE_NONE, PLACE_RECORDER, PLACE_REPLAYER } place_kind;
@@ -788,6 +937,9 @@ typedef struct opts {
     bool        still;       /* ... that no hand changes */
     bool        pester;      /* ... of the last machine, changed at every poll of the host */
     bool        timed;       /* one hart, its bus timed (CLOCK_CYCLE) */
+    unsigned    link;        /* a link node of the last machine on a hub: 1 + a uam_link_sync */
+    unsigned    drops;       /* ... which goes away after so many polls that gave */
+    uint64_t    latency;     /* ... its first port's, in ps (0: 50 us) */
     bool        cut;         /* each run cut once more before each pause point, where host
                               * timing has it (run_to) */
     place_kind  place;
@@ -822,6 +974,30 @@ static uam_slot *slot_make(uam_machine *m, uam_space *sp, bool shuffled)
     }
     CHECK(uam_slot_initial(s, c[1]) == UAM_OK, "what is in");
     return s;
+}
+
+/* Machine m's node "n0" with two ports, connected to the test's hub (a replay: to the replay). */
+static void lnk_make(rig *g, uam_machine *m, port *to, const opts *o)
+{
+    uam_link_node *n = g->hub.n = uam_link_node_create("n0");
+    lnkdev *t = g->tail = uam_device_new(m, "links", sizeof(lnkdev), &lnk_ops);
+    CHECK(n && t, "the node and its device");
+    t->to = to;
+    uam_timer_init(&t->t, lnk_room, t);
+    t->lp[0] = uam_link_node_add_port(n, "p0", "b", o->latency ? o->latency : 50000000);
+    t->lp[1] = uam_link_node_add_port(n, "p1", "b", 20000000);
+    uam_link_port_set_frontend(t->lp[0], lnk_can, lnk_rx0, lnk_event, t);
+    uam_link_port_set_frontend(t->lp[1], lnk_can, lnk_rx1, lnk_event, t);
+    CHECK(uam_link_node_bind(n, m, HZ) == UAM_OK, "bound");
+    g->hub.fd = g->hub_pipe[0];
+    g->hub.drops = o->drops;
+    gen_seed(&g->hub.g, 9);
+    if (g_rep) {
+        CHECK(uam_replayer_connect(g_rep, n) != UAM_ERR_NOMEM, "connected to the replay");
+    } else {
+        uam_link_node_set_sync(n, (uam_link_sync)(o->link - 1), UAM_LINK_UNIT_HZ);
+        uam_link_node_set_transport(n, &hub_ops, &g->hub);
+    }
 }
 
 static void machine_make(rig *g, unsigned i, const opts *o)
@@ -889,9 +1065,21 @@ static void machine_make(rig *g, unsigned i, const opts *o)
     if (o->drives)
         g->unit[i] = unit_make(m, i, sleeper_m, o->shuffled, o->drives);
     g->drive[i] = o->floppy ? floppy_make(m, i, sleeper_m) : o->drives ? &g->unit[i]->a : NULL;
+    if (o->link && i == g->nm - 1)
+        lnk_make(g, m, p, o);
     if (o->extra && i == 0)
         CHECK(uam_device_new(m, "extra", sizeof(port), &port_ops) != NULL, "the extra");
     uam_machine_set_reset_pc(m, 0x0400);
+}
+
+/* After the world. */
+static void links_free(rig *g)
+{
+    if (!g->hub.n)
+        return;
+    uam_link_node_destroy(g->hub.n);
+    close(g->hub_pipe[0]);
+    close(g->hub_pipe[1]);
 }
 
 /* Built, sealed, the programs loaded and every hart reset to them, the host loop attached
@@ -911,6 +1099,11 @@ static bool rig_make(rig *g, const opts *o)
         CHECK(pipe(g->pipe) == 0 && (o->slot || o->drives || o->floppy || write(g->pipe[1], "x", 1) == 1),
               "the sleeper's descriptor");
     }
+    g->hub_pipe[0] = g->hub_pipe[1] = -1;
+    if (o->link)
+        CHECK(pipe(g->hub_pipe) == 0 && write(g->hub_pipe[1], "x", 1) == 1, "the hub's descriptor");
+    if (o->place == PLACE_REPLAYER)   /* (before the links, which it connects) */
+        g_rep = uam_world_add_replayer(g->w, "rep", o->log);
     for (unsigned i = 0; i < g->nm; i++)
         machine_make(g, i, o);
     if (g->nm > 1) {
@@ -921,11 +1114,10 @@ static bool rig_make(rig *g, const opts *o)
         CHECK(uam_world_add_threaded_runner(g->w, "runner", NULL) != NULL, "the threaded runner");
     if (o->place == PLACE_RECORDER)
         CHECK((g_rec = uam_world_add_recorder(g->w, "rec", o->log)) != NULL, "the recorder");
-    if (o->place == PLACE_REPLAYER)
-        g_rep = uam_world_add_replayer(g->w, "rep", o->log);
     if (uam_world_seal(g->w) != UAM_OK) {
         uam_world_free(g->w);
         g->w = NULL;
+        links_free(g);
         if (g->pipe[0] >= 0) {
             close(g->pipe[0]);
             close(g->pipe[1]);
@@ -957,6 +1149,8 @@ static bool rig_make(rig *g, const opts *o)
             CHECK(uam_host_add_input(g->host, &g->in->in) == UAM_OK, "an input stream");
         for (unsigned i = 0; i < g->nm; i++)
             CHECK(uam_host_add_chardev(g->host, &g->cd[i]->cd) == UAM_OK, "a chardev");
+        if (g->hub.n)
+            CHECK(uam_host_add_link(g->host, g->hub.n) == UAM_OK, "the link node");
         CHECK(uam_host_attach(g->host, g->w) == UAM_OK, "the host loop attached");
         if ((o->slot || o->drives || o->floppy) && !o->still && o->place == PLACE_RECORDER) {
             g->hand = true;
@@ -1011,6 +1205,7 @@ static void rig_free(rig *g)
     if (g->host)
         uam_host_destroy(g->host);
     uam_world_free(g->w);
+    links_free(g);
     if (g->pipe[0] >= 0) {
         close(g->pipe[0]);
         close(g->pipe[1]);
@@ -1020,7 +1215,7 @@ static void rig_free(rig *g)
 
 static unsigned rig_polls(const rig *g)
 {
-    unsigned n = g->nd->g.polls + (g->in ? g->in->g.polls : 0);
+    unsigned n = g->nd->g.polls + (g->in ? g->in->g.polls : 0) + g->hub.g.polls;
     for (unsigned i = 0; i < g->nm; i++)
         n += g->cd[i]->g.polls;
     return n;
@@ -1097,7 +1292,7 @@ static void run_pauses(rig *g, uint64_t *d, unsigned from)
 
 static void begin_rec(rig *g, uam_record_start start)
 {
-    CHECK(uam_recorder_watch_all(g_rec) == g->nm + 1 + (g->in != NULL),
+    CHECK(uam_recorder_watch_all(g_rec) == g->nm + 1 + (g->in != NULL) + (g->hub.n != NULL),
           "the live streams watched");
     CHECK(uam_recorder_script_spec(g_rec, &g->script->backend, "string:abc") == UAM_OK, "spec");
     CHECK(uam_recorder_begin(g_rec, start) == UAM_OK, "begin");
@@ -1128,6 +1323,11 @@ static uint64_t record_run(const opts *base, const char *log, uint64_t *d, unsig
           "burst among them", g.cd[0]->g.given, g.nd->g.given);
     CHECK(!g.in || g.in->g.given >= 2, "the input stream gave (%u times), the burst among "
           "them", g.in ? g.in->g.given : 0);
+    CHECK(!g.hub.n || (g.hub.g.given >= 2 && g.tail->n >= HUB_BURST), "the hub sent (%u times, %u "
+          "messages taken), the burst among them", g.hub.g.given, g.tail ? g.tail->n : 0);
+    CHECK(!o.drops || (uam_link_node_lost(g.hub.n) && g.tail->events),
+          "the hub went away while recording (%d, %u polls gave, %u events)",
+          uam_link_node_lost(g.hub.n), g.hub.g.given, g.tail ? g.tail->events : 0);
     rig_free(&g);
     return entries;
 }
@@ -1186,9 +1386,11 @@ static void write_all(const char *path, const uint8_t *data, size_t len)
 
 static void set_where(char *buf, size_t n, const opts *o, const char *what)
 {
-    snprintf(buf, n, "%s: %s, %s, %s%s%s%s%s%s%s", what, kind_name[o->k],
+    static const char *const link_name[] = { ", a free hub", ", a loose hub", ", an exact hub" };
+    snprintf(buf, n, "%s: %s, %s, %s%s%s%s%s%s%s%s", what, kind_name[o->k],
              o->jit ? "jit" : "interpreter", shape_name[o->shape],
-             o->slot ? ", slots" : "", o->drives ? ", drives" : o->floppy ? ", floppies" : "", o->timed ? ", its bus timed" : "",
+             o->slot ? ", slots" : "", o->drives ? ", drives" : o->floppy ? ", floppies" : "",
+             o->link ? o->drops ? ", a hub that goes away" : link_name[o->link - 1] : "", o->timed ? ", its bus timed" : "",
              o->input ? ", an input stream" : "", o->threads ? ", replayed on threads" : "",
              o->cut ? ", cut anywhere" : "");
     where = buf;
@@ -1420,7 +1622,7 @@ static void test_snapshots(const opts *base)
             CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "order %u: restored", order);
             begin_rec(&g, UAM_RECORD_RESTORED);
         } else if (order == 1) {
-            CHECK(uam_recorder_watch_all(g_rec) == g.nm + 1 + (g.in != NULL), "watched");
+            CHECK(uam_recorder_watch_all(g_rec) == g.nm + 1 + (g.in != NULL) + (g.hub.n != NULL), "watched");
             CHECK(uam_recorder_script_spec(g_rec, &g.script->backend, "string:abc") == UAM_OK,
                   "spec");
             CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "order %u: restored", order);
@@ -1567,6 +1769,20 @@ static void test_loop(unsigned rounds)
         { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_HARTS, .floppy = true, .cut = true },
         { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_PAIR, .floppy = true },
         { .k = CLOCK_UNIT, .jit = false, .shape = SHAPE_SLEEPER, .floppy = true, .slot = true },
+        /* a link node on a hub */
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE, .link = 1 + UAM_LINK_FREE },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE, .link = 1 + UAM_LINK_LOOSE, .drives = 1 },
+        { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_ONE, .link = 1 + UAM_LINK_EXACT, .slot = true },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_ONE, .link = 1 + UAM_LINK_EXACT, .cut = true },
+        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_ONE, .link = 1 + UAM_LINK_LOOSE, .drops = 3 },
+        { .k = CLOCK_UNIT, .jit = true, .shape = SHAPE_ONE, .link = 1 + UAM_LINK_EXACT, .drops = 3 },
+        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_HARTS, .link = 1 + UAM_LINK_EXACT },
+        { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_HARTS, .link = 1 + UAM_LINK_LOOSE },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_HARTS, .link = 1 + UAM_LINK_FREE, .cut = true },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_PAIR, .link = 1 + UAM_LINK_FREE },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_SLEEPER, .link = 1 + UAM_LINK_FREE },
+        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_SLEEPER, .link = 1 + UAM_LINK_FREE,
+          .drops = 3 },
     };
     const uint64_t t0 = host_ns();
     const int failed0 = n_failed;
@@ -1584,6 +1800,87 @@ static void test_loop(unsigned rounds)
 }
 
 /* ---- refusals ------------------------------------------------------------------------- */
+
+/* What a recorder refuses of a node, and a replay of a world whose node is not the log's. */
+static void test_node_refusals(void)
+{
+    where = "link nodes refused";
+    char log[128], why[300];
+    path_of(log, sizeof(log), "n.log");
+    rig g;
+    static const struct { opts o; const char *why; } recs[] = {
+        { { .k = CLOCK_CYCLE, .shape = SHAPE_HARTS, .link = 1 + UAM_LINK_EXACT },
+          "has several harts on cycle clocks" },
+        { { .k = CLOCK_INSN, .shape = SHAPE_PAIR, .link = 1 + UAM_LINK_LOOSE }, "is one of several" },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(recs); i++) {
+        opts o = recs[i].o;
+        o.place = PLACE_RECORDER;
+        o.log = log;
+        if (!rig_make(&g, &o)) {
+            CHECK(false, "the world");
+            continue;
+        }
+        uam_recorder_watch_all(g_rec);
+        log_capture(UAM_LOG_ERROR);
+        const bool no = uam_recorder_begin(g_rec, UAM_RECORD_POWER_ON) == UAM_ERR_INVALID;
+        const char *said = log_release();
+        CHECK(no && strstr(said, "the link node n0") && strstr(said, recs[i].why), "%s", said);
+        rig_free(&g);
+    }
+    /* Watched by itself, once, and by begin when nobody asked. */
+    opts o = { .k = CLOCK_CYCLE, .link = 1 + UAM_LINK_FREE, .place = PLACE_RECORDER, .log = log };
+    if (rig_make(&g, &o)) {
+        CHECK(uam_recorder_watch_node(g_rec, g.hub.n) == UAM_OK, "watched");
+        log_capture(UAM_LOG_ERROR);
+        const bool no = uam_recorder_watch_node(g_rec, g.hub.n) == UAM_ERR_INVALID;
+        log_release();
+        CHECK(no, "not twice");
+        rig_free(&g);
+    }
+    uint64_t d[NPAUSE], n;
+    if (!rig_make(&g, &o))
+        return;
+    CHECK(uam_recorder_watch(g_rec, &g.cd[0]->cd.backend) == UAM_OK
+          && uam_recorder_watch(g_rec, &g.nd->nd.backend) == UAM_OK
+          && uam_recorder_script_spec(g_rec, &g.script->backend, "string:abc") == UAM_OK
+          && uam_recorder_begin(g_rec, UAM_RECORD_POWER_ON) == UAM_OK, "begun, its node not named");
+    run_pauses(&g, d, 0);
+    n = uam_recorder_entries(g_rec);
+    CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+    CHECK(g.tail->n >= HUB_BURST, "messages came");
+    rig_free(&g);
+    o.place = PLACE_REPLAYER;
+    uint64_t pd[NPAUSE];
+    uam_replay_result res;
+    unsigned polls;
+    replay_run(&o, log, pd, &res, &polls);
+    check_replay(&res, n, polls, d, pd, 0, "the replay");
+
+    static const struct { opts o; bool hub; const char *why; } reps[] = {
+        { { .link = 1, .latency = 60000000 }, false,
+          "the link node n0's port p0 has latency 50 us in the log, 60 us in the world" },
+        { { .link = 0, .extra = true }, false, "brick" },
+        { { .link = 1 }, true, "the link node n0 is not connected to the replay (uam_replayer_connect)" },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(reps); i++) {
+        opts r = reps[i].o;
+        r.k = CLOCK_CYCLE;
+        r.place = PLACE_REPLAYER;
+        r.log = log;
+        if (!rig_make(&g, &r) || !g_rep) {
+            CHECK(false, "the world");
+            continue;
+        }
+        if (reps[i].hub)   /* connected to a hub after all */
+            uam_link_node_set_transport(g.hub.n, &hub_ops, &g.hub);
+        why[0] = 0;
+        const bool no = uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why))
+                        == UAM_ERR_INVALID;
+        CHECK(no && strstr(why, reps[i].why), "%s", why);
+        rig_free(&g);
+    }
+}
 
 static void test_refusals(void)
 {
@@ -2050,13 +2347,12 @@ static void test_format4(void)
     b.b[8] = 3;
     CHECK(!readable(bad, b.b, b.n, &why) && strstr(why, "corrupt"), "in format 3: %s", why);
 
-    /* Read whole, and refused at begin by the first source the world has not or nothing
-     * replays yet. */
+    /* Read whole, and refused at begin by the first source the world has not. */
     static const struct { wrong w; const char *why; unsigned n; } begun[] = {
         { FINE, "the log's slot slot0 is no slot of machine main", 8 },
         { SLOT_ONLY, "the log's slot slot0 is no slot of machine main", 3 },
         { DRIVE_ONLY, "the log's drive fdc.a is no drive of machine main", 2 },
-        { NODE_ONLY, "the log records the link node n0", 5 },
+        { NODE_ONLY, "the log's link node n0 is no node of machine main", 5 },
     };
     opts r = o;
     r.place = PLACE_REPLAYER;
@@ -2586,6 +2882,31 @@ int main(int argc, char **argv)
             test_snapshots(&f);
         }
     }
+    for (unsigned k = UAM_LINK_FREE; k <= UAM_LINK_EXACT; k++)
+        for (int shape = SHAPE_ONE; shape <= SHAPE_SLEEPER; shape++) {
+            if (k != UAM_LINK_FREE && shape != SHAPE_ONE)
+                continue;   /* refused (test_node_refusals) */
+            opts o = { .k = CLOCK_CYCLE, .shape = (shape_kind)shape, .link = 1 + k };
+            for (int jit = 0; jit < 2; jit++) {
+                o.jit = jit;
+                test_exact(&o);
+                opts dr = o;
+                dr.drops = 3;
+                char buf[200];
+                set_where(buf, sizeof(buf), &dr, "exact");
+                round_trip(&dr, 2, false);
+            }
+            test_snapshots(&o);
+            test_stopped(&o);
+            o.jit = false;
+            o.drops = 3;
+            test_snapshots(&o);
+            o.threads = shape >= SHAPE_PAIR;
+            o.drops = 0;
+            if (o.threads)
+                test_snapshots(&o);
+        }
+    test_node_refusals();
     test_refusals();
     test_kept();
     test_format4();

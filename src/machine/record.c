@@ -25,6 +25,15 @@
  * with no call: what a recorder logs of them are the changes from outside, which change.c
  * keeps and enters from a timer of the same order, with a recorder or without one
  * (uam_record_change_); a replayer makes them from its machine's timer.
+ *
+ * A link node on a hub outside the process (REDESIGN 25.7) is a source as a whole: what the hub
+ * sends it goes through its gate (uam_link_gate, link_route.h) into its queue, which is saved
+ * state, and into the log, both as it arrives; its line events enter from a timer as a stream's
+ * input does. Its place counts what arrived. A replayer connects the node to a transport of its
+ * own, which takes what is sent, and puts the log's messages into the queue: always a prefix of
+ * the log, taken from a host timer that stands before the node's delivery at the tick the
+ * next is due, or as the machine is saved, up to what had arrived by then. A console or a
+ * network port on such a port is fed by the node, and no source itself.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -66,17 +75,27 @@ typedef struct place {
 
 #define PLACE_SEED UINT64_C(0xcbf29ce484222325)
 
-static uint64_t place_mix(uint64_t h, uint64_t time, const void *data, size_t len)
+static uint64_t mix_bytes(uint64_t h, const void *data, size_t len)
+{
+    const uint8_t *p = data;
+    for (size_t i = 0; i < len; i++)
+        h = (h ^ p[i]) * UINT64_C(0x100000001b3);
+    return h;
+}
+
+/* An entry's time and its length; its bytes follow (mix_bytes). */
+static uint64_t mix_head(uint64_t h, uint64_t time, size_t len)
 {
     const uint64_t prime = UINT64_C(0x100000001b3);
     if (!h)
         h = PLACE_SEED;
     h = (h ^ time) * prime;
-    h = (h ^ (uint64_t)len) * prime;
-    const uint8_t *p = data;
-    for (size_t i = 0; i < len; i++)
-        h = (h ^ p[i]) * prime;
-    return h;
+    return (h ^ (uint64_t)len) * prime;
+}
+
+static uint64_t place_mix(uint64_t h, uint64_t time, const void *data, size_t len)
+{
+    return mix_bytes(mix_head(h, time, len), data, len);
 }
 
 /* ---- the brick list, the start, refusals: both sides ------------------------------- */
@@ -107,10 +126,6 @@ static const char *refused(const uam_world *w, bool replay, char *buf, size_t n)
     }
     return NULL;
 }
-
-/* Whether what comes over port p enters through a stream the recorder or the replayer rb
- * took. */
-static bool taken_port(const struct uam_record_brick *rb, const uam_link_port *p);
 
 /* The first thing of w that writes through to a host file as the guest runs (a persistent
  * store a device took: uam_machine_note_write_through), as a reason; NULL:
@@ -157,32 +172,37 @@ static const char *unnamed_store(const uam_world *w, char *buf, size_t n)
     return NULL;
 }
 
-/* The ports of the caller's nodes on a hub outside this process whose input no log can give
- * back (record.h, "Refused"): any port where the hub keeps time, and one no stream of rb's
- * takes. Known from the node and the port alone, whatever the guest does with them. NULL:
- * none; else the first, as a reason. */
-static const char *refused_port(const struct uam_record_brick *rb, char *buf, size_t n)
+/* A node on a hub outside the process that keeps time, where the grants it waits for decide more
+ * than when the machine waits: as a reason; NULL: none. The grants' ticks are the host's timing.
+ * Harts on cycle clocks take turns that end at every armed timer, the wait for a grant among
+ * them, so how the harts interleave would follow them; in a world of several machines the hub
+ * and the world's runner would both keep the machine's time (REDESIGN 21.17). */
+static const char *refused_node(const uam_world *w, char *buf, size_t n)
 {
-    const uam_world *w = rb->w;
     for (unsigned i = 0; i < w->n; i++) {
+        const uam_machine *m = w->machines[i];
         const uam_link_node *ln;
-        for (unsigned k = 0; (ln = uam_machine_bound_node(w->machines[i], k)); k++) {
-            if (!uam_link_node_outside(ln))
+        for (unsigned k = 0; (ln = uam_machine_bound_node(m, k)); k++) {
+            if (!uam_link_node_outside(ln) || uam_link_node_sync(ln) == UAM_LINK_FREE
+                || (w->n == 1 && !(m->nharts > 1 && m->cycle)))
                 continue;
-            const bool timed = uam_link_node_sync(ln) != UAM_LINK_FREE;
-            for (unsigned j = 0; j < uam_link_node_ports(ln); j++) {
-                const uam_link_port *p = uam_link_node_port(ln, j);
-                if (!timed && taken_port(rb, p))
-                    continue;
-                snprintf(buf, n, timed
-                         ? "link port %s: a hub that keeps time cannot be replayed from a "
-                           "recording yet"
-                         : "link port %s: what a hub sends to a port no recorded stream takes "
-                           "cannot be replayed from a recording yet", uam_link_port_name(p));
-                return buf;
-            }
+            snprintf(buf, n, "the link node %s is on a hub that keeps time, and machine %s %s: "
+                     "such a run is not recorded (a hub that keeps no time is)",
+                     uam_machine_bound_name(m, ln), m->name,
+                     w->n > 1 ? "is one of several" : "has several harts on cycle clocks");
+            return buf;
         }
     }
+    return NULL;
+}
+
+/* The outside node (link_route.h) of machine m that feeds stream b; NULL: none. */
+static const uam_link_node *feeding_node(const uam_machine *m, const uam_backend *b)
+{
+    const uam_link_node *ln;
+    for (unsigned k = 0; m && (ln = uam_machine_bound_node(m, k)); k++)
+        if (uam_link_node_outside(ln) && uam_link_node_feeds(ln, b))
+            return ln;
     return NULL;
 }
 
@@ -248,7 +268,8 @@ static const char *source_text(char *buf, size_t n, uint8_t cls, const char *nam
  * no ':', another's led by what it is. */
 static const char *place_name(char *buf, size_t n, uint8_t cls, const char *name)
 {
-    snprintf(buf, n, "%s%s", cls == SRC_SLOT ? "slot:" : cls == SRC_DRIVE ? "media:" : "", name);
+    snprintf(buf, n, "%s%s", cls == SRC_SLOT ? "slot:" : cls == SRC_DRIVE ? "media:"
+                             : cls == SRC_NODE ? "node:" : "", name);
     return buf;
 }
 
@@ -312,10 +333,10 @@ static bool place_brick(uam_world *w, struct uam_record_brick *rb, const uam_bri
 
 /* ---- the recorder ------------------------------------------------------------------- */
 
-/* What the log has entries of: a stream, a slot or a drive. */
+/* What the log has entries of: a stream, a slot, a drive or a link node. */
 typedef struct rec_source {
-    uint8_t      cls;              /* a uam_backend_class, or SRC_SLOT, SRC_DRIVE */
-    const char  *name;             /* its brick's; a drive's DEVICE.DRIVE */
+    uint8_t      cls;              /* a uam_backend_class, or SRC_* */
+    const char  *name;             /* its brick's; a drive's DEVICE.DRIVE; a node's bound name */
     uam_machine *m;                /* whose device took it, or whose it is: its root clock */
     uam_change  *chg;              /* a slot's or a drive's */
     uint32_t     index;            /* in the log's table */
@@ -334,6 +355,22 @@ typedef struct rec_stream {
                                     * length and its bytes */
     size_t        len, cap;
 } rec_stream;
+
+/* A link node on a hub outside the process: its messages are logged as they arrive, its line
+ * events kept and entered at the next tick. */
+typedef struct rec_node {
+    struct uam_link_gate gate;     /* first: the gate is the node's */
+    rec_source     src;
+    uam_recorder  *r;
+    uam_link_node *n;              /* NULL: destroyed since */
+    uam_timer      t;
+    uint64_t       due;
+    uint8_t        ev[4];          /* line events seen and not entered, in order */
+    unsigned       n_ev;
+    uint8_t       *held;           /* records of messages of time held_t, the tick after the one */
+    size_t         nheld, capheld; /* the clock stood at: written once the log is there */
+    uint64_t       held_t;
+} rec_node;
 
 typedef struct rec_spec {
     uam_backend *b;
@@ -355,12 +392,15 @@ struct uam_recorder {
     unsigned      logs;   /* logs begun */
     FILE         *f;
     bool          io_failed;
+    bool          no_log;     /* what happened cannot be in the log (said when it did) */
     bool          reopen;     /* a restore ended the log: the next begins after it */
     bool          no_input;   /* uam_recorder_stop_input */
     rec_stream  **s;
     uint32_t      n;
-    rec_source  **src;        /* every source: the streams', and the slots' and drives' (allocated
-                               * here) */
+    rec_node    **nd;
+    uint32_t      n_nd;
+    rec_source  **src;        /* every source: the streams', the nodes', and the slots' and
+                               * drives' (allocated here) */
     uint32_t      n_src;
     bool          have_changes; /* the slots and drives are among them (take_changes) */
     rec_spec     *specs;
@@ -417,21 +457,38 @@ static void put_str(uam_recorder *r, const char *s)
     put_bytes(r, str_or_empty(s), n);
 }
 
+static void set_le(uint8_t *b, uint64_t v, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        b[i] = (uint8_t)(v >> (8 * i));
+}
+
+/* The records the nodes of machine m hold for a time up to t go into the log. */
+static void put_held(uam_recorder *r, const uam_machine *m, uint64_t t)
+{
+    for (uint32_t i = 0; i < r->n_nd; i++) {
+        rec_node *s = r->nd[i];
+        if (s->nheld && s->src.m == m && s->held_t <= t) {
+            put_bytes(r, s->held, s->nheld);
+            s->nheld = 0;
+        }
+    }
+}
+
 /* An entry record: tag, time, source, a stream's length, bytes; the source's place moves on. */
 static void put_entry(uam_recorder *r, uint8_t tag, rec_source *s, uint64_t time,
                       const void *data, size_t len)
 {
+    if (r->n_nd)
+        put_held(r, s->m, time);
     enum { HEAD = 17 };
     if (HEAD > OUT_BUF - r->on)
         flush_out(r);
     uint8_t *h = r->ob + r->on;
     h[0] = tag;
-    for (unsigned i = 0; i < 8; i++)
-        h[1 + i] = (uint8_t)(time >> (8 * i));
-    for (unsigned i = 0; i < 4; i++) {
-        h[9 + i] = (uint8_t)(s->index >> (8 * i));
-        h[13 + i] = (uint8_t)((uint32_t)len >> (8 * i));
-    }
+    set_le(h + 1, time, 8);
+    set_le(h + 9, s->index, 4);
+    set_le(h + 13, (uint32_t)len, 4);
     r->on += tag == TAG_ENTRY ? HEAD : HEAD - 4;
     put_bytes(r, data, len);
     r->entries++;
@@ -473,6 +530,220 @@ static bool take_changes(uam_recorder *r)
         }
     r->have_changes = true;
     return true;
+}
+
+/* ---- a link node's (REDESIGN 25.7) ---- */
+
+static uint64_t pending_time(const uam_recorder *r, uint32_t k);
+
+enum { MSG_HEAD = 1 + 8 + 4 + 8 + 8 + 4 + 4 + 4 + 4 + 4 };   /* a message's record after its
+                                                              * source, before its payload */
+
+/* The earliest entry to come of node s's machine; UINT64_MAX: none. */
+static uint64_t to_come(const rec_node *s)
+{
+    uint64_t t = UINT64_MAX;
+    for (uint32_t k = 0; k < s->r->n_src; k++)
+        if (s->r->src[k]->m == s->src.m) {
+            const uint64_t p = pending_time(s->r, k);
+            t = p < t ? p : t;
+        }
+    return t;
+}
+
+/* The hub is not read while an entry of the machine is to come at a tick already past (harts in
+ * rounds enter between turns): the log never goes back. */
+static bool node_hold(struct uam_link_gate *g)
+{
+    const rec_node *s = (const rec_node *)(const void *)g;
+    return to_come(s) < uam_clock_now(uam_machine_clock(s->src.m));
+}
+
+static bool hold_bytes(rec_node *s, const void *data, size_t len)
+{
+    if (len > s->capheld - s->nheld) {
+        const size_t cap = 2 * s->capheld + len;
+        uint8_t *v = realloc(s->held, cap);
+        if (!v)
+            return false;
+        s->held = v;
+        s->capheld = cap;
+    }
+    if (len)
+        memcpy(s->held + s->nheld, data, len);
+    s->nheld += len;
+    return true;
+}
+
+/* A message arrived (uam_link_gate): its entry. Read where the node waited for a grant, it can
+ * come between two entries whose ticks a last instruction ran over (one is to come yet, and
+ * enters next): it takes that one's time, and nothing was saved between the two. */
+static void node_message(struct uam_link_gate *g, unsigned port, const uam_link_msg *m,
+                         bool in_time, uint64_t due, uint64_t at)
+{
+    rec_node *s = (rec_node *)(void *)g;
+    uam_recorder *r = s->r;
+    if (!r->f)   /* a restore ended the last log and no other could begin */
+        return;
+    enum { HEAD = 13 + MSG_HEAD };
+    if (HEAD > OUT_BUF - r->on)
+        flush_out(r);
+    const uint64_t now = uam_clock_now(uam_machine_clock(s->src.m));
+    if (s->nheld)
+        put_held(r, s->src.m, now);
+    uint8_t ahead[HEAD];
+    if (at <= now) {
+        const uint64_t t = to_come(s);
+        at = t < at ? t : at;
+    } else if (s->t.armed && s->due < at) {
+        at = s->due;              /* (the node's own entries stay in their order) */
+    }
+    const bool hold = at > now;   /* (after a save at `now`, where more may enter yet) */
+    uint8_t *h = hold ? ahead : r->ob + r->on, *b = h + 13;
+    h[0] = TAG_MESSAGE;
+    set_le(h + 1, at, 8);
+    set_le(h + 9, s->src.index, 4);
+    b[0] = in_time;
+    set_le(b + 1, due, 8);
+    set_le(b + 9, port, 4);
+    set_le(b + 13, m->time, 8);
+    set_le(b + 21, m->key, 8);
+    set_le(b + 29, m->flags, 4);
+    set_le(b + 33, m->kind, 4);
+    set_le(b + 37, m->src, 4);
+    set_le(b + 41, m->seq, 4);
+    set_le(b + 45, m->len, 4);
+    uint64_t hash = mix_head(s->src.at.h, at, MSG_HEAD + (size_t)m->len);
+    hash = mix_bytes(hash, b, MSG_HEAD);
+    s->src.at.h = mix_bytes(hash, m->data, m->len);
+    s->src.at.n++;
+    r->entries++;
+    if (!hold) {
+        r->on += HEAD;
+        put_bytes(r, m->data, m->len);
+        return;
+    }
+    s->held_t = at;
+    const size_t had = s->nheld;
+    if (!hold_bytes(s, h, HEAD) || !hold_bytes(s, m->data, m->len)) {
+        s->nheld = had;
+        r->io_failed = true;
+    }
+}
+
+static void node_line(struct uam_link_gate *g, uam_link_event ev)
+{
+    rec_node *s = (rec_node *)(void *)g;
+    if (s->n_ev == UAM_ARRAY_LEN(s->ev))
+        return;   /* (at most a rewind and a loss wait) */
+    s->ev[s->n_ev++] = (uint8_t)ev;
+    if (!s->t.armed) {
+        uam_clock *root = uam_machine_clock(s->src.m);
+        s->due = uam_clock_now(root) + 1;
+        uam_clock_arm(root, &s->t, s->due);
+    }
+}
+
+/* The node's timer: the line events seen enter. */
+static void node_fire(void *ctx)
+{
+    rec_node *s = ctx;
+    const unsigned n = s->n_ev;
+    s->n_ev = 0;
+    for (unsigned i = 0; i < n && s->n; i++) {
+        if (s->r->f)
+            put_entry(s->r, TAG_LINE, &s->src, s->due, &s->ev[i], 1);
+        uam_link_node_line(s->n, (uam_link_event)s->ev[i]);
+    }
+}
+
+static void node_moved(struct uam_link_gate *g)
+{
+    rec_node *s = (rec_node *)(void *)g;
+    uam_log(UAM_LOG_ERROR, "record", "recorder /%s: the link node %s was connected anew or taken "
+            "off its hub while recording, which no log holds", s->r->head.brick.name,
+            s->src.name);
+    s->r->no_log = true;
+}
+
+static void node_gone(struct uam_link_gate *g)
+{
+    rec_node *s = (rec_node *)(void *)g;
+    uam_clock_cancel(uam_machine_clock(s->src.m), &s->t);
+    s->n = NULL;
+    s->n_ev = 0;
+}
+
+static void adopt_held(uam_recorder *r, rec_source *s);
+
+static bool add_node(uam_recorder *r, uam_machine *m, uam_link_node *n)
+{
+    rec_node **v = realloc(r->nd, sizeof(*v) * (r->n_nd + 1));
+    rec_node *s = v ? calloc(1, sizeof(*s)) : NULL;
+    if (v)
+        r->nd = v;
+    if (!s || !add_source(r, &s->src)) {
+        free(s);
+        return false;
+    }
+    s->gate = (struct uam_link_gate){ .message = node_message, .line = node_line,
+                                      .moved = node_moved, .gone = node_gone,
+                                      .hold = node_hold, .saved = UINT64_MAX };
+    s->r = r;
+    s->n = n;
+    s->src.cls = SRC_NODE;
+    s->src.name = uam_machine_bound_name(m, n);
+    s->src.m = m;
+    uam_timer_init(&s->t, node_fire, s);
+    s->t.host = true;
+    s->t.order = UAM_TIMER_ORDER_INPUT;
+    adopt_held(r, &s->src);
+    r->nd[r->n_nd++] = s;
+    return true;
+}
+
+static bool has_node(const uam_recorder *r, const uam_link_node *n)
+{
+    for (uint32_t i = 0; i < r->n_nd; i++)
+        if (r->nd[i]->n == n)
+            return true;
+    return false;
+}
+
+/* Every node on a hub outside the process a source, once; *n: how many are new. */
+static bool take_nodes(uam_recorder *r, unsigned *n)
+{
+    const uam_world *w = r->head.w;
+    for (unsigned i = 0; i < w->n; i++) {
+        uam_link_node *ln;
+        for (unsigned k = 0; (ln = uam_machine_bound_node(w->machines[i], k)); k++) {
+            if (!uam_link_node_outside(ln) || has_node(r, ln))
+                continue;
+            if (!add_node(r, w->machines[i], ln))
+                return false;
+            ++*n;
+        }
+    }
+    return true;
+}
+
+uam_status uam_recorder_watch_node(uam_recorder *r, uam_link_node *n)
+{
+    if (!r)
+        return UAM_ERR_INVALID;
+    const uam_clock *c = n ? uam_link_node_clock(n) : NULL;
+    uam_machine *m = c ? c->brick.machine : NULL;
+    const char *why = r->head.begun ? "after begin"
+                      : !m || m->world != r->head.w || !uam_machine_bound_name(m, n)
+                      ? "not a node bound to a machine of the recorder's world"
+                      : !uam_link_node_outside(n) ? "on no hub outside the process"
+                      : has_node(r, n) ? "watched already" : NULL;
+    if (why) {
+        uam_log(UAM_LOG_ERROR, "record", "recorder /%s: watching the link node %s: %s",
+                r->head.brick.name, n ? uam_link_node_name(n) : "?", why);
+        return UAM_ERR_INVALID;
+    }
+    return add_node(r, m, n) ? UAM_OK : UAM_ERR_NOMEM;
 }
 
 static bool keep(rec_stream *s, const void *data, size_t len)
@@ -596,10 +867,28 @@ static const char *unwatchable(const uam_recorder *r, const uam_backend *b)
         return "scripted (it is named in the log, not recorded)";
     if (!b->taker || !b->taker->machine)
         return "taken by no device";
+    if (feeding_node(b->taker->machine, b))
+        return "on a port of a link node, whose messages are recorded (uam_recorder_watch_node)";
     for (uint32_t i = 0; i < r->n; i++)
         if (r->s[i]->b == b)
             return "watched already";
     return NULL;
+}
+
+/* A place a snapshot restored for source s before it was one is its place. */
+static void adopt_held(uam_recorder *r, rec_source *s)
+{
+    char pn[UAM_NAME_MAX + 8];
+    place_name(pn, sizeof(pn), s->cls, s->name);
+    for (uint32_t i = 0; i < r->n_held; i++) {
+        rec_held *h = &r->held[i];
+        if (h->m == s->m && !strcmp(h->name, pn)) {
+            s->at = h->at;
+            free(h->name);
+            r->held[i] = r->held[--r->n_held];
+            return;
+        }
+    }
 }
 
 uam_status uam_recorder_watch(uam_recorder *r, uam_backend *b)
@@ -633,15 +922,7 @@ uam_status uam_recorder_watch(uam_recorder *r, uam_backend *b)
     uam_timer_init(&s->t, rec_fire, s);
     s->t.host = true;   /* the host's input: no snapshot holds it, no rank counts it */
     s->t.order = UAM_TIMER_ORDER_INPUT;
-    for (uint32_t i = 0; i < r->n_held; i++) {
-        rec_held *h = &r->held[i];
-        if (h->m == s->src.m && !strcmp(h->name, b->brick.name)) {
-            s->src.at = h->at;   /* restored before it was watched */
-            free(h->name);
-            r->held[i] = r->held[--r->n_held];
-            break;
-        }
-    }
+    adopt_held(r, &s->src);
     r->s[r->n++] = s;
     return UAM_OK;
 }
@@ -662,6 +943,8 @@ unsigned uam_recorder_watch_all(uam_recorder *r)
         if (be && !unwatchable(r, be) && !fed_by_world(be) && uam_recorder_watch(r, be) == UAM_OK)
             n++;
     }
+    if (r && !r->head.begun && !take_nodes(r, &n))
+        uam_log(UAM_LOG_ERROR, "record", "recorder /%s: out of memory", r->head.brick.name);
     return n;
 }
 
@@ -734,6 +1017,21 @@ static void put_header(uam_recorder *r, uam_record_start start, bool have, uint6
         put_le(r, machine_index(w, s->m), 4);
         put_le(r, s->start.n, 8);
         put_le(r, s->start.h, 8);
+        if (s->cls != SRC_NODE)
+            continue;
+        const uam_link_node *n = UAM_CONTAINER_OF((rec_source *)(uintptr_t)s, rec_node, src)->n;
+        const unsigned np = n ? uam_link_node_ports(n) : 0;
+        put_le(r, n ? (uint8_t)uam_link_node_sync(n) : 0, 1);
+        put_le(r, n ? uam_link_node_unit_hz(n) : 0, 8);
+        put_le(r, n ? uam_link_node_tick_hz(n) : 0, 8);
+        put_le(r, np && uam_link_port_up(uam_link_node_port(n, 0)), 1);
+        put_le(r, np, 4);
+        for (unsigned k = 0; k < np; k++) {
+            const uam_link_port *p = uam_link_node_port(n, k);
+            put_str(r, uam_link_port_name(p));
+            put_str(r, uam_link_port_bus(p));
+            put_le(r, uam_link_port_latency(p), 8);
+        }
     }
     /* The scripted streams a device took, in the order opened. */
     uint32_t ns = 0;
@@ -802,7 +1100,7 @@ static uam_status rec_open(uam_recorder *r, uam_record_start start)
                 r->cur ? r->cur : r->path);
         return UAM_ERR_INVALID;
     }
-    r->io_failed = false;
+    r->io_failed = r->no_log = false;
     r->on = 0;
     r->entries = 0;
     r->logs++;
@@ -817,6 +1115,19 @@ static uam_status rec_open(uam_recorder *r, uam_record_start start)
     for (uint32_t i = 0; i < r->n; i++) {
         r->s[i]->gate.replay = r->no_input;
         r->s[i]->b->gate = &r->s[i]->gate;
+    }
+    /* What a node's ports have not heard yet, a restore before this log or the hub's loss under
+     * the last one, is this log's to enter. */
+    for (uint32_t i = 0; i < r->n_nd; i++) {
+        rec_node *s = r->nd[i];
+        if (!s->n)
+            continue;
+        s->gate.closed = r->no_input;
+        uam_link_node_set_gate(s->n, &s->gate);
+        if (uam_link_node_take_rewound(s->n) && !r->no_input)
+            node_line(&s->gate, UAM_LINK_EV_REWOUND);
+        if (uam_link_node_line_held(s->n) && !r->no_input)
+            node_line(&s->gate, UAM_LINK_EV_DOWN);
     }
     return UAM_OK;
 }
@@ -840,12 +1151,13 @@ uam_status uam_recorder_begin(uam_recorder *r, uam_record_start start)
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: %s", nm, why);
         return UAM_ERR_INVALID;
     }
-    if (refused_store(w, why, sizeof(why)) || refused_port(&r->head, why, sizeof(why))
+    if (refused_store(w, why, sizeof(why)) || refused_node(w, why, sizeof(why))
         || unnamed_store(w, why, sizeof(why))) {
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: %s", nm, why);
         return UAM_ERR_INVALID;
     }
-    if (!take_changes(r)) {
+    unsigned more = 0;
+    if (!take_nodes(r, &more) || !take_changes(r)) {
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: out of memory", nm);
         return UAM_ERR_INVALID;
     }
@@ -866,18 +1178,49 @@ static void rec_release(uam_recorder *r)
         s->len = 0;
         s->gate.kept = 0;
     }
+    for (uint32_t i = 0; i < r->n_nd; i++) {
+        rec_node *s = r->nd[i];
+        if (s->n)
+            uam_link_node_set_gate(s->n, NULL);
+        uam_clock_cancel(uam_machine_clock(s->src.m), &s->t);
+        s->n_ev = 0;
+    }
 }
 
 /* Source k's entry armed and not entered: its time (a stream's what is kept, a slot's or
- * a drive's a change from outside); UINT64_MAX: none. */
+ * a drive's a change from outside, a node's a line event); UINT64_MAX: none. */
 static uint64_t pending_time(const uam_recorder *r, uint32_t k)
 {
     const rec_source *s = r->src[k];
     uint64_t when;
     if (s->chg)
         return uam_change_asked(s->chg, NULL, &when) ? when : UINT64_MAX;
+    if (s->cls == SRC_NODE) {
+        const rec_node *nd = UAM_CONTAINER_OF((rec_source *)(uintptr_t)s, rec_node, src);
+        return nd->t.armed ? nd->due : UINT64_MAX;
+    }
     const rec_stream *st = UAM_CONTAINER_OF((rec_source *)(uintptr_t)s, rec_stream, src);
     return st->t.armed ? st->due : UINT64_MAX;
+}
+
+/* Whether machine m's harts all wait and nothing is to come (rec_close's `waits`). The wait for
+ * a grant is none: the hub's progress, not the machine's. Where a hub keeps the time a machine
+ * goes on, waiting, to its run's limit, and one that stands there did not stop by itself. */
+static bool waits_on(const uam_machine *m)
+{
+    const uam_clock *c = uam_machine_clock((uam_machine *)(uintptr_t)m);
+    for (const uam_timer *t = m->sched.head; t; t = t->next)
+        if (t->when != UAM_SCHED_PARKED && !uam_link_grant_timer(t))
+            return false;
+    for (uint32_t h = 0; h < m->nharts; h++)
+        if (!m->harts[h]->cpu->waiting)
+            return false;
+    const uam_link_node *n;
+    for (unsigned k = 0; (n = uam_machine_bound_node(m, k)); k++)
+        if (uam_link_node_outside(n) && uam_link_node_timed(n) && m->run.max_time
+            && uam_clock_now(c) >= m->run.max_time)
+            return false;
+    return true;
 }
 
 /* The closing record: every machine's time and digest, the world's digest and time, and
@@ -904,18 +1247,16 @@ static uam_status rec_close(uam_recorder *r)
         free(pend);
         return UAM_ERR_NOMEM;
     }
-    for (unsigned i = 0; i < w->n; i++) {
-        const uam_machine *m = w->machines[i];
-        waits[i] = uam_clock_next(uam_machine_clock(w->machines[i])) == UINT64_MAX;
-        for (uint32_t h = 0; h < m->nharts && waits[i]; h++)
-            waits[i] = m->harts[h]->cpu->waiting;
-    }
+    for (unsigned i = 0; i < w->n; i++)
+        waits[i] = waits_on(w->machines[i]);
     for (uint32_t k = 0; k < ns; k++) {
         pend[k] = pending_time(r, k);
         for (uint32_t j = 0; j < k && pend[k] != UINT64_MAX; j++)
             if (r->src[j]->m == r->src[k]->m && pend[j] == pend[k])
                 pend[k] = UINT64_MAX;
     }
+    for (uint32_t i = 0; i < r->n_nd; i++)
+        put_held(r, r->nd[i]->src.m, UINT64_MAX);
     rec_release(r);
     uint64_t *each = calloc(w->n ? w->n : 1, sizeof(*each)), all = 0;
     const bool have = each && world_digest(w, &all, each);
@@ -983,6 +1324,11 @@ static uam_status rec_close(uam_recorder *r)
     if (fclose(r->f) != 0)
         r->io_failed = true;
     r->f = NULL;
+    if (r->no_log) {
+        uam_log(UAM_LOG_ERROR, "record", "recorder /%s: %s does not hold the run (above)",
+                r->head.brick.name, r->cur);
+        return UAM_ERR_INVALID;
+    }
     if (r->io_failed) {
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: writing %s failed", r->head.brick.name,
                 r->cur);
@@ -1015,6 +1361,12 @@ uam_status uam_recorder_stop_input(uam_recorder *r)
         s->gate.kept = 0;
         s->gate.replay = true;   /* as a replay's gate past its last entry: no room, no fd */
     }
+    for (uint32_t i = 0; i < r->n_nd; i++) {
+        rec_node *s = r->nd[i];
+        uam_clock_cancel(uam_machine_clock(s->src.m), &s->t);
+        s->n_ev = 0;
+        s->gate.closed = true;   /* nothing read, no grant waited for */
+    }
     for (uint32_t i = 0; i < r->n_src; i++)
         if (r->src[i]->chg)
             uam_change_forget(r->src[i]->chg);
@@ -1034,6 +1386,11 @@ static void recorder_free(uam_recorder *r)
         free(r->s[i]->buf);
         free(r->s[i]);
     }
+    for (uint32_t i = 0; i < r->n_nd; i++) {
+        free(r->nd[i]->held);
+        free(r->nd[i]);
+    }
+    free(r->nd);
     for (uint32_t i = 0; i < r->n_specs; i++)
         free(r->specs[i].spec);
     free(r->specs);
@@ -1077,8 +1434,14 @@ void uam_gate_poll_(uam_backend *b)
 
 /* ---- the replayer ------------------------------------------------------------------- */
 
-/* A source of the log. Of a link node only the name, the place and the entries are read: begin
- * refuses the log. */
+typedef struct log_port {
+    char    *name, *bus;
+    uint64_t latency;
+} log_port;
+
+struct rep_mach;
+
+/* A source of the log. */
 typedef struct rep_stream {
     struct uam_stream_gate gate;   /* first: the gate is the stream */
     uint8_t      cls;              /* a uam_backend_class, or SRC_* (format 4) */
@@ -1090,7 +1453,19 @@ typedef struct rep_stream {
     place        at;               /* now */
     place        got;              /* a restore's (record "replay/NAME"; none: 0, 0) */
     uint64_t     count;            /* the log's entries of it */
-    uint32_t     nports;           /* a link node's */
+    /* A link node's: what the log says of it (format 4), and its replay. Its entries `ne` (indices
+     * into the log's) in the order they arrived: the first k are in, messages in the node's queue
+     * or handed over, line events entered. soon[i]: the earliest delivery among the messages from
+     * the i-th on, where `feed` stands for i = k (nothing of the guest's: a host's timer). */
+    uint8_t      sync, up;
+    uint64_t     unit, tick_hz;
+    uint32_t     nports;
+    log_port    *ports;
+    uam_link_node *n;              /* connected (uam_replayer_connect) */
+    struct rep_mach *mm;
+    uint64_t    *ne, *soon;
+    uint64_t     k;
+    uam_timer    feed;
 } rep_stream;
 
 /* A store the log names (format 4). */
@@ -1180,6 +1555,8 @@ struct uam_replayer {
     uint32_t     nmedia;        /* the closing record's digest sinks (format 3) */
     log_media   *media;
     bool         cmp_media;     /* uam_replayer_compare_media */
+    uint64_t     limit;         /* a world of one machine: the time limit set for the log's end;
+                                 * 0: the caller's own comes first */
 };
 
 static const uam_brick_type replayer_type = {
@@ -1257,6 +1634,10 @@ static bool stream_class(uint8_t cls)
 }
 
 static bool is_stream(const rep_stream *s) { return stream_class(s->cls); }
+
+static bool is_node(const rep_stream *s) { return s->cls == SRC_NODE; }
+/* Whether an entry of a link node is a line event (a message's record is longer). */
+static bool is_line(const rep_entry *e) { return e->len == 1; }
 
 /* What follows the source in an entry of `tag`, of source s (its fields checked, r past
  * them): the bytes that enter a stream; else the record's own, which the place hashes. *len:
@@ -1383,14 +1764,25 @@ static bool parse(uam_replayer *p, char *why, size_t nwhy)
         p->s[i].at = p->s[i].start;
         const uint8_t cls = p->s[i].cls;
         if (cls == SRC_NODE && format >= 4) {
-            if (get_le(&r, 1) > UAM_LINK_EXACT)   /* how its hub keeps time */
+            rep_stream *s = &p->s[i];
+            s->sync = (uint8_t)get_le(&r, 1);
+            s->unit = get_le(&r, 8);
+            s->tick_hz = get_le(&r, 8);
+            s->up = (uint8_t)get_le(&r, 1);
+            const uint32_t np = (uint32_t)get_le(&r, 4);
+            if (r.bad || s->sync > UAM_LINK_EXACT || np > r.left / 12) {
                 r.bad = true;
-            skip(&r, 8 + 8 + 1);                  /* its unit and tick rates, its line up */
-            p->s[i].nports = (uint32_t)get_le(&r, 4);
-            for (uint32_t k = 0; k < p->s[i].nports && !r.bad; k++) {
-                skip_str(&r);                     /* a port's name, its bus, its latency */
-                skip_str(&r);
-                skip(&r, 8);
+                break;
+            }
+            if (!(s->ports = calloc((size_t)np + 1, sizeof(*s->ports)))) {
+                snprintf(why, nwhy, "out of memory");
+                return false;
+            }
+            s->nports = np;
+            for (uint32_t k = 0; k < np && !r.bad; k++) {
+                s->ports[k].name = get_str(&r);
+                s->ports[k].bus = get_str(&r);
+                s->ports[k].latency = get_le(&r, 8);
             }
         }
         if (!r.bad && (p->s[i].machine >= p->nm
@@ -1719,6 +2111,186 @@ static bool same_stores(const uam_replayer *p, char *why, size_t n)
     return true;
 }
 
+/* ---- a link node's messages (REDESIGN 25.7) ---- */
+
+/* The replay's transport: takes everything, keeps no one waiting, says nothing. How time is
+ * kept is the log's (uam_link_node_set_sync), so messages have the ticks they had. */
+static bool rep_send(void *ctx, unsigned port, const uam_link_msg *m)
+{
+    (void)ctx;
+    (void)port;
+    (void)m;
+    return true;
+}
+
+static const uam_link_transport rep_transport = { .type = UAM_LINK_REPLAY, .send = rep_send };
+
+/* The next entry of node s, a message, goes into its queue; false: none, or a line event,
+ * which its machine's timer enters. */
+static bool feed_one(rep_stream *s)
+{
+    const uam_replayer *p = s->mm->p;
+    if (s->k == s->count)
+        return false;
+    const rep_entry *e = &p->e[s->ne[s->k]];
+    if (is_line(e))
+        return false;
+    rd r = { p->data + e->off, e->len, e->off, false };
+    const bool in_time = get_le(&r, 1) != 0;
+    const uint64_t due = get_le(&r, 8);
+    const uint32_t port = (uint32_t)get_le(&r, 4);
+    uam_link_msg m = { .time = get_le(&r, 8) };
+    m.key = get_le(&r, 8);
+    m.flags = (uint32_t)get_le(&r, 4);
+    m.kind = (uint32_t)get_le(&r, 4);
+    m.src = (uint32_t)get_le(&r, 4);
+    m.seq = (uint32_t)get_le(&r, 4);
+    m.len = (uint32_t)get_le(&r, 4);
+    m.data = r.p;
+    if (uam_link_node_take(s->n, port, &m, due, !in_time) != UAM_OK)
+        uam_log(UAM_LOG_ERROR, "record", "replay /%s: out of memory: a message is lost",
+                p->head.brick.name);
+    s->k++;
+    s->at.n++;
+    s->at.h = e->h;
+    return true;
+}
+
+static void feed_arm(rep_stream *s)
+{
+    uam_clock *c = uam_machine_clock(s->mm->m);
+    if (s->k < s->count && s->soon[s->k] != UINT64_MAX)
+        uam_clock_arm(c, &s->feed, s->soon[s->k]);
+    else
+        uam_clock_cancel(c, &s->feed);
+}
+
+/* The tick a message is due at, before the node's delivery of that tick: it and those that
+ * arrived before it are in the queue then. */
+static void feed_fire(void *ctx)
+{
+    rep_stream *s = ctx;
+    uam_clock *c = uam_machine_clock(s->mm->m);
+    const uint64_t now = uam_sched_due_now(uam_clock_sched(c), uam_clock_now(c));
+    while (s->k < s->count && s->soon[s->k] <= now)
+        if (!feed_one(s))
+            return;   /* a line event of an earlier tick, not entered yet: it goes on (below) */
+    feed_arm(s);
+}
+
+/* Line event e of node s enters: what arrived before it is in first. */
+static void line_enters(rep_stream *s, const rep_entry *e)
+{
+    const uam_replayer *p = s->mm->p;
+    while (s->k < s->count && &p->e[s->ne[s->k]] != e && feed_one(s))
+        ;
+    s->k++;
+    s->at.n++;
+    s->at.h = e->h;
+    feed_arm(s);
+    uam_link_node_line(s->n, (uam_link_event)p->data[e->off]);
+}
+
+/* Whether node s's next entry, a message, had arrived in a machine saved at `now`. */
+static bool had_by(const uam_replayer *p, const rep_stream *s, uint64_t now)
+{
+    const rep_entry *e = &p->e[s->ne[s->k]];
+    if (is_line(e) || e->time > now)
+        return false;
+    rd r = { p->data + e->off, e->len, e->off, false };
+    get_le(&r, 1);
+    return get_le(&r, 8) > e->time;
+}
+
+/* Machine m is about to be saved. A recording notes when (uam_link_gate.saved). A replay's nodes
+ * take in what had arrived by now, as the recording's had, and at the log's end all of it; what
+ * was due at its very arrival is not among it: the feed's (one not in yet came after). */
+void uam_record_saving_(uam_machine *m)
+{
+    struct uam_record_brick *rb = m->world->rec;
+    if (!rb->replay) {
+        uam_recorder *r = (uam_recorder *)(void *)rb;
+        for (uint32_t i = 0; i < r->n_nd; i++)
+            if (r->nd[i]->src.m == m)
+                r->nd[i]->gate.saved = uam_clock_now(uam_machine_clock(m));
+        return;
+    }
+    if (!rb->begun || rb->ended)
+        return;
+    uam_replayer *p = (uam_replayer *)(void *)rb;
+    const unsigned mi = machine_index(m->world, m);
+    if (mi >= p->nm || p->rm[mi].m != m || p->rm[mi].diverged)
+        return;
+    const uint64_t now = uam_clock_now(uam_machine_clock(m));
+    for (uint32_t i = 0; i < p->ns; i++) {
+        rep_stream *s = &p->s[i];
+        if (!is_node(s) || s->mm != &p->rm[mi])
+            continue;
+        const uint64_t k = s->k;
+        while (s->k < s->count && (now >= p->ms[mi].now || had_by(p, s, now)) && feed_one(s))
+            ;
+        if (s->k != k)
+            feed_arm(s);
+    }
+}
+
+/* How many entries of machine mm are in; *of: of how many. */
+static uint64_t mach_entered(const rep_mach *mm, uint64_t *of)
+{
+    const uam_replayer *p = mm->p;
+    uint64_t n = mm->next;
+    *of = mm->ne;
+    for (uint32_t i = 0; i < p->ns; i++) {
+        const rep_stream *s = &p->s[i];
+        if (!is_node(s) || s->mm != mm)
+            continue;
+        for (uint64_t j = 0; j < s->count; j++) {
+            const bool message = !is_line(&p->e[s->ne[j]]);   /* (line events: mm->e's) */
+            *of += message;
+            n += message && j < s->k;
+        }
+    }
+    return n;
+}
+
+/* How far the hub of the log's node s granted time: to the log's end, or to its loss, whose
+ * event entered a tick after it. A hub that keeps no time grants nothing. */
+static uint64_t granted_until(const uam_replayer *p, const rep_stream *s)
+{
+    if (s->sync == UAM_LINK_FREE)
+        return 0;
+    for (uint64_t j = 0; j < s->count; j++) {
+        const rep_entry *e = &p->e[s->ne[j]];
+        if (is_line(e) && p->data[e->off] == UAM_LINK_EV_DOWN)
+            return e->time - 1;
+    }
+    return p->ms[s->machine].now;
+}
+
+/* The nodes of mm stand at the first k entries their places say, and go on from there. */
+static void nodes_stand(rep_mach *mm)
+{
+    uam_replayer *p = mm->p;
+    mm->m->run.hub_until = 0;
+    for (uint32_t i = 0; i < p->ns; i++) {
+        rep_stream *s = &p->s[i];
+        if (!is_node(s) || s->mm != mm)
+            continue;
+        s->k = s->at.n - s->start.n;
+        bool lost = false;
+        for (uint64_t j = 0; j < s->k; j++) {
+            const rep_entry *e = &p->e[s->ne[j]];
+            lost |= is_line(e) && p->data[e->off] == UAM_LINK_EV_DOWN;
+        }
+        uam_link_node_set_line(s->n, !lost);
+        (void)uam_link_node_take_rewound(s->n);   /* the log has it, where one was */
+        const uint64_t until = granted_until(p, s);
+        if (until > mm->m->run.hub_until)
+            mm->m->run.hub_until = until;
+        feed_arm(s);
+    }
+}
+
 static void rep_arm(rep_mach *mm)
 {
     if (mm->next < mm->ne) {
@@ -1747,6 +2319,10 @@ static void rep_release(rep_mach *mm)
         if (p->s[i].b && p->s[i].b->gate == &p->s[i].gate && p->s[i].b->taker
             && p->s[i].b->taker->machine == mm->m)
             p->s[i].b->gate = NULL;
+    for (uint32_t i = 0; i < p->ns; i++)
+        if (p->s[i].mm == mm)
+            uam_clock_cancel(uam_machine_clock(mm->m), &p->s[i].feed);
+    mm->m->run.hub_until = 0;
     uam_clock_cancel(uam_machine_clock(mm->m), &mm->t);
     uam_clock_cancel(uam_machine_clock(mm->m), &mm->pt);
 }
@@ -1771,10 +2347,12 @@ static void diverge(rep_mach *mm, const char *fmt, ...)
     vsnprintf(mm->why, sizeof(mm->why), fmt, ap);
     va_end(ap);
     rep_release(mm);
+    uint64_t of;
+    const uint64_t in = mach_entered(mm, &of);
     uam_log(UAM_LOG_WARN, "record", "replay /%s: diverged at machine %s's time %llu: %s; the "
             "replay ends there (%llu of its %llu entries entered)", mm->p->head.brick.name,
             mm->m->name, (unsigned long long)uam_clock_now(uam_machine_clock(mm->m)), mm->why,
-            (unsigned long long)mm->next, (unsigned long long)mm->ne);
+            (unsigned long long)in, (unsigned long long)of);
 }
 
 /* The occupant or medium a change entry names (0: out). */
@@ -1784,13 +2362,55 @@ static uint32_t change_index(const uam_replayer *p, const rep_entry *e)
     return (uint32_t)get_le(&r, 4);
 }
 
+/* A world of one machine whose log ends in the tick of its last entry: the recording stopped as
+ * that entered (a lost hub's handler asked for it), which a time limit at that tick comes before.
+ * The replay's limit is a tick later, and it stops as the entry enters. Not where every hart
+ * waited (`waits`, rec_close): that limit is a tick later as it is, and ends the same way. */
+static bool ends_entering(const rep_mach *mm)
+{
+    const uam_replayer *p = mm->p;
+    return p->nm == 1 && !p->ms[0].waits && mm->ne
+           && p->e[mm->e[mm->ne - 1]].time == p->end_time && p->end_time < UINT64_MAX - 1;
+}
+
+/* The log's end as mm's time limit, from where the replay stands. */
+static void rep_limit(rep_mach *mm)
+{
+    uam_replayer *p = mm->p;
+    if (p->nm != 1)
+        return;
+    const uint64_t lim = uam_machine_max_time(mm->m);
+    const bool more = (p->ms[0].waits && p->end_time < UINT64_MAX - 1)
+                      || (ends_entering(mm) && mm->next < mm->ne);
+    const uint64_t end = p->end_time + more;
+    if (!lim || end < lim || lim == p->limit) {
+        uam_machine_set_max_time(mm->m, end);
+        p->limit = end;
+    }
+}
+
+static void rep_enter(rep_mach *mm);
+
 static void rep_fire(void *ctx)
 {
     rep_mach *mm = ctx;
+    rep_enter(mm);
+    if (!mm->diverged && mm->next == mm->ne && ends_entering(mm))
+        uam_machine_stop(mm->m, 0);
+}
+
+static void rep_enter(rep_mach *mm)
+{
     uam_replayer *p = mm->p;
     const rep_entry *e = &p->e[mm->e[mm->next]];
     rep_stream *s = &p->s[e->stream];
     size_t got = e->len;
+    if (is_node(s)) {
+        mm->next++;
+        rep_arm(mm);
+        line_enters(s, e);
+        return;
+    }
     if (s->chg) {
         s->chg->ops->make(s->chg, change_index(p, e));
     } else {
@@ -1839,10 +2459,17 @@ static const char *rep_locate(uam_replayer *p, const rep_mach *mm, uint64_t *nex
             k[i] = s->at.n - s->start.n;
             if (k[i])
                 *start = false;
-            else if (s->at.h != s->start.h) {
+            if (is_node(s) ? s->at.h != (k[i] ? p->e[s->ne[k[i] - 1]].h : s->start.h)
+                           : !k[i] && s->at.h != s->start.h) {
                 snprintf(buf, n, "%s's entries so far are not the log's",
                          source_text(a, sizeof(a), s->cls, s->name));
                 why = buf;
+            }
+            if (is_node(s)) {   /* of its entries the line events are among the machine's */
+                uint64_t lines = 0;
+                for (uint64_t j = 0; j < k[i]; j++)
+                    lines += is_line(&p->e[s->ne[j]]);
+                k[i] = lines;
             }
         }
     }
@@ -1851,7 +2478,8 @@ static const char *rep_locate(uam_replayer *p, const rep_mach *mm, uint64_t *nex
         const rep_entry *e = &p->e[mm->e[j]];
         if (c[e->stream] == k[e->stream])
             break;
-        if (++c[e->stream] == k[e->stream] && e->h != p->s[e->stream].at.h) {
+        if (++c[e->stream] == k[e->stream] && !is_node(&p->s[e->stream])
+            && e->h != p->s[e->stream].at.h) {
             snprintf(buf, n, "%s's entries so far are not the log's",
                      source_text(a, sizeof(a), p->s[e->stream].cls, p->s[e->stream].name));
             why = buf;
@@ -1929,6 +2557,120 @@ static void same_changes(const uam_replayer *p, const uam_world *w, char *why, s
         }
 }
 
+/* ps as a person writes it: "50 us". */
+static const char *latency_text(char *buf, size_t n, uint64_t ps)
+{
+    static const char *const unit[] = { "ps", "ns", "us", "ms", "s" };
+    unsigned u = 0;
+    while (u + 1 < UAM_ARRAY_LEN(unit) && ps && ps % 1000 == 0) {
+        ps /= 1000;
+        u++;
+    }
+    snprintf(buf, n, "%llu %s", (unsigned long long)ps, unit[u]);
+    return buf;
+}
+
+/* Whether node n has the ports of the log's node s; else the first difference in why (NULL: not
+ * asked). */
+static bool same_ports(const rep_stream *s, const uam_link_node *n, char *why, size_t nw)
+{
+    char a[48], b[48];
+    const unsigned np = uam_link_node_ports(n);
+    for (uint32_t k = 0; k < s->nports && k < np; k++) {
+        const log_port *lp = &s->ports[k];
+        const uam_link_port *p = uam_link_node_port(n, k);
+        if (strcmp(lp->name, uam_link_port_name(p)))
+            snprintf(why, nw, "the link node %s's port %u is %s in the log, %s in the world",
+                     s->name, (unsigned)k, lp->name, uam_link_port_name(p));
+        else if (strcmp(lp->bus, uam_link_port_bus(p)))
+            snprintf(why, nw, "the link node %s's port %s is on the bus %s in the log, %s in the "
+                     "world", s->name, lp->name, lp->bus, uam_link_port_bus(p));
+        else if (lp->latency != uam_link_port_latency(p))
+            snprintf(why, nw, "the link node %s's port %s has latency %s in the log, %s in the "
+                     "world", s->name, lp->name, latency_text(a, sizeof(a), lp->latency),
+                     latency_text(b, sizeof(b), uam_link_port_latency(p)));
+        else
+            continue;
+        return false;
+    }
+    if (s->nports != np)
+        snprintf(why, nw, "the link node %s has %u ports in the log, %u in the world", s->name,
+                 (unsigned)s->nports, np);
+    return s->nports == np;
+}
+
+/* The log's link node s, in the world: bound to its machine m under its name, as the log has it,
+ * and connected to this replay. */
+static void find_node(const rep_stream *s, const uam_machine *m, char *why, size_t n)
+{
+    uam_link_node *ln = NULL;
+    for (unsigned k = 0; (ln = uam_machine_bound_node(m, k)); k++)
+        if (!strcmp(uam_machine_bound_name(m, ln), s->name))
+            break;
+    if (!ln)
+        snprintf(why, n, "the log's link node %s is no node of machine %s", s->name, m->name);
+    else if (!same_ports(s, ln, why, n))
+        return;
+    else if (uam_link_node_tick_hz(ln) != s->tick_hz)
+        snprintf(why, n, "the link node %s has %llu ticks a second in the log, %llu in the world",
+                 s->name, (unsigned long long)s->tick_hz,
+                 (unsigned long long)uam_link_node_tick_hz(ln));
+    else if (s->n != ln || uam_link_node_transport(ln, NULL) != &rep_transport)
+        snprintf(why, n, "the link node %s is not connected to the replay (uam_replayer_connect)",
+                 s->name);
+}
+
+/* What a hub outside the process sends is in the log: every node on one is refused, but one of a
+ * log made before nodes were recorded, whose streams have it (their hub keeps no time). */
+static void same_nodes(const uam_replayer *p, const uam_world *w, char *why, size_t n)
+{
+    for (unsigned i = 0; i < w->n; i++) {
+        const uam_machine *m = w->machines[i];
+        const uam_link_node *ln;
+        for (unsigned k = 0; (ln = uam_machine_bound_node(m, k)); k++) {
+            if (!uam_link_node_outside(ln))
+                continue;
+            bool known = uam_link_node_sync(ln) == UAM_LINK_FREE;
+            for (unsigned j = 0; j < uam_link_node_ports(ln) && known; j++) {
+                known = false;
+                for (uint32_t s = 0; s < p->ns && !known; s++)
+                    known = p->s[s].b
+                            && uam_link_port_feeds(uam_link_node_port(ln, j), p->s[s].b);
+            }
+            if (!known) {
+                snprintf(why, n, "the link node %s of machine %s, on a hub, is not in the log",
+                         uam_machine_bound_name(m, ln), m->name);
+                return;
+            }
+        }
+    }
+}
+
+uam_status uam_replayer_connect(uam_replayer *p, uam_link_node *n)
+{
+    if (!p || !n || p->head.begun)
+        return UAM_ERR_INVALID;
+    const char *name = uam_link_node_name(n);
+    const size_t len = strlen(name);
+    char why[256];
+    uam_status st = UAM_ERR_REJECTED;
+    for (uint32_t i = 0; i < p->ns; i++) {
+        rep_stream *s = &p->s[i];
+        /* (its name, or "NAME#2" of a machine with several of the name) */
+        if (!is_node(s) || strncmp(s->name, name, len)
+            || (s->name[len] && s->name[len] != '#'))
+            continue;
+        st = UAM_ERR_INVALID;
+        if (s->n || !same_ports(s, n, why, sizeof(why)))
+            continue;
+        s->n = n;
+        uam_link_node_set_sync(n, (uam_link_sync)s->sync, s->unit);
+        uam_link_node_set_transport(n, &rep_transport, NULL);
+        return UAM_OK;
+    }
+    return st;
+}
+
 uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why, size_t n)
 {
     char local[300];
@@ -1963,10 +2705,9 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
             find_change(p, i, w->machines[s->machine], why, n);
             continue;
         }
-        if (!is_stream(s)) {
-            snprintf(why, n, "the log records the %s %s, which this ember reads and does not "
-                     "replay yet", class_name(s->cls), s->name);
-            break;
+        if (is_node(s)) {
+            find_node(s, w->machines[s->machine], why, n);
+            continue;
         }
         char path[UAM_NAME_MAX + 2];
         snprintf(path, sizeof(path), "/%s", s->name);
@@ -1991,8 +2732,8 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
     }
     if (!why[0] && p->format >= 4)
         same_changes(p, w, why, n);
-    if (!why[0] && refused_port(&p->head, a, sizeof(a)))
-        snprintf(why, n, "%s", a);
+    if (!why[0])
+        same_nodes(p, w, why, n);
     for (uint32_t i = 0; !why[0] && i < p->nscripts; i++) {
         const log_script *sc = &p->scripts[i];
         char path[UAM_NAME_MAX + 2];
@@ -2058,15 +2799,46 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
         mm->p = p;
         mm->m = w->machines[i];
         for (uint64_t j = 0; j < p->ne; j++)
-            mm->ne += p->s[p->e[j].stream].machine == i;
+            mm->ne += p->s[p->e[j].stream].machine == i;   /* (as many at most) */
         if (!(mm->e = calloc(mm->ne ? mm->ne : 1, sizeof(*mm->e)))) {
             snprintf(why, n, "out of memory");
             break;
         }
         mm->ne = 0;
+        for (uint64_t j = 0; j < p->ne; j++) {
+            const rep_stream *s = &p->s[p->e[j].stream];
+            if (s->machine == i && !(is_node(s) && !is_line(&p->e[j])))
+                mm->e[mm->ne++] = j;   /* a link node's messages go another way (feed_one) */
+        }
+    }
+    for (uint32_t i = 0; !why[0] && i < p->ns; i++) {
+        rep_stream *s = &p->s[i];
+        if (!is_node(s))
+            continue;
+        s->mm = &p->rm[s->machine];
+        free(s->ne);     /* (of a begin refused) */
+        free(s->soon);
+        s->ne = calloc((size_t)s->count + 1, sizeof(*s->ne));
+        s->soon = calloc((size_t)s->count + 1, sizeof(*s->soon));
+        if (!s->ne || !s->soon) {
+            snprintf(why, n, "out of memory");
+            break;
+        }
+        uint64_t k = 0, soon = UINT64_MAX;
         for (uint64_t j = 0; j < p->ne; j++)
-            if (p->s[p->e[j].stream].machine == i)
-                mm->e[mm->ne++] = j;
+            if (p->e[j].stream == i)
+                s->ne[k++] = j;
+        s->soon[k] = soon;
+        while (k--) {
+            const rep_entry *e = &p->e[s->ne[k]];
+            rd r = { p->data + e->off, e->len, e->off, false };
+            get_le(&r, 1);
+            const uint64_t due = is_line(e) ? UINT64_MAX : get_le(&r, 8);
+            s->soon[k] = soon = due < soon ? due : soon;
+        }
+        uam_timer_init(&s->feed, feed_fire, s);
+        s->feed.host = true;
+        s->feed.order = UAM_TIMER_ORDER_FEED;
     }
     bool at_start = true;
     for (uint32_t i = 0; !why[0] && i < p->nm; i++) {
@@ -2107,6 +2879,7 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
         for (uint32_t i = 0; i < p->ns; i++) {
             p->s[i].b = NULL;
             p->s[i].chg = NULL;
+            p->s[i].mm = NULL;
         }
         for (uint32_t i = 0; p->rm && i < p->nm; i++)
             free(p->rm[i].e);
@@ -2127,17 +2900,13 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
         uam_timer_init(&mm->pt, rep_pend_fire, mm);
         mm->pt.host = true;
         mm->pt.order = UAM_TIMER_ORDER_INPUT;
+        nodes_stand(mm);
         rep_arm(mm);
     }
     /* A world of one machine stops at the log's end; a world of several is run to the
      * bound of the recording's last run (uam_replayer_until). */
-    if (w->n == 1) {
-        uam_machine *m0 = w->machines[0];
-        const uint64_t lim = uam_machine_max_time(m0);
-        const uint64_t end = p->end_time + (p->ms[0].waits && p->end_time < UINT64_MAX - 1);
-        if (!lim || end < lim)
-            uam_machine_set_max_time(m0, end);
-    }
+    p->limit = 0;
+    rep_limit(&p->rm[0]);
     p->head.begun = true;
     return UAM_OK;
 }
@@ -2158,7 +2927,6 @@ void uam_replayer_result(uam_replayer *p, uam_replay_result *out)
     const rep_mach *dv = NULL;
     for (uint32_t i = 0; i < p->nm; i++) {
         const rep_mach *mm = &p->rm[i];
-        out->entered += mm->next;
         if (mm->diverged && !dv)
             dv = mm;
     }
@@ -2181,6 +2949,10 @@ void uam_replayer_result(uam_replayer *p, uam_replay_result *out)
     for (uint32_t i = 0; i < p->nm; i++)
         have &= p->ms[i].has_digest;
     out->have_digests = have;
+    for (uint32_t i = 0; i < p->nm; i++) {   /* (after the snapshot, which takes in what arrived) */
+        uint64_t of;
+        out->entered += mach_entered(&p->rm[i], &of);
+    }
     for (uint32_t i = 0; have && i < p->nm && out->differs < 0; i++)
         if (each[i] != p->ms[i].digest)
             out->differs = (int)i;
@@ -2231,22 +3003,6 @@ void uam_replayer_result(uam_replayer *p, uam_replay_result *out)
     out->agree = !out->why[0];
 }
 
-static bool taken_port(const struct uam_record_brick *rb, const uam_link_port *port)
-{
-    if (rb->replay) {
-        const uam_replayer *p = (const uam_replayer *)(const void *)rb;
-        for (uint32_t i = 0; i < p->ns; i++)
-            if (uam_link_port_feeds(port, p->s[i].b))
-                return true;
-        return false;
-    }
-    const uam_recorder *r = (const uam_recorder *)(const void *)rb;
-    for (uint32_t i = 0; i < r->n; i++)
-        if (uam_link_port_feeds(port, r->s[i]->b))
-            return true;
-    return false;
-}
-
 static void replayer_free(uam_replayer *p)
 {
     for (uint32_t i = 0; p->media && i < p->nmedia; i++)
@@ -2266,8 +3022,16 @@ static void replayer_free(uam_replayer *p)
         free(p->ms[i].name);
         free(p->ms[i].pend);
     }
-    for (uint32_t i = 0; p->s && i < p->ns; i++)
+    for (uint32_t i = 0; p->s && i < p->ns; i++) {
+        for (uint32_t k = 0; k < p->s[i].nports; k++) {
+            free(p->s[i].ports[k].name);
+            free(p->s[i].ports[k].bus);
+        }
+        free(p->s[i].ports);
+        free(p->s[i].ne);
+        free(p->s[i].soon);
         free(p->s[i].name);
+    }
     for (uint32_t i = 0; p->scripts && i < p->nscripts; i++) {
         free(p->scripts[i].name);
         free(p->scripts[i].spec);
@@ -2351,17 +3115,18 @@ bool uam_record_takes_(const uam_world *w, const uam_machine *m)
  * the same from a recorder and from a replayer at the same point of a run. */
 void uam_record_save_(const uam_machine *m, uam_state_writer *w)
 {
-    /* The streams', then the slots', then the drives' (the order they were taken in is no part
+    /* The streams', then the slots', the drives' and the link nodes' (the order they were taken in is no part
      * of the state: a restore before the recorder's streams are watched takes the others
      * first). */
-    static const uint8_t rank[] = { 0, SRC_SLOT, SRC_DRIVE };   /* 0: every stream */
+    static const uint8_t rank[] = { 0, SRC_SLOT, SRC_DRIVE, SRC_NODE };   /* 0: every stream */
     const struct uam_record_brick *rb = m->world->rec;
     const unsigned mi = machine_index(m->world, m);
     for (unsigned k = 0; k < UAM_ARRAY_LEN(rank); k++) {
         if (!rb->replay) {
             const uam_recorder *r = (const uam_recorder *)(const void *)rb;
             for (uint32_t i = 0; i < r->n_src; i++)
-                if (r->src[i]->m == m && (r->src[i]->chg ? r->src[i]->cls : 0) == rank[k])
+                if (r->src[i]->m == m
+                    && (r->src[i]->cls < SRC_SLOT ? 0 : r->src[i]->cls) == rank[k])
                     save_place(w, r->src[i]->cls, r->src[i]->name, &r->src[i]->at);
             continue;
         }
@@ -2438,7 +3203,7 @@ void uam_record_place_(uam_machine *m, const char *name, uam_state_reader *r)
     uam_replayer *p = (uam_replayer *)(void *)rb;
     const unsigned mi = machine_index(m->world, m);
     for (uint32_t i = 0; i < p->ns; i++)
-        if (p->s[i].cls != SRC_NODE && p->s[i].machine == mi
+        if (p->s[i].machine == mi
             && !strcmp(place_name(pn, sizeof(pn), p->s[i].cls, p->s[i].name), name))
             p->s[i].got = got;
 }
@@ -2458,6 +3223,9 @@ void uam_record_restored_(uam_machine *m)
             s->len = 0;
             s->gate.kept = 0;
         }
+        for (uint32_t i = 0; i < r->n_nd; i++)
+            if (r->nd[i]->src.m == m)
+                r->nd[i]->n_ev = 0;
         for (uint32_t i = 0; i < r->n_src; i++)
             if (r->src[i]->m == m)
                 r->src[i]->at = r->src[i]->got;
@@ -2490,7 +3258,9 @@ void uam_record_restored_(uam_machine *m)
     mm->why[0] = 0;
     mm->next = next;
     rep_take(mm);
+    nodes_stand(mm);
     rep_arm(mm);
+    rep_limit(mm);
 }
 
 /* A restore of the world (or of its one machine) is about to change it: a recorder ends its
