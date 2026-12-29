@@ -17,6 +17,7 @@ pair-test (tests/firmware/pairtest.c) under --monitor --monitor-wait:
              one while every machine waits for host input (both asleep, b's console a pipe)
   slot       "slot MACHINE/NAME ..." of a busy machine and of one asleep, which it wakes;
              recorded (ended by SIGINT), and replayed on one thread and on two
+  medium     "medium MACHINE/DEVICE.DRIVE ..." the same, in the same recording
 """
 import os
 import shutil
@@ -245,7 +246,7 @@ try:
 
     # ---- slots, recorded ----
     log = os.path.join(tmp, "w.log")
-    slots = ["-o", "a/slot=1", "-o", "b/slot=1", "--console", "b/null", "--trace",
+    slots = ["-o", "a/slot=1", "-o", "b/slot=1", "-o", "a/disk=1", "-o", "b/disk=1", "--console", "b/null", "--trace",
              "slot,machine=a", "--trace", "slot,machine=b"]
     p, m = start(cons_elf, echo_elf, *slots, "--record", log)
     ok, lines, _ = m.cmd("slot")
@@ -261,10 +262,22 @@ try:
         ok, lines, _ = m.cmd("slot %s/slot0" % name)
         check(ok and lines and lines[0].startswith("slot0 in=%s " % card)
               and "asked=" not in lines[0], "made (%s)" % lines)
+    ok, lines, _ = m.cmd("medium")
+    check(not ok and "machines: a, b" in lines[0], "medium names its machine (%s)" % lines)
+    drives = []
+    for name, store in (("b", "b.blue"), ("a", "-"), ("b", "-"), ("a", "a.red")):
+        ok, lines, f = m.cmd("medium %s/disk0.a %s" % (name, store))
+        drives.append(f.get("tick"))
+        check(ok and f.get("tick"), "medium %s/disk0.a %s: %s" % (name, store, lines))
+        time.sleep(0.05)
+        ok, lines, _ = m.cmd("medium %s/disk0.a" % name)
+        check(ok and lines and lines[0] == "disk0.a in=%s media=%s.red,%s.blue waiting=0"
+              % (store, name, name), "made (%s)" % lines)
+    check("wake" in drives, "one asked of a drive of a machine asleep (%s)" % drives)
     p.send_signal(signal.SIGINT)   # ends the recording at a bound of the world's time
     err = p.communicate(timeout=60)[1].decode()
     made = sorted(ln for ln in err.splitlines() if ": slot: " in ln)
-    check(len(made) == 5 and "recorded 5 entries" in err, "five changes recorded (%s): %s"
+    check(len(made) == 5 and "recorded 9 entries" in err, "nine changes recorded (%s): %s"
           % (ticks, err[-600:]))
     check("wake" in ticks, "one asked of a machine asleep (%s)" % ticks)
     for how in ([], ["--jit"], ["--threads=2"], ["--threads=2", "--jit"]):

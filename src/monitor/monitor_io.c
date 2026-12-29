@@ -16,6 +16,7 @@
 
 #include "uam/host.h"
 #include "uam/link.h"
+#include "uam/media.h"
 #include "uam/name.h"
 #include "uam/record.h"
 #include "uam/slot.h"
@@ -501,7 +502,20 @@ static void cmd_input(uam_monitor_call *c, void *ctx)
         uam_monitor_field(c, "delivered", "%zu", n);
 }
 
-/* ---- slots (uam/slot.h) ------------------------------------------------------------------ */
+/* ---- slots (uam/slot.h), drives (uam/media.h) --------------------------------------------- */
+
+/* What became of a change from outside the command `cmd` asked of `name`: its tick. */
+static void put_taken(uam_monitor_call *c, const char *cmd, const char *name, bool taken,
+                      uint64_t when)
+{
+    if (!taken)
+        uam_monitor_fail(c, "%s: %s takes no change from outside now (the run's log says why)",
+                         cmd, name);
+    else if (when == UINT64_MAX)   /* asleep in a world: the tick after it is woken */
+        uam_monitor_field(c, "tick", "wake");
+    else
+        uam_monitor_field(c, "tick", "%llu", (unsigned long long)when);
+}
 
 static const char *dev_name(const uam_device *d) { return d ? uam_brick_name(&d->brick) : "-"; }
 
@@ -573,13 +587,73 @@ static void cmd_slot(uam_monitor_call *c, void *ctx)
     /* Input, not a write: a recorder logs it. A replay ends as diverged, then it is made. */
     uam_record_tool_input(uam_machine_world(m), "the monitor", "slot");
     uint64_t when = 0;
-    if (uam_slot_change(s, d) != UAM_OK || !uam_slot_asked(s, NULL, &when))
-        uam_monitor_fail(c, "slot: %s takes no change from outside now (the run's log says why)",
-                         name);
-    else if (when == UINT64_MAX)   /* asleep in a world: the tick after it is woken */
-        uam_monitor_field(c, "tick", "wake");
-    else
-        uam_monitor_field(c, "tick", "%llu", (unsigned long long)when);
+    const bool taken = uam_slot_change(s, d) == UAM_OK && uam_slot_asked(s, NULL, &when);
+    put_taken(c, "slot", name, taken, when);
+}
+
+static const char *store_name(const uam_blockdev *bd)
+{
+    return bd ? uam_brick_name(&bd->backend.brick) : "-";
+}
+
+/* A drive's line: what is in, what may be, and a change that stands. */
+static void put_drive(uam_monitor_call *c, const uam_media *d)
+{
+    char list[512] = "", more[512] = "", when[32];
+    size_t n = 0, k = 0;
+    for (unsigned i = 0; i < uam_media_count(d) && n < sizeof(list); i++)
+        n += (size_t)snprintf(list + n, sizeof(list) - n, "%s%s", i ? "," : "",
+                              store_name(uam_media_at(d, i)));
+    uam_blockdev *bd;
+    uint64_t t;
+    if (uam_media_pending(d, &bd, &t))
+        k = (size_t)snprintf(more, sizeof(more), " request=%s@%llu", store_name(bd),
+                             (unsigned long long)t);
+    if (uam_media_asked(d, &bd, &t) && k < sizeof(more)) {
+        snprintf(when, sizeof(when), t == UINT64_MAX ? "wake" : "%llu", (unsigned long long)t);
+        snprintf(more + k, sizeof(more) - k, " asked=%s@%s", store_name(bd), when);
+    }
+    uam_monitor_print(c, "%s in=%s media=%s waiting=%u%s", uam_media_name(d),
+                      store_name(uam_media_now(d)), *list ? list : "-", uam_media_waiting(d), more);
+}
+
+static void cmd_medium(uam_monitor_call *c, void *ctx)
+{
+    mon_io *io = IO(ctx);
+    uam_machine *m = io->m;
+    const int argc = uam_monitor_argc(c);
+    if (argc == 1) {
+        for (uam_media *d = NULL; (d = uam_machine_next_media(m, d));)
+            put_drive(c, d);
+        return;
+    }
+    if (argc > 3) {
+        uam_monitor_fail(c, "medium [[MACHINE/]DEVICE.DRIVE [STORE|-]] (-: take out what is in)");
+        return;
+    }
+    const char *name = uam_monitor_arg(c, 1), *what = uam_monitor_arg(c, 2);
+    const char *slash = strchr(name, '/'), *mine = uam_machine_name(m);
+    const bool here = !slash || (strlen(mine) == (size_t)(slash - name)
+                                 && !strncmp(name, mine, (size_t)(slash - name)));
+    uam_media *d = here ? uam_machine_find_media(m, slash ? slash + 1 : name) : NULL;
+    if (!d) {
+        uam_monitor_fail(c, "medium: %s is no drive of machine %s (medium lists them)", name, mine);
+        return;
+    }
+    if (argc == 2) {
+        put_drive(c, d);
+        return;
+    }
+    uam_blockdev *bd = NULL;
+    if (strcmp(what, "-") && !(bd = uam_media_find(d, what))) {
+        uam_monitor_fail(c, "medium: %s is not one of %s's media (medium %s lists them)", what,
+                         name, name);
+        return;
+    }
+    uam_record_tool_input(uam_machine_world(m), "the monitor", "medium");   /* (as slot's) */
+    uint64_t when = 0;
+    const bool taken = uam_media_change(d, bd) == UAM_OK && uam_media_asked(d, NULL, &when);
+    put_taken(c, "medium", name, taken, when);
 }
 
 /* ---- links ------------------------------------------------------------------------------ */
@@ -770,6 +844,9 @@ uam_status mon_add_io_commands(uam_monitor *mon)
         { "slot", "[[MACHINE/]NAME [OCCUPANT|-]]", "the machine's slots and what is in them; "
           "put OCCUPANT in, or take out what is in (-), at the next tick",
           UAM_MONITOR_CHANGES, cmd_slot },
+        { "medium", "[[MACHINE/]DEVICE.DRIVE [STORE|-]]", "the machine's drives and which medium "
+          "is in them; put the store STORE in, or take out what is in (-), at the next tick",
+          UAM_MONITOR_CHANGES, cmd_medium },
         { "link", "[status] | inject PORT DATA | tap on|off",
           "link ports: their state, a message handed in, every message as an event",
           UAM_MONITOR_CHANGES, cmd_link },

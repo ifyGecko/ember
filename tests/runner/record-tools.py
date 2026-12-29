@@ -18,6 +18,8 @@ rv32-test with echotest.elf (asleep until console input wakes it; 'q' ends it, s
                   lists; the recording replays on the interpreter and the JIT, and from a
                   snapshot saved between the changes; the same commands without a recorder
                   change the same at the same ticks; what the command refuses
+  medium          the same guest with a disk (-o disk=1) whose medium is changed with "medium",
+                  stopped and asleep: the same in all of that
   slot replay     "slot" during a replay ends it as diverged (exit 133) and is made; one that
                   names nothing leaves the replay alone
 """
@@ -249,6 +251,48 @@ for how in ([], ["--jit"], ["--load-snapshot", snap], ["--load-snapshot", snap, 
           "slot replay %s: the changes at their ticks: %s %s" % (how, got, r.stderr[-400:]))
 rc, err, plain = slot_session([])
 check(rc == 0 and plain == lines, "slot, not recorded: the same changes: %s" % plain)
+
+# medium
+dopts = ["-o", "disk=1", "--state-digest"]
+
+
+def digest_of(said):
+    m = re.search(r"uam-run: state digest ([0-9a-f]{16})", said)
+    return m and m.group(1)
+
+
+def medium_session(extra):
+    q, at = mon_launch(dopts + extra, subprocess.PIPE)
+    status, said = mon_cmd(at, "medium; medium disk0.a blue; medium disk0.a")
+    check(status == 0 and "disk0.a in=red media=red,blue waiting=0" in said and "tick: 1" in said
+          and "asked=blue@1" in said, "medium, stopped%s: %s" % (extra[:1], said.strip()[-300:]))
+    for cmd, want in (("medium disk0.a nix", "nix is not one of disk0.a's media"),
+                      ("medium nix -", "nix is no drive of machine main"),
+                      ("medium other/disk0.a -", "other/disk0.a is no drive of machine main"),
+                      ("medium disk0.a - -", "medium [[MACHINE/]DEVICE.DRIVE [STORE|-]]")):
+        status, said = mon_cmd(at, cmd)
+        check(status != 0 and want in said, "refused, %s: %s" % (cmd, said.strip()[-200:]))
+    mon_cmd(at, "cont")
+    time.sleep(0.3)
+    status, said = mon_cmd(at, "medium main/disk0.a -")
+    check(status == 0 and "tick: " in said, "medium, asleep: %s" % said.strip()[-200:])
+    time.sleep(0.1)
+    status, said = mon_cmd(at, "medium")
+    check("disk0.a in=- media=" in said, "taken out: %s" % said.strip()[-200:])
+    code, _, said = finish(q, b"", b"q")
+    return code, said
+
+
+mrec = os.path.join(tmp, "d.log")
+rc, err = medium_session(["--record", mrec])
+check(rc == 0 and "recorded 3 entries" in err, "medium record: exit %d, two changes and a byte: %s"
+      % (rc, err[-400:]))
+for how in ([], ["--jit"]):
+    r = subprocess.run([runner, "-b", "rv32-test"] + dopts + how + ["--replay", mrec, elf],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0 and "every machine's state digest agrees" in r.stderr
+          and digest_of(r.stderr) == digest_of(err),
+          "medium replay %s: %s" % (how, r.stderr[-400:]))
 
 # slot replay
 p, sock = mon_launch(opts + ["--replay", slog], subprocess.DEVNULL)

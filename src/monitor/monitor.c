@@ -2180,7 +2180,7 @@ static bool world_own(const char *name)
 static bool first_named(const char *cmd, bool *strip)
 {
     static const char *const keep[] = { "bricks", "dev", "lines", "ports", "irq", "reset",
-                                        "slot" };
+                                        "slot", "medium" };
     static const char *const cut[] = { "send", "expect", "tap", "input" };
     *strip = false;
     for (size_t i = 0; i < UAM_ARRAY_LEN(keep); i++)
