@@ -51,6 +51,7 @@ uam-run with --fuzz-net, and checks, frame by frame (docs/fuzz-formats.md "Fuzz 
 Exit status 0 when everything holds.
 """
 import os
+import shlex
 import socket
 import struct
 import subprocess
@@ -73,13 +74,14 @@ CMP_EQ = 1
 FUZZ_MAGIC = 0x6A3C91E5
 MAGIC_IN = b"Mabc" + struct.pack("<I", FUZZ_MAGIC)
 NEAR_IN = b"Mabc" + struct.pack("<I", FUZZ_MAGIC ^ 0x01000000)   # one bit off
-BIG_ENDIAN_BOARDS = ("mips-ref", "armeb-ref", "ppc-ref", "ppc64-ref")
+BIG_ENDIAN_BOARDS = ("mips-ref", "armeb-ref", "ppc-ref", "ppc64-ref", "spu-ref")
 FAULT, GUARD, ORACLE, HANG, TIMEOUT, REJECTED, MALFORMED = 1, 2, 3, 4, 5, 6, 7
 # RAM the fuzz target does not use: rv32-ref and the MIPS boards (kseg0) reach it at
-# 0x81f00000; the ARM and PowerPC boards' RAM starts at 0.
+# 0x81f00000; the ARM and PowerPC boards' RAM starts at 0, as an SPU's local store does.
 SCRATCH_OF = {"arm-ref": 0x03f00000, "armeb-ref": 0x03f00000, "ppc-ref": 0x03f00000,
-              "ppc64-ref": 0x03f00000}
+              "ppc64-ref": 0x03f00000, "spu-ref": 0x00030000}
 SCRATCH_DEFAULT = 0x81f00000
+EXTRA = shlex.split(os.environ.get("FUZZ_CHECK_ARGS", ""))   # further runner options
 FLAG_SCHEME = 0x1
 FLAG_BLOCK = 0x8
 
@@ -315,7 +317,7 @@ def session(run, board, fw, extra, script):
     srv.listen(1)
     srv.settimeout(0.2)
     port = srv.getsockname()[1]
-    args = [run, "-b", board, "--fuzz-crash-pc", hex(sym(fw, "fuzz_panic")), "--fuzz-input", "uart0",
+    args = [run, "-b", board, *EXTRA, "--fuzz-crash-pc", hex(sym(fw, "fuzz_panic")), "--fuzz-input", "uart0",
             "--fuzz-iter-insns", "200000", "-n", "10000000", *extra,
             "--fuzz-net", f"127.0.0.1:{port}", fw]
     proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -486,7 +488,8 @@ def main():
     sites = sys.argv[4:6] if len(sys.argv) >= 6 else None
     panic = sym(fw, "fuzz_panic")
     arch = {"rv32-ref": "rv32imac", "mips-ref": "mips32", "mipsel-ref": "mips32",
-            "arm-ref": "armv7", "armeb-ref": "armv7", "ppc-ref": "ppc32", "ppc64-ref": "ppc64"}[board]
+            "arm-ref": "armv7", "armeb-ref": "armv7", "ppc-ref": "ppc32", "ppc64-ref": "ppc64",
+            "spu-ref": "spu"}[board]
     # --cov-blocks with the stock extensions: the block model, N=2 (HELLO says so)
     modes = [("blocks", ["--cov-blocks", "--fuzz-begin", hex(sym(fw, "fuzz_iteration"))],
               FLAG_SCHEME | FLAG_BLOCK | (2 << 8))]

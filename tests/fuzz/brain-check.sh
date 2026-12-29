@@ -49,7 +49,7 @@ python3 "$here/../../fuzz/tools/fuzz_brain.py" --listen "127.0.0.1:$port" --seed
 brain_pid=$!
 fail=0
 rc=0
-"$run" -b "$board" --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
+"$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
     --cov-ngram 3 --cov-rotate --fuzz-crash-pc "$panic" --fuzz-input uart0 \
     --fuzz-iter-insns 200000 --fuzz-net "127.0.0.1:$port" "$fw" \
     < /dev/null > "$tmp/run.log" 2>&1 || rc=$?
@@ -71,7 +71,7 @@ elif [ "$(wc -c < "$tmp/out/crashes/$crash" | tr -d ' ')" -ge 5 ]; then
 else
     # The saved input reproduces a crash on replay.
     rc=0
-    "$run" -b "$board" --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
+    "$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
         --fuzz-crash-pc "$panic" --fuzz-input uart0 --fuzz-iter-insns 200000 \
         --fuzz-replay "$tmp/out/crashes/$crash" "$fw" < /dev/null > "$tmp/replay.log" 2>&1 || rc=$?
     if [ $rc -ne 20 ] && [ $rc -ne 21 ]; then
@@ -81,7 +81,7 @@ else
     fi
     # The whole directory replays its inputs, not the brain's .info notes beside them.
     rc=0
-    "$run" -b "$board" --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
+    "$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --cov-sites "$tmp/sites.uams" --cov-boundary "$tmp/begin.uamb" \
         --fuzz-crash-pc "$panic" --fuzz-input uart0 --fuzz-iter-insns 200000 \
         --fuzz-replay "$tmp/out/crashes" "$fw" < /dev/null > "$tmp/replay-dir.log" 2>&1 || rc=$?
     inputs=$(ls "$tmp/out/crashes" | grep -c -v '\.info$')
@@ -106,7 +106,7 @@ session() {
     brain_pid=$!
     src=0
     # shellcheck disable=SC2086
-    "$run" -b "$board" $cov --fuzz-crash-pc "$panic" --fuzz-input uart0 \
+    "$run" -b "$board" ${FUZZ_CHECK_ARGS:-} $cov --fuzz-crash-pc "$panic" --fuzz-input uart0 \
         --fuzz-iter-insns 200000 --fuzz-net "127.0.0.1:$sport" "$fw" \
         < /dev/null > "$tmp/$sname.run" 2>&1 || src=$?
     sbrc=0

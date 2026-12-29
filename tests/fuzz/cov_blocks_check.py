@@ -65,6 +65,9 @@ def main():
         ppc64 = "tests/firmware-ppc64/fuzztarget-high.elf"      # pcs above 4 GiB
         if os.path.exists(os.path.join(build, ppc64)):
             targets.append(("ppc64-ref", ppc64))
+        spu = "tests/firmware-spu/fuzztarget.elf"
+        if os.path.exists(os.path.join(build, spu)):
+            targets.append(("spu-ref", spu))
         inputs = [b"hello", b"ok", b"Mabcdefgh", b"hello world, a longer input " * 3, b"FUZ?"]
         for board, rel in targets:
             fw = os.path.join(build, rel)

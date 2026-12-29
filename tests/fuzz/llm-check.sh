@@ -63,7 +63,7 @@ python3 "$tools/fuzz_brain.py" --listen "127.0.0.1:$port" --seeds "$tmp/seeds" \
     --import-log "$tmp/imports.jsonl" --watch-dict "$tmp/live.dict" --watch-dict-interval 0.5 \
     --status-interval 0.5 > "$tmp/brain.log" 2>&1 &
 brain_pid=$!
-"$run" -b "$board" --fuzz-begin "$begin" --fuzz-crash-pc "$panic" --fuzz-input uart0 \
+"$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --fuzz-begin "$begin" --fuzz-crash-pc "$panic" --fuzz-input uart0 \
     --fuzz-iter-insns 200000 --fuzz-net "127.0.0.1:$port" "$fw" \
     < /dev/null > "$tmp/ember.log" 2>&1 &
 ember_pid=$!
@@ -159,7 +159,7 @@ run_frontier() {
     cf=$2
     if python3 "$tools/fuzz_frontier.py" "$fw" --corpus "$tmp/corp" --range parse \
         --cfg-from "$cf" -- \
-        "$run" -b "$board" --fuzz-begin "$begin" --fuzz-crash-pc "$panic" --fuzz-input uart0 \
+        "$run" -b "$board" ${FUZZ_CHECK_ARGS:-} --fuzz-begin "$begin" --fuzz-crash-pc "$panic" --fuzz-input uart0 \
         > "$tmp/frontier.out" 2> "$tmp/frontier.err"; then
         :
     else
