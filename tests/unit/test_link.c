@@ -515,6 +515,71 @@ static void tg_line(struct uam_link_gate *g, uam_link_event ev)
 static void tg_none(struct uam_link_gate *g) { (void)g; }
 static bool tg_hold(struct uam_link_gate *g) { (void)g; return false; }
 
+static bool tg_held(struct uam_link_gate *g) { (void)g; return true; }
+static unsigned reads;
+static bool count_poll(void *ctx, int timeout_ms) { (void)ctx; (void)timeout_ms; reads++; return true; }
+static const uam_link_transport counted = { .type = "test", .send = fh_send, .poll = count_poll };
+
+/* When the hub is not read under a gate, though a poll asks: where the owner holds it, and with
+ * a message kept (after a save) that is due at a tick past and has not come. */
+static void test_gate_hold(void)
+{
+    static tick_rig t;
+    rig_new(&t);
+    uam_link_node *n = t.n[0];
+    fake_hub h = { .node = n };
+    uam_link_node_set_transport(n, &counted, &h);
+    uam_link_node_set_sync(n, UAM_LINK_LOOSE, 0);
+    uam_link_node_grant(n, UAM_LINK_NEVER);
+    test_gate g = { .g = { .message = tg_message, .line = tg_line, .moved = tg_none,
+                           .gone = tg_none, .hold = tg_hold, .saved = UINT64_MAX } };
+    uam_link_node_set_gate(n, &g.g);
+    uam_sched_skip_to(t.s, 20);
+    reads = 0;
+    uam_link_node_poll(n);
+    CHECK(reads == 1, "a hub under a gate is read");
+    g.g.hold = tg_held;
+    CHECK(uam_link_node_poll(n) && reads == 1, "held: not read");
+    g.g.hold = tg_hold;
+    g.g.saved = 20;
+    uam_link_msg a = msg(22 * 1000, 1, 0, "a");
+    uam_link_node_input(n, 0, &a);
+    uam_sched_skip_to(t.s, 25);
+    CHECK(uam_link_node_poll(n) && reads == 1 && !g.n, "one kept is overdue: not read");
+    uam_link_msg b = msg(30 * 1000, 1, 1, "b");
+    uam_link_node_input(n, 0, &b);   /* (as in a wait for a grant) */
+    CHECK(g.n == 1 && g.at[0] == 22, "what comes before it takes its time: %llu",
+          (unsigned long long)g.at[0]);
+    uam_sched_run_due(t.s);
+    uam_link_node_poll(n);
+    CHECK(g.n == 2 && g.at[1] == 22 && reads == 2, "it came as due (%llu); read again",
+          (unsigned long long)g.at[1]);
+
+    /* The queue of a snapshot goes on in its order where no gate is: c is of a later time than
+     * d, and came first; both late. */
+    g.g.saved = UINT64_MAX;
+    uam_sched_skip_to(t.s, 40);
+    uam_sched_run_due(t.s);
+    uam_link_msg c = msg(39 * 1000, 1, 2, "c"), d = msg(38 * 1000, 1, 3, "d");
+    uam_link_node_input(n, 0, &c);
+    uam_link_node_input(n, 0, &d);
+    uam_link_node_set_gate(n, NULL);
+    uam_snapshot *snap = NULL;
+    CHECK(uam_snapshot_take(t.m, &snap) == UAM_OK, "snapshot: %s", uam_snapshot_error());
+    tick_rig u;
+    rig_new(&u);
+    uam_link_node_set_sync(u.n[0], UAM_LINK_LOOSE, 0);
+    CHECK(snap && uam_snapshot_restore(u.m, snap) == UAM_OK, "restored: %s", uam_snapshot_error());
+    uam_sched_skip_to(u.s, 41);
+    uam_sched_run_due(u.s);
+    CHECK(u.log.n == 2 && !strncmp(u.log.log, "cd", 2), "in the order they came: %.4s", u.log.log);
+    uam_snapshot_free(snap);
+    rig_free(&u);
+    uam_link_node_set_gate(n, NULL);
+    uam_link_node_set_transport(n, NULL, NULL);
+    rig_free(&t);
+}
+
 /* What arrives under a gate waits in the node's queue whatever the hub, at once meaning the next
  * tick: two messages in one poll go over in the order they came, and with no timer of the port's
  * left behind (a snapshot would hold it); a late one is flagged; a message for the present tick
@@ -1496,6 +1561,7 @@ int main(void)
     test_timed();
     test_same_tick();
     test_gate_queue();
+    test_gate_hold();
     test_grants();
     test_grant_run_over();
     test_grants_stall();
