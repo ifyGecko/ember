@@ -13,6 +13,9 @@ with one module per concern.
 - [docs/world.md](docs/world.md): boards of several machines (one process, exact time, link buses, cross wires, remote windows; `uam-run`, snapshots, the monitor, gdb and fuzzing on them; on one host thread or several)
 - [docs/clock.md](docs/clock.md): clocks: the instruction clock, cycle clocks with cost tables (`-o clock=cycle|unit`), clock nodes and rate changes, and bus timing on the 6502 and the Z80 (each device access at its cycle, wait states, DMA steals)
 - [docs/record.md](docs/record.md): recording a run's live input and replaying it (`--record`, `--replay`), and the media streams: video (`--video`, the VGA presenter), audio (`--audio`) and scripted input (`--input`)
+- [docs/spu.md](docs/spu.md): the SPU and its memory flow controller: putting one in a machine, what is modelled
+- [docs/gfx.md](docs/gfx.md): 3D drawing for device models, the capture stream (`--gfx`, `uam-gfx-replay`), showing a surface;
+  [docs/gfx-view.md](docs/gfx-view.md): `uam-gfx-view`, a stream drawn with the host's GPU
 - [docs/fuzzing.md](docs/fuzzing.md): coverage and the fuzz harness, its oracles, the brain
 - [docs/fuzz-formats.md](docs/fuzz-formats.md): the site list, boundary file, coverage region and fuzz protocol
 - [docs/fuzz-ideas.md](docs/fuzz-ideas.md): design notes on the fuzz brain's campaign side, and a backlog
@@ -20,7 +23,7 @@ with one module per concern.
   [docs/jit-dead-puts-design.md](docs/jit-dead-puts-design.md) and
   [docs/jit-carry-design.md](docs/jit-carry-design.md): two of its design steps
 
-Status: twelve guest ISAs - RV32IMAC (+Zicsr, Zifencei, M-mode) on the `rv32-ref` board,
+Status: thirteen guest ISAs - RV32IMAC (+Zicsr, Zifencei, M-mode) on the `rv32-ref` board,
 MIPS32r2 big/little-endian (CP0, an R4K-style TLB or fixed mapping, GPR shadow register sets,
 vectored and external-controller interrupts, configurable CPU model) on the `mips-ref` /
 `mipsel-ref` boards and, as a MIPS32 microcontroller, the PIC32 memory map with a vectored
@@ -33,7 +36,10 @@ PowerPC (the user instruction set with the FPU, and either privileged architectu
 model selects: the classic one of the 6xx/7xx/74xx - BATs, segments and the hashed page table -
 or Book E - IVORs, critical and machine-check classes, TCR/TSR timers and watchdog, TLB arrays
 with the MAS interface; implementation SPRs, DCRs and TLB interfaces left to the board) on the
-`ppc-ref` board, and 8-bit AVR (every core family of the AVR Instruction Set Manual: AVRe,
+`ppc-ref` board, the same with AltiVec (`-o altivec=1`) and as 64-bit PowerPC (a classic
+processor of Version 2.01 with both computation modes, the segment lookaside buffer and the
+hashed page table with large pages, and AltiVec as an option) on the `ppc64-ref` board, and
+8-bit AVR (every core family of the AVR Instruction Set Manual: AVRe,
 AVRe+, AVRxm (XMEGA, with its PMIC, DES and XCH/LAS/LAC/LAT), AVRxt (with its CPUINT) and
 the reduced core AVRrc, each with the memory layout of common devices of the family) on the
 `avr-ref` board, and AVR32 (both microarchitectures of the AVR32 Architecture Manual: AVR32A, the
@@ -54,7 +60,9 @@ MEMPTR, R, interrupt modes 0-2 and NMI; NMOS and CMOS models) on the `z80-ref` b
 LX106, LX6 and LX7 cores as the ESP8266, ESP32 and ESP32-S3 have them, as CPU models of one
 module - register windows, zero-overhead loops, booleans, MAC16, the single-precision FPU,
 the XEA2 exceptions with up to seven interrupt levels, the NMI the highest, CCOUNT/CCOMPARE, Region
-Protection - little- and big-endian) on the `xtensa-ref` and `xtensaeb-ref` boards - run by a
+Protection - little- and big-endian) on the `xtensa-ref` and `xtensaeb-ref` boards, and the
+SPU (the Synergistic Processor Unit: 128 registers of 128 bits, a local store, channels, run
+control; its memory flow controller as a device) on the `spu-ref` board - run by a
 reference interpreter or, with `--jit`, a native JIT for x86-64 and AArch64 hosts
 with block chaining (a block optimizer feeds both). Every reference board but `avr-ref`,
 `avr32-ref`, `pic-ref`, `pic32-ref`, `mcs51-ref`, `6502-ref` and `z80-ref` (the microcontroller
@@ -66,7 +74,9 @@ once, resume in milliseconds), a gdb stub, guarded and watched guest memory (`--
 `--watch`), an opt-in check for reads of memory nothing wrote (`--fuzz-uninit`), a return guard and call stacks (`--guard-returns`, `--backtrace`), a guarded heap
 a board puts behind a firmware's allocator, bring-up traces that are off until asked for (device accesses, system registers,
 interrupt lines, the register and value a polling loop waits for, stamped console lines), a persistent-mode fuzz harness, host console and network backends (tap, tun, UDP,
-pcap; a virtio-net device model), links that connect emulations over any channel with free, loose or exact timing (`docs/link.md`), boards of several machines in one process in exact time, on one host thread or, with the threaded runner, on several with the same result (`docs/world.md`, `docs/threads.md`), and a library build for out-of-tree boards. C11, no
+pcap; a virtio-net device model), a 3D drawing library for device models that gives the same
+pixels on every host (`docs/gfx.md`), whose calls can leave a run as a stream (`--gfx`) that
+`uam-gfx-view` draws with the host's GPU (`docs/gfx-view.md`), links that connect emulations over any channel with free, loose or exact timing (`docs/link.md`), boards of several machines in one process in exact time, on one host thread or, with the threaded runner, on several with the same result (`docs/world.md`, `docs/threads.md`), and a library build for out-of-tree boards. C11, no
 dependencies beyond libc.
 
 ## Hosts
@@ -106,7 +116,7 @@ is needed for the library and the runner.
 meson setup build                        # configure, once; the options: meson_options.txt
 meson compile -C build                   # build/uam-run, build/uam-link-hub, build/uam-mon, the libraries (build/libuam.a), the test programs
 meson test -C build                      # everything: unit tests, RISC-V, MIPS, ARM, x86, PowerPC, AVR, AVR32,
-                                         # PIC, PIC32, 8051, 6502, Z80 and Xtensa firmware self-tests, harts of
+                                         # PIC, PIC32, 8051, 6502, Z80, Xtensa and SPU firmware self-tests, harts of
                                          # two ISAs in one machine, reset domains, the
                                          # external-board example, snapshot split runs (interpreter and JIT),
                                          # coverage and fuzzing checks, the gdb stub, the monitor, the runner's debugging
@@ -121,7 +131,7 @@ meson test -C build --suite threads-long # the determinism tester's long mode (l
                                          # default run; about a minute and a quarter)
 meson test -C build --suite runner       # one group on its own: unit, firmware, mips, arm, x86, ppc, avr,
                                          # avr32, pic, mcs51, pic32, 6502, z80, xtensa, mixed, domains, example,
-                                         # snapshot, cov, fuzz, fuzz-lists, gdb, monitor, runner, world, link,
+                                         # snapshot, cov, fuzz, fuzz-lists, gdb, monitor, runner, world, link, gfx,
                                          # bench, fuzz-throughput, link-throughput
 meson test -C build --list               # every test by name; `meson test -C build NAME` runs one
 meson compile -C build firmware          # every test firmware image (build/tests/firmware*/)
@@ -141,7 +151,9 @@ one: the toolchain prefixes of the test firmware (below), `buildtype`, `b_saniti
 length of `jitdiff-soak`), `-Dthroughput_ref=` (empty: the fuzz-throughput test only
 reports), `-Dlink_throughput_ref=` (the same for link-throughput). The whole suite runs in a
 `-Db_sanitize=address,undefined` build too (`meson test --timeout-multiplier 5`; the two
-throughput tests then only report); for `-Db_sanitize=thread` see `docs/threads.md`. The
+throughput tests then only report); for `-Db_sanitize=thread` see `docs/threads.md`.
+`-Dgfx_view=auto|enabled|disabled` says whether `uam-gfx-view` is built (it needs the EGL and
+OpenGL headers, and SDL2 for its window). The
 tests are registered one per check (`rv32-ref` self-test on the interpreter,
 on the JIT, each snapshot split, ...), run in parallel, and report failures by name; the
 full output of each is in `build/meson-logs/testlog.txt`. A test firmware is built only
@@ -182,7 +194,9 @@ The rest come from elsewhere, each named with its option:
 
 The PowerPC self-test needs a GCC for PowerPC: by default `powerpc64le-linux-gnu-gcc`, which
 builds the 32-bit big-endian code with `-m32 -mbig-endian`; a 32-bit one works too
-(`meson configure build -Dppc_cross=powerpc-linux-gnu-`).
+(`meson configure build -Dppc_cross=powerpc-linux-gnu-`). The 64-bit PowerPC tests are built
+with the same compiler. The SPU's tests bring their own assembler
+(`tests/firmware-spu/spuasm.c`).
 
 The x86 self-tests are assembled with `nasm`; the x86-64 operating-system images (os-h4,
 os-h4p) need a GCC for x86-64 (`x86_64-linux-gnu-gcc` or `x86_64-elf-gcc`, or `-Dx86_cross=`); the BIOS boot and gdb stub checks need `python3`,
@@ -237,6 +251,8 @@ build/uam-run -b arm-ref build/tests/firmware-arm/selftest-thumb.elf   # ARMv7, 
 build/uam-run -b armeb-ref build/tests/firmware-arm/selftest-arm-be.elf # big-endian (BE8)
 build/uam-run -b ppc-ref build/tests/firmware-ppc/selftest.elf        # 32-bit PowerPC
 build/uam-run -b ppc-ref -o model=booke build/tests/firmware-ppc/selftest-booke.elf  # Book E
+build/uam-run -b ppc64-ref build/tests/firmware-ppc64/selftest.elf    # 64-bit PowerPC
+build/uam-run -b spu-ref build/tests/firmware-spu/selftest.elf        # an SPU program
 build/uam-run -b ppc-ref --raw-base 0xfff00000 --entry 0xfff00100 boot.bin   # a PowerPC boot ROM
 build/uam-run -b x86_64-ref --image flash=fw.rom -o cpus=4       # a PC: boot flash ending at 4 GiB
 build/uam-run -b x86_64-ref --image bios=bios.rom                # a legacy BIOS ROM (also below 1 MiB)
@@ -329,7 +345,8 @@ it reads (`uam_board_config_option`). Every reference board takes `--ram SIZE` a
 `-o cpus=N` (up to 8; `x86_64-ref` 64, Xtensa 4)
 (`--quantum N`: instructions each processor runs before the next, default 4096; root ticks per round on cycle
 clocks); `ppc-ref` takes
-`-o model=classic|booke` (default `classic`). `--map` prints any board's map on stderr. Default
+`-o model=classic|booke` (default `classic`), and `ppc-ref` and `ppc64-ref` take
+`-o altivec=1` (the vector facility). `--map` prints any board's map on stderr. Default
 RAM is 128 MiB at 0x80000000 on `rv32-ref`, 32 MiB at physical 0 on `mips-ref`, 64 MiB at 0 on
 `arm-ref` and `ppc-ref` (which also has a 1 MiB boot ROM at 0xfff00000), 512 MiB on `x86_64-ref`,
 16 MiB (`-o model=a`) or 32 MiB (`b`) on `avr32-ref`, and what the part has on `pic32-ref`
@@ -1174,16 +1191,18 @@ include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h name.
                    snapshot.h backend.h chardev.h netdev.h link.h blockdev.h host.h debug.h
                    gdbstub.h monitor.h runner.h boards.h pass.h instrument.h cov.h coverage.h
                    cmp.h guard.h rules.h mmio_rule.h frames.h heap.h uninit.h fuzz.h
-                   fuzz_campaign.h fuzz_mutate.h fuzz_i2s.h fp.h
+                   fuzz_campaign.h fuzz_mutate.h fuzz_i2s.h fp.h gfx.h gfx_ir.h gfx_sink.h gfx_stream.h
 include/uam/dev/   one header per device model
 include/uam/isa/   one header per ISA module (riscv.h mips32.h arm.h x86.h ppc.h avr.h avr32.h
-                   pic.h mcs51.h m6502.h z80.h xtensa.h)
+                   pic.h mcs51.h m6502.h z80.h xtensa.h spu.h)
 src/include/uam/   the core's own: bus.h sched.h exec.h machine_core.h (not installed; not for boards,
                    devices or tools)
 src/ir/            IR builder, verifier, printer, block optimizer, pass pipeline
 src/fp/            the software floating-point core (uam/fp.h, libuam-fp.a): IEEE binary32,
                    binary64 and the x87's 80-bit format in integer arithmetic, the same bits
                    on every host
+src/gfx/           3D drawing for device models (uam/gfx.h, libuam-gfx.a), the same pixels on
+                   every host, and the capture stream (docs/gfx.md)
 src/core/          bus, scheduler, logging, chardev/netdev plumbing, state streams, links (ports,
                    nodes, timed delivery, the hub); the threaded runner's crossing queue (xq.c)
                    and its host waits and fences (hostwait.c)
@@ -1211,8 +1230,9 @@ isa/mips32/        MIPS32 lifter (mips_lift.c) and privileged architecture (mips
                    mips_dsp.c (the DSP ASE; umips_dsp.h, its microMIPS encodings)
 isa/arm/           ARM lifters (arm_lift.c: A32 and the shared emitters, arm_thumb.c: T16/T32)
                    and privileged architecture (arm_system.c: modes, exceptions, CP15, MMU, timer)
-isa/ppc32/         32-bit PowerPC lifter (ppc_lift.c), floating-point unit (ppc_fpu.c), MMU
-                   (ppc_mmu.c: BATs, segments, hashed page table), operating environment
+isa/ppc32/         PowerPC, 32- and 64-bit: lifter (ppc_lift.c), floating-point unit (ppc_fpu.c), MMU
+                   (ppc_mmu.c: BATs, segments, hashed page table; ppc64_mmu.c: the 64-bit SLB and
+                   page table), AltiVec (ppc_vec*.c), operating environment
                    (ppc_system.c: MSR, SPRs, exceptions, decrementer, time base) and the Book E
                    model (ppc_booke.c: interrupts, timers, TLB arrays, MAS registers)
 isa/x86/           x86-64 lifter (real, protected, virtual-8086 and long mode; x87 on the
@@ -1251,6 +1271,8 @@ isa/xtensa/        Xtensa: the decoder (xtensa_decode.c over xtensa_opc.h, gener
                    and LX7 models, XEA2 exceptions and interrupts, register windows,
                    CCOUNT/CCOMPARE, Region Protection) and the FPU (xtensa_fpu.c: single
                    precision in software, the divide and square-root steps)
+isa/spu/           SPU: the decoder (spu_decode.c over spu_opc.h), lifter (spu_lift.c), channels
+                   (spu_chan.c), single precision (spu_fp.c) and run control (spu_system.c)
 devices/           clint, plic, gic, uart16550, test_finisher, unknown_mmio, unimp,
                    virtio_net; PC architecture: i8259, i8254, mc146818, lapic, ioapic, hpet,
                    i8042, acpi_pm, pc_misc (port 92, A20 gate, POST codes), i8237 DMA, fdc
@@ -1261,18 +1283,22 @@ devices/           clint, plic, gic, uart16550, test_finisher, unknown_mmio, uni
                    (PIC32-style vectored interrupt controller on the MIPS EIC interface); the 8051's own
                    peripherals: mcs51_timer (Timer 0/1 and TCON), mcs51_serial (SCON/SBUF),
                    mcs51_port (ports and plain SFR registers); z80_ctc (the Z80 CTC: four
-                   counter/timers with mode 2 vectors and daisy-chain priority)
+                   counter/timers with mode 2 vectors and daisy-chain priority); spu_mfc (the SPU's
+                   memory flow controller); scanout (a presenter of a surface in memory)
 boards/            rv32_ref.c (RISC-V), mips_ref.c (MIPS), arm_ref.c (ARM),
-                   x86_64_ref.c (x86-64), ppc_ref.c (PowerPC), avr_ref.c (8-bit AVR),
+                   x86_64_ref.c (x86-64), ppc_ref.c and ppc64_ref.c (PowerPC), avr_ref.c (8-bit AVR),
                    avr32_ref.c (AVR32), pic_ref.c (8-bit PIC), pic32_ref.c (PIC32),
                    mcs51_ref.c (8051),
-                   m6502_ref.c (6502), z80_ref.c (Z80), xtensa_ref.c (Xtensa):
+                   m6502_ref.c (6502), z80_ref.c (Z80), xtensa_ref.c (Xtensa),
+                   spu_ref.c (the SPU):
                    reference boards of generic
                    parts, the only files that pair an ISA with devices; mmio_rules.c:
                    per-register rules for any board
 tools/uam-run.c    uam-run: registers the stock boards and calls uam_run_main
 tools/uam-link-hub.c  uam-link-hub: a link hub as a process (docs/link.md)
 tools/uam-mon.c    uam-mon: the monitor's client (docs/monitor.md)
+tools/uam-gfx-replay.c  uam-gfx-replay: draws a stream of 3D calls (docs/gfx.md)
+tools/gfx-view/    uam-gfx-view: draws one with the host's GPU (docs/gfx-view.md)
 tools/             also xbench.sh / jitbench.sh (timing),
                    jitprof.py (native-code profiles; docs/jit-perf.md), identity.sh
                    (whether a change leaves what a guest sees on the reference boards as it was)
@@ -1319,7 +1345,8 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
                    model, interrupt levels, CCOMPARE, window exceptions, BREAK, the ERI)
 tests/boards/      the test boards ("What belongs where"), run by build/tests/uam-test-run:
                    x86_64-test, rv32-test, rv32-mips-test, rv32-domain-test, pair-test and
-                   rv32-mips-pair-test, mostly reference boards plus what only the tests use
+                   rv32-mips-pair-test, rv32-gfx-test (a 3D device), spu-mfc-test and
+                   ppc64-spu-test, mostly reference boards plus what only the tests use
                    (storage, VGA, printer, virtio-net, a device on a link port, a guarded heap's
                    hooks, harts of two ISAs, reset domains, two machines)
 tests/firmware/    bare-metal RV32 self-test, network-test, multiprocessor, fuzz-target and
@@ -1331,6 +1358,11 @@ tests/firmware-mips/ bare-metal MIPS32 self-test (big and little endian), fuzz t
 tests/firmware-arm/ bare-metal ARMv7 self-test (ARM and Thumb-2, LE and BE8), fuzz target, multiprocessor test
 tests/firmware-ppc/ bare-metal 32-bit PowerPC self-test (classic and Book E builds), multiprocessor
                    test and fuzz target, the operating-system images os-h4 and os-h4p
+tests/firmware-ppc64/ 64-bit PowerPC self-test, translation and multiprocessor tests
+tests/firmware-spu/ the SPU's self-test, its memory flow controller's, fuzz target, and their
+                   assembler (spuasm.c)
+tests/firmware-ppc64-spu/ a 64-bit PowerPC hart and SPUs in one machine (ppc64-spu-test)
+tests/gfx-view/    uam-gfx-view against the reference rasteriser
 tests/firmware-avr/ 8-bit AVR self-test, one build per core family (flag vectors from the
                    manual's equations: gen_vectors.py), and fuzz target
 tests/firmware-avr32/ AVR32 self-test (AVR32A and AVR32B builds) and fuzz target

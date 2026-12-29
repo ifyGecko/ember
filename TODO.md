@@ -1,7 +1,7 @@
 # TODO
 
 What is left after step 10 of the redesign and the clean-up stage that followed it
-(2026-12-29, ABI 101). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
+(2026-12-29, ABI 105). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
 20.13, 21.12, 22.13 and 23.19 for steps 3 and 5 to 10, 12.1 for the clean-up stage;
 measurements in `docs/jit-perf.md`. The design work is in `REDESIGN.md`.
 
@@ -236,6 +236,64 @@ stall and arms no steal.
   table stops up to some 545 x 8 allowances early before an instruction that touches
   memory. Kept (the owner, 2026-12-25): it stops a machine earlier, never later. *(read)*
 
+## Left open by the vector, SPU and 3D work
+
+Merged 2026-12-29, `REDESIGN.md` 20.18.
+
+- **Nothing of it was timed or run on AArch64 hardware** (user-mode emulation only): neither the
+  native V ops nor `src/gfx`, whose promise of equal pixels rests on binary32 arithmetic. *(read)*
+- **Two forms of `msum` are calls on x86-64**, and without AVX2 shifts by a register of 32- and 64-bit
+  lanes: 6 to 8 ns where the SPU's former 64-bit ops took 2. *(seen)*
+- **`xswd` on the SPU got slower in a chain,** 1.18 to 1.38 ns. *(seen)*
+- **Lane compares are no compare-logging source**: `vcmpequb` or `ceqb` gives the fuzzer nothing;
+  the SPU's word compares do. *(read)*
+- **A block with a V op is no wait loop to skip.** The SPU's usual loops have none. *(read)*
+- **The SSE integer forms could be V ops** (x86's `vint` kernel is all helper calls). *(read)*
+- **`UAM_JIT_VCONSTS` is full** (32 constants of the x86-64 V code): the next one needs a larger
+  pool. *(read)*
+- **The interpreter's speed hangs on how the compiler lays out its loop**: one more case in the switch of
+  `src/exec/interp.c`, never taken, cost guests 9 to 15 % (GCC 14.2; put right by sharing a case).
+  Time `--interp` after any change there; no test does. *(seen)*
+
+Not modelled, not done:
+
+**64-bit PowerPC.** One model, the classic environment of Version 2.01; no 64-bit Book E. No
+hypervisor resources: `MSR[HV]` reads 1, no logical partitions, no real-mode offset. Pages larger
+than their segment's base size. Instructions of later versions (`popcntb` on) are illegal. Which
+large pages exist, and their bits in an entry, are the board's configuration. Instruction timing.
+
+**The vector facility.** Complete but for the data-stream touches, which do nothing. The estimates
+(`vrefp`, `vrsqrtefp`, `vexptefp`, `vlogefp`) are more exact than a processor's: a guest that depends
+on their exact bits differs. Float is a helper call an instruction.
+
+**The V profile.** Integer lanes only; no 128-bit memory access (two of 64 bits); users are PowerPC
+and the SPU. Nothing with a predicate or a vector length.
+
+**The SPU.** The estimates' tables are ember's own, within the documented accuracy. No instruction
+timing, no isolation, no special-purpose registers. Float is a helper call an instruction, and the
+slowest thing about it (`jit-perf.md`). gdb needs a client that takes the stub's register
+description; there is no SPU compiler among the tools.
+
+**The memory flow controller.** No translation: an effective address is an address of the space the
+board gives it. Nothing of CBEA 8 and the privileged chapters, which are a board's. Transfers do not
+overtake each other and take no time by size. Class identifiers are ignored.
+
+**`ppc64-spu-test`** is a test board, no reference: its map of local stores and problem-state
+registers is its own. pcs of harts of two ISAs share the coverage map and a fuzz verdict does not
+name the hart. With `--quantum 1` no reservation survives a turn.
+
+**The 3D library.** Triangles only; no 3D textures, vertex-stage textures, depth-compare textures,
+anisotropy, logic operations, or targets of binary16, one or two components; one set of blend
+equations. One thread, written to be right. A device model for a particular GPU, and the
+translation of its microcode to `uam/gfx_ir.h`, is a board project's. `gfx.md`, "Later stages".
+
+**The capture stream.** Version 1 of its format. Outside snapshots and recordings: after a restore
+the device sends the memory again. A lost reader ends the stream, not the run.
+
+**The viewer.** OpenGL through EGL, SDL2 for the window; no Vulkan. Tested with Mesa's
+software driver only; what GLSL leaves to a driver is listed in `gfx-view.md`. A shader with long
+loops can hold a GPU until its driver steps in.
+
 ## Build and tools
 
 - **Scripts in `tools/` run cross-built binaries without the exe wrapper.** *(seen)*
@@ -245,7 +303,7 @@ stall and arms no steal.
 ## Redesign
 
 `REDESIGN.md` section 12 is the order of work. Steps 1 to 10 are done (step 7 for the F
-profile), and the clean-up stage after them (12.1). What each left open: step 4 in 17.27,
+profile; the V profile came later, 20.18), and the clean-up stage after them (12.1). What each left open: step 4 in 17.27,
 step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22.17, step
 10 in 23.18, with 23.17 for what is deferred and the rule that reopens each.
 
@@ -256,7 +314,7 @@ bus, S5, the SPI bus, S6, the media base for storage with a generic test device,
 floppy controller and the flash file on stores, and S7, link nodes on a hub outside the process
 recorded and replayed without it, are done, 25.19): S8, the guides and the skills.
 
-Deferred by the owner: steps 12, 13 and 14 and the V profile until a real need; a hold per
+Deferred by the owner: steps 12, 13 and 14 until a real need; a hold per
 interrupt line and the 6502's and Z80's chip-exact items until a board depends on one; a
 seeded interleaving of harts and compare logging of floats. Registers named by the state an
 access moves: not taken.

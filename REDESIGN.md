@@ -5,8 +5,8 @@ Status: steps 1 to 9 of section 12 are done (2026-12-06, 2026-12-08, 2026-12-10,
 of the default hart; the model of section 4, which is what the tree is built on; the
 contracts of every kind, section 16; the register tables and the software float core,
 section 17; kept caches, several translations per pc and the refill path, section 18; the
-cycle clock, section 19; the F profile, section 20 (the V profile deferred); boards of
-several machines, section 21; and the threaded runner, section 22. Sections 4.5 to 4.10
+cycle clock, section 19; the F profile, section 20 (the V profile, deferred there, was built
+since: 20.18); boards of several machines, section 21; and the threaded runner, section 22. Sections 4.5 to 4.10
 describe the model as it landed, sections 16 to 22 the contracts, libraries, caches,
 clocks, the F profile, worlds of several machines and the threaded runner as they landed
 (16.12, 17.23, 18.7, 19.17, 20.13, 21.12 and 22.13 say how).
@@ -6566,7 +6566,8 @@ to 81x slower per guest instruction than integer code before step 7.
 
 **Not in step 7:**
 
-- **The V profile** (20.6). Reopened when a lifter for NEON, AltiVec or a vector-only ISA
+- **The V profile** (20.6; built since: 20.18). Reopened when a lifter for NEON, AltiVec or a
+  vector-only ISA
   is written, or when `--stats` (20.9) shows a board's run spending more than 10 % of its
   instructions' time in `x86_sse` integer forms.
 - **The x87.** Its values are 80 bits wide, wider than any base value; no AArch64 host has
@@ -6891,8 +6892,8 @@ eager helpers would have put there.
 
 ### 20.6 The V profile: how small it can stay (section 14's question)
 
-Not built in step 7. This is the model the evidence supports, so that whoever reopens it
-starts here.
+Not built in step 7. This is the model the evidence supported. What was built since is not this
+model: 20.18 says where it differs, and `docs/uam-isa.md` 7.9 is its reference.
 
 **Evidence.** The 69 integer cases of `x86_sse_ops.c` (SSE2 and MMX), read one by one,
 map onto these generic operations with a lane width field (8, 16, 32, 64), except two:
@@ -7325,7 +7326,7 @@ code by reading it.
 
 **Not in step 7, by choice**
 
-- The V profile (20.6) and its reopening rule (20.1).
+- The V profile (20.6) and its reopening rule (20.1): built, 20.18.
 - Compare logging of float compares (`FCMP` as a CMPLOG source) and float-aware mutation.
 - The x87, MIPS DSP, AVR32 DSP and SIMD and the SSE integer forms stay helpers.
 - `--stats` counts no F ops by path; the cold count is for tests only.
@@ -7337,6 +7338,57 @@ code by reading it.
   pin's per-call times; AVR32's DSP and SIMD were not timed.
 
 ---
+
+### 20.18 The V profile, 64-bit PowerPC, the SPU and 3D drawing, as merged
+
+Merged on 2026-12-29 (ABI 105) from a branch written beside step 11 from `bb997e3`
+(ABI 94). It is outside the steps of section 12. 20.1's reopening rule was met by two
+lifters: AltiVec's and one for a vector-only ISA.
+
+| piece | where | guide |
+|---|---|---|
+| 64-bit PowerPC, `uam_isa_ppc64`, board `ppc64-ref` | `isa/ppc32/ppc64_mmu.c` and the shared lifter | `uam/isa/ppc.h`, `uam-isa.md` 10c |
+| the vector facility (AltiVec), at 32 bits `uam_isa_ppc32v`, at 64 a model's | `isa/ppc32/ppc_vec*.c` | `uam-isa.md` 10c |
+| the V profile, one IR opcode, native on both JITs | `src/exec/vop.c`, `jit_vop.c`, `jit_x86_vop.c`, `jit_a64_vop.c` | `uam-isa.md` 7.9 |
+| the SPU, `uam_isa_spu`, board `spu-ref` | `isa/spu/`, `src/fp/fp_xr.c` | `spu.md`, `uam-isa.md` 10m |
+| its memory flow controller, a device | `devices/spu_mfc.c` | `spu.md` |
+| 3D drawing for device models, `libuam-gfx.a` | `src/gfx/`, `uam/gfx.h`, `uam/gfx_ir.h` | `gfx.md` |
+| the capture stream, `--gfx SINK`, `uam-gfx-replay` | `src/gfx/capture.c`, `stream.c`, `reader.c`, `src/host/gfx_backends.c` | `gfx.md` |
+| `uam-gfx-view`, a stream drawn with OpenGL, a program apart | `tools/gfx-view/` | `gfx-view.md` |
+| `uam/dev/scanout.h`, a presenter of a surface in memory | `devices/scanout_present.c` | its header |
+
+**20.6 against what was built.** `docs/uam-isa.md` 7.9 is the reference.
+
+| 20.6 | built |
+|---|---|
+| eleven to fifteen opcodes with a lane field | one opcode, `VOP`, with 56 operations in a table (`UAM_VOPS`) |
+| 128-bit temporaries, a second register class in both JITs | operands and results are 128-bit slots of the register file; no new kind of value. The JITs keep slots in host registers within a block |
+| a scalar shift count, `VINS`, `VEXT`, `VMASK` | counts by lane or an immediate; what moves between slots and scalars is `GET` and `PUT` of halves |
+| F ops with a lane count | none: AltiVec's and the SPU's float rules are neither F's nor a host's; helpers |
+| evidence from SSE2's 69 forms | evidence from AltiVec and the SPU; the x86, DSP and SIMD helpers of the other ISAs are untouched |
+
+Section 14's question on V's size: 56 operations, 178 forms with their lane widths.
+
+**ABI numbers.** The branch and `main` both counted on from 94; a number from 95 to 104 says
+which only with its side.
+
+| ABI | on the branch | main has its own |
+|---|---|---|
+| 95 | `uam_isa_ppc64`; the vector facility's registers; the 3D library's programs and streams (three branches, one number) | 95 to 102: step 11 (25.19) |
+| 96 | `uam_ppc_config.extras`; textures in `uam_gfx_state` | |
+| 97 | the vector branch merged; stencil, blending, four targets | |
+| 98 | the segment lookaside buffer and the hashed page table; index buffers | |
+| 99 | `uam_ppc_config.large_pte_lp`: a page table entry says its page's size | |
+| 100 | the 3D branch merged; on the SPU's branch `uam_spu_config.options` | |
+| 101 | the V profile; on the SPU's branch `abi_start` and `args` | |
+| 102 | `uam_space_break_reservations` (SPU's branch) | |
+| 103 | the SPU's branch merged | |
+| 104 | five V ops, three immediates, `uam_isa.regfile_scratch` | |
+| 105 | the merge | |
+
+The snapshot format (6) and the record log's format (4) did not move. A stream of 3D calls is
+the seventh backend class, `UAM_BACKEND_GFX`: output only, in no snapshot, digest or log.
+What is open is in `TODO.md`.
 
 ## 21. Step 8: boards of several machines
 
@@ -10367,7 +10419,7 @@ Deferred by the owner's ruling of 2026-12-26, when a board that depends on it is
 
 Not taken, or put off, by the owner's rulings of 2026-12-26 on the steps that follow:
 
-- **Steps 12, 13 and 14, and the V profile (20.6):** until a real need.
+- **Steps 12, 13 and 14:** until a real need. (The V profile, 20.6, stood here too: built, 20.18.)
 - **A seeded interleaving of a machine's harts** (5.8's schedule seed, 22.17) and **float
   compares as a compare-logging source** (20.17): deferred.
 - **Registers named by the state an access moves** (17.27, 17.16's "not named" column): no.
