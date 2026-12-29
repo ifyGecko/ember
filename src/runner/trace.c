@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "uam/cpu.h"
+#include "uam/i2c.h"
 #include "uam/isa.h"
 #include "uam/link.h"
 #include "uam/regs.h"
@@ -24,6 +25,7 @@ unsigned rtrace_flag(const char *tok)
     if (!strcmp(tok, "dma"))        return RT_DMA;
     if (!strcmp(tok, "link"))       return RT_LINK;
     if (!strcmp(tok, "slot"))       return RT_SLOT;
+    if (!strcmp(tok, "i2c"))        return RT_I2C;
     return 0;
 }
 
@@ -313,6 +315,42 @@ static void on_slot(void *ctx, uam_slot *s, uam_device *out, uam_device *in)
     irq_origin(t, ok, &o);
 }
 
+/* ---- I2C buses ------------------------------------------------------------------- */
+
+/* "i2c: i2c0: start 0x50 write: ack t0 at tick N", "write 0x12: ack t0", "read 0x34, more: t0",
+ * "read 0xff, last: nobody", "stop: t0": the positions that answered, "nobody" for none. */
+static void on_i2c(void *ctx, uam_device *bus, const uam_i2c_event *e)
+{
+    rtrace *t = ctx;
+    uam_origin o;
+    bool ok;
+    if (!in_window(t, &ok, &o))
+        return;
+    fprintf(t->out, "i2c: %s: ", uam_brick_name(&bus->brick));
+    switch (e->kind) {
+    case UAM_I2C_START:
+        fprintf(t->out, "start 0x%02x %s: %s", e->addr, e->read ? "read" : "write",
+                e->ack ? "ack" : "nack");
+        break;
+    case UAM_I2C_WRITE:
+        fprintf(t->out, "write 0x%02x: %s", e->byte, e->ack ? "ack" : "nack");
+        break;
+    case UAM_I2C_READ:
+        fprintf(t->out, "read 0x%02x, %s:", e->byte, e->ack ? "more" : "last");
+        break;
+    case UAM_I2C_STOP:
+        fputs("stop:", t->out);
+        break;
+    }
+    for (unsigned k = 0; k < UAM_I2C_POSITIONS_MAX; k++)
+        if (e->answered >> k & 1)
+            fprintf(t->out, " t%u", k);
+    if (!e->answered)
+        fputs(" nobody", t->out);
+    fprintf(t->out, " at tick %llu", (unsigned long long)uam_clock_now(uam_machine_clock(t->m)));
+    irq_origin(t, ok, &o);
+}
+
 /* ---- exceptions and interrupt entries ------------------------------------------- */
 
 static void exc_count(rtrace *t, unsigned kind, unsigned cpu, uint64_t cause, uint64_t pc,
@@ -479,6 +517,7 @@ static void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE 
     }
     t->line_obs_id = (t->flags & RT_IRQ) ? uam_machine_add_line_observer(m, on_wire, t) : -1;
     t->slot_obs_id = (t->flags & RT_SLOT) ? uam_machine_add_slot_observer(m, on_slot, t) : -1;
+    t->i2c_obs_id = (t->flags & RT_I2C) ? uam_machine_add_i2c_observer(m, on_i2c, t) : -1;
     t->wired_in = NULL;
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM)) {
         t->obs = (uam_cpu_observer){
@@ -697,6 +736,9 @@ static void rtrace_detach(rtrace *t)
     if (t->slot_obs_id >= 0)
         uam_machine_remove_slot_observer(t->m, t->slot_obs_id);
     t->slot_obs_id = -1;
+    if (t->i2c_obs_id >= 0)
+        uam_machine_remove_i2c_observer(t->m, t->i2c_obs_id);
+    t->i2c_obs_id = -1;
     if ((t->flags & RT_CONSOLE) && t->console)
         uam_chardev_remove_tap(t->console, t->console_tap);
     t->m = NULL;

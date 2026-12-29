@@ -1758,7 +1758,7 @@ endif
 # uam/i2c.h), its guest changing what is in the slot between and inside transactions: its own
 # run is a row of the snapshot table above. Here the run on each backend, alone and with --plug
 # changes beside the guest's, those split by snapshots around them, fuzz iterations begun
-# between two transactions and inside one.
+# between two transactions and inside one, and uam-run end to end (runner/i2c-run.sh).
 if have_rv
   i2c = ['-b', 'rv32-test', '-o', 'i2c=1']
   plugs = ['--plug', 'i2cslot=mem2@5310', '--plug', 'i2cslot=@6000', '--plug', 'i2cslot=mem1@6001',
@@ -1779,6 +1779,8 @@ if have_rv
       rv['i2ctest'], 'sym:' + r[1]] + i2c + plugs + ['--fuzz-input', 'mem:0x80f00000,max=4'],
       suite: ['fuzz', 'i2c'], kwargs: std)
   endforeach
+  test('i2c-run', sh, args: [files('runner/i2c-run.sh'), uam_test_run, rv['i2ctest']],
+    suite: ['i2c', 'runner'], kwargs: std)
 endif
 # Harts whose caches are kept, on self-checking images made for it (kept out of the identity
 # gate's table): PAE paging with global pages under three roots (firmware-x86/pae.asm), and
