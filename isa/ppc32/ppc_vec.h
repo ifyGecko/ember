@@ -23,6 +23,19 @@
  * element's low log2(width) bits (PEM 6: for vsrab the text says so too, though its
  * pseudocode takes six bits of the byte). */
 #define PPC_VEC_V_OPS(X)                                                                   \
+    X(1028, AND, 64, 0)     /* vand */       X(1092, ANDC, 64, 0)    /* vandc */           \
+    X(1156, OR, 64, 0)      /* vor */        X(1220, XOR, 64, 0)     /* vxor */            \
+    X(1284, NOR, 64, 0)     /* vnor */                                                     \
+    X(   0, ADD, 8, 0)      /* vaddubm */    X(  64, ADD, 16, 0)     /* vadduhm */         \
+    X( 128, ADD, 32, 0)     /* vadduwm */    X(1024, SUB, 8, 0)      /* vsububm */         \
+    X(1088, SUB, 16, 0)     /* vsubuhm */    X(1152, SUB, 32, 0)     /* vsubuwm */         \
+    X(1026, AVGU, 8, 0)     /* vavgub */     X(1090, AVGU, 16, 0)    /* vavguh */          \
+    X(1154, AVGU, 32, 0)    /* vavguw */     X(1282, AVGS, 8, 0)     /* vavgsb */          \
+    X(1346, AVGS, 16, 0)    /* vavgsh */     X(1410, AVGS, 32, 0)    /* vavgsw */          \
+    X(  12, MERGEH, 8, 0)   /* vmrghb */     X(  76, MERGEH, 16, 0)  /* vmrghh */          \
+    X( 140, MERGEH, 32, 0)  /* vmrghw */     X( 268, MERGEL, 8, 0)   /* vmrglb */          \
+    X( 332, MERGEL, 16, 0)  /* vmrglh */     X( 396, MERGEL, 32, 0)  /* vmrglw */          \
+    X(  14, PACK, 16, 0)    /* vpkuhum */    X(  78, PACK, 32, 0)    /* vpkuwum */         \
     X( 384, ADDC, 32, 0)    /* vaddcuw */    X(1408, SUBC, 32, 0)    /* vsubcuw */         \
     X( 512, ADDUS, 8, 0)    /* vaddubs */    X( 576, ADDUS, 16, 0)   /* vadduhs */         \
     X( 640, ADDUS, 32, 0)   /* vadduws */    X( 768, ADDSS, 8, 0)    /* vaddsbs */         \
@@ -51,14 +64,26 @@
     X(   8, MULOU, 8, 0)    /* vmuloub */    X(  72, MULOU, 16, 0)   /* vmulouh */         \
     X( 264, MULOS, 8, 0)    /* vmulosb */    X( 328, MULOS, 16, 0)   /* vmulosh */
 
+/* The same for those on vB alone. A splat's element is the number in vA's field, its bits
+ * beyond the last element's ignored. */
+#define PPC_VEC_V_B_OPS(X)                                                                 \
+    X( 524, SPLAT, 8, PPC_VA(i) % 16)  /* vspltb */                                        \
+    X( 588, SPLAT, 16, PPC_VA(i) % 8)  /* vsplth */                                        \
+    X( 652, SPLAT, 32, PPC_VA(i) % 4)  /* vspltw */                                        \
+    X( 526, UNPACKH, 8, 0)  /* vupkhsb */    X( 590, UNPACKH, 16, 0) /* vupkhsh */         \
+    X( 654, UNPACKL, 8, 0)  /* vupklsb */    X( 718, UNPACKL, 16, 0) /* vupklsh */
+
 /* The same for the compares, which also exist with PPC_VXR_RC: CR6 from the result. */
 #define PPC_VEC_V_COMPARE_OPS(X)                                                           \
+    X(   6, CMPEQ, 8, 0)    /* vcmpequb */   X(  70, CMPEQ, 16, 0)   /* vcmpequh */        \
+    X( 134, CMPEQ, 32, 0)   /* vcmpequw */                                                 \
     X( 518, CMPGTU, 8, 0)   /* vcmpgtub */   X( 582, CMPGTU, 16, 0)  /* vcmpgtuh */        \
     X( 646, CMPGTU, 32, 0)  /* vcmpgtuw */   X( 774, CMPGTS, 8, 0)   /* vcmpgtsb */        \
     X( 838, CMPGTS, 16, 0)  /* vcmpgtsh */   X( 902, CMPGTS, 32, 0)  /* vcmpgtsw */
 
 /* The same for the VA forms, on vA, vB and vC. */
 #define PPC_VEC_V_VA_OPS(X)                                                                \
+    X(42, SEL, 64, 0)       /* vsel */                                                     \
     X(34, MULADD, 16, 0)    /* vmladduhm */  X(43, PERM, 8, 0)       /* vperm */           \
     X(36, MSUM, 8, 0)       /* vmsumubm */   X(37, MSUM, 8, UAM_V_A_SIGNED) /* vmsummbm */ \
     X(38, MSUM, 16, 0)      /* vmsumuhm */   X(39, MSUM, 16, UAM_V_SATURATE) /* vmsumuhs */ \
