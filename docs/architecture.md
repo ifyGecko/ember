@@ -407,6 +407,10 @@ tests/boards/     test_boards.c test_boards.h uam-test-run.c  (x86_64-test and r
                   i2c_dev.c i2c_dev.h (an I2C controller and memory: -o i2c=1)
                   spi_dev.c spi_dev.h (an SPI controller and memory: -o spi=1)
                   disk.c disk.h (a disk on the media base, a drive of two media: -o disk=1)
+                  gfx_test.c gfxtoy.c gfxtoy.h (rv32-gfx-test: a 3D device over uam/gfx.h, its
+                  surface shown by the scan-out presenter) spu_mfc_test.c (spu-mfc-test: SPUs with
+                  their memory flow controllers) ppc64_spu_test.c (ppc64-spu-test: a 64-bit
+                  PowerPC hart beside them)
 tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c test_jitdiff.c
                   test_spin.c test_codestore.c test_mmio.c test_cov.c test_fuzz.c test_cov_formats.c
                   test_mutate.c (the mutator) formats_header_check.c (fuzz/formats.h compiles alone)

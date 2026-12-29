@@ -254,6 +254,8 @@ Merged 2026-12-29, `REDESIGN.md` 20.18.
 - **The interpreter's speed hangs on how the compiler lays out its loop**: one more case in the switch of
   `src/exec/interp.c`, never taken, cost guests 9 to 15 % (GCC 14.2; put right by sharing a case).
   Time `--interp` after any change there; no test does. *(seen)*
+- **The interpreter is some 2 % slower than before this work** (`tests/bench`, six guests: 0.6 % on
+  RV32, 1.6 % on PowerPC, 4.6 % on x86-64); the JIT and the fuzz rates are as they were. *(seen)*
 
 Not modelled, not done:
 
