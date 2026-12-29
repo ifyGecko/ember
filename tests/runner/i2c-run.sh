@@ -124,7 +124,7 @@ if [ "$(sort -u "$tmp/saved" | wc -l)" = 1 ] && [ "$(grep -c '^ok' "$tmp/saved")
 else cat "$tmp/saved" "$tmp/kept"; fail "a fuzz run from a kept begin snapshot"; fi
 
 r --trace nix "$elf"
-want 2 "slot, i2c, all)" "the trace kinds listed"
+want 2 "slot, i2c, spi, all)" "the trace kinds listed"
 "$run" -b rv32-test -o i2c=2 "$elf" </dev/null >"$tmp/out" 2>"$tmp/err"
 rc=$?
 want 2 "bad -o i2c=2: 1 or 0" "a bad option"

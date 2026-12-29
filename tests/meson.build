@@ -1813,6 +1813,8 @@ if have_rv
       rv['spitest'], 'sym:' + r[1]] + spi + plugs + ['--fuzz-input', 'mem:0x80f00000,max=4'],
       suite: ['fuzz', 'spi'], kwargs: std)
   endforeach
+  test('spi-run', sh, args: [files('runner/spi-run.sh'), uam_test_run, rv['spitest']],
+    suite: ['spi', 'runner'], kwargs: std)
 endif
 # Harts whose caches are kept, on self-checking images made for it (kept out of the identity
 # gate's table): PAE paging with global pages under three roots (firmware-x86/pae.asm), and

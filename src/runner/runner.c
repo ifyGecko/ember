@@ -777,8 +777,10 @@ static void usage(FILE *out)
         "                                  what went in, the tick)\n"
         "                          i2c     every start, byte and stop on an I2C bus, with the\n"
         "                                  positions that answered\n"
+        "                          spi     every select and word on an SPI bus, with the\n"
+        "                                  positions that answered\n"
         "                          all     exc, mmio, sysreg, irq, console, dma, link, slot,\n"
-        "                                  i2c\n"
+        "                                  i2c, spi\n"
         "                          hart=NAME: blocks, ir and exc's lines of that hart alone;\n"
         "                          space=NAME: mmio, mmio-summary and dma of that space alone\n"
         "      --trace-file FILE   write the traces (and --watch, --history, the log lines of\n"
@@ -1053,12 +1055,12 @@ static bool parse_trace_err(const char *s, unsigned *t, unsigned *rt, char *err,
         else if (!strcmp(tok, "all"))   { *t |= UAM_TRACE_EXC;
                                           *rt |= RT_EXC_SUM | RT_MMIO | RT_SYSREG | RT_IRQ
                                                | RT_CONSOLE | RT_DMA | RT_LINK | RT_SLOT
-                                               | RT_I2C; }
+                                               | RT_I2C | RT_SPI; }
         else if (rtrace_flag(tok))      *rt |= rtrace_flag(tok);
         else if (ok) {
             snprintf(err, errlen, "unknown trace '%s' (traces: blocks, ir, exc, mmio, "
                      "mmio-summary, sysreg, sysreg-all, irq, console, dma, link, "
-                     "slot, i2c, all)", tok);
+                     "slot, i2c, spi, all)", tok);
             ok = false;
         }
     }
@@ -1722,7 +1724,7 @@ static const struct { const char *name; unsigned exec, rt; } trace_names[] = {
     { "mmio-summary", 0, RT_MMIO_SUM }, { "sysreg", 0, RT_SYSREG },
     { "sysreg-all", 0, RT_SYSREG_ALL }, { "irq", 0, RT_IRQ }, { "console", 0, RT_CONSOLE },
     { "dma", 0, RT_DMA }, { "link", 0, RT_LINK },
-    { "slot", 0, RT_SLOT }, { "i2c", 0, RT_I2C },
+    { "slot", 0, RT_SLOT }, { "i2c", 0, RT_I2C }, { "spi", 0, RT_SPI },
 };
 
 /* The traces placed again: the runner's ("run-trace") and the executors' ("trace", on

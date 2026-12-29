@@ -9,6 +9,7 @@
 #include "uam/isa.h"
 #include "uam/link.h"
 #include "uam/regs.h"
+#include "uam/spi.h"
 #include "uam/slot.h"
 #include "uam/wire.h"
 
@@ -26,6 +27,7 @@ unsigned rtrace_flag(const char *tok)
     if (!strcmp(tok, "link"))       return RT_LINK;
     if (!strcmp(tok, "slot"))       return RT_SLOT;
     if (!strcmp(tok, "i2c"))        return RT_I2C;
+    if (!strcmp(tok, "spi"))        return RT_SPI;
     return 0;
 }
 
@@ -315,6 +317,17 @@ static void on_slot(void *ctx, uam_slot *s, uam_device *out, uam_device *in)
     irq_origin(t, ok, &o);
 }
 
+/* The positions of a bus that answered, " t0 t2" or " nobody", and the tick. */
+static void bus_answered(rtrace *t, uint64_t answered)
+{
+    for (unsigned k = 0; k < 64; k++)
+        if (answered >> k & 1)
+            fprintf(t->out, " t%u", k);
+    if (!answered)
+        fputs(" nobody", t->out);
+    fprintf(t->out, " at tick %llu", (unsigned long long)uam_clock_now(uam_machine_clock(t->m)));
+}
+
 /* ---- I2C buses ------------------------------------------------------------------- */
 
 /* "i2c: i2c0: start 0x50 write: ack t0 at tick N", "write 0x12: ack t0", "read 0x34, more: t0",
@@ -342,12 +355,27 @@ static void on_i2c(void *ctx, uam_device *bus, const uam_i2c_event *e)
         fputs("stop:", t->out);
         break;
     }
-    for (unsigned k = 0; k < UAM_I2C_POSITIONS_MAX; k++)
-        if (e->answered >> k & 1)
-            fprintf(t->out, " t%u", k);
-    if (!e->answered)
-        fputs(" nobody", t->out);
-    fprintf(t->out, " at tick %llu", (unsigned long long)uam_clock_now(uam_machine_clock(t->m)));
+    bus_answered(t, e->answered);
+    irq_origin(t, ok, &o);
+}
+
+/* ---- SPI buses ------------------------------------------------------------------- */
+
+/* "spi: spi0: select1 up: t1 at tick N", "select1 down: nobody" (its position empty),
+ * "0x90 out, 0xff in, 8 bits, mode 0: t1": the positions the word reached. */
+static void on_spi(void *ctx, uam_device *bus, const uam_spi_event *e)
+{
+    rtrace *t = ctx;
+    uam_origin o;
+    bool ok;
+    if (!in_window(t, &ok, &o))
+        return;
+    fprintf(t->out, "spi: %s: ", uam_brick_name(&bus->brick));
+    if (e->kind == UAM_SPI_SELECT)
+        fprintf(t->out, "select%u %s:", e->position, e->on ? "up" : "down");
+    else
+        fprintf(t->out, "0x%x out, 0x%x in, %u bits, mode %u:", e->out, e->in, e->bits, e->mode);
+    bus_answered(t, e->answered);
     irq_origin(t, ok, &o);
 }
 
@@ -518,6 +546,7 @@ static void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE 
     t->line_obs_id = (t->flags & RT_IRQ) ? uam_machine_add_line_observer(m, on_wire, t) : -1;
     t->slot_obs_id = (t->flags & RT_SLOT) ? uam_machine_add_slot_observer(m, on_slot, t) : -1;
     t->i2c_obs_id = (t->flags & RT_I2C) ? uam_machine_add_i2c_observer(m, on_i2c, t) : -1;
+    t->spi_obs_id = (t->flags & RT_SPI) ? uam_machine_add_spi_observer(m, on_spi, t) : -1;
     t->wired_in = NULL;
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM)) {
         t->obs = (uam_cpu_observer){
@@ -739,6 +768,9 @@ static void rtrace_detach(rtrace *t)
     if (t->i2c_obs_id >= 0)
         uam_machine_remove_i2c_observer(t->m, t->i2c_obs_id);
     t->i2c_obs_id = -1;
+    if (t->spi_obs_id >= 0)
+        uam_machine_remove_spi_observer(t->m, t->spi_obs_id);
+    t->spi_obs_id = -1;
     if ((t->flags & RT_CONSOLE) && t->console)
         uam_chardev_remove_tap(t->console, t->console_tap);
     t->m = NULL;
