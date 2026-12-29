@@ -748,16 +748,16 @@ temporaries, and a bridge for them at every call, for an op that in the common c
 operands from the register file and writes its result there. Measured on PowerPC, what the helper
 cost was the way to it (the call through the ABI, the instruction word decoded again, VSCR and
 CR6 read and written through the state's accessors): an op that names its slots is a direct call
-of a function that does the one operation, without any new kind of value. What it gives up:
-every op's operands and result pass through memory, so a chain of ops waits on the store of
-the one before. A code generator may keep slots in host registers within a block; the IR says
-enough for that.
+of a function that does the one operation, without any new kind of value. The IR also says enough
+for a code generator to keep slots in host registers within a block, so that a chain of ops need
+not wait on the store of the one before; the x86-64 one does.
 
-**What stays base IR.** Where a few 64-bit ops on the two halves do the work (logic, the modulo
-sums, averages, equality, distances fixed in the instruction), they are at least as fast as the
-call and stay in temporaries; a lifter should prefer them until a backend executes `VOP`s
-itself, and not mix the two forms without need: a slot written as two halves and read as a whole
-costs a host that loads 16 bytes a failed store forwarding.
+**V op or base IR.** A lifter should use the V op wherever there is one, also for what a few
+64-bit ops on the two halves would do (logic, modulo sums, merges): it is one host instruction or
+two where the code generator has them and one call in the interpreter. Base IR remains for what
+moves between slots and temporaries, loads and stores first of all. A slot written as two halves
+and then read as a whole costs a host that loads 16 bytes a failed store forwarding, unless its
+code generator loads such a slot by halves, as the x86-64 one does.
 
 **No floats.** AltiVec's float lanes have rules of their own (NaN choice, flush of subnormals by
 VSCR[NJ], no flags), which neither an F op nor a host instruction gives alone; they are a helper's.
@@ -768,7 +768,22 @@ ember ships look at `IMARK`s, `EXIT`s and scalar compares only; a `cmpeq` of lan
 
 **Backends.** One function per operation and lane width in portable C (`src/exec/vop.c`) is the
 definition. The interpreter calls it, and so do both JITs, directly, with the addresses of the
-slots and the immediate. A block with a `VOP` is not a wait loop to skip (`spin.c`).
+slots and the immediate, where they have no host instructions for the operation. The x86-64 JIT
+has them for nearly all (`src/exec/jit_x86_vop.c`), by what the host offers:
+
+| Host | Operations that become native with it |
+|---|---|
+| SSE2 (every x86-64) | all but the ones below |
+| SSSE3 | `perm`; `shl`, `shr`, `sar`, `rotl` of 8- and 16-bit lanes |
+| SSE4.1, SSE4.2 | none; shorter code for minimum, maximum, 64-bit compares, 32-bit products and `packsu` |
+| AVX2 | `shl`, `shr`, `sar`, `rotl` of 32- and 64-bit lanes |
+| never | `msum` of 16-bit lanes with one of `a` and `b` signed, and of 8-bit lanes with only `b` signed and the sum limited |
+
+`UAM_JIT_VNATIVE=N` in the environment lowers the level (0 none, 1 SSE2, 2 SSSE3, 3 SSE4.1,
+4 SSE4.2, 5 AVX2) and `UAM_JIT_BASELINE=1` makes it SSE2, for the tests; what a block computes is
+the same at every level. The native code keeps the slots it uses in host registers from one V op
+to the next and stores every result at once, so the register file is never behind. A block with a
+`VOP` is not a wait loop to skip (`spin.c`).
 
 ---
 
@@ -1154,26 +1169,20 @@ PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32
 - **Vector registers as pairs of doublewords** (`isa/ppc32/ppc_vec.c`). A
   vector register is a 128-bit little-endian integer in the register file, as an x86 XMM
   register is, so the architecture's byte element k lies at offset 15 - k. The loads and
-  stores, the logical instructions, `vsel`, the splats of immediates, `lvsl`/`lvsr` and the
-  VSCR moves are 64-bit `GET`/`PUT`/`LD`/`ST` and pure ops on the two halves. An element
+  stores, the splats of immediates, `lvsl`/`lvsr` and the VSCR moves are 64-bit `GET`/`PUT`/`LD`/`ST` and pure ops on the two halves. An element
   load or store shifts by the address's place in its quadword: a shift of 64 or more gives
   0, so each half takes one shift and nothing is tested. MSR[VEC] is in `cpu->priv`, as
   MSR[FP] is. The descriptors differ in where the registers lie and in the width of an
   effective address, which in a 64-bit processor's 32-bit mode has a zero high half.
-- **Vector integer arithmetic: base ops where a few do a whole half, else a V op.** Pure
-  64-bit ops, the elements side by side and kept apart by masking their top bits: the modulo
-  sums and differences (`vaddu*m`, `vsubu*m`), the averages (`vavg*`) and the compares for
-  equality (`vcmpequ*`, CR6 from the two halves of the result). `vsl`, `vsr`, `vslo` and
-  `vsro` shift the two halves as one 128-bit integer. One V op (§7.9; the table is in
-  `isa/ppc32/ppc_vec.h`): the saturating sums and differences, the carries (`vaddcuw`,
-  `vsubcuw`), minimum, maximum, the compares for greater, and the shifts and rotates by element,
-  modulo the width. A saturating op's summary is ORed into the VSCR, a recording compare's
+- **Vector integer arithmetic: one V op each** (§7.9; the table is in `isa/ppc32/ppc_vec.h`):
+  the logical instructions and `vsel`, the sums and differences, modulo and saturating, the
+  carries (`vaddcuw`, `vsubcuw`), averages, minimum, maximum, the compares, and the shifts and
+  rotates by element, modulo the width. `vsl`, `vsr`, `vslo` and `vsro` are pure ops that shift
+  the two halves as one 128-bit integer. A saturating op's summary is ORed into the VSCR, a recording compare's
   gives CR6. For `vsl` and `vsr` the architecture leaves the result undefined
   unless every byte of vB has the same three low bits; here the last byte's always count.
-- **Vector permutes, packs and multiplies: the same rule.** What moves elements by fixed
-  distances is pure ops on the halves: `vsldoi`, `vsplt*`, the merges and the unpacks of signed
-  elements (a word's elements are moved apart by shift-or-mask steps, 16 bits, then 8), the
-  modulo packs (the same steps backwards). V ops: `vperm`, the saturating packs, the even and
+- **Vector permutes, packs and multiplies: the same.** One V op each: `vperm`, `vsldoi`,
+  `vsplt*` of an element, the merges, the packs, the unpacks of signed elements, the even and
   odd multiplies, `vmladduhm` and the multiply-sums. One `HELPER` with the instruction word
   (`isa/ppc32/ppc_vec_ops.c`, plain integer C), which reads and writes the vector registers and
   the VSCR itself: what no V op is, the pixel packs and unpacks, the sums across and
@@ -1515,7 +1524,7 @@ its lifter may emit (`uam_isa.profiles`), and a pass the ones it knows (`uam_pas
 |---|---|---|---|
 | **Base** | | `IMARK` to `COST` (§5) | every ISA, every backend |
 | **F**: scalar binary32 and binary64 floating point (§7.8) | `UAM_PROFILE_F`, ops `UAM_P_PROF_F` | `FADD` to `FENV`, appended after `COST` | declared by x86-64 (SSE), MIPS32 (CP1), PowerPC and Xtensa; the interpreter and both JITs run every op, the x86-64 JIT some as host instructions |
-| **V**: integer lanes in 128-bit slots of the register file (§7.9) | `UAM_PROFILE_V`, op `UAM_P_PROF_V` | `VOP`, after `FENV` | declared by PowerPC with the vector facility (`uam_isa_ppc32v`, `uam_isa_ppc64`); the interpreter and both JITs call `vop.c` |
+| **V**: integer lanes in 128-bit slots of the register file (§7.9) | `UAM_PROFILE_V`, op `UAM_P_PROF_V` | `VOP`, after `FENV` | declared by PowerPC with the vector facility (`uam_isa_ppc32v`, `uam_isa_ppc64`); the interpreter calls `vop.c`, and both JITs where they have no host instructions for the operation: the x86-64 one has them for nearly all, the AArch64 one for none |
 
 The verifier rejects an opcode at or above `UAM_OP__COUNT`, and an op of a profile the
 block's ISA did not declare. Sealing refuses a hart whose ISA declares a profile that a pass

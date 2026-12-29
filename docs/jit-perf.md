@@ -209,6 +209,9 @@ A change to the JIT is checked before it is timed:
   table: a row REF's table lacks is still run on both and its differences are marked
   `new row:` (listed after the rows of both tables), and a row only REF's table has is
   named as vanished (not run).
+- a change to V ops or their native code needs `vprofile*`, `jitdiff*`, `ppc_vec*` and `vop-enc-*`
+  (every encoding read back by a disassembler), which `meson test` runs at each level of the host
+  (`UAM_JIT_VNATIVE=N` lowers it, 0 for calls only);
 - a change to F ops (the core's entry points, an FPU's lifting, the x86-64 JIT's host
   instructions) also needs `fprofile`, `fp_host` and the FPU pins' `*-lifted-*` tests,
   which `meson test` runs; `build/tests/test_fp_host --cases N` runs the host
@@ -878,11 +881,43 @@ One instruction in a chain in which each takes the result of the one before, in 
 | `vmaxsw` | 24.4 | 2.2 | `vmsumuhm` | 35.1 | 8.9 |
 | `vcmpgtuw` | 23.6 | 2.1 | `vmsumshs` | 36.8 | 12.9 |
 
-What the lifter does with a few 64-bit ops on the halves it still does so: as V ops through the
-call each was slower (`vand` 0.19 against 1.9 ns, `vadduwm` 0.75 against 1.9, `vspltw` 0.75 against
-3.5, `vmrghb` 1.7 against 2.1, `vpkuhum` 1.7 against 8.5, `vcmpequb` 1.75 against 1.9).
-The integer kernels stay behind the scalar code until a code generator runs V ops as
-host vector instructions; that is open, on x86-64 and AArch64.
+The x86-64 JIT runs them as host vector instructions now (`src/exec/jit_x86_vop.c`; which at what
+level of the host is in `uam-isa.md` 7.9), and the lifter makes V ops of everything there is one
+for, logic, modulo sums, merges, splats and modulo packs included, which it did with 64-bit ops on
+the halves while a V op was a call. The bench at its own rounds, fastest of 7, on a host with AVX2
+(load average 9 to 4; the ratios, not the seconds, are the result):
+
+| kernel | V ops as calls | native | vector / scalar |
+|---|---|---|---|
+| idot | 1.87 s | 0.207 s | 0.64 |
+| imat | 7.6 s | 1.203 s | 0.84 |
+| vint | 0.100 s | 0.013 s | 0.27 |
+| vflt (float: the helper still) | 0.331 s | 0.331 s | 0.52 |
+
+(The calls were timed in a run of their own, at load 10 to 23, where idot's scalar code took 0.380 s
+and not 0.323.) The chain of one instruction, in ns, before and after (fastest of 5, load 4):
+
+| | call | native | | call | native |
+|---|---|---|---|---|---|
+| `vrlw` | 7.1 | 0.55 | `vperm` | 8.6 | 0.61 |
+| `vslw` | 7.1 | 0.25 | `vpkshss` | 15.0 | 0.53 |
+| `vsrah` | 8.4 | 1.6 | `vmulouh` | 7.9 | 1.0 |
+| `vaddubs` | 3.0 | 0.47 | `vmladduhm` | 2.4 | 0.81 |
+| `vmaxsw` | 2.2 | 0.25 | `vmsumuhm` | 8.8 | 1.8 |
+| `vcmpgtuw` | 2.1 | 0.46 | `vmsumshs` | 12.6 | 2.0 |
+
+and of what was 64-bit ops on the halves: `vadduwm` 0.74 to 0.25, `vcmpequb` 1.76 to 0.25, `vmrghb`
+1.66 to 0.25, `vpkuhum` 1.59 to 0.61, `vspltw` 0.71 to 0.24; `vand` (0.20 to 0.25) and `vsel` (0.36 to
+0.60) lose a little in a chain. The interpreter gains too, one call in place of ten ops: idot
+17.0 s to 9.3 s, imat 100 s to 62 s (one run each, load 3 to 7).
+
+Two things carry the kernels, tried one at a time in the same run (idot, imat):
+
+- **Slots stay in xmm registers from one V op to the next**, written through: 0.274 s and 1.525 s
+  without. Keeping results only in registers was not tried: every stop, fault and bridge would have
+  to write them back.
+- **A slot last written by halves is loaded by halves** (`movq`, `movhps`), as `lvx`'s two loads
+  leave it: 0.500 s and 2.749 s with one 16-byte load, whose store forwarding fails.
 
 ## Not done yet
 
