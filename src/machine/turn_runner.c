@@ -629,12 +629,38 @@ static void grants_after(uam_runner *r, unsigned k)
 
 static void publish(uam_runner *r, unsigned i);
 
+static void hold_fire(void *ctx) { (void)ctx; }
+
+/* A machine whose harts all wait, with nothing armed before tick `to` (later than its clock):
+ * run on, waiting, to that tick, as its turn would run it, the timers due there not fired. The
+ * host is not looked at: input read here would enter where the machine slept, which the
+ * others may be past already, and what it did in answer would reach them late. */
+static void wait_to(uam_machine *m, uint64_t to)
+{
+    uam_clock *c = uam_machine_clock(m);
+    const uint64_t saved = uam_machine_max_time(m);
+    const uam_run_host host = m->run.host;
+    uam_timer hold;
+    uam_timer_init(&hold, hold_fire, NULL);
+    hold.host = true;
+    uam_clock_arm(c, &hold, to + 1);
+    m->run.host.poll = NULL;
+    m->run.host.idle = NULL;
+    uam_machine_set_max_time(m, to);
+    m->snap_touched = true;
+    uam_machine_run(m, 0);
+    uam_machine_set_max_time(m, saved);
+    m->run.host = host;
+    uam_clock_cancel(c, &hold);
+}
+
 /* Waiting machines that something woke: a timer armed (a message in flight is one), a
  * message handed over at once, or host input (hostloop.c marks the machine's run). Host
  * input comes from outside the world's time: a machine it wakes first skips to the time of
  * the machine furthest on, as if it had waited until then, so that what it does in answer
  * reaches every machine no sooner than where it stands (the others ran on grants that took
- * it to be asleep). Its input is then read in its own run. */
+ * it to be asleep). Its input is then read in its own run. A machine a timer woke, where
+ * host input is recorded, skips the same way, up to the timer. */
 static bool wake(uam_world *w, uam_runner *r)
 {
     bool any = false;
@@ -645,31 +671,36 @@ static bool wake(uam_world *w, uam_runner *r)
         uam_machine_take_in(t->m);   /* what reached it through its crossing queues */
         uam_link_node *node = t->m->link_node;
         uam_clock *c = uam_machine_clock(t->m);
-        if (uam_clock_next(c) != UINT64_MAX
-            || (node && uam_link_node_received(node) != t->seen)) {
+        const bool handed = node && uam_link_node_received(node) != t->seen;
+        const bool woken = handed || uam_clock_next(c) != UINT64_MAX;
+        /* Its input is recorded or replayed: when it enters matters to the others (below). */
+        const bool kept = __builtin_expect(w->rec != NULL, 0) && uam_record_takes_(w, t->m);
+        if (handed || (woken && !kept)) {
             t->parked = false;
             r->n_parked--;
             any = true;
-        } else if (t->m->run.host_input) {
+        } else if (woken || t->m->run.host_input) {
             uint64_t far = 0;
             for (unsigned k = 0; k < r->n_turns; k++) {
                 uint64_t v = uam_machine_world_time(r->turns[k].m);
                 if (v > far)
                     far = v;
             }
-            /* Under a recorder (record.h): no further than the earliest time a message can
-             * still reach it (its act in the grants: the others ran on that), so that none
-             * reaches it late and the replay, its entry armed, goes the same way. */
-            if (__builtin_expect(w->rec != NULL, 0) && uam_record_takes_(w, t->m)) {
+            /* No further than the earliest time a message can still reach it (its act in the
+             * grants: the others ran on that), so that none reaches it late and the replay,
+             * its entry armed, goes the same way; nor than what is armed on it: woken by a
+             * timer or a message it waits on until then, but its run may look at the host
+             * first, and what it read would enter where it slept. */
+            if (kept) {
                 const uint64_t h = heard(r, i);
                 if (h < far)
                     far = h > t->time ? h : t->time;
             }
-            const uint64_t at = uam_world_to_ticks(far, t->hz, t->per_tick, r->unit_hz);
-            if (at > uam_clock_now(c) && at != UINT64_MAX) {
-                uam_clock_skip_to(c, at);
-                t->m->snap_touched = true;
-            }
+            uint64_t at = uam_world_to_ticks(far, t->hz, t->per_tick, r->unit_hz);
+            if (at > uam_clock_next(c))
+                at = uam_clock_next(c);
+            if (at > uam_clock_now(c) && at != UINT64_MAX)
+                wait_to(t->m, at);
             t->now = uam_clock_now(c);
             t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
             t->need = uam_turn_need(t, UAM_STOP_NONE, r->unit_hz);
@@ -939,8 +970,6 @@ static bool world_run(uam_world *w, uint64_t until_time);
  * bound, as the turn would have run it with its next entry armed past the bound (the
  * replay's case): so a pause point of a recording and of its replay stand alike.
  */
-static void hold_fire(void *ctx) { (void)ctx; }
-
 static void record_paused(uam_world *w, uint64_t until_time, bool ended)
 {
     uam_runner *r = w->runner;
@@ -962,15 +991,7 @@ static void record_paused(uam_world *w, uint64_t until_time, bool ended)
             limit = saved;
         if (limit == UINT64_MAX || limit <= t->now)
             continue;
-        uam_timer hold;
-        uam_timer_init(&hold, hold_fire, NULL);
-        hold.host = true;
-        uam_clock_arm(c, &hold, limit + 1);
-        uam_machine_set_max_time(m, limit);
-        m->snap_touched = true;
-        uam_machine_run(m, 0);
-        uam_machine_set_max_time(m, saved);
-        uam_clock_cancel(c, &hold);
+        wait_to(m, limit);
         t->now = uam_clock_now(c);
         t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
         t->need = uam_turn_need(t, UAM_STOP_NONE, r->unit_hz);
