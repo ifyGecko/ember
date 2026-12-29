@@ -1,7 +1,7 @@
 # TODO
 
 What is left after step 10 of the redesign and the clean-up stage that followed it
-(2026-12-28, ABI 95). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
+(2026-12-28, ABI 96). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
 20.13, 21.12, 22.13 and 23.19 for steps 3 and 5 to 10, 12.1 for the clean-up stage;
 measurements in `docs/jit-perf.md`. The design work is in `REDESIGN.md`.
 
@@ -259,9 +259,9 @@ step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22
 10 in 23.18, with 23.17 for what is deferred and the rule that reopens each.
 
 Next is step 11, specified in `REDESIGN.md` section 25 (2026-12-28, stages S0 to S8;
-S0, defects first, and S1, the log's format 4 and stores volatile by default, are done,
-25.19): slots and hot-plug, safe across snapshots and replays;
-I2C, SPI and a media base for storage, each with a generic test device; and the recording of
+S0, defects first, S1, the log's format 4 and stores volatile by default, and S2, slots
+changed by the run itself, are done, 25.19): changes of a slot from outside, as input a
+recording logs (S3); I2C, SPI and a media base for storage, each with a generic test device; and the recording of
 link ports on a hub outside the process, which `--record` refuses until then.
 
 Deferred by the owner: steps 12, 13 and 14 and the V profile until a real need; a hold per

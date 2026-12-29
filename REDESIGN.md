@@ -13305,6 +13305,9 @@ What the stages find and leave, each entry saying how it is known (seen, read, n
 - **A message's time in a log is its arrival,** and a log's entries of one machine must not go
   back in time: S7 writes a message handed over at once when it arrives, not when it is handed
   over, or a console entry between the two makes the log unreadable. *(read)*
+- **A change one tick late under `--plug` on a cycle clock** where an instruction spans the tick:
+  the instrument asks a tick ahead (25.19, S2). A request a device makes is not affected.
+  *(read)*
 - **A figure for four busy harts** (19.15's note) needs an image with a stack and data per
   hart. *(read)*
 - **`--quantum 3` and `4` can livelock a load-reserved / store-conditional loop too**, where
@@ -13380,3 +13383,61 @@ the stores, `7f0dafc` the log, and this section's commit).
    identical to `3cb9d5c`'s, the base set's 28 lines in the 14 files that differed before S1;
    skills 198. An entry costs a recorder 22.8 and 24.3 ns over a plain one in two runs, 23.5 and
    23.9 at `bb997e3` on the same loaded host (bar 30); no bar of the world bench missed.
+
+**S2** (2026-12-28, ABI 96, snapshot format 6, record log format 4; commits `8ad814b` a defect
+found on the way, `c788cb5` the slots, `8caec1e` the runner's options, `503d718` the tester's
+world, and this section's commit).
+
+1. *The interface* is 25.3's, but for `uam_slot_change`, which is S3's. Beside it: what a slot is
+   asked (`uam_device_slot`, `uam_slot_pending`, `uam_slot_noccupants`, `_occupant_at`, `_find`) and
+   an observer of changes for tools (`uam_machine_add_slot_observer`). Behind each end of the slot
+   stands one end per occupant, `END.OCCUPANT`, wired or joined to the occupant's when it is
+   declared: every join is carried out once, at sealing, and a change passes a level on or holds
+   it, writes a reference or clears it.
+2. *A change* is a timer of the slot's on its machine's clock, between two blocks (on a bus-timed
+   hart, between two accesses). A request replaces the one that stands and outlives a reset. An
+   input of the occupant put in is handed its level even where that is the level it had, as
+   when sealing connects a wire: the reset before may have forgotten it.
+3. *Sealing* connects the slots after the clocks and parks the occupants that are not in after the
+   seal ops, before the first reset: their regions go off, their inputs idle, `detach` runs. Two
+   occupants of one slot may share a place at one priority; any other overlap is refused.
+4. *The record* holds one thing 25.3 did not name: the occupant that is in at power-on. The
+   snapshot's `places` say only what is away from where sealing left it, so a machine sealed with
+   another initial occupant would be put together wrongly; it refuses ("initial occupant is 1 in
+   the snapshot but 2 in this machine").
+5. *`detach`'s promise* (25.14) is checked at each change, in every build: a timer still armed
+   within the device's own allocation is logged as an error naming the device. A timer in memory
+   the device allocated apart is not seen; `test_slot` compares a parked occupant's record over a
+   run. No device in the tree keeps a copy of a port's reference beyond a call.
+6. *`--plug [MACHINE/]SLOT=[OCCUPANT]@TICK`* is an altering instrument ("plugs"). A timer one tick
+   ahead makes the slot's request, so the change falls on its tick on every backend and runner;
+   tick 0 or 1 is the first tick. A snapshot taken with it is resumed with the same options; one
+   taken without takes whatever is given, ticks it is past left out with a line. Where a hart runs on
+   a cycle clock, an instruction that spans the tick before and the tick itself makes the change
+   land a tick late, the same in every run. `--trace slot` prints a line a change, and is in
+   `--trace all`.
+7. *Recording.* A change made in the run is in no log: a recording of `slottest` with `--plug` has
+   no entry for it, and its replay with the same options agrees in every digest, interpreter
+   and JIT. A replay without them is refused at begin (the altering instruments differ).
+8. *Tests.* `test_slot`; `slottest.c` on `rv32-test -o slot=1`, changed by itself through
+   `test,slot-control` (a second test device, 25.12 did not name it) and by `--plug`: its rows in
+   the snapshot, identity, cut and cycle tables, the suite `slot`, two restore-repeat rows; the
+   world `slots` of the determinism tester. `pair-test` takes `-o M/slot=1`.
+9. *Found on the way, fixed* (`8ad814b`): the run loop made the JIT's data TLB coherent with the bus
+   before it fired timers, polled the host and called pc hooks, not after. A region one of those
+   switched or moved was still served to the first block after it, when that block was already
+   translated: one more access went to the old memory. No slot is needed to see it. The check
+   stands after them now, at the same cost; `test_jit` has the case. The world `slots` found it.
+10. *Figures.* With the same two cards mapped by the board or in a slot, a havoc batch on
+    `rv32-test` makes 172 472 and 172 243 executions a second (medians of nine: 0.13 %, bar 1 %);
+    a restore alone costs 40 to 80 ns more, of 600. An exchange of two cards costs about 0.85 us, the
+    translation again of a small loop included. Without a slot the throughput is as
+    before (182.7 and 181.0 thousand a second), and the operating-system workload's times are
+    0.97 of the base's in the mean on a loaded host.
+11. *Gates.* The full suite 849 and the one expected failure (15 new rows); the repeat sets,
+    `cut`, `world`, `places`, `kept`, `threads-long`, `fuzz` and `test_record 1000` without a
+    failure; the generated code identical to `3cb9d5c`'s, the base set's 28 lines in the 14
+    files that differed before, `rv32-slot` a new row in both; skills 198; no bar of the world
+    bench missed. Built with gcc and clang without a warning; the slot rows clean under the
+    address and undefined-behaviour sanitizers, the threaded ones under the thread sanitizer.
+    Ten changes that break the switching, the save or the restore were each caught.
