@@ -1452,6 +1452,11 @@ are to the SPU ISA document, Version 1.2.
   helper alone.
 - **Stopping is waiting.** `stop` is a `SYSWR` and a `WAIT`; `irq_wakeup` says no until the hart
   is started again. Halts and invalid instructions are `TRAP`s first.
+- **The interrupt's condition is a count**, that of channel 0. `irq_take` looks at it and at the
+  enable bit, `bisled` reads it with a `SYSRD`, and every change that can set it requests an
+  exit. Interrupted while it waits for a channel, the hart keeps that instruction's address.
+- **Single-step mode is a `code_key`**: its blocks are one instruction that begins with a
+  `SYSWR`, after which `irq_take` stops the hart.
 
 ## 11. Opcode numbering and extension profiles
 

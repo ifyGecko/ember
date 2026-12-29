@@ -670,7 +670,7 @@ devices.
   | PowerPC hart | `tlb` (`ppc-tlb`), `reset-core`, `reset-chip`, `reset-system` (notify) | |
   | MIPS hart | | `eic` (`mips-eic`) |
   | x86 hart | `inta` (irq-ack), `smm` (notify), `cpuid` (`x86-cpuid`) | `sipi` (notify), `tsc` (value) |
-  | SPU hart | `mfc`, `channel` (`spu-channel`), `inbox-read`, `outbox-written`, `outbox-intr-written` (notify) | `events` (`spu-events`) |
+  | SPU hart | `mfc`, `channel` (`spu-channel`), `inbox-read`, `outbox-written`, `outbox-intr-written`, `stopped` (notify) | `events` (`spu-events`) |
   | Z80 CTC | | `inta`, `reti` |
   | gptimer, 8051 timer | | `irq`; `ie0`, `tf0`, `ie1`, `tf1` (notify) |
   | AVR32 INTC | | `autovector` |
@@ -1687,7 +1687,8 @@ Implemented (`meson test -C build`):
   with the flags of every slice, and the estimates through the document's own sequences
   against the bounds and values it states (`test_spu_fp --all`: for every operand). Channels:
   every number in both directions, a device behind the ports, waits and what ends them to
-  the tick, mailboxes, signals, events and the decrementer, snapshots cut inside a wait.
+  the tick, mailboxes, signals, events and the decrementer, interrupts at every instruction of
+  a program, single steps, snapshots cut inside a wait.
 - Fuzzing: `test_fuzz` runs a hand-assembled planted-bug target on RV32, MIPS32 BE/LE, ARMv7, PowerPC (32- and 64-bit)
   under every backend: each verdict and its detail, identical maps and results across
   backends and across restores, paired and begin-only modes, the exception-class policy,

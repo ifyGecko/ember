@@ -39,9 +39,12 @@
 /* System register ids (SYSRD/SYSWR), behind the channel numbers, which stand for the channels
  * where accesses to system registers are traced. */
 enum {
-    SPU_SYS_STOP = 0x100, /* write a stop and signal type: the hart is stopped (WAIT follows) */
+    SPU_SYS_STOP = 0x100, /* write a stop and signal type, with the next pc in the high word:
+                           * the hart is stopped (WAIT follows) */
     SPU_SYS_IE,         /* interrupts enabled, 0 or 1 */
     SPU_SYS_SRR0,       /* Save-and-Restore Register 0, iret's target */
+    SPU_SYS_EVENT,      /* read: is the count of channel 0 not 0 (bisled's condition) */
+    SPU_SYS_STEP,       /* write: an instruction begins in single-step mode */
 };
 
 /* A mailbox: the oldest of its n entries is at slot `first`. */
@@ -77,11 +80,15 @@ typedef struct spu_state {
     uint32_t why;         /* the UAM_SPU_STATUS_ bits but RUNNING, with the stop's code */
     uint32_t srr0;
     bool     int_enable;
+    /* single-step mode (CBEA 16.1): asked for; in effect since the hart was started, which is
+     * its cpu->code_key too; and an instruction has been begun, behind which the hart stops */
+    bool     step_mode, stepping, stepped;
+    bool     stopping;       /* the notice of a stop is being given; not in a snapshot */
     spu_channels ch;
     uam_timer dec_timer;     /* the decrementer event, while it can be noticed */
     /* port ends (uam/port.h) */
     uam_spu_port_channel_ref mfc, channel;
-    uam_port_notify_ref      inbox_read, outbox_written, outbox_intr_written;
+    uam_port_notify_ref      inbox_read, outbox_written, outbox_intr_written, stopped;
 } spu_state;
 
 static inline spu_state *spu_st(uam_cpu *cpu) { return (spu_state *)cpu->isa_state; }

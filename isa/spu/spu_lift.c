@@ -501,14 +501,26 @@ static uam_ref target_of(sl *L, unsigned ra)
     return op32(L, UAM_OP_AND, preferred(L, ra), imm(L, (L->s->cfg.ls_size - 1) & ~UINT32_C(3)));
 }
 
-/* A branch through register 0, the ABI's link register, is marked a return. */
-static uam_exit_kind indirect_kind(unsigned ra) { return ra == 0 ? UAM_EXIT_RET : UAM_EXIT_JUMP; }
-
 static lift_result jump(sl *L, uint32_t target)
 {
     uam_exit(L->b, NONE, imm(L, spu_pc(L->s, target)), UAM_EXIT_JUMP);
     return LIFT_DONE;
 }
+
+/* bisled: where an event is counted, a bisl. The link register is written either way (ISA 7),
+ * and D and E are for a branch that is taken. */
+static lift_result branch_if_event(sl *L, spu_insn i)
+{
+    uam_ref t = target_of(L, i.ra);
+    uam_ref c = op32(L, UAM_OP_NE, uam_sysrd(L->b, 32, SPU_SYS_EVENT, NONE), imm(L, 0));
+    feature_bits(L, i, c);
+    sv_put(L, i.rt, sv_preferred(L, next_pc(L)));
+    uam_exit(L->b, c, t, UAM_EXIT_CALL);
+    return jump(L, next_pc(L));
+}
+
+/* A branch through register 0, the ABI's link register, is marked a return. */
+static uam_exit_kind indirect_kind(unsigned ra) { return ra == 0 ? UAM_EXIT_RET : UAM_EXIT_JUMP; }
 
 /* brsl, brasl. One whose target is the next instruction only reads the program counter, and
  * is no call. */
@@ -554,7 +566,7 @@ static lift_result trap(sl *L, uam_spu_exc cause, uint32_t word, uam_ref guard)
 
 static lift_result stop(sl *L, uint32_t code)
 {
-    uam_syswr(L->b, 32, SPU_SYS_STOP, imm(L, code), NONE);
+    uam_syswr(L->b, 64, SPU_SYS_STOP, imm(L, (uint64_t)next_pc(L) << 32 | code), NONE);
     uam_wait(L->b, imm(L, next_pc(L)));
     return LIFT_DONE;
 }
@@ -831,6 +843,7 @@ static lift_result lift_insn(sl *L, uint32_t word)
         uam_exit(L->b, NONE, t, UAM_EXIT_CALL);
         return LIFT_DONE;
     }
+    case SPU_OP_bisled: return branch_if_event(L, i);
     case SPU_OP_iret: {   /* what wrch wrote to SRR0 is there at once: sync.c does no more than sync */
         uam_ref t = uam_sysrd(L->b, 32, SPU_SYS_SRR0, NONE);
         feature_bits(L, i, NONE);
@@ -862,7 +875,7 @@ static lift_result lift_insn(sl *L, uint32_t word)
     case SPU_OP_mtspr: /* and nothing is done */
         return LIFT_SEQ;
 
-    default:           /* no instruction, or one of those uam/isa/spu.h lists as missing */
+    default:           /* no instruction */
         return invalid(L, word);
     }
 #undef RA
@@ -875,7 +888,10 @@ uam_status spu_lift(uam_lift_ctx *lc)
     sl L = { .b = lc->b, .s = spu_st(lc->cpu) };
     uint32_t pc = spu_pc(L.s, lc->pc);
 
-    for (uint32_t n = 0; n < lc->max_insns; n++) {
+    /* In single-step mode a block is one instruction, and the hart stops behind it where an
+     * interrupt would be taken (spu_system.c). */
+    const uint32_t max_insns = L.s->stepping ? 1 : lc->max_insns;
+    for (uint32_t n = 0; n < max_insns; n++) {
         uint64_t word = 0;
         if (lc->fetch(lc, pc, 4, &word) != UAM_OK) {
             if (n == 0)
@@ -884,6 +900,8 @@ uam_status spu_lift(uam_lift_ctx *lc)
         }
         uam_imark(lc->b, pc, 4);
         L.pc = pc;
+        if (L.s->stepping)
+            uam_syswr(lc->b, 32, SPU_SYS_STEP, uam_imm(lc->b, 1), NONE);
         if (lift_insn(&L, (uint32_t)word) == LIFT_DONE)
             return UAM_OK;
         pc = next_pc(&L);

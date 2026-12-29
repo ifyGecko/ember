@@ -15,6 +15,7 @@
  * Events. An event sets its bit in `pending` whatever the mask is, and an enabled one sets
  * the count of channel 0, which is a flag of its own: reading the channel clears it, and
  * neither an acknowledge nor a mask does (9.11.1 calls what then reads as 0 a phantom event).
+ * That count is also the condition of bisled and of an interrupt (spu_system.c).
  *
  * The decrementer's event is set lazily (dec_sync), before anything looks at or changes the
  * events, and by a timer only while it would set the count of channel 0, which is all that
@@ -127,9 +128,12 @@ void spu_channels_update(uam_cpu *cpu)
 {
     spu_state *s = spu_st(cpu);
     const spu_channels *c = &s->ch;
+    if (cpu->clock)
+        dec_sync(cpu);
+    if (s->running && s->int_enable && c->event_count)
+        uam_cpu_request_exit(cpu);   /* an interrupt, at the next instruction */
     if (!cpu->clock)
         return;
-    dec_sync(cpu);
     if (s->running && c->dec_running && (c->mask & UAM_SPU_EVENT_TM) && !c->event_count
         && c->dec_next <= UAM_SCHED_TIME_MAX / s->cfg.dec_div)
         uam_clock_arm(cpu->clock, &s->dec_timer, c->dec_next * s->cfg.dec_div);
@@ -338,6 +342,7 @@ uint64_t spu_helper_channel(void *env, uint64_t insn, uint64_t b, uint64_t c, ua
         if (r == UAM_SPU_CHANNEL_BLOCK) {
             cs->stalled = true;
             cs->stall_ch = (uint8_t)ch;
+            spu_st(cpu)->stepped = false;   /* a single step is not over before it is done */
         } else {
             uam_cpu_observe_sysreg(cpu, ch, write, v, r == UAM_SPU_CHANNEL_DONE ? UAM_OK : UAM_ERR_ILLEGAL);
         }
@@ -448,6 +453,7 @@ void spu_channels_init(uam_cpu *cpu)
     uam_port_need_notify(b, "inbox-read", &s->inbox_read, 0);
     uam_port_need_notify(b, "outbox-written", &s->outbox_written, 0);
     uam_port_need_notify(b, "outbox-intr-written", &s->outbox_intr_written, 0);
+    uam_port_need_notify(b, "stopped", &s->stopped, 0);
     uam_spu_offer_events(b, "events", &events_ops, cpu);
 }
 

@@ -24,13 +24,10 @@
  * handler for them, and they stop it. A machine whose harts are all stopped and that has
  * nothing else to do ends its run as a deadlock (UAM_STOP_DEADLOCK).
  *
- * Implemented so far: every load and store, constant formation, integer, logical, shift,
- * rotate and compare instruction (ISA 3 to 7), floating point (ISA 9) and the moves to and
- * from the FPSCR, the branches but bisled (with their D and E bits) and hints, the halts,
- * stop, nop, sync and dsync, iret, the channels (ISA 11) and the moves to and from
- * special-purpose registers, of which there are none. Any other instruction stops the hart as
- * an invalid one does: bisled. So do the instructions that the ISA calls optional, the
- * double-precision compares and dftsv, unless the model has them (UAM_SPU_OPT_DFCMP).
+ * Every instruction of the ISA is implemented. The double-precision compares and dftsv, which
+ * it calls optional, stop the hart as invalid ones do unless the model has them
+ * (UAM_SPU_OPT_DFCMP). There are no special-purpose registers behind mfspr and mtspr. Not
+ * here: isolation (CBEA 11), which is optional too.
  *
  * Channels (CBEA 9). The SPU's own are the hart's: events (channels 0, 1, 2 and 11), signal
  * notification (3 and 4), the decrementer (7 and 8), the machine state and SRR0 (13 to 15)
@@ -45,8 +42,15 @@
  *
  * The hart has more port ends, which a board may leave open: it needs "inbox-read",
  * "outbox-written" and "outbox-intr-written", notify ends called when the SPU reads its
- * inbound mailbox or writes an outbound one, with the number of entries then in it; and it
+ * inbound mailbox or writes an outbound one, with the number of entries then in it, and
+ * "stopped", called with the status whenever the hart stops, for whatever reason; and it
  * offers "events" (type "spu-events"), for the devices behind the channels.
+ *
+ * Interrupts (ISA 12). While they are enabled and the count of channel 0 is not 0, the hart
+ * goes to address 0 before its next instruction, whose address SRR0 gets, with interrupts
+ * disabled. An rdch or wrch that waits is that next instruction, and iret comes back to it.
+ * Interrupts are enabled and disabled by the E and D bits of the indirect branches, before
+ * the target executes, and by uam_spu_run. bisled looks at the same count.
  *
  * Floating point is computed in integers: the same bits on every host. Double precision is
  * IEEE 754's with the choices the ISA offers (9.2) taken so: denormal operands read as zeros,
@@ -108,6 +112,8 @@ const uam_spu_config *uam_spu_config_of(uam_hart *hart);
 #define UAM_SPU_STATUS_RUNNING  0x01u   /* R */
 #define UAM_SPU_STATUS_STOPPED  0x02u   /* P: stopped by stop or stopd; the code is valid */
 #define UAM_SPU_STATUS_HALTED   0x04u   /* H: by a halt instruction */
+#define UAM_SPU_STATUS_WAITING  0x08u   /* W: waits for a channel, or did when it was stopped */
+#define UAM_SPU_STATUS_STEPPED  0x10u   /* S: after an instruction in single-step mode */
 #define UAM_SPU_STATUS_INVALID  0x20u   /* I: by an invalid instruction */
 #define UAM_SPU_STATUS_CHANNEL  0x40u   /* C: by an invalid channel instruction */
 #define UAM_SPU_STATUS_CODE_SHIFT 16u   /* the 14-bit stop and signal type, with STOPPED */
@@ -131,7 +137,16 @@ typedef enum uam_spu_exc {
  * uam_spu_run starts a stopped hart at npc, a value of the SPU Next Program Counter Register
  * (CBEA 8.5.3): a local store address, whose bit 0 says whether interrupts are enabled and
  * bit 1 is ignored. The stop's status bits are cleared. UAM_ERR_INVALID for a hart that is
- * running. To continue where the hart stopped, pass uam_spu_next_pc.
+ * running, and inside a call of the "stopped" port. To continue where the hart stopped, pass
+ * uam_spu_next_pc.
+ *
+ * uam_spu_set_single_step is the single-step mode of the SPU Privileged Control Register (CBEA
+ * 16.1): while it is on, a hart that is started executes one instruction and stops with
+ * UAM_SPU_STATUS_STEPPED, beside any other reason of that instruction's. One that waits for
+ * a channel is not over until it is done; an interrupt that is due comes before it. The mode
+ * counts for a hart from its next start on, and a reset ends it. The hart stops as its run
+ * goes on behind the instruction: a uam_machine_run that ends there by its limit of
+ * instructions leaves the stop to the next one.
  *
  * uam_spu_request_stop stops a running hart before its next instruction; its status then has
  * no reason in it. An instruction that is under way (the caller is a device it accesses) is
@@ -146,6 +161,7 @@ uam_status uam_spu_run(uam_hart *hart, uint32_t npc);
 void       uam_spu_request_stop(uam_hart *hart);
 uint32_t   uam_spu_status(uam_hart *hart);
 uint32_t   uam_spu_next_pc(uam_hart *hart);
+void       uam_spu_set_single_step(uam_hart *hart, bool on);
 
 /*
  * The other side of the channels (CBEA 8.6, 8.7): what another processor's accesses to these

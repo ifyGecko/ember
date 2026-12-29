@@ -6,9 +6,16 @@
  *
  * A stopped hart is one that waits (cpu->waiting) with `running` false, for which
  * irq_wakeup says no until uam_spu_run: the run loop needs to know nothing of it, and a
- * snapshot has both. There are no interrupts yet (the events that cause them come from
- * channels); the enable bit exists, set by the D and E bits of the indirect branches and by
- * uam_spu_run, and so does SRR0, for iret.
+ * snapshot has both. So does one that waits for a channel (spu_chan.c), with `running` true.
+ *
+ * The one interrupt (ISA 12) is taken between instructions while the count of channel 0 is
+ * not 0 and interrupts are enabled. What can make that so requests an exit: a change of the
+ * enable bit here, one of the events in spu_channels_update. A hart that waits for a channel
+ * is interrupted before the instruction that waits: SRR0 is its address.
+ *
+ * In single-step mode (CBEA 16.1) a block is one instruction and begins by noting that
+ * (SPU_SYS_STEP); spu_irq_take, asked behind it, stops the hart instead of looking for an
+ * interrupt. Other code is lifted for this mode, so cpu->code_key tells the two apart.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,16 +64,31 @@ const uam_spu_config *uam_spu_config_of(uam_hart *hart)
 
 /* ---- run control (CBEA 8.5) --------------------------------------------------------- */
 
+static bool waits(const uam_cpu *cpu, const spu_state *s) { return s->running && cpu->waiting && s->ch.stalled; }
+
 /* Stop the hart for the reasons `why`. The caller leaves in cpu->pc where it continues, or
  * the instruction that is under way does. */
 static void stop(uam_cpu *cpu, uint32_t why)
 {
     spu_state *s = spu_st(cpu);
+    s->why = why | (s->stepped ? UAM_SPU_STATUS_STEPPED : 0) | (waits(cpu, s) ? UAM_SPU_STATUS_WAITING : 0);
     s->running = false;
-    s->why = why;
+    s->stepped = false;
+    s->ch.stalled = false;
     cpu->waiting = true;
     spu_channels_update(cpu);
     uam_cpu_request_exit(cpu);
+    if (uam_port_joined(&s->stopped.ref)) {
+        s->stopping = true;
+        uam_port_call_notify(&s->stopped, s->why);
+        s->stopping = false;
+    }
+}
+
+static void set_stepping(uam_cpu *cpu, bool on)
+{
+    spu_st(cpu)->stepping = on;
+    cpu->code_key = on;
 }
 
 void spu_note_changed(uam_hart *hart)
@@ -79,7 +101,7 @@ void spu_note_changed(uam_hart *hart)
 uam_status uam_spu_run(uam_hart *hart, uint32_t npc)
 {
     uam_cpu *cpu = spu_cpu(hart);
-    if (!cpu || spu_st(cpu)->running)
+    if (!cpu || spu_st(cpu)->running || spu_st(cpu)->stopping)
         return UAM_ERR_INVALID;
     spu_state *s = spu_st(cpu);
     s->running = true;
@@ -88,6 +110,7 @@ uam_status uam_spu_run(uam_hart *hart, uint32_t npc)
     cpu->pc = spu_pc(s, npc);
     cpu->waiting = false;
     s->ch.stalled = false;
+    set_stepping(cpu, s->step_mode);
     spu_channels_update(cpu);
     uam_cpu_request_exit(cpu);
     spu_note_changed(hart);
@@ -108,7 +131,17 @@ uint32_t uam_spu_status(uam_hart *hart)
     uam_cpu *cpu = spu_cpu(hart);
     if (!cpu)
         return 0;
-    return spu_st(cpu)->running ? UAM_SPU_STATUS_RUNNING : spu_st(cpu)->why;
+    const spu_state *s = spu_st(cpu);
+    return !s->running ? s->why : UAM_SPU_STATUS_RUNNING | (waits(cpu, s) ? UAM_SPU_STATUS_WAITING : 0);
+}
+
+void uam_spu_set_single_step(uam_hart *hart, bool on)
+{
+    uam_cpu *cpu = spu_cpu(hart);
+    if (!cpu)
+        return;
+    spu_st(cpu)->step_mode = on;
+    spu_note_changed(hart);
 }
 
 uint32_t uam_spu_next_pc(uam_hart *hart)
@@ -121,6 +154,11 @@ uint32_t uam_spu_next_pc(uam_hart *hart)
 
 static uam_status spu_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
 {
+    if (id == SPU_SYS_EVENT) {
+        spu_channels_update(cpu);   /* the decrementer event as of this instruction */
+        *val = spu_st(cpu)->ch.event_count;
+        return UAM_OK;
+    }
     if (id != SPU_SYS_SRR0)
         return UAM_ERR_ILLEGAL;
     *val = spu_pc(spu_st(cpu), spu_st(cpu)->srr0);   /* wrch writes all of its bits */
@@ -130,11 +168,16 @@ static uam_status spu_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
 static uam_status spu_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
 {
     switch (id) {
-    case SPU_SYS_STOP:   /* the WAIT behind it sets the pc */
+    case SPU_SYS_STOP:   /* the pc as the WAIT behind it sets it, for who is told */
+        cpu->pc = val >> 32;
         stop(cpu, UAM_SPU_STATUS_STOPPED | (uint32_t)val << UAM_SPU_STATUS_CODE_SHIFT);
         return UAM_OK;
     case SPU_SYS_IE:
         spu_st(cpu)->int_enable = val & 1;
+        uam_cpu_request_exit(cpu);
+        return UAM_OK;
+    case SPU_SYS_STEP:
+        spu_st(cpu)->stepped = true;
         uam_cpu_request_exit(cpu);
         return UAM_OK;
     default:
@@ -142,7 +185,7 @@ static uam_status spu_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
     }
 }
 
-/* The SPU has no handler for any of them: it stops. A halt may stop after further
+/* The SPU has no handler for any of these: it stops. A halt may stop after further
  * instructions (ISA 7); here none runs. */
 static void spu_take_exception(uam_cpu *cpu, const uam_exception *e)
 {
@@ -161,13 +204,29 @@ static void spu_take_exception(uam_cpu *cpu, const uam_exception *e)
     }
 }
 
+static bool interrupted(const spu_state *s) { return s->running && s->int_enable && s->ch.event_count; }
+
 static bool spu_irq_take(uam_cpu *cpu)
 {
-    (void)cpu;
-    return false;
+    spu_state *s = spu_st(cpu);
+    if (s->running && s->stepped) {
+        stop(cpu, 0);
+        return false;
+    }
+    if (!interrupted(s))
+        return false;
+    s->srr0 = spu_pc(s, cpu->pc);
+    s->int_enable = false;
+    s->ch.stalled = false;
+    cpu->pc = 0;
+    return true;
 }
 
-static bool spu_irq_wakeup(uam_cpu *cpu) { return spu_st(cpu)->running && !spu_channel_stalled(cpu); }
+static bool spu_irq_wakeup(uam_cpu *cpu)
+{
+    const spu_state *s = spu_st(cpu);
+    return s->running && (interrupted(s) || !spu_channel_stalled(cpu));
+}
 
 /* The pc was moved from outside: a wait for a channel was the instruction's it left. */
 static void spu_pc_moved(uam_cpu *cpu)
@@ -210,6 +269,8 @@ static void spu_reset(uam_cpu *cpu, uint64_t entry)
     s->why = 0;
     s->srr0 = 0;
     s->int_enable = false;
+    s->step_mode = s->stepped = false;
+    set_stepping(cpu, false);
     spu_channels_reset(cpu);
     cpu->priv = 0;
     cpu->pc = spu_pc(s, entry);
@@ -355,6 +416,9 @@ static void spu_save(uam_cpu *cpu, uam_state_writer *w)
     uam_state_put_u32(w, s->why);
     uam_state_put_u32(w, s->srr0);
     uam_state_put_bool(w, s->int_enable);
+    uam_state_put_bool(w, s->step_mode);
+    uam_state_put_bool(w, s->stepping);
+    uam_state_put_bool(w, s->stepped);
     spu_channels_save(cpu, w);
 }
 
@@ -367,6 +431,9 @@ static void spu_restore(uam_cpu *cpu, uam_state_reader *r)
     s->why = uam_state_get_u32(r);
     s->srr0 = uam_state_get_u32(r);
     s->int_enable = uam_state_get_bool(r);
+    s->step_mode = uam_state_get_bool(r);
+    set_stepping(cpu, uam_state_get_bool(r));
+    s->stepped = uam_state_get_bool(r);
     spu_channels_restore(cpu, r);
 }
 
