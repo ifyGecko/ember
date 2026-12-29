@@ -36,7 +36,11 @@
  * write, over the bus (`bus`, with 1 and with 8 positions taken) and with the same memory built
  * into the controller (`built-in`); a byte read, one written, and a start, which every target
  * is offered. Then the SPI bus (uam/spi.h) likewise: words of 8 and 32 bits read, a byte
- * written, and a select put up and down again.
+ * written, and a select put up and down again. Then the media base (uam/media.h) at latency 0: a
+ * request of one sector and of four to a store in host memory, made inside the write of the test
+ * disk's command register (boards/disk.h), through the base (`base`), and by the device's own
+ * calls of the store, by way of a buffer (`own, buffer`) or into its window at once
+ * (`own, straight`).
  *
  * Each measure is a batch whose size is chosen once (doubled until a batch takes 20 ms),
  * then timed --runs times; the best run is printed in nanoseconds per operation, and the
@@ -91,6 +95,7 @@
 #include "uam/regs.h"
 
 #include "../boards/i2c_dev.h"
+#include "../boards/disk.h"
 #include "../boards/spi_dev.h"
 #include "../unit/regs_mini_uart.h"
 
@@ -1192,6 +1197,52 @@ static void spi_bus(unsigned targets)
     bm_free(&b);
 }
 
+/* ---- the media base ------------------------------------------------------------------------ */
+
+typedef struct diskb {
+    bm      *b;
+    uint32_t op, sectors;
+} diskb;
+
+static uint64_t disk_n(void *ctx, uint64_t n)
+{
+    const diskb *x = ctx;
+    bus_wr(x->b, BASE(0) + TEST_DISK_COUNT, 4, UAM_ACC_LE, x->sectors);
+    const uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++)
+        uam_bus_write(x->b->bus, BASE(0) + TEST_DISK_CMD, 4, UAM_ACC_LE, x->op);
+    return ns_now() - t;
+}
+
+/* own 0: through the base; 1: the device's own calls, by way of a buffer; 2: at once. */
+static void media_base(unsigned own)
+{
+    static const char *const how[] = { "base", "own, buffer", "own, straight" };
+    static const struct { const char *name; uint32_t op, sectors; } cmds[] = {
+        { "read a sector", TEST_DISK_READ, 1 }, { "read four sectors", TEST_DISK_READ, 4 },
+        { "write a sector", TEST_DISK_WRITE, 1 }, { "write four sectors", TEST_DISK_WRITE, 4 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    uam_device *d = test_disk_create(b.m, "disk", 0, 0);
+    uam_blockdev *bd = uam_blockdev_create_memory(uam_machine_world(b.m), "store", 64,
+                                                  TEST_DISK_SECTOR);
+    static const uint8_t some[8 * TEST_DISK_SECTOR] = { 1 };
+    if (!d || !bd || uam_media_declare(test_disk_drive(d), bd, true) != UAM_OK
+        || uam_blockdev_write(bd, 0, some, 8) != UAM_OK)
+        fail("a disk");
+    if (own)
+        test_disk_direct(d, own == 2);
+    bm_map(&b, d, BASE(0), TEST_DISK_SIZE, NULL);
+    bm_seal(&b);
+    for (unsigned k = 0; k < NB(cmds); k++) {
+        char label[120];
+        snprintf(label, sizeof(label), "test,disk\trequest\t%s\t%s\tbus", cmds[k].name, how[own]);
+        measure(label, disk_n, &(diskb){ .b = &b, .op = cmds[k].op, .sectors = cmds[k].sectors });
+    }
+    bm_free(&b);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -1250,6 +1301,8 @@ int main(int argc, char **argv)
     spi_bus(0);
     spi_bus(1);
     spi_bus(8);
+    for (unsigned own = 0; own < 3; own++)
+        media_base(own);
     mini_uart(0);
     mini_uart(2);
     return 0;

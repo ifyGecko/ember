@@ -2,6 +2,7 @@
  * disk.c - A device that keeps sectors, over the media base (disk.h).
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "uam/blockdev.h"
@@ -19,7 +20,8 @@ typedef struct disk {
     uam_device dev;
     uam_media  a;
     uam_signal irq;
-    bool       direct;      /* test_disk_direct */
+    bool       direct, straight;   /* test_disk_direct */
+    uint8_t   *own;                /* ... and its buffer */
     uint32_t   sector, count, status, ctrl, delay, changes;
     uint32_t   result[TEST_DISK_WINDOW];
     uint8_t    window[TEST_DISK_WINDOW * TEST_DISK_SECTOR];
@@ -67,10 +69,14 @@ static void command(disk *d, uint32_t v)
         st = UAM_ERR_INVALID;
     } else if (d->direct) {   /* (what a controller without the base does) */
         uam_blockdev *bd = uam_media_now(&d->a);
-        st = !d->count || d->sector > bd->sectors || d->count > bd->sectors - d->sector
+        uint8_t *to = d->straight ? at : d->own;
+        st = !bd ? UAM_ERR_FAULT
+             : !d->count || d->sector > bd->sectors || d->count > bd->sectors - d->sector
              ? UAM_ERR_INVALID
-             : op == TEST_DISK_READ ? uam_blockdev_read(bd, d->sector, at, d->count)
+             : op == TEST_DISK_READ ? uam_blockdev_read(bd, d->sector, to, d->count)
                                     : uam_blockdev_write(bd, d->sector, at, d->count);
+        if (st == UAM_OK && op == TEST_DISK_READ && !d->straight)
+            memcpy(at, to, d->count * TEST_DISK_SECTOR);
         ended(d, w, st);
         return;
     } else {
@@ -158,6 +164,8 @@ static void disk_reset(uam_brick *b, uam_reset_kind kind)
     uam_signal_set(&d->irq, 0);
 }
 
+static void disk_destroy(uam_brick *b) { free(disk_of(uam_device_of(b))->own); }
+
 static void disk_detach(uam_brick *b) { uam_media_cancel(&disk_of(uam_device_of(b))->a); }
 
 static void disk_save(uam_brick *b, uam_state_writer *w)
@@ -188,7 +196,8 @@ static void disk_restore(uam_brick *b, uam_state_reader *r)
 
 static const uam_device_ops disk_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "test,disk", .reset = disk_reset,
-               .save = disk_save, .restore = disk_restore, .detach = disk_detach },
+               .save = disk_save, .restore = disk_restore, .detach = disk_detach,
+               .destroy = disk_destroy },
     .read = disk_read, .write = disk_write,
 };
 
@@ -207,7 +216,13 @@ uam_device *test_disk_create(uam_machine *m, const char *name, uint64_t per_requ
 
 uam_media *test_disk_drive(uam_device *dev) { return &disk_of(dev)->a; }
 
-void test_disk_direct(uam_device *dev) { disk_of(dev)->direct = true; }
+void test_disk_direct(uam_device *dev, bool straight)
+{
+    disk *d = disk_of(dev);
+    d->straight = straight;
+    d->own = straight ? NULL : malloc(sizeof(d->window));
+    d->direct = straight || d->own;
+}
 
 uam_device *test_disk_add(uam_machine *m, const char *prefix)
 {

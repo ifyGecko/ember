@@ -48,9 +48,11 @@ enum { TEST_DISK_DONE = 1u << 0, TEST_DISK_CHANGED = 1u << 1, TEST_DISK_IN = 1u 
 uam_device *test_disk_create(uam_machine *m, const char *name, uint64_t per_request,
                              uint64_t per_sector);
 uam_media  *test_disk_drive(uam_device *disk);
-/* Requests go to the store by calls of its own and not through the media base: what the base
- * costs is measured against it (regbench). For a disk without latency. */
-void        test_disk_direct(uam_device *disk);
+/* Requests go to the store by calls of its own and not through the media base, as a controller
+ * without it does, a read into a buffer and on from there to where it belongs (as one that
+ * masters the bus or has a DMA channel), or, `straight`, into the window at once: what the base
+ * costs is measured against them (regbench). For a disk without latency. */
+void        test_disk_direct(uam_device *disk, bool straight);
 
 /* A disk "disk0" whose drive has two media, stores in host memory: PREFIXred, 64 sectors, in at
  * power-on, and PREFIXblue, 40 sectors. */
