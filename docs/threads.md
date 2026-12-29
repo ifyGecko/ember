@@ -93,8 +93,9 @@ with nothing to run spins about 50 us, then sleeps until a machine it depends on
   (the time limit is tested before the barrier: the `turn-cut-armed` test). A hart held at
   a boundary by the time limit (a steal that would end past it, `docs/clock.md` "Bus
   timing") stays held on threads on every cycle clock, unit cost included. The tester runs
-  held steals (`steals`, `steals-held`), steals on harts in rounds (`steal-harts`) and
-  bus-timed machines (`bus`) on threads.
+  held steals (`steals`, `steals-held`), steals on harts in rounds (`steal-harts`),
+  bus-timed machines (`bus`) and machines that change what is in their slots (`slots`) on
+  threads.
 - **A run ended by a machine's stop under `UAM_WORLD_END_FIRST`** (what `uam-run` uses: the
   first machine to stop in world time ends the run): the stop that ends the run is the turn
   runner's, and the stopped machine and every machine at or behind its world time are the
@@ -395,6 +396,7 @@ reaches the guests' state:
 | `steals-held` | three such joined by cross wires shorter than the steals: every machine often held at once, one made to move |
 | `steal-harts` | steals from each hart in turn of three RV32 harts in rounds, and of two 6502 harts in rounds on their cost tables |
 | `bus` | a 6502 and a Z80 on bus timing with a memory device that logs each access at its cycle, stalls it, steals cycles and interrupts, beside an RV32 |
+| `slots` | two machines exchanging messages, each changing what is in its slot (`uam/slot.h`) on its own schedule: a card's line through the slot, the slot's `present` by a cross wire, a guest at work in the card's memory or in the RAM under it |
 | `held-harts` | `held` (below) with its first machine two 6502 harts in rounds on their cost tables |
 | `stops` | six machines at unlike rates, three of which stop, beside messages, cross wires and a machine asleep: its runs also end at each stop (below) |
 | `parks` | bursts of four messages to five machines asleep and nothing between, a pause point in each silence: the last message of a burst reaches machines that are parking |

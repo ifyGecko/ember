@@ -141,6 +141,11 @@
  *   bus       a 6502 and a Z80 on bus timing: a memory device that logs every access at its
  *             cycle, stalls it, steals cycles (the guest's DMA, its own timer's) and
  *             interrupts, beside an RV32
+ *   slots     two machines exchanging messages, each changing what is in its slot (uam/slot.h:
+ *             two cards of boards/card.c, or nothing) on its own schedule: the card's line
+ *             reaches its own device and what the slot's `present` says the other machine
+ *             (a cross wire), and the guest works in the card's memory, or in the RAM under
+ *             it while the slot is empty
  *   wakes     one busy machine sending every 1.5 us to six asleep, nothing else busy: a
  *             machine woken must be counted in the run before it can count itself out
  * The test boards' worlds need their images (--image-a pairtest-a.elf, --image-b
@@ -194,6 +199,7 @@
 #include "uam/world.h"
 
 #include "../boards/busram.h"
+#include "../boards/card.h"
 #include "../boards/test_boards.h"
 
 #define DT_MACHINES 16
@@ -692,6 +698,7 @@ typedef struct dtdev {
     uint64_t       stop_at;         /* stops its machine at its first tick at or past it */
     uint64_t       steal_max;       /* each tick steals 1 to this many cycles (0: none) from a
                                      * hart of its machine, the next one each time */
+    uam_slot      *slot;            /* each third tick changes what is in it (NULL: none) */
     uint32_t       fold;
     uint64_t       events, order;   /* the event order: a count and a hash */
 } dtdev;
@@ -731,6 +738,13 @@ static void dt_tick(void *ctx)
         if (uam_hart_steal(h, uam_clock_now(uam_machine_clock(d->m)), 1 + k * 7 % d->steal_max)
             != UAM_OK)
             die("a steal refused");
+    }
+    if (d->slot) {   /* (from the tick's number too) one of its cards, or nothing */
+        const uint64_t k = uam_clock_now(d->clock) / d->period;
+        const unsigned want = (unsigned)(k / 3 * 5 % 7 % 3);
+        if (k % 3 == 0)
+            uam_slot_request(d->slot, want ? uam_slot_occupant_at(d->slot, want - 1) : NULL,
+                             uam_clock_now(d->clock) + k * 11 % 97);
     }
     uint64_t next = d->period;
     if (d->burst && ++d->nsent % d->burst == 0)   /* the last of a burst: silent for `gap` */
@@ -1622,6 +1636,44 @@ static void bus_ready(dt_world *dw)
     test_busram_dma_every(dw->bram[1], 149, 149, 6);
 }
 
+/*
+ * slots: each machine's device asks for a change of its slot every third tick, 0 to 96 ticks
+ * ahead. A card runs by itself from the reset that puts it in (test_card_autorun): its line
+ * reaches the device through the slot, its count the last word of its memory. The slot's
+ * `present` crosses to the other machine. The guest's loop loads, adds to and stores a word at
+ * WINDOW, which is the card's memory while one is in and a RAM of a lower priority while none
+ * is: its word tells at which instruction the regions changed.
+ */
+static dtdev *slots_machine(dt_world *dw, uint64_t hz, uint64_t period, uint64_t card_period)
+{
+    uam_machine *m = dt_machine(dw, hz);
+    uam_space *sp = uam_machine_space(m);
+    dtdev *d = dt_device(dw, m, period);
+    dt_lines(d);
+    d->port = dt_port(d, "sl", "sl", 1000000 + period * 100);
+    d->slot = test_card_slot(m, "slot0", sp, WINDOW - TEST_CARD_RAM_SIZE);
+    if (!d->slot
+        || uam_space_map_ram_ex(sp, "under", WINDOW, TEST_CARD_RAM_SIZE,
+                                &(uam_map_attrs){ .prio = -1 }, NULL) != UAM_OK
+        || uam_wire_named(m, "slot0:irq", "dev:in0") != UAM_OK)
+        die("cannot place a slot");
+    for (unsigned k = 0; k < 2; k++)
+        test_card_autorun(uam_slot_occupant_at(d->slot, k), card_period + 17 * k);
+    return d;
+}
+static void slots_build(dt_world *dw)
+{
+    slots_machine(dw, 1000000000u, 1100, 230);
+    slots_machine(dw, 300000000u, 410, 97);
+    dt_cross(dw, "m0/slot0:present", "m1/dev:in1", 1000000);
+    dt_cross(dw, "m1/slot0:present", "m0/dev:in1", 1200000);
+}
+static void slots_ready(dt_world *dw)
+{
+    for (unsigned i = 0; i < dw->n; i++)
+        put_guest(uam_world_machine(dw->w, i), G_WINDOW);
+}
+
 static const dt_spec worlds[] = {
     { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event, 0, 0,
       NULL, 0, false },
@@ -1661,6 +1713,8 @@ static const dt_spec worlds[] = {
       NULL, 0, 0, NULL, 0, false },
     { "bus", bus_build, bus_ready, 6000000000u, 0x629A292A367CD507u, NULL, 0, 0, NULL, 0,
       false },
+    { "slots", slots_build, slots_ready, 600000000, 0x452821E638D01377u, NULL, 0, 1100000, NULL,
+      0, false },
     { "wakes", wakes_build, parks_ready, 600000000, 0x9B05688C2B3E6C1Fu, wakes_event, 0, 0,
       NULL, 0, false },
 };

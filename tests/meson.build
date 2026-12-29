@@ -602,7 +602,8 @@ test('tester-takeback-harts', dtester, args: ['check', '--world', 'takeback-hart
 # meson test -C build --suite threads-long
 foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles',
              'cycle-costs', 'held', 'held-harts', 'takeback', 'takeback-harts', 'stops',
-             'parks', 'mates', 'wakes', 'steals', 'steals-held', 'steal-harts', 'bus']
+             'parks', 'mates', 'wakes', 'steals', 'steals-held', 'steal-harts', 'bus',
+             'slots']
   test('tester-long-' + w, dtester,
     args: ['threaded', '200', '--long', '--draws', '--world', w] + dtester_images,
     suite: 'threads-long', timeout: 600, is_parallel: false, workdir: src_root)
