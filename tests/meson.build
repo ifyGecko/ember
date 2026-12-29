@@ -18,6 +18,7 @@
 #                 interpreter, JIT and split by a snapshot
 #   domains       reset domains (rv32-domain-test): a domain's members reset, the rest
 #                 not, interpreter, JIT and split by a snapshot
+#   slot          what is in a slot changed by the guest and by --plug (uam/slot.h)
 #   kept          harts whose caches are kept: x86 with PAE paging, four MIPS processors with
 #                 a TLB each, through snapshots, restores and fuzz iterations
 #   example       the out-of-tree example board (examples/external-board)
@@ -1703,6 +1704,36 @@ if have_rv
   test('restore-repeat-window', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
     rv['windowtest'], 'sym:work'] + window + ['--fuzz-input', 'mem:0x80f00000,max=4'],
     suite: ['fuzz', 'places'], kwargs: std)
+endif
+# A slot the guest and --plug change (rv32-test -o slot=1, tests/firmware/slottest.c, uam/slot.h):
+# the guest's own run is a row of the snapshot table above (split by a snapshot, cut anywhere,
+# the identity gate). Here the run on each backend, with --plug changes beside the guest's and
+# split by snapshots around them, fuzz iterations restored across the changes (an empty slot's
+# load and store faults are the guest's to handle, no crash), and uam-run's
+# options end to end (runner/slot-run.sh).
+if have_rv
+  slot = ['-b', 'rv32-test', '-o', 'slot=1']
+  plugs = ['--plug', 'slot0=card2@1', '--plug', 'slot0=@2000', '--plug', 'slot0=card@2001',
+           '--plug', 'slot0=card2@20011', '--plug', 'slot0=@47000', '--plug', 'slot0=card@61003']
+  foreach mode : both
+    test('rv32-slot-' + mode, uam_test_run,
+      args: slot + (mode == 'jit' ? ['--jit'] : []) + [rv['slottest']], suite: 'slot', kwargs: std)
+    test('rv32-slot-plug-' + mode, uam_test_run,
+      args: slot + plugs + (mode == 'jit' ? ['--jit'] : []) + [rv['slottest']], suite: 'slot',
+      kwargs: std)
+  endforeach
+  test('rv32-slot-plug-snapshot', sh,
+    args: [snapshot_check, uam_test_run, 'rv32-test', rv['slottest'], '1', '1700', '1733', '1734',
+           '1735', '18000', '45000', '60000', '--', '-o', 'slot=1'] + plugs,
+    suite: 'slot', kwargs: std)
+  foreach r : [['', []], ['-plug', plugs]]
+    test('restore-repeat-slot' + r[0], sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
+      rv['slottest'], 'sym:work'] + slot + r[1] + ['--fuzz-crash-exc', 'fetch,align',
+      '--fuzz-input', 'mem:0x80f00000,max=4'],
+      suite: ['fuzz', 'slot'], kwargs: std)
+  endforeach
+  test('slot-run', sh, args: [files('runner/slot-run.sh'), uam_test_run, rv['slottest'],
+    rv['consoletest']], suite: ['slot', 'runner'], kwargs: std)
 endif
 # Harts whose caches are kept, on self-checking images made for it (kept out of the identity
 # gate's table): PAE paging with global pages under three roots (firmware-x86/pae.asm), and

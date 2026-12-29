@@ -8,6 +8,7 @@
 #include "uam/isa.h"
 #include "uam/link.h"
 #include "uam/regs.h"
+#include "uam/slot.h"
 #include "uam/wire.h"
 
 #include "trace.h"
@@ -22,6 +23,7 @@ unsigned rtrace_flag(const char *tok)
     if (!strcmp(tok, "mmio-summary")) return RT_MMIO_SUM;
     if (!strcmp(tok, "dma"))        return RT_DMA;
     if (!strcmp(tok, "link"))       return RT_LINK;
+    if (!strcmp(tok, "slot"))       return RT_SLOT;
     return 0;
 }
 
@@ -293,6 +295,24 @@ static void on_wire(void *ctx, const uam_line *out, const uam_line *in, int leve
     irq_origin(t, ok, &o);
 }
 
+/* ---- slots ----------------------------------------------------------------------- */
+
+static void on_slot(void *ctx, uam_slot *s, uam_device *out, uam_device *in)
+{
+    rtrace *t = ctx;
+    uam_origin o;
+    bool ok;
+    if (!in_window(t, &ok, &o))
+        return;
+    fprintf(t->out, "slot: %s:", uam_brick_name(&uam_slot_device(s)->brick));
+    if (out)
+        fprintf(t->out, " %s out%s", uam_brick_name(&out->brick), in ? "," : "");
+    if (in)
+        fprintf(t->out, " %s in", uam_brick_name(&in->brick));
+    fprintf(t->out, " at tick %llu", (unsigned long long)uam_clock_now(uam_machine_clock(t->m)));
+    irq_origin(t, ok, &o);
+}
+
 /* ---- exceptions and interrupt entries ------------------------------------------- */
 
 static void exc_count(rtrace *t, unsigned kind, unsigned cpu, uint64_t cause, uint64_t pc,
@@ -458,6 +478,7 @@ static void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE 
             sp->dma_id = uam_space_add_dma_observer(sp->space, on_dma, sp);
     }
     t->line_obs_id = (t->flags & RT_IRQ) ? uam_machine_add_line_observer(m, on_wire, t) : -1;
+    t->slot_obs_id = (t->flags & RT_SLOT) ? uam_machine_add_slot_observer(m, on_slot, t) : -1;
     t->wired_in = NULL;
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM)) {
         t->obs = (uam_cpu_observer){
@@ -673,6 +694,9 @@ static void rtrace_detach(rtrace *t)
     if (t->line_obs_id >= 0)
         uam_machine_remove_line_observer(t->m, t->line_obs_id);
     t->line_obs_id = -1;
+    if (t->slot_obs_id >= 0)
+        uam_machine_remove_slot_observer(t->m, t->slot_obs_id);
+    t->slot_obs_id = -1;
     if ((t->flags & RT_CONSOLE) && t->console)
         uam_chardev_remove_tap(t->console, t->console_tap);
     t->m = NULL;

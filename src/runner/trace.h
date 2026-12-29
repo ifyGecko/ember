@@ -2,7 +2,7 @@
  * trace.h - The runner's bring-up traces (internal to src/runner): what the guest does
  * to devices, system registers, interrupt lines and the console, on top of the
  * observers the core offers (space.h uam_space_add_dev_observer, cpu.h uam_cpu_observer,
- * chardev.h uam_chardev_add_tap). Everything here is off unless a
+ * chardev.h uam_chardev_add_tap, slot.h uam_machine_add_slot_observer). Everything here is off unless a
  * --trace kind asks for it.
  */
 #ifndef UAM_RUNNER_TRACE_H
@@ -24,6 +24,7 @@ enum {
     RT_EXC_SUM    = 1u << 6,   /* exceptions and interrupt entries counted, summed at the stop */
     RT_DMA        = 1u << 7,   /* every DMA transfer a device makes */
     RT_LINK       = 1u << 8,   /* every message a link port sends or hands to its device */
+    RT_SLOT       = 1u << 9,   /* every change of what is in a slot */
 };
 
 #define RT_SYSREG_SLOTS 1024u
@@ -93,6 +94,7 @@ typedef struct rtrace {
     unsigned          n_spaces;
     int               obs_id;             /* the subscriptions rtrace_place made */
     int               line_obs_id;        /* RT_IRQ: the wires' observer (-1: none) */
+    int               slot_obs_id;        /* RT_SLOT: the slots' observer (-1: none) */
     const struct uam_line *wired_in;      /* a hart input a wire is changing (printed by
                                            * the wire's observer, counted by the hart's) */
     rt_sysreg         sr[RT_SYSREG_SLOTS];

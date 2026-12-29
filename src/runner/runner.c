@@ -49,6 +49,7 @@
 #include "uam/rules.h"
 #include "uam/runner.h"
 
+#include "plug.h"
 #include "prefix.h"
 #include "trace.h"
 #include "uam/snapshot.h"
@@ -772,7 +773,9 @@ static void usage(FILE *out)
         "                                  length, direction)\n"
         "                          link    every message a --link port sends or hands to its\n"
         "                                  device (time, key, flags, length, first bytes)\n"
-        "                          all     exc, mmio, sysreg, irq, console, dma, link\n"
+        "                          slot    every change of what is in a slot (what came out,\n"
+        "                                  what went in, the tick)\n"
+        "                          all     exc, mmio, sysreg, irq, console, dma, link, slot\n"
         "                          hart=NAME: blocks, ir and exc's lines of that hart alone;\n"
         "                          space=NAME: mmio, mmio-summary and dma of that space alone\n"
         "      --trace-file FILE   write the traces (and --watch, --history, the log lines of\n"
@@ -831,6 +834,17 @@ static void usage(FILE *out)
         "                          answers a doorbell after a while;\n"
         "                          --on 'pc=parse,if a1>0x400,log a0 a1,dump a0 a1,stop'\n"
         "      --on-file FILE      rules from FILE, one per line (# starts a comment line)\n"
+        "      --plug [MACHINE/]SLOT=OCCUPANT@TICK\n"
+        "                          put OCCUPANT into the board's slot SLOT at TICK of the\n"
+        "                          machine's clock, taking out what is in (repeatable);\n"
+        "                          SLOT=@TICK takes out what is in; TICK 0: the first tick.\n"
+        "                          The changes are part of the run, as if a device made them:\n"
+        "                          the same on every backend, with --threads and in a fuzz\n"
+        "                          run. A replay (--replay) and a snapshot of such a run\n"
+        "                          (--load-snapshot) want the same --plug options; on a\n"
+        "                          snapshot taken without any, the ticks it is past are left\n"
+        "                          out. --map lists a board's slots with their occupants'\n"
+        "                          regions, --trace slot each change\n"
         "      --guard SPEC        guard guest memory (repeatable): a data access that\n"
         "                          touches it stops the run before it happens (exit 129).\n"
         "                          SPEC: [p:]ADDR[-BEFORE][+AFTER][:r|w|rw][,stop|,fault|,log]\n"
@@ -1035,11 +1049,12 @@ static bool parse_trace_err(const char *s, unsigned *t, unsigned *rt, char *err,
          * src/exec/spin.c). */
         else if (!strcmp(tok, "all"))   { *t |= UAM_TRACE_EXC;
                                           *rt |= RT_EXC_SUM | RT_MMIO | RT_SYSREG | RT_IRQ
-                                               | RT_CONSOLE | RT_DMA | RT_LINK; }
+                                               | RT_CONSOLE | RT_DMA | RT_LINK | RT_SLOT; }
         else if (rtrace_flag(tok))      *rt |= rtrace_flag(tok);
         else if (ok) {
             snprintf(err, errlen, "unknown trace '%s' (traces: blocks, ir, exc, mmio, "
-                     "mmio-summary, sysreg, sysreg-all, irq, console, dma, link, all)", tok);
+                     "mmio-summary, sysreg, sysreg-all, irq, console, dma, link, "
+                     "slot, all)", tok);
             ok = false;
         }
     }
@@ -1703,6 +1718,7 @@ static const struct { const char *name; unsigned exec, rt; } trace_names[] = {
     { "mmio-summary", 0, RT_MMIO_SUM }, { "sysreg", 0, RT_SYSREG },
     { "sysreg-all", 0, RT_SYSREG_ALL }, { "irq", 0, RT_IRQ }, { "console", 0, RT_CONSOLE },
     { "dma", 0, RT_DMA }, { "link", 0, RT_LINK },
+    { "slot", 0, RT_SLOT },
 };
 
 /* The traces placed again: the runner's ("run-trace") and the executors' ("trace", on
@@ -1943,6 +1959,8 @@ typedef struct world_opts {
     const uam_board_config *cfg;
     const rule_arg         *rule_args;
     unsigned                n_rule_args;
+    const plug_arg         *plug_args;
+    unsigned                n_plug_args;
     const sym_refs         *syms;
     const pc_list          *log_pcs, *break_pcs;
     char *const            *log_pc_regs_text;
@@ -2666,8 +2684,20 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
             }
         }
     }
+    if (!o->load_snap && !plugs_place(w, o->plug_args, o->n_plug_args, PLUG_FRESH, NULL, NULL))
+        return 2;
     if (o->load_snap) {
-        if ((st = uam_world_load_snapshot(w, o->load_snap)) != UAM_OK) {
+        uam_world_snapshot *ws;
+        if ((st = uam_world_snapshot_load(o->load_snap, &ws)) == UAM_OK) {
+            bool placed = plugs_place(w, o->plug_args, o->n_plug_args, PLUG_BEFORE, ws, NULL);
+            if (placed && (st = uam_world_snapshot_restore(w, ws)) == UAM_OK)
+                placed = plugs_place(w, o->plug_args, o->n_plug_args, PLUG_AFTER, ws, NULL);
+            uam_world_snapshot_forget(w, ws);
+            uam_world_snapshot_free(ws);
+            if (!placed)
+                return 2;
+        }
+        if (st != UAM_OK) {
             fprintf(stderr, "uam-run: cannot resume the world from snapshot %s: %s\n",
                     o->load_snap, uam_status_str(st));
             return 2;
@@ -3220,7 +3250,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_FUZZ_SNAPSHOT, OPT_FUZZ_UNINIT, OPT_FUZZ_UNINIT_EXCLUDE,
            OPT_DUMP_MEM, OPT_PERF_MAP, OPT_JIT_OPMAP, OPT_JIT_CODE, OPT_TRACE_MMIO_RANGE,
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
-           OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
+           OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_PLUG, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
            OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_MAX_TIME, OPT_THREADS, OPT_THREADS_GROUP,
            OPT_RECORD, OPT_REPLAY, OPT_REPLAY_MEDIA, OPT_AUDIO, OPT_VIDEO, OPT_INPUT,
            OPT_EXT_BASE = 1000 };
@@ -3271,6 +3301,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "break", required_argument, NULL, OPT_BREAK },
         { "on", required_argument, NULL, OPT_ON },
         { "on-file", required_argument, NULL, OPT_ON_FILE },
+        { "plug", required_argument, NULL, OPT_PLUG },
         { "guard", required_argument, NULL, OPT_GUARD },
         { "watch", required_argument, NULL, OPT_WATCH },
         { "gdb", required_argument, NULL, OPT_GDB },
@@ -3368,6 +3399,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
     char **log_pc_regs_text = NULL;   /* per --log-pc: its ",REG..." (NULL: none) */
     rule_arg *rule_args = NULL;       /* --on and --on-file, in the order given */
     unsigned n_rule_args = 0, cap_rule_args = 0;
+    plug_arg *plug_args = NULL;       /* --plug, in the order given */
+    unsigned n_plug_args = 0;
     uam_instrument *rules = NULL;   /* the --on rule set "run", the machine's */
     const char *trace_file = NULL;
     FILE *trace_fp = NULL;
@@ -3800,6 +3833,26 @@ static int run_main(int argc, char **argv, const ext_set *es)
             if (!mach_of(c == OPT_ON_FILE ? "on-file" : "on", optarg, &rsel, &ra->m))
                 return 2;
             n_rule_args++;
+            break;
+        }
+        case OPT_PLUG: {
+            char why[160];
+            opt_mach om = { 0 };
+            plug_arg pa, *na;
+            if (!plug_parse(optarg, &pa, why, sizeof(why))) {
+                fprintf(stderr, "uam-run: bad --plug '%s': %s\n", optarg, why);
+                return 2;
+            }
+            snprintf(om.name, sizeof(om.name), "%s", pa.mach);
+            om.item = om.name[0] != 0;   /* checked on a board of one machine too */
+            if (!note_mach("plug", &om))
+                return 2;
+            if (!(na = realloc(plug_args, sizeof(*na) * (n_plug_args + 1)))) {
+                fprintf(stderr, "uam-run: out of memory\n");
+                return 2;
+            }
+            plug_args = na;
+            plug_args[n_plug_args++] = pa;
             break;
         }
         case OPT_TRACE_FILE: trace_file = optarg; break;
@@ -4533,6 +4586,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         wo.cfg = &cfg;
         wo.rule_args = rule_args;
         wo.n_rule_args = n_rule_args;
+        wo.plug_args = plug_args;
+        wo.n_plug_args = n_plug_args;
         wo.syms = &syms;
         wo.log_pcs = &log_pcs;
         wo.break_pcs = &break_pcs;
@@ -4749,6 +4804,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
             goto out_world;
         }
     }
+    if (!load_snap && !plugs_place(w, plug_args, n_plug_args, PLUG_FRESH, NULL, NULL))
+        goto out_world;
     /* Call tracking is machine state: it must be on before a snapshot is loaded or taken. */
     if (n_return_ok && !guard_returns)
         fprintf(stderr, "uam-run: --return-ok does nothing without --guard-returns\n");
@@ -4782,13 +4839,17 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (load_snap && fuzz_world) {
         /* --fuzz-snapshot of a board of several machines: the world's begin snapshot */
         uam_world_snapshot *ws = NULL;
+        bool placed = true;
         st = uam_world_snapshot_load(load_snap, &ws);
-        if (st == UAM_OK)
-            st = uam_world_snapshot_restore(w, ws);
+        if (st == UAM_OK && (placed = plugs_place(w, plug_args, n_plug_args, PLUG_BEFORE, ws, NULL))
+            && (st = uam_world_snapshot_restore(w, ws)) == UAM_OK)
+            placed = plugs_place(w, plug_args, n_plug_args, PLUG_AFTER, ws, NULL);
         if (ws) {
             uam_world_snapshot_forget(w, ws);
             uam_world_snapshot_free(ws);
         }
+        if (!placed)
+            goto out_world;
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: cannot resume from snapshot %s: %s\n", load_snap,
                     uam_snapshot_error());
@@ -4801,7 +4862,13 @@ static int run_main(int argc, char **argv, const ext_set *es)
         if (st == UAM_OK) {
             uam_snapshot_info si;
             uam_snapshot_get_info(snap, &si);
-            st = uam_snapshot_restore(m, snap);
+            bool placed = plugs_place(w, plug_args, n_plug_args, PLUG_BEFORE, NULL, snap);
+            if (placed && (st = uam_snapshot_restore(m, snap)) == UAM_OK)
+                placed = plugs_place(w, plug_args, n_plug_args, PLUG_AFTER, NULL, snap);
+            if (!placed) {
+                uam_snapshot_free(snap);
+                goto out_world;
+            }
             if (st == UAM_OK)
                 fprintf(stderr, "uam-run: resumed from %s at pc 0x%llx (icount %llu)\n", load_snap,
                         (unsigned long long)si.pc, (unsigned long long)si.icount);
@@ -5543,6 +5610,7 @@ out_host:
     syms = (sym_refs){ 0 };
     free(log_hits);   /* after the machine: the log hooks counted into it */
     free(rule_args);
+    free(plug_args);
     free(su);         /* after the machine: it was the bus's unmapped device */
     if (mrun.own_fp)
         fclose(mrun.own_fp);   /* a monitor's "trace file" */

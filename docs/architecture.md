@@ -314,6 +314,7 @@ src/monitor/      monitor.c (clients, ways in, the protocol, the run loop and ru
                   devices, heaps, line ends and held inputs) monitor_io.c (consoles, inputs, links)
                   monitor_int.h
 src/runner/       runner.c trace.c trace.h (the --trace kinds, --history, the summaries)
+                  plug.c plug.h (--plug: changes of a slot at ticks, an altering instrument)
 isa/riscv/        rv_lift.c rv_system.c rv.h (private)
 isa/mips32/       mips_lift.c mips_system.c mips16.c (MIPS16e) mips_umips.c (microMIPS)
                   mips_fpu.c mips_dsp.c (the DSP ASE) umips_dsp.h mips.h (private)
@@ -477,6 +478,8 @@ tests/runner/     runner-check.sh  (uam-run's debugging options: --log-pc, --dum
                   rules-check.sh  (--on / --on-file: pc and access rules, set, log, dump, if,
                   stop, count, delay and snapshots, with fuzzing; interpreter and JIT alike)
                   names-check.sh  (hart= and space= on the options, on rv32-mips-test)
+                  slot-run.sh  (--plug and --trace slot end to end: snapshots, recordings, a
+                  world on one thread and two, a fuzz run)
 tests/gdb/        gdb-check.py  (the gdb stub over the remote protocol, four processors)
                   mixed-gdb-check.py  (a stub per ISA on rv32-mips-test)
 tests/monitor/    monitor-check.py  (the monitor over its ways in, uam-mon)
