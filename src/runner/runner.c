@@ -850,6 +850,11 @@ static void usage(FILE *out)
         "                          snapshot taken without any, the ticks it is past are left\n"
         "                          out. --map lists a board's slots with their occupants'\n"
         "                          regions, --trace slot each change\n"
+        "      --medium [MACHINE/]DEVICE.DRIVE=STORE@TICK\n"
+        "                          put the medium STORE, a store by its name, into the drive\n"
+        "                          DRIVE of the board's device DEVICE at TICK, taking out what\n"
+        "                          is in; DEVICE.DRIVE=@TICK takes out what is in\n"
+        "                          (repeatable; as --plug in all else)\n"
         "      --guard SPEC        guard guest memory (repeatable): a data access that\n"
         "                          touches it stops the run before it happens (exit 129).\n"
         "                          SPEC: [p:]ADDR[-BEFORE][+AFTER][:r|w|rw][,stop|,fault|,log]\n"
@@ -3256,7 +3261,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_FUZZ_SNAPSHOT, OPT_FUZZ_UNINIT, OPT_FUZZ_UNINIT_EXCLUDE,
            OPT_DUMP_MEM, OPT_PERF_MAP, OPT_JIT_OPMAP, OPT_JIT_CODE, OPT_TRACE_MMIO_RANGE,
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
-           OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_PLUG, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
+           OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_PLUG, OPT_MEDIUM, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
            OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_MAX_TIME, OPT_THREADS, OPT_THREADS_GROUP,
            OPT_RECORD, OPT_REPLAY, OPT_REPLAY_MEDIA, OPT_AUDIO, OPT_VIDEO, OPT_INPUT,
            OPT_EXT_BASE = 1000 };
@@ -3308,6 +3313,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "on", required_argument, NULL, OPT_ON },
         { "on-file", required_argument, NULL, OPT_ON_FILE },
         { "plug", required_argument, NULL, OPT_PLUG },
+        { "medium", required_argument, NULL, OPT_MEDIUM },
         { "guard", required_argument, NULL, OPT_GUARD },
         { "watch", required_argument, NULL, OPT_WATCH },
         { "gdb", required_argument, NULL, OPT_GDB },
@@ -3405,7 +3411,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     char **log_pc_regs_text = NULL;   /* per --log-pc: its ",REG..." (NULL: none) */
     rule_arg *rule_args = NULL;       /* --on and --on-file, in the order given */
     unsigned n_rule_args = 0, cap_rule_args = 0;
-    plug_arg *plug_args = NULL;       /* --plug, in the order given */
+    plug_arg *plug_args = NULL;       /* --plug and --medium, in the order given */
     unsigned n_plug_args = 0;
     uam_instrument *rules = NULL;   /* the --on rule set "run", the machine's */
     const char *trace_file = NULL;
@@ -3841,17 +3847,19 @@ static int run_main(int argc, char **argv, const ext_set *es)
             n_rule_args++;
             break;
         }
-        case OPT_PLUG: {
+        case OPT_PLUG:
+        case OPT_MEDIUM: {
+            const char *what = c == OPT_MEDIUM ? "medium" : "plug";
             char why[160];
             opt_mach om = { 0 };
             plug_arg pa, *na;
-            if (!plug_parse(optarg, &pa, why, sizeof(why))) {
-                fprintf(stderr, "uam-run: bad --plug '%s': %s\n", optarg, why);
+            if (!plug_parse(optarg, c == OPT_MEDIUM, &pa, why, sizeof(why))) {
+                fprintf(stderr, "uam-run: bad --%s '%s': %s\n", what, optarg, why);
                 return 2;
             }
             snprintf(om.name, sizeof(om.name), "%s", pa.mach);
             om.item = om.name[0] != 0;   /* checked on a board of one machine too */
-            if (!note_mach("plug", &om))
+            if (!note_mach(what, &om))
                 return 2;
             if (!(na = realloc(plug_args, sizeof(*na) * (n_plug_args + 1)))) {
                 fprintf(stderr, "uam-run: out of memory\n");

@@ -137,7 +137,7 @@ static void plug(rig *r, unsigned t)
     char text[32], err[200];
     snprintf(text, sizeof(text), "slot0=card@%u", t);
     plug_arg a;
-    CHECK(plug_parse(text, &a, err, sizeof(err))
+    CHECK(plug_parse(text, false, &a, err, sizeof(err))
           && plugs_place(r->w, &a, 1, PLUG_FRESH, NULL, NULL), "--plug %s", text);
 }
 

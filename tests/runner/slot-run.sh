@@ -54,7 +54,7 @@ for n in 1 1732 1733 1734 40000; do
     same "$d" "split at instruction $n"
 done
 r --plug slot0=@99 --load-snapshot "$tmp/s.snap"
-want 2 "taken with other --plug changes" "a snapshot with other changes"
+want 2 "taken with other --plug or --medium changes" "a snapshot with other changes"
 r --load-snapshot "$tmp/s.snap"
 want 2 'altering instrument uam-run,plugs' "a snapshot with none"
 r -n 5000 --save-snapshot "$tmp/p.snap" "$elf"

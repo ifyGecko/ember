@@ -1828,20 +1828,31 @@ if have_rv
 endif
 # A disk whose medium is changed (rv32-test -o disk=1, tests/firmware/disktest.c, uam/media.h), by
 # its guest between requests and while some wait: its own run is a row of the snapshot table
-# above. Here the run on each backend, and fuzz iterations begun before the work and with a
-# request in flight, each from the same media.
+# above. Here the run on each backend, alone and with --medium changes beside the guest's, those
+# split by snapshots around them, fuzz iterations begun before the work and with a request in
+# flight, each from the same media, and uam-run end to end (runner/disk-run.sh).
 if have_rv
   disk = ['-b', 'rv32-test', '-o', 'disk=1']
+  media = ['--medium', 'disk0.a=blue@3000', '--medium', 'disk0.a=@9000', '--medium', 'disk0.a=red@20011',
+           '--medium', 'disk0.a=blue@61003']
   foreach mode : both
     jit = mode == 'jit' ? ['--jit'] : []
     test('rv32-disk-' + mode, uam_test_run, args: disk + jit + [rv['disktest']], suite: 'disk',
       kwargs: std)
+    test('rv32-disk-medium-' + mode, uam_test_run, args: disk + media + jit + [rv['disktest']],
+      suite: 'disk', kwargs: std)
   endforeach
+  test('rv32-disk-medium-snapshot', sh,
+    args: [snapshot_check, uam_test_run, 'rv32-test', rv['disktest'], '1', '2990', '2999', '3000',
+           '3001', '8999', '30000', '61000', '--', '-o', 'disk=1'] + media,
+    suite: 'disk', kwargs: std)
   foreach r : [['', 'work'], ['-midway', 'midway']]
     test('restore-repeat-disk' + r[0], sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
-      rv['disktest'], 'sym:' + r[1]] + disk + ['--fuzz-input', 'mem:0x80f00000,max=4'],
+      rv['disktest'], 'sym:' + r[1]] + disk + media + ['--fuzz-input', 'mem:0x80f00000,max=4'],
       suite: ['fuzz', 'disk'], kwargs: std)
   endforeach
+  test('disk-run', sh, args: [files('runner/disk-run.sh'), uam_test_run, rv['disktest'], rv['slottest']],
+    suite: ['disk', 'runner'], kwargs: std)
 endif
 # Harts whose caches are kept, on self-checking images made for it (kept out of the identity
 # gate's table): PAE paging with global pages under three roots (firmware-x86/pae.asm), and
