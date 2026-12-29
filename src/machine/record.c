@@ -21,10 +21,10 @@
  * machine holds the same record ("replay/STREAM") at the same point of a recording and of
  * its replay, and a snapshot taken during either tells a replay where in the log it stands.
  *
- * A slot (slot.h) is a source like a stream, of its machine, taken with no call: what a
- * recorder logs of it are the changes from outside, which the slot itself keeps and enters
- * from a timer of its own of the same order, with a recorder or without one
- * (uam_record_change_); a replayer makes them from its machine's timer (uam_slot_enter_).
+ * A slot (slot.h) and a drive (media.h) are sources like a stream, of their machine, taken
+ * with no call: what a recorder logs of them are the changes from outside, which change.c
+ * keeps and enters from a timer of the same order, with a recorder or without one
+ * (uam_record_change_); a replayer makes them from its machine's timer.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #include "uam/blockdev.h"
+#include "uam/change.h"
 #include "uam/chardev.h"
 #include "uam/input.h"
 #include "uam/instrument.h"
@@ -42,14 +43,13 @@
 #include "uam/name.h"
 #include "uam/netdev.h"
 #include "uam/record.h"
-#include "uam/slot.h"
 #include "uam/snapshot.h"
 #include "uam/state.h"
 
 #define LOG_MAGIC "UAMRLOG"   /* 8 bytes with its NUL */
 enum { TAG_ENTRY = 1, TAG_CLOSE = 2, TAG_CHANGE = 3, TAG_MESSAGE = 4, TAG_LINE = 5 };
 /* A source's class (format 4): a stream's uam_backend_class, or one of these. */
-enum { SRC_SLOT = 16, SRC_DRIVE = 17, SRC_NODE = 18 };
+enum { SRC_SLOT = UAM_CHANGE_SLOT, SRC_DRIVE = UAM_CHANGE_DRIVE, SRC_NODE = 18 };
 
 /* What a recorder and a replayer begin with: a brick of the world (w->rec). */
 struct uam_record_brick {
@@ -248,7 +248,7 @@ static const char *source_text(char *buf, size_t n, uint8_t cls, const char *nam
  * no ':', another's led by what it is. */
 static const char *place_name(char *buf, size_t n, uint8_t cls, const char *name)
 {
-    snprintf(buf, n, "%s%s", cls == SRC_SLOT ? "slot:" : "", name);
+    snprintf(buf, n, "%s%s", cls == SRC_SLOT ? "slot:" : cls == SRC_DRIVE ? "media:" : "", name);
     return buf;
 }
 
@@ -312,12 +312,12 @@ static bool place_brick(uam_world *w, struct uam_record_brick *rb, const uam_bri
 
 /* ---- the recorder ------------------------------------------------------------------- */
 
-/* What the log has entries of: a stream, or a slot. */
+/* What the log has entries of: a stream, a slot or a drive. */
 typedef struct rec_source {
-    uint8_t      cls;              /* a uam_backend_class, or SRC_SLOT */
-    const char  *name;             /* its brick's */
+    uint8_t      cls;              /* a uam_backend_class, or SRC_SLOT, SRC_DRIVE */
+    const char  *name;             /* its brick's; a drive's DEVICE.DRIVE */
     uam_machine *m;                /* whose device took it, or whose it is: its root clock */
-    uam_slot    *slot;             /* a slot's */
+    uam_change  *chg;              /* a slot's or a drive's */
     uint32_t     index;            /* in the log's table */
     place        at, start;        /* its place now; at the current log's start */
     place        got;              /* a restore's (record "replay/NAME"; none: 0, 0) */
@@ -359,9 +359,10 @@ struct uam_recorder {
     bool          no_input;   /* uam_recorder_stop_input */
     rec_stream  **s;
     uint32_t      n;
-    rec_source  **src;        /* every source: the streams', and the slots' (allocated here) */
+    rec_source  **src;        /* every source: the streams', and the slots' and drives' (allocated
+                               * here) */
     uint32_t      n_src;
-    bool          have_slots; /* the slots are among them (take_slots) */
+    bool          have_changes; /* the slots and drives are among them (take_changes) */
     rec_spec     *specs;
     uint32_t      n_specs;
     rec_held     *held;
@@ -450,29 +451,27 @@ static bool add_source(uam_recorder *r, rec_source *s)
     return true;
 }
 
-/* Every slot of the sealed world a source, once: as recording begins, or a snapshot is
- * restored before. */
-static bool take_slots(uam_recorder *r)
+/* Every slot and drive of the sealed world a source, once: as recording begins, or a snapshot
+ * is restored before. */
+static bool take_changes(uam_recorder *r)
 {
     const uam_world *w = r->head.w;
-    for (unsigned i = 0; !r->have_slots && i < w->n; i++)
-        for (uint32_t k = 0; k < w->machines[i]->n_slots; k++) {
-            uam_slot *sl = w->machines[i]->slots[k];
+    for (unsigned i = 0; !r->have_changes && i < w->n; i++)
+        for (uam_change *c = w->machines[i]->changes; c; c = c->next) {
             bool had = false;   /* (out of memory the last time) */
             for (uint32_t j = 0; j < r->n_src && !had; j++)
-                had = r->src[j]->slot == sl;
+                had = r->src[j]->chg == c;
             if (had)
                 continue;
             rec_source *s = calloc(1, sizeof(*s));
             if (s)
-                *s = (rec_source){ .cls = SRC_SLOT, .name = uam_slot_device(sl)->brick.name,
-                                   .m = w->machines[i], .slot = sl };
+                *s = (rec_source){ .cls = c->ops->cls, .name = c->name, .m = c->m, .chg = c };
             if (!s || !add_source(r, s)) {
                 free(s);
                 return false;
             }
         }
-    r->have_slots = true;
+    r->have_changes = true;
     return true;
 }
 
@@ -689,8 +688,8 @@ static const char *spec_of(const uam_recorder *r, const uam_backend *b)
     return s;
 }
 
-/* The header: magic, format, version, brick lists, start, sources (streams and slots, with
- * their places at the start), scripts, stores. */
+/* The header: magic, format, version, brick lists, start, sources (streams, slots and
+ * drives, with their places at the start), scripts, stores. */
 static void put_header(uam_recorder *r, uam_record_start start, bool have, uint64_t digest)
 {
     uam_world *w = r->head.w;
@@ -846,7 +845,7 @@ uam_status uam_recorder_begin(uam_recorder *r, uam_record_start start)
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: %s", nm, why);
         return UAM_ERR_INVALID;
     }
-    if (!take_slots(r)) {
+    if (!take_changes(r)) {
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: out of memory", nm);
         return UAM_ERR_INVALID;
     }
@@ -869,14 +868,14 @@ static void rec_release(uam_recorder *r)
     }
 }
 
-/* Source k's entry armed and not entered: its time (a stream's what is kept, a slot's a change
- * from outside); UINT64_MAX: none. */
+/* Source k's entry armed and not entered: its time (a stream's what is kept, a slot's or
+ * a drive's a change from outside); UINT64_MAX: none. */
 static uint64_t pending_time(const uam_recorder *r, uint32_t k)
 {
     const rec_source *s = r->src[k];
     uint64_t when;
-    if (s->slot)
-        return uam_slot_asked(s->slot, NULL, &when) ? when : UINT64_MAX;
+    if (s->chg)
+        return uam_change_asked(s->chg, NULL, &when) ? when : UINT64_MAX;
     const rec_stream *st = UAM_CONTAINER_OF((rec_source *)(uintptr_t)s, rec_stream, src);
     return st->t.armed ? st->due : UINT64_MAX;
 }
@@ -1017,8 +1016,8 @@ uam_status uam_recorder_stop_input(uam_recorder *r)
         s->gate.replay = true;   /* as a replay's gate past its last entry: no room, no fd */
     }
     for (uint32_t i = 0; i < r->n_src; i++)
-        if (r->src[i]->slot)
-            uam_slot_forget_asked_(r->src[i]->slot);
+        if (r->src[i]->chg)
+            uam_change_forget(r->src[i]->chg);
     return UAM_OK;
 }
 
@@ -1028,7 +1027,7 @@ static void recorder_free(uam_recorder *r)
         uam_recorder_end(r);
     rec_release(r);
     for (uint32_t i = 0; i < r->n_src; i++)
-        if (r->src[i]->slot)
+        if (r->src[i]->chg)
             free(r->src[i]);
     free(r->src);
     for (uint32_t i = 0; i < r->n; i++) {
@@ -1078,15 +1077,15 @@ void uam_gate_poll_(uam_backend *b)
 
 /* ---- the replayer ------------------------------------------------------------------- */
 
-/* A source of the log. Of a drive or a link node only the name, the place and the entries are
- * read: begin refuses the log. */
+/* A source of the log. Of a link node only the name, the place and the entries are read: begin
+ * refuses the log. */
 typedef struct rep_stream {
     struct uam_stream_gate gate;   /* first: the gate is the stream */
     uint8_t      cls;              /* a uam_backend_class, or SRC_* (format 4) */
     char        *name;
     uint32_t     machine;
     uam_backend *b;                /* a stream's, found at begin */
-    uam_slot    *slot;             /* a slot's, likewise */
+    uam_change  *chg;              /* a slot's or a drive's, likewise */
     place        start;            /* the log's, at its start */
     place        at;               /* now */
     place        got;              /* a restore's (record "replay/NAME"; none: 0, 0) */
@@ -1778,7 +1777,7 @@ static void diverge(rep_mach *mm, const char *fmt, ...)
             (unsigned long long)mm->next, (unsigned long long)mm->ne);
 }
 
-/* The occupant a change entry of a slot names (0: out). */
+/* The occupant or medium a change entry names (0: out). */
 static uint32_t change_index(const uam_replayer *p, const rep_entry *e)
 {
     rd r = { p->data + e->off, e->len, e->off, false };
@@ -1792,8 +1791,8 @@ static void rep_fire(void *ctx)
     const rep_entry *e = &p->e[mm->e[mm->next]];
     rep_stream *s = &p->s[e->stream];
     size_t got = e->len;
-    if (s->slot) {
-        uam_slot_enter_(s->slot, change_index(p, e));
+    if (s->chg) {
+        s->chg->ops->make(s->chg, change_index(p, e));
     } else {
         s->gate.entering = true;
         got = uam_stream_input(s->b, e->time, p->data + e->off, e->len);
@@ -1870,27 +1869,27 @@ static const char *rep_locate(uam_replayer *p, const rep_mach *mm, uint64_t *nex
     return why;
 }
 
-/* The log's slot s on machine m, found; the changes the log makes of it are of occupants the
- * slot has, by index and name, and none asked for before waits to enter. The first
+/* The log's slot or drive s on machine m, found; the changes the log makes of it are of what
+ * it has declared, by index and name, and none asked for before waits to enter. The first
  * difference in why. */
-static void find_slot(const uam_replayer *p, uint32_t i, const uam_machine *m, char *why,
-                      size_t n)
+static void find_change(const uam_replayer *p, uint32_t i, const uam_machine *m, char *why,
+                        size_t n)
 {
     rep_stream *s = &p->s[i];
-    uam_slot *sl = NULL;
-    for (uint32_t k = 0; k < m->n_slots && !sl; k++)
-        if (!strcmp(uam_slot_device(m->slots[k])->brick.name, s->name))
-            sl = m->slots[k];
-    if (!sl) {
-        snprintf(why, n, "the log's slot %s is no slot of machine %s", s->name, m->name);
+    const char *what = class_name(s->cls);
+    uam_change *c = m->changes;
+    while (c && (c->ops->cls != s->cls || strcmp(c->name, s->name)))
+        c = c->next;
+    if (!c) {
+        snprintf(why, n, "the log's %s %s is no %s of machine %s", what, s->name, what, m->name);
         return;
     }
     for (uint32_t k = 0; k < i; k++)
-        if (p->s[k].slot == sl) {
-            snprintf(why, n, "the slot %s is twice in the log", s->name);
+        if (p->s[k].chg == c) {
+            snprintf(why, n, "the %s %s is twice in the log", what, s->name);
             return;
         }
-    if (uam_slot_asked(sl, NULL, NULL)) {
+    if (uam_change_asked(c, NULL, NULL)) {
         snprintf(why, n, "%s: a change from outside asked for before the replay has not entered",
                  s->name);
         return;
@@ -1901,16 +1900,33 @@ static void find_slot(const uam_replayer *p, uint32_t i, const uam_machine *m, c
         if (!k)
             continue;
         const char *name = (const char *)p->data + e->off + 6;   /* (after its length) */
-        const uam_device *d = uam_slot_occupant_at(sl, k - 1);
+        const char *here = c->ops->name(c, k);
         const size_t len = e->len - 6;
-        if (d && strlen(d->brick.name) == len && !memcmp(d->brick.name, name, len))
+        if (here && strlen(here) == len && !memcmp(here, name, len))
             continue;
-        snprintf(why, n, "the slot %s's occupant %u is %.*s in the log, %s in the world", s->name,
-                 (unsigned)k, len < UAM_NAME_MAX ? (int)len : UAM_NAME_MAX, name,
-                 d ? d->brick.name : "none");
+        snprintf(why, n, "the %s %s's %s %u is %.*s in the log, %s in the world", what, s->name,
+                 c->ops->item, (unsigned)k, len < UAM_NAME_MAX ? (int)len : UAM_NAME_MAX, name,
+                 here ? here : "none");
         return;
     }
-    s->slot = sl;
+    s->chg = c;
+}
+
+/* Every slot and drive of the world is in the log, whose format 4 names them all: a drive is no
+ * brick, so the brick lists do not show one more. */
+static void same_changes(const uam_replayer *p, const uam_world *w, char *why, size_t n)
+{
+    for (unsigned i = 0; i < w->n; i++)
+        for (const uam_change *c = w->machines[i]->changes; c; c = c->next) {
+            bool in_log = false;
+            for (uint32_t k = 0; k < p->ns && !in_log; k++)
+                in_log = p->s[k].chg == c;
+            if (!in_log) {
+                snprintf(why, n, "the %s %s of machine %s is not in the log",
+                         class_name(c->ops->cls), c->name, w->machines[i]->name);
+                return;
+            }
+        }
 }
 
 uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why, size_t n)
@@ -1943,8 +1959,8 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
     }
     for (uint32_t i = 0; !why[0] && i < p->ns; i++) {
         rep_stream *s = &p->s[i];
-        if (s->cls == SRC_SLOT) {
-            find_slot(p, i, w->machines[s->machine], why, n);
+        if (s->cls == SRC_SLOT || s->cls == SRC_DRIVE) {
+            find_change(p, i, w->machines[s->machine], why, n);
             continue;
         }
         if (!is_stream(s)) {
@@ -1973,6 +1989,8 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
             if (p->s[k].b == be)
                 snprintf(why, n, "/%s is twice in the log", s->name);
     }
+    if (!why[0] && p->format >= 4)
+        same_changes(p, w, why, n);
     if (!why[0] && refused_port(&p->head, a, sizeof(a)))
         snprintf(why, n, "%s", a);
     for (uint32_t i = 0; !why[0] && i < p->nscripts; i++) {
@@ -2088,7 +2106,7 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
     if (why[0]) {
         for (uint32_t i = 0; i < p->ns; i++) {
             p->s[i].b = NULL;
-            p->s[i].slot = NULL;
+            p->s[i].chg = NULL;
         }
         for (uint32_t i = 0; p->rm && i < p->nm; i++)
             free(p->rm[i].e);
@@ -2333,22 +2351,24 @@ bool uam_record_takes_(const uam_world *w, const uam_machine *m)
  * the same from a recorder and from a replayer at the same point of a run. */
 void uam_record_save_(const uam_machine *m, uam_state_writer *w)
 {
-    /* The streams', then the slots' (the order they were taken in is no part of the state: a
-     * restore before the recorder's streams are watched takes the slots first). */
+    /* The streams', then the slots', then the drives' (the order they were taken in is no part
+     * of the state: a restore before the recorder's streams are watched takes the others
+     * first). */
+    static const uint8_t rank[] = { 0, SRC_SLOT, SRC_DRIVE };   /* 0: every stream */
     const struct uam_record_brick *rb = m->world->rec;
     const unsigned mi = machine_index(m->world, m);
-    for (int slots = 0; slots < 2; slots++) {
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(rank); k++) {
         if (!rb->replay) {
             const uam_recorder *r = (const uam_recorder *)(const void *)rb;
             for (uint32_t i = 0; i < r->n_src; i++)
-                if (r->src[i]->m == m && (r->src[i]->cls == SRC_SLOT) == slots)
+                if (r->src[i]->m == m && (r->src[i]->chg ? r->src[i]->cls : 0) == rank[k])
                     save_place(w, r->src[i]->cls, r->src[i]->name, &r->src[i]->at);
             continue;
         }
         const uam_replayer *p = (const uam_replayer *)(const void *)rb;
         for (uint32_t i = 0; i < p->ns; i++) {
             const rep_stream *s = &p->s[i];
-            if ((slots ? s->cls == SRC_SLOT : is_stream(s)) && s->machine == mi
+            if ((is_stream(s) ? 0 : s->cls) == rank[k] && s->machine == mi
                 && mi < m->world->n && m->world->machines[mi] == m)
                 save_place(w, s->cls, s->name, &s->at);
         }
@@ -2361,9 +2381,9 @@ void uam_record_restore_begin_(uam_machine *m)
     struct uam_record_brick *rb = m->world->rec;
     if (!rb->replay) {
         uam_recorder *r = (uam_recorder *)(void *)rb;
-        if (!take_slots(r))   /* (their places are read next) */
-            uam_log(UAM_LOG_ERROR, "record", "recorder /%s: out of memory: the slots' places are "
-                    "not kept", rb->brick.name);
+        if (!take_changes(r))   /* (their places are read next) */
+            uam_log(UAM_LOG_ERROR, "record", "recorder /%s: out of memory: the places of the "
+                    "slots and drives are not kept", rb->brick.name);
         for (uint32_t i = 0; i < r->n_src; i++)
             if (r->src[i]->m == m)
                 r->src[i]->got = (place){ 0, 0 };
@@ -2418,7 +2438,7 @@ void uam_record_place_(uam_machine *m, const char *name, uam_state_reader *r)
     uam_replayer *p = (uam_replayer *)(void *)rb;
     const unsigned mi = machine_index(m->world, m);
     for (uint32_t i = 0; i < p->ns; i++)
-        if ((is_stream(&p->s[i]) || p->s[i].cls == SRC_SLOT) && p->s[i].machine == mi
+        if (p->s[i].cls != SRC_NODE && p->s[i].machine == mi
             && !strcmp(place_name(pn, sizeof(pn), p->s[i].cls, p->s[i].name), name))
             p->s[i].got = got;
 }
@@ -2508,15 +2528,15 @@ void uam_record_after_restore_(uam_world *w)
                 "in %s", rb->brick.name, r->cur);
 }
 
-void uam_record_change_(uam_slot *s, uint64_t time, uint32_t k)
+void uam_record_change_(uam_change *c, uint64_t time, uint32_t k)
 {
-    struct uam_record_brick *rb = uam_slot_device(s)->brick.machine->world->rec;
+    struct uam_record_brick *rb = c->m->world->rec;
     if (rb->replay || !rb->begun || rb->ended)
         return;   /* (a replay's own goes another way; one that diverged logs nothing) */
     uam_recorder *r = (uam_recorder *)(void *)rb;
     if (!r->f)   /* a restore ended the last log and no other could begin */
         return;
-    const char *name = k ? uam_slot_occupant_at(s, k - 1)->brick.name : "";
+    const char *name = str_or_empty(k ? c->ops->name(c, k) : NULL);
     size_t len = strlen(name);
     if (len > 0xffff)
         len = 0xffff;
@@ -2531,7 +2551,7 @@ void uam_record_change_(uam_slot *s, uint64_t time, uint32_t k)
     b[5] = (uint8_t)(len >> 8);
     memcpy(b + 6, name, len);
     for (uint32_t i = 0; i < r->n_src; i++)
-        if (r->src[i]->slot == s)
+        if (r->src[i]->chg == c)
             put_entry(r, TAG_CHANGE, r->src[i], time, b, 6 + len);
     free(b);
 }

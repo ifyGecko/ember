@@ -665,17 +665,17 @@ static void wait_to(uam_machine *m, uint64_t to)
 }
 
 /* A machine that was parked runs (woken by a message handed over, caught up for a window
- * access, or run on to a pause of a recorded run): a change of a slot asked for meanwhile,
- * which waits for the machine to be woken (slot.h), enters after where it now stands, or
- * waits on if it parked again. */
-static void slots_after(uam_turn *t)
+ * access, or run on to a pause of a recorded run): a change of a slot or a drive asked for
+ * meanwhile, which waits for the machine to be woken (change.h), enters after where it now
+ * stands, or waits on if it parked again. */
+static void changes_after(uam_turn *t)
 {
-    if (!uam_machine_slots_wait_(t->m))
+    if (!uam_machine_changes_wait_(t->m))
         return;
     if (t->parked)
         t->m->run.host_input = true;   /* (its idle may have taken the mark) */
     else
-        uam_machine_slots_woken_(t->m);
+        uam_machine_changes_woken_(t->m);
 }
 
 /* Waiting machines that something woke: a timer armed (a message in flight is one), a
@@ -683,9 +683,10 @@ static void slots_after(uam_turn *t)
  * input comes from outside the world's time: a machine it wakes first skips to the time of
  * the machine furthest on, as if it had waited until then, so that what it does in answer
  * reaches every machine no sooner than where it stands (the others ran on grants that took
- * it to be asleep). Its input is then read in its own run. A change of a slot asked for from
- * outside meanwhile (slot.h) enters the tick after, wherever the machine stands then. A
- * machine a timer woke, where host input is recorded, skips the same way, up to the timer. */
+ * it to be asleep). Its input is then read in its own run. A change of a slot or a drive
+ * asked for from outside meanwhile (change.h) enters the tick after, wherever the machine
+ * stands then. A machine a timer woke, where host input is recorded, skips the same way, up
+ * to the timer. */
 static bool wake(uam_world *w, uam_runner *r)
 {
     bool any = false;
@@ -698,13 +699,13 @@ static bool wake(uam_world *w, uam_runner *r)
         uam_clock *c = uam_machine_clock(t->m);
         const bool handed = node && uam_link_node_received(node) != t->seen;
         const bool woken = handed || uam_clock_next(c) != UINT64_MAX;
-        /* Its input is recorded or replayed, or the host may change its slots: when what
-         * comes from outside enters matters to the others (below). */
+        /* Its input is recorded or replayed, or the host may change its slots or drives: when
+         * what comes from outside enters matters to the others (below). */
         const bool kept = (__builtin_expect(w->rec != NULL, 0) && uam_record_takes_(w, t->m))
-                          || (t->m->n_slots && t->m->run.host.poll);
+                          || (t->m->changes && t->m->run.host.poll);
         if (handed || (woken && !kept)) {
             t->parked = false;
-            slots_after(t);
+            changes_after(t);
             r->n_parked--;
             any = true;
         } else if (woken || t->m->run.host_input) {
@@ -729,8 +730,8 @@ static bool wake(uam_world *w, uam_runner *r)
                 at = uam_clock_next(c);
             if (at > uam_clock_now(c) && at != UINT64_MAX)
                 wait_to(t->m, at);
-            if (t->m->run.host_input && uam_machine_slots_wait_(t->m))
-                uam_machine_slots_woken_(t->m);
+            if (t->m->run.host_input && uam_machine_changes_wait_(t->m))
+                uam_machine_changes_woken_(t->m);
             t->now = uam_clock_now(c);
             t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
             t->need = uam_turn_need(t, UAM_STOP_NONE, r->unit_hz);
@@ -868,7 +869,7 @@ uam_status uam_world_catch_up(uam_world *w, unsigned oi, uint64_t target, uam_ma
         return UAM_OK;
     }
     turn_ran(r, t, res, saved);
-    slots_after(t);
+    changes_after(t);
     publish(r, oi);
     r->caught = true;
     if (t->done && r->end == UAM_WORLD_END_FIRST && r->running >= 0 && r->end_pending < 0) {
@@ -1027,7 +1028,7 @@ static void record_paused(uam_world *w, uint64_t until_time, bool ended)
         t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
         t->need = uam_turn_need(t, UAM_STOP_NONE, r->unit_hz);
         t->parked = false;
-        slots_after(t);
+        changes_after(t);
         if (!r->threads_on && r->n_parked)
             r->n_parked--;
         publish(r, i);

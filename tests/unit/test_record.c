@@ -43,7 +43,7 @@
  *
  * The log's formats: logs of formats 1, 2 and 3, written by the embers that wrote them and kept
  * in unit/record-logs, replayed to their digests; a log of format 4 with a source and an entry
- * of every kind, put together here byte by byte (nothing records drives or link nodes yet),
+ * of every kind, put together here byte by byte (nothing records link nodes yet),
  * read whole and refused at begin by the source's name; every field that can be wrong
  * wrong, every prefix and every byte changed, refused or read, never worse. Stores: the log
  * names those a device took, a replay on others is refused, a store that writes through
@@ -1791,7 +1791,7 @@ static void test_format4(void)
     static const struct { wrong w; const char *why; unsigned n; } begun[] = {
         { FINE, "the log's slot slot0 is no slot of machine main", 8 },
         { SLOT_ONLY, "the log's slot slot0 is no slot of machine main", 3 },
-        { DRIVE_ONLY, "the log records the drive fdc.a", 2 },
+        { DRIVE_ONLY, "the log's drive fdc.a is no drive of machine main", 2 },
         { NODE_ONLY, "the log records the link node n0", 5 },
     };
     opts r = o;

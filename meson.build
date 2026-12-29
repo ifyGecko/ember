@@ -102,7 +102,7 @@ machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine
   'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c',
   'src/machine/mmio_rule.c', 'src/machine/instrument.c', 'src/machine/name.c',
   'src/machine/coverage.c', 'src/machine/hart_tools.c', 'src/machine/reset_domain.c',
-  'src/machine/slot.c', 'src/machine/positions.c', 'src/machine/i2c.c',
+  'src/machine/change.c', 'src/machine/slot.c', 'src/machine/positions.c', 'src/machine/i2c.c',
   'src/machine/spi.c')
 # The software float core (uam/fp.h): IEEE 754 binary32, binary64 and the x87's 80-bit
 # format in integer arithmetic; it needs nothing of the rest of ember. fp_call.c is its

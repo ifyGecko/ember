@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/change.h"
 #include "uam/machine_core.h"
 #include "uam/slot.h"
 
@@ -75,12 +76,7 @@ struct uam_slot {
     uint32_t      n_occ;
     uint32_t      in;           /* what is in; 0: empty */
     uint32_t      initial;      /* what sealing left in */
-    bool          pending;      /* a request stands: for `want`, at the timer's tick */
-    uint32_t      want;
-    uam_timer     t;
-    uint32_t      in_want;      /* a change from outside not entered yet, for this occupant: */
-    uam_timer     in_t;         /* ... entered by this timer (a host's: in no snapshot) */
-    bool          in_waits;     /* ... or, not armed, once the world wakes the machine */
+    uam_change    chg;          /* what was asked for and not made yet (uam/change.h) */
     uam_signal    present;
     slot_line   **line;
     uint32_t      n_lines;
@@ -313,55 +309,23 @@ static void change(uam_slot *s, uint32_t want)
     uam_subs_end(l);
 }
 
-static void slot_fire(void *ctx)
+static uam_slot *of_change(const uam_change *c)
 {
-    uam_slot *s = ctx;
-    s->pending = false;   /* a request made while the change runs is a new one */
-    change(s, s->want);
+    return UAM_CONTAINER_OF((uam_change *)(uintptr_t)c, uam_slot, chg);
 }
 
-/* ---- changes from outside ------------------------------------------------------------------ */
-
-/* The change asked for from outside enters: the last thing of its tick, as live input under a
- * recorder does; under one it is written to the log. */
-static void in_fire(void *ctx)
+static const char *occupant_name(const uam_change *c, uint32_t k)
 {
-    uam_slot *s = ctx;
-    const uint32_t want = s->in_want;
-    const uint64_t at = s->in_t.when;
-    change(s, want);
-    if (s->m->world->rec)
-        uam_record_change_(s, at, want);
+    const uam_slot *s = of_change(c);
+    return k && k <= s->n_occ ? s->occ[k - 1]->brick.name : NULL;
 }
 
-void uam_slot_enter_(uam_slot *s, uint32_t k) { change(s, k); }
+static void make(uam_change *c, uint32_t k) { change(of_change(c), k); }
 
-void uam_slot_forget_asked_(uam_slot *s)
-{
-    uam_clock_cancel(&s->m->clock, &s->in_t);
-    s->in_waits = false;
-}
-
-static void in_arm(uam_slot *s)
-{
-    s->in_waits = false;
-    uam_clock_arm(&s->m->clock, &s->in_t, uam_clock_now(&s->m->clock) + 1);
-}
-
-bool uam_machine_slots_wait_(const uam_machine *m)
-{
-    for (uint32_t i = 0; i < m->n_slots; i++)
-        if (m->slots[i]->in_waits)
-            return true;
-    return false;
-}
-
-void uam_machine_slots_woken_(uam_machine *m)
-{
-    for (uint32_t i = 0; i < m->n_slots; i++)
-        if (m->slots[i]->in_waits)
-            in_arm(m->slots[i]);
-}
+static const uam_change_ops slot_change_ops = {
+    .cls = UAM_CHANGE_SLOT, .item = "occupant", .items = "occupants",
+    .at_power_on = "uam_slot_initial", .name = occupant_name, .make = make,
+};
 
 /* ---- the slot's brick --------------------------------------------------------------------- */
 
@@ -467,9 +431,7 @@ static void slot_save(uam_brick *b, uam_state_writer *w)
     uam_state_put_u32(w, s->n_occ);
     uam_state_put_u32(w, s->initial);
     uam_state_put_u32(w, s->in);
-    uam_state_put_bool(w, s->pending);
-    uam_state_put_u32(w, s->want);
-    uam_state_put_timer(w, &s->t);
+    uam_change_save(&s->chg, w);
     uam_state_put_signal(w, &s->present);
     uam_state_put_u32(w, s->n_lines);
     for (uint32_t i = 0; i < s->n_lines; i++) {
@@ -486,20 +448,13 @@ static void slot_save(uam_brick *b, uam_state_writer *w)
 static void slot_restore(uam_brick *b, uam_state_reader *r)
 {
     uam_slot *s = uam_device_slot(uam_device_of(b));
-    uam_slot_forget_asked_(s);   /* asked of the run that is undone */
     uam_state_expect_u32(r, s->n_occ, "occupants");
     /* the snapshot's places are the regions away from where sealing left them */
     uam_state_expect_u32(r, s->initial, "initial occupant");
     const uint32_t in = uam_state_get_u32(r);
-    s->pending = uam_state_get_bool(r);
-    const uint32_t want = uam_state_get_u32(r);
-    if (uam_state_ok(r) && (in > s->n_occ || want > s->n_occ)) {
-        uam_state_fail(r, "occupant %u of %u", (unsigned)(in > s->n_occ ? in : want),
-                       (unsigned)s->n_occ);
-        return;
-    }
-    s->want = want;
-    uam_state_get_timer(r, &s->t);
+    if (uam_state_ok(r) && in > s->n_occ)
+        uam_state_fail(r, "occupant %u of %u", (unsigned)in, (unsigned)s->n_occ);
+    uam_change_restore(&s->chg, r, s->n_occ);
     uam_state_get_signal(r, &s->present);
     uam_state_expect_u32(r, s->n_lines, "lines");
     for (uint32_t i = 0; i < s->n_lines && uam_state_ok(r); i++) {
@@ -521,15 +476,16 @@ static void slot_describe(uam_brick *b, void (*line)(void *ctx, const char *text
     char t[256];
     snprintf(t, sizeof(t), "in: %s", s->in ? s->occ[s->in - 1]->brick.name : "nothing");
     line(ctx, t);
-    if (s->pending) {
-        snprintf(t, sizeof(t), "request: %s at tick %llu",
-                 s->want ? s->occ[s->want - 1]->brick.name : "take out",
-                 (unsigned long long)s->t.when);
+    uam_device *dev;
+    uint64_t when;
+    if (uam_slot_pending(s, &dev, &when)) {
+        snprintf(t, sizeof(t), "request: %s at tick %llu", dev ? dev->brick.name : "take out",
+                 (unsigned long long)when);
         line(ctx, t);
     }
-    if (s->in_waits || s->in_t.armed) {
+    if (uam_slot_asked(s, &dev, NULL)) {
         snprintf(t, sizeof(t), "from outside, not entered yet: %s",
-                 s->in_want ? s->occ[s->in_want - 1]->brick.name : "take out");
+                 dev ? dev->brick.name : "take out");
         line(ctx, t);
     }
     for (uint32_t k = 0; k < s->n_occ; k++) {
@@ -543,8 +499,7 @@ static void slot_describe(uam_brick *b, void (*line)(void *ctx, const char *text
 static void slot_destroy(uam_brick *b)
 {
     uam_slot *s = uam_device_slot(uam_device_of(b));
-    uam_clock_cancel(&s->m->clock, &s->t);
-    uam_slot_forget_asked_(s);
+    uam_change_fini(&s->chg);
     s->in = 0;
 }
 
@@ -583,13 +538,7 @@ static uint32_t occupant(const uam_slot *s, const uam_device *dev)
     const uint32_t k = index_of(s, dev);
     if (k)
         return k;
-    char list[256] = "";
-    size_t n = 0;
-    for (uint32_t i = 0; i < s->n_occ && n < sizeof(list); i++)
-        n += (size_t)snprintf(list + n, sizeof(list) - n, "%s%s", i ? ", " : "",
-                              s->occ[i]->brick.name);
-    uam_log(UAM_LOG_ERROR, "machine", "%s: %s is not one of its occupants (%s)", slot_name(s),
-            dev ? dev->brick.name : "no device", s->n_occ ? list : "it has none");
+    uam_change_unknown(&s->chg, dev ? dev->brick.name : "no device");
     return 0;
 }
 
@@ -618,10 +567,7 @@ uam_slot *uam_slot_add(uam_machine *m, const char *name)
     d->s = s;
     s->d = d;
     s->m = m;
-    uam_timer_init(&s->t, slot_fire, s);
-    uam_timer_init(&s->in_t, in_fire, s);
-    s->in_t.host = true;   /* input: no snapshot holds it, no other timer's rank counts it */
-    s->in_t.order = UAM_TIMER_ORDER_INPUT;
+    uam_change_init(&s->chg, m, &slot_change_ops, d->dev.brick.name);
     uam_line_out(&d->dev.brick, "present", &s->present);
     m->slots[m->n_slots++] = s;
     return s;
@@ -994,72 +940,32 @@ void uam_machine_slots_free(uam_machine *m)
 
 /* ---- in the run, and for tools ------------------------------------------------------------------ */
 
+/* A change to dev (NULL: none) may be asked of s: its index in *k. */
+static bool wanted(const uam_slot *s, const uam_device *dev, uint32_t *k)
+{
+    *k = 0;
+    return s && (!dev || (*k = occupant(s, dev)));
+}
+
 uam_status uam_slot_request(uam_slot *s, uam_device *dev, uint64_t when)
 {
-    if (!s)
-        return UAM_ERR_INVALID;
-    if (!uam_world_sealed(s->m->world)) {
-        uam_log(UAM_LOG_ERROR, "machine", "%s: a request before the world is sealed "
-                "(uam_slot_initial says what is in at power-on)", slot_name(s));
-        return UAM_ERR_INVALID;
-    }
-    const uint32_t k = dev ? occupant(s, dev) : 0;
-    if (dev && !k)
-        return UAM_ERR_INVALID;
-    uam_clock *c = &s->m->clock;
-    /* (in rounds the clock stands at the hart furthest on: a timer's callback is at its own) */
-    const uint64_t now = uam_sched_due_now(&s->m->sched, uam_clock_now(c));
-    s->want = k;
-    s->pending = true;
-    uam_machine_touch_(s->m);
-    uam_clock_arm(c, &s->t, when > now ? when : now + 1);
-    return UAM_OK;
+    uint32_t k;
+    return wanted(s, dev, &k) ? uam_change_request(&s->chg, k, when) : UAM_ERR_INVALID;
 }
 
 uam_status uam_slot_change(uam_slot *s, uam_device *dev)
 {
-    if (!s)
-        return UAM_ERR_INVALID;
-    uam_machine *m = s->m;
-    uam_world *w = m->world;
-    if (!uam_world_sealed(w)) {
-        uam_log(UAM_LOG_ERROR, "machine", "%s: a change before the world is sealed "
-                "(uam_slot_initial says what is in at power-on)", slot_name(s));
-        return UAM_ERR_INVALID;
-    }
-    const uint32_t k = dev ? occupant(s, dev) : 0;
-    if (dev && !k)
-        return UAM_ERR_INVALID;
-    if (w->runner && w->runner->thr) {
-        uam_log(UAM_LOG_ERROR, "machine", "%s: a change from outside on threads is refused, as "
-                "live input is (REDESIGN 25.9: the turn runner takes it)", slot_name(s));
-        return UAM_ERR_ILLEGAL;
-    }
-    char why[200];
-    if (w->rec && uam_record_no_input_(m, why, sizeof(why))) {
-        uam_log(UAM_LOG_ERROR, "machine", "%s: a change from outside is refused: %s",
-                slot_name(s), why);
-        return UAM_ERR_ILLEGAL;
-    }
-    s->in_want = k;
-    uam_machine_touch_(m);   /* a restore drops it, so it must reach this machine */
-    if (w->n > 1)
-        m->run.host_input = true;   /* as a console's: its idle, or the world's runner, looks */
-    if (uam_world_machine_parked_(m))
-        s->in_waits = true;   /* its time stands behind the others': woken first */
-    else if (!s->in_t.armed)
-        in_arm(s);
-    return UAM_OK;
+    uint32_t k;
+    return wanted(s, dev, &k) ? uam_change_outside(&s->chg, k) : UAM_ERR_INVALID;
 }
 
 bool uam_slot_asked(const uam_slot *s, uam_device **dev, uint64_t *when)
 {
-    if (!s || (!s->in_waits && !s->in_t.armed))
+    uint32_t k;
+    if (!s || !uam_change_asked(&s->chg, &k, when))
         return false;
     if (dev)
-        *dev = s->in_want ? s->occ[s->in_want - 1] : NULL;
-    if (when)
-        *when = s->in_waits ? UINT64_MAX : s->in_t.when;
+        *dev = k ? s->occ[k - 1] : NULL;
     return true;
 }
 
@@ -1067,12 +973,12 @@ uam_device *uam_slot_now(const uam_slot *s) { return s && s->in ? s->occ[s->in -
 
 bool uam_slot_pending(const uam_slot *s, uam_device **dev, uint64_t *when)
 {
-    if (!s || !s->pending)
+    if (!s || !s->chg.pending)
         return false;
     if (dev)
-        *dev = s->want ? s->occ[s->want - 1] : NULL;
+        *dev = s->chg.want ? s->occ[s->chg.want - 1] : NULL;
     if (when)
-        *when = s->t.when;
+        *when = s->chg.t.when;
     return true;
 }
 
@@ -1085,10 +991,8 @@ uam_device *uam_slot_occupant_at(const uam_slot *s, unsigned i)
 
 uam_device *uam_slot_find(const uam_slot *s, const char *name)
 {
-    for (uint32_t k = 0; s && name && k < s->n_occ; k++)
-        if (!strcmp(s->occ[k]->brick.name, name))
-            return s->occ[k];
-    return NULL;
+    const uint32_t k = s ? uam_change_find(&s->chg, name) : 0;
+    return k ? s->occ[k - 1] : NULL;
 }
 
 int uam_machine_add_slot_observer(uam_machine *m, uam_slot_observer_fn fn, void *ctx)
