@@ -1,7 +1,7 @@
 # The SPU images for spu-ref (boards/spu_ref.c), assembled by spuasm (spuasm.c, which has the
 # sources' format), a small assembler built here for the machine that builds: the self-test
 # (selftest-dfcmp: with the optional double-precision compares), the multiprocessor one, the
-# ways to stop, the fuzz target, and the kernels that time the module (docs/jit-perf.md; a
+# two for spu-mfc-test (tests/boards/spu_mfc_test.c), the ways to stop, the fuzz target, and the kernels that time the module (docs/jit-perf.md; a
 # few rounds of each are a test). Without a C compiler for the build machine they are left out.
 
 have_spu = have_native_c
@@ -15,6 +15,8 @@ if have_spu
     'selftest.elf': ['selftest.s', []],
     'selftest-dfcmp.elf': ['selftest.s', ['-D', 'DFCMP']],
     'smptest.elf': ['smptest.s', []],
+    'mfctest.elf': ['mfctest.s', []],
+    'mfcsmp.elf': ['mfcsmp.s', []],
     'fuzztarget.elf': ['fuzztarget.s', []],
     'fuzztarget.bin': ['fuzztarget.s', ['--raw']],   # its bytes alone, for --raw-base, --entry
     'bench-int.elf': ['bench.s', ['-D', 'INT', '-D', 'ROUNDS=40']],

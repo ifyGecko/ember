@@ -194,7 +194,8 @@ summary({
 # the generic components they leave out (the 0xB2 SMI port, storage, VGA, printer, virtio-net).
 uam_test_run = executable('uam-test-run',
   'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
-  'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c', dependencies: uam_dep)
+  'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c',
+  'boards/spu_mfc_test.c', dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
 # unit
@@ -1470,6 +1471,24 @@ if have_spu
     ['spu-smptest-unit', uam_run, 'spu-ref', fw_spu['smptest.elf'],
      ['50000', '120001', '--'] + spu_four + ['--quantum', '97'] + spu_unit],
   ]
+  # The memory flow controller on spu-mfc-test: every kind of command, done at once and late,
+  # and four SPUs that count in one line of main storage (tests/boards/spu_mfc_test.c).
+  mfc_late = ['-o', 'delay=300']
+  mfc_four = ['-o', 'cpus=4', '--image', 'spu=' + fw_spu['mfcsmp.elf'].full_path()]
+  runs += [
+    ['spu', 'mfctest', uam_test_run, ['-b', 'spu-mfc-test', '--stats'], fw_spu['mfctest.elf'], both],
+    ['spu', 'mfctest-late', uam_test_run, ['-b', 'spu-mfc-test', '--stats', '-o', 'queue=3'] + mfc_late, fw_spu['mfctest.elf'], both],
+    ['spu', 'mfcsmp', uam_test_run, ['-b', 'spu-mfc-test'] + mfc_four, fw_spu['mfcsmp.elf'], both],
+  ]
+  foreach q : ['1', '7', '50', '997']
+    runs += [['spu', 'mfcsmp-q' + q, uam_test_run, ['-b', 'spu-mfc-test', '--quantum', q] + mfc_late + mfc_four,
+      fw_spu['mfcsmp.elf'], both]]
+  endforeach
+  snapshots += [
+    ['spu-mfctest', uam_test_run, 'spu-mfc-test', fw_spu['mfctest.elf'], ['1500', '3170', '3290', '3400', '--'] + mfc_late],
+    ['spu-mfcsmp', uam_test_run, 'spu-mfc-test', fw_spu['mfcsmp.elf'],
+     ['2000', '20001', '40000', '--'] + mfc_four + mfc_late + ['--quantum', '97']],
+  ]
   foreach k : ['int', 'shuffle', 'float']
     image = fw_spu['bench-' + k + '.elf']
     runs += [['spu', 'bench-' + k, uam_run, ['-b', 'spu-ref', '--stats'], image, both]]
@@ -1764,7 +1783,7 @@ custom_target('identity-list', output: 'identity.list',
 # that table, and each row of several harts on cycle clocks (19.9; and the mixed rows on
 # them), built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
-test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
+test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c', 'boards/heap_hooks.c', 'boards/tone.c',
   dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
 # digest, on every backend and host. A change that moves the rounds' interleaving moves it
@@ -1892,7 +1911,7 @@ endforeach
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
 # as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).
-test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c',
+test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c',
   'boards/heap_hooks.c', 'boards/tone.c', dependencies: core_dep)
 foreach s : snapshots
   extra = []
