@@ -730,6 +730,7 @@ void uam_machine_destroy(uam_machine *m)
     uam_machine_cross_fini(m);    /* the ends of the cross wires into it, the wired-ORs gone */
     uam_machine_crossings_fini(m);   /* its crossing queues (crossing.c) */
     uam_machine_slots_free(m);
+    uam_machine_drives_free(m);
     uam_subs_free(&m->i2c_obs);
     uam_subs_free(&m->spi_obs);
     m->n_wires = 0;
@@ -993,6 +994,12 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
         uam_log(UAM_LOG_ERROR, "machine", "removing %s: it is %s",
                 uam_brick_path(&dev->brick, path, sizeof(path)),
                 uam_device_slot(dev) ? "a slot" : "a slot's occupant");
+        return UAM_ERR_INVALID;
+    }
+    if (uam_device_has_media_(dev)) {
+        char path[200];
+        uam_log(UAM_LOG_ERROR, "machine", "removing %s: it has a drive (media.h)",
+                uam_brick_path(&dev->brick, path, sizeof(path)));
         return UAM_ERR_INVALID;
     }
     /* Every join that names it goes with it, carried out or not: first its wires and ports,

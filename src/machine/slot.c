@@ -220,12 +220,18 @@ static uam_status regions_set(const uam_slot *s, uint32_t k, bool on)
     return st;
 }
 
-/* Occupant k's detach op, and what it should have left: no timer in the device's allocation
- * (which ends where its name begins, uam_device_new) armed. */
+/* Occupant k's detach op, and what it should have left: no request waiting on a drive of its,
+ * no timer in the device's allocation (which ends where its name begins, uam_device_new)
+ * armed. */
 static void detach(const uam_slot *s, uint32_t k)
 {
     uam_device *dev = s->occ[k - 1];
     dev->brick.type->detach(&dev->brick);
+    const char *drive = uam_device_media_waits_(dev);
+    if (drive)
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s left a request waiting on its drive %s: its "
+                "detach op cancels them (uam_media_cancel, media.h)", slot_name(s),
+                dev->brick.name, drive);
     const uintptr_t lo = (uintptr_t)dev, hi = (uintptr_t)dev->brick.name;
     for (const uam_timer *t = s->m->sched.head; t; t = t->next)
         if ((uintptr_t)t >= lo && (uintptr_t)t < hi) {

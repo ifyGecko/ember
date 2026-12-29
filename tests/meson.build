@@ -21,6 +21,7 @@
 #   slot          what is in a slot changed by the guest and by --plug (uam/slot.h)
 #   i2c           an I2C bus with a slot at one of its positions (uam/i2c.h)
 #   spi           an SPI bus likewise (uam/spi.h)
+#   disk          the media base (uam/media.h): a disk whose medium is changed
 #   kept          harts whose caches are kept: x86 with PAE paging, four MIPS processors with
 #                 a TLB each, through snapshots, restores and fuzz iterations
 #   example       the out-of-tree example board (examples/external-board)
@@ -192,7 +193,7 @@ summary({
 # uam-run plus the boards only ember's tests use (tests/boards/): the reference boards with
 # the generic components they leave out (the 0xB2 SMI port, storage, VGA, printer, virtio-net).
 uam_test_run = executable('uam-test-run',
-  'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c',
+  'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
   'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c', dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
@@ -275,7 +276,7 @@ test('audio', executable('test_audio', 'unit/test_audio.c', 'boards/tone.c',
 # source recorded and replayed (one machine, a world of two, threads), the recorder naming the
 # script.
 test('input', executable('test_input', 'unit/test_input.c', 'boards/test_boards.c',
-    'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', include_directories: include_directories('boards'),
+    'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', include_directories: include_directories('boards'),
     dependencies: core_dep),
   args: have_rv ? [fw_rv['kbdtest']] : [], suite: 'unit', kwargs: std)
 # uam-run --audio end to end (runner/audio-run.sh): rv32-test -o tone=1 and a few raw
@@ -329,6 +330,12 @@ test('i2c', executable('test_i2c', 'unit/test_i2c.c', 'boards/i2c_dev.c', depend
 # snapshots under one, and the test devices (boards/spi_dev.c).
 test('spi', executable('test_spi', 'unit/test_spi.c', 'boards/spi_dev.c', dependencies: core_dep),
   suite: ['unit', 'spi'], kwargs: std)
+
+# The media base (unit/test_media.c, uam/media.h) and the store in host memory: requests at their
+# ticks and in their order, changes of medium under them, snapshots with some in flight, and the
+# test device (boards/disk.c).
+test('media', executable('test_media', 'unit/test_media.c', 'boards/disk.c', dependencies: core_dep),
+  suite: ['unit', 'disk'], kwargs: std)
 
 # The runner's prefix streams (src/runner/prefix.c): each line onto the target whole, in one
 # call, however many calls wrote it, beside another stream's (REDESIGN 22.9).
@@ -518,7 +525,7 @@ test('device_pins',
 
 # The register bench (tests/bench/regbench.c): a host program, built always, never run by
 # `meson test` (see the header comment of this file).
-executable('regbench', 'bench/regbench.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', dependencies: core_dep)
+executable('regbench', 'bench/regbench.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', dependencies: core_dep)
 # The recorder's bench (tests/bench/recbench.c, REDESIGN 23.8): what a recorder and a
 # replayer cost an entry; built always, never run by meson test.
 executable('recbench', 'bench/recbench.c', dependencies: core_dep)
@@ -530,7 +537,7 @@ executable('fpbench', 'bench/fpbench.c', dependencies: uam_dep)
 # The world bench (tests/bench/wbench.c, REDESIGN 21.1 and 21.10): several machines in one
 # process, timed by tools/xbench.sh --world; its `smoke` shape, sixteen machines in every
 # time mode on both backends, each run twice to the same digest, is a unit test.
-wbench = executable('wbench', 'bench/wbench.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c',
+wbench = executable('wbench', 'bench/wbench.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
   include_directories: include_directories('unit'), dependencies: uam_dep)
 test('world-smoke', wbench, args: ['smoke'], suite: 'unit', kwargs: std)
 # Step 9's shapes (REDESIGN 22.11, 22.12: tbusy, tapart, tbeacon, twire), small: on the turn
@@ -574,7 +581,7 @@ if not cc.has_multi_link_arguments(dt_wrap) or get_option('b_lto')
 endif
 dt_args = dt_wrap != [] ? ['-DDT_TURNS'] : []
 dtester = executable('dtester', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/busram.c', include_directories: include_directories('unit'),
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', 'boards/busram.c', include_directories: include_directories('unit'),
   c_args: dt_args, link_args: dt_wrap, dependencies: core_dep)
 # The test boards' worlds (pair-test, rv32-mips-pair-test) take their firmware.
 dtester_images = []
@@ -641,12 +648,12 @@ foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot']
     suite: 'unit', kwargs: std)
 endforeach
 wbench_queued = executable('wbench_queued', 'bench/wbench.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', c_args: '-DUAM_TEST_QUEUED',
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', c_args: '-DUAM_TEST_QUEUED',
   include_directories: include_directories('unit'), dependencies: core_dep)
 test('world-smoke-queued', wbench_queued, args: ['smoke'], suite: 'unit', kwargs: std)
 test('world-threads-shapes-queued', wbench_queued, args: ['tsmoke'], suite: 'unit', kwargs: std)
 dtester_queued = executable('dtester_queued', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/busram.c', c_args: ['-DUAM_TEST_QUEUED'] + dt_args, link_args: dt_wrap,
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', 'boards/busram.c', c_args: ['-DUAM_TEST_QUEUED'] + dt_args, link_args: dt_wrap,
   include_directories: include_directories('unit'), dependencies: core_dep)
 test('tester-reference-queued', dtester_queued, args: ['check'] + dtester_images, suite: 'unit',
   kwargs: std)
@@ -1088,7 +1095,7 @@ if have_rv
   # verdict and coverage for an input whatever ran before it on either backend, partial
   # restores against the begin snapshot's digest, coverage of the target alone, refusals.
   test('world-fuzz', executable('test_world_fuzz', 'unit/test_world_fuzz.c',
-      'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', dependencies: core_dep),
+      'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', dependencies: core_dep),
     args: [fw_rv['fuzzpair-a'], fw_rv['fuzzpair-b']], suite: 'world', kwargs: std)
   # ... and uam-run's (tests/world/world-fuzz.sh): replays, --fuzz-snapshot, a campaign of
   # the brain that must find the bug the two machines reach together, refusals, a board of one.
@@ -1618,6 +1625,9 @@ if have_rv
   # ... and one driving an SPI bus, likewise (-o spi=1, uam/spi.h).
   snapshots += [['rv32-spi', uam_test_run, 'rv32-test', rv['spitest'],
                  ['1', '6520', '6521', '20000', '50000', '--', '-o', 'spi=1']]]
+  # ... and one driving a disk whose medium it changes (-o disk=1, uam/media.h).
+  snapshots += [['rv32-disk', uam_test_run, 'rv32-test', rv['disktest'],
+                 ['1', '3000', '3300', '20000', '90000', '--', '-o', 'disk=1']]]
 endif
 
 # A run split by --save-snapshot / --load-snapshot must equal the uninterrupted run, on the
@@ -1650,7 +1660,7 @@ custom_target('identity-list', output: 'identity.list',
 # that table, and each row of several harts on cycle clocks (19.9; and the mixed rows on
 # them), built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
-test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c',
+test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
   dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
 # digest, on every backend and host. A change that moves the rounds' interleaving moves it
@@ -1816,6 +1826,23 @@ if have_rv
   test('spi-run', sh, args: [files('runner/spi-run.sh'), uam_test_run, rv['spitest']],
     suite: ['spi', 'runner'], kwargs: std)
 endif
+# A disk whose medium is changed (rv32-test -o disk=1, tests/firmware/disktest.c, uam/media.h), by
+# its guest between requests and while some wait: its own run is a row of the snapshot table
+# above. Here the run on each backend, and fuzz iterations begun before the work and with a
+# request in flight, each from the same media.
+if have_rv
+  disk = ['-b', 'rv32-test', '-o', 'disk=1']
+  foreach mode : both
+    jit = mode == 'jit' ? ['--jit'] : []
+    test('rv32-disk-' + mode, uam_test_run, args: disk + jit + [rv['disktest']], suite: 'disk',
+      kwargs: std)
+  endforeach
+  foreach r : [['', 'work'], ['-midway', 'midway']]
+    test('restore-repeat-disk' + r[0], sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
+      rv['disktest'], 'sym:' + r[1]] + disk + ['--fuzz-input', 'mem:0x80f00000,max=4'],
+      suite: ['fuzz', 'disk'], kwargs: std)
+  endforeach
+endif
 # Harts whose caches are kept, on self-checking images made for it (kept out of the identity
 # gate's table): PAE paging with global pages under three roots (firmware-x86/pae.asm), and
 # four MIPS processors with three address spaces each (firmware-mips/tlbsmp.c; on the
@@ -1861,7 +1888,7 @@ endforeach
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
 # as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).
 test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', dependencies: core_dep)
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', dependencies: core_dep)
 foreach s : snapshots
   extra = []
   past = false

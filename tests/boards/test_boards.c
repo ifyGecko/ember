@@ -72,6 +72,10 @@
  * position of the bus, with "smem1" (in at power-on) and "smem2" (spi_dev.h). The slot's
  * control "spislotctl" is at 0x10081000, its interrupt PLIC source 26; its output "hold" is
  * the pin that selects smem3. The firmware is tests/firmware/spitest.c.
+ * -o disk=1 places a disk "disk0" (disk.h) at 0x10090000, its interrupt PLIC source 27, whose
+ * drive "disk0.a" (uam/media.h) has two media in host memory, "red" (in at power-on) and
+ * "blue". The firmware is tests/firmware/disktest.c; uam-run --medium disk0.a=blue@TICK
+ * changes the medium too.
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
@@ -125,6 +129,7 @@
 #include "uam/world.h"
 
 #include "card.h"
+#include "disk.h"
 #include "i2c_dev.h"
 #include "spi_dev.h"
 #include "test_boards.h"
@@ -900,6 +905,29 @@ static uam_status spi_add(uam_machine *m, const uam_board_config *cfg, const cha
     return uam_wire_named(m, "spislot:present", "spislotctl:present");
 }
 
+/* -o PREFIXdisk=1: a disk whose drive has two media (disk.h), named after the machine where
+ * there are several. */
+#define RV32TEST_DISK_BASE UINT64_C(0x10090000)
+
+static uam_status disk_add(uam_machine *m, const uam_board_config *cfg, const char *prefix,
+                           const char *board)
+{
+    bool on;
+    uam_status st = asked(cfg, prefix, "disk", board, &on);
+    if (!on)
+        return st;
+    char stores[UAM_NAME_MAX];
+    snprintf(stores, sizeof(stores), "%s%s", *prefix ? uam_machine_name(m) : "",
+             *prefix ? "." : "");
+    uam_device *dev = test_disk_add(m, stores);
+    if (!dev)
+        return UAM_ERR_INVALID;
+    if ((st = uam_space_map_device(uam_machine_space(m), dev, RV32TEST_DISK_BASE, TEST_DISK_SIZE,
+                                   NULL)) != UAM_OK)
+        return st;
+    return uam_wire_named(m, "disk0:irq", "plic:in27");
+}
+
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
@@ -958,7 +986,8 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
         || (st = kbd_add(w, m, cfg, "", "rv32-test")) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK
         || (st = window_add(m, cfg)) != UAM_OK || (st = slot_add(m, cfg, "", "rv32-test")) != UAM_OK
         || (st = i2c_add(m, cfg, "", "rv32-test")) != UAM_OK
-        || (st = spi_add(m, cfg, "", "rv32-test")) != UAM_OK)
+        || (st = spi_add(m, cfg, "", "rv32-test")) != UAM_OK
+        || (st = disk_add(m, cfg, "", "rv32-test")) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
 }
@@ -974,7 +1003,7 @@ const uam_board test_board_rv32 = {
                    "-o window=1 two windows a register places, and with -o slot=1 a slot "
                    "\"slot0\" for the cards card and card2, and with -o i2c=1 an I2C bus "
                    "\"i2c0\", with -o spi=1 an SPI bus \"spi0\", each with memories and a slot "
-                   "at a position (tests only)",
+                   "at a position, and with -o disk=1 a disk \"disk0\" of two media (tests only)",
     .build = rv32_test_build,
 };
 
@@ -1254,7 +1283,8 @@ const uam_board test_board_rv32_domain = {
  * -o M/kbd=1 places rv32-test's 8042 in machine M, at its addresses, taking the world's
  * input stream "/input" (uam-run --input FILE; one machine can). Its firmware is kbdtest.c.
  * -o M/slot=1 puts rv32-test's slot0, its two cards and its slot control in machine M, and
- * -o M/i2c=1 its I2C bus with what is on it, -o M/spi=1 its SPI bus.
+ * -o M/i2c=1 its I2C bus with what is on it, -o M/spi=1 its SPI bus, -o M/disk=1 its disk, whose media
+ * are M.red and M.blue.
  *
  * "rv32-mips-pair-test": machine rv as a's above, and machine mips, a big-endian MIPS32
  * at 80 MHz (rv at 100 MHz): 1 MiB of RAM at physical 0, the finisher at 0x00100000, the
@@ -1497,7 +1527,8 @@ static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const cha
         || (st = kbd_add(w, m, cfg, prefix, board)) != UAM_OK
         || (st = slot_add(m, cfg, prefix, board)) != UAM_OK
         || (st = i2c_add(m, cfg, prefix, board)) != UAM_OK
-        || (st = spi_add(m, cfg, prefix, board)) != UAM_OK)
+        || (st = spi_add(m, cfg, prefix, board)) != UAM_OK
+        || (st = disk_add(m, cfg, prefix, board)) != UAM_OK)
         return st;
     return pair_image(board, m, h, cfg);
 }

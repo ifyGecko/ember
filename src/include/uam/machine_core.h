@@ -607,6 +607,7 @@ struct uam_machine {
     /* What may be changed in it from outside, its slots and its drives (change.h), in the
      * order made; NULL: none. Last, likewise. */
     struct uam_change *changes;
+    struct uam_drive  *drives;      /* its drives (media.h, media.c), in the order made */
 };
 
 /* Slots (slot.c). Sealing: once every join is carried out, the initial occupants' regions
@@ -630,6 +631,12 @@ static inline bool uam_brick_parked(const uam_brick *b)
 {
     return b->machine->slots && uam_brick_parked_(b);
 }
+/* Drives (media.c). uam_machine_drives_free: after the bricks, whose destroy ops may still
+ * cancel a drive's requests. uam_device_has_media_: whether a drive is dev's.
+ * uam_device_media_waits_: the name of one of dev's with a request waiting, or NULL. */
+void        uam_machine_drives_free(uam_machine *m);
+bool        uam_device_has_media_(const uam_device *dev);
+const char *uam_device_media_waits_(const uam_device *dev);
 /* The slot device `dev` is an occupant of, or NULL. */
 struct uam_slot *uam_slot_of_occupant(const uam_device *dev);
 /* A slot's port ends, for sealing's checks: whether p is an end of a slot's that faces the

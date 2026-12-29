@@ -295,6 +295,8 @@ bool     uam_sched_derive_all(const uam_clock_nodes *nodes, uint64_t hz, uam_clo
  * set): with nodes, a timer's record names its clock (uam_state_put_timer). */
 void     uam_state_writer_set_nodes(struct uam_state_writer *w, const uam_clock_nodes *nodes);
 void     uam_state_reader_set_nodes(struct uam_state_reader *r, const uam_clock_nodes *nodes);
+/* The next word of a record, not taken from it; 0: the record ends before (state.c). */
+uint32_t uam_state_peek_u32_(const struct uam_state_reader *r);
 
 void     uam_sched_init(uam_sched *s, const uint64_t *icount);
 /* The scheduler behind a clock (the machine's: uam_machine_clock). */

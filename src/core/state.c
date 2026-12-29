@@ -303,6 +303,12 @@ uint32_t uam_state_get_u32(uam_state_reader *r) { return (uint32_t)get_le(r, 4);
 uint64_t uam_state_get_u64(uam_state_reader *r) { return get_le(r, 8); }
 bool     uam_state_get_bool(uam_state_reader *r) { return get_le(r, 1) != 0; }
 
+uint32_t uam_state_peek_u32_(const uam_state_reader *r)
+{
+    uam_state_reader at = *r;
+    return !r->err && r->end - r->pos >= 4 ? uam_state_get_u32(&at) : 0;
+}
+
 void uam_state_get_bytes(uam_state_reader *r, void *data, size_t len)
 {
     uint64_t n = get_le(r, 8);
