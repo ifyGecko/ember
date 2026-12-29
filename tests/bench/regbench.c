@@ -31,6 +31,12 @@
  * (tests/unit/regs_mini_uart.h) as a table and as a switch, its LSR+RBR pair and a THR
  * write through the bus, without and with a slot shift (`table` and `hand` rows).
  *
+ * Before the last, the I2C bus (uam/i2c.h; REDESIGN 25.11's bar): a byte of a transaction, each a
+ * command written to the test controller's register (boards/i2c_dev.h) and made inside the
+ * write, over the bus (`bus`, with 1 and with 8 positions taken) and with the same memory built
+ * into the controller (`built-in`); a byte read, one written, and a start, which every target
+ * is offered.
+ *
  * Each measure is a batch whose size is chosen once (doubled until a batch takes 20 ms),
  * then timed --runs times; the best run is printed in nanoseconds per operation, and the
  * spread (worst minus best, in percent of the best) beside it. One line per measure,
@@ -83,6 +89,7 @@
 #include "uam/dev/virtio_net.h"
 #include "uam/regs.h"
 
+#include "../boards/i2c_dev.h"
 #include "../unit/regs_mini_uart.h"
 
 static unsigned    runs = 10;
@@ -1049,6 +1056,71 @@ static void type_pci_cam(void)
     bm_free(&b);
 }
 
+/* ---- the I2C bus -------------------------------------------------------------------------- */
+
+#define I2C_RUN 200u        /* bytes written behind one pointer (the memory takes 240) */
+
+typedef struct i2cb {
+    bm      *b;
+    uint32_t cmd;           /* repeated; WRITE: a new pointer every I2C_RUN bytes */
+} i2cb;
+
+static void i2c_wr(bm *b, uint32_t off, uint32_t v) { bus_wr(b, BASE(0) + off, 4, UAM_ACC_LE, v); }
+
+static uint64_t i2c_n(void *ctx, uint64_t n)
+{
+    const i2cb *x = ctx;
+    const bool wr = x->cmd == TEST_I2C_WRITE;
+    i2c_wr(x->b, TEST_I2CCTL_ADDR, wr || x->cmd == TEST_I2C_START ? 0x50 : 0xD0);
+    i2c_wr(x->b, TEST_I2CCTL_DATA, 0);
+    i2c_wr(x->b, TEST_I2CCTL_CMD, TEST_I2C_START);
+    const uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++) {
+        if (wr && i % I2C_RUN == 0)
+            uam_bus_write(x->b->bus, BASE(0) + TEST_I2CCTL_CMD, 4, UAM_ACC_LE,
+                          TEST_I2C_START | TEST_I2C_WRITE);
+        uam_bus_write(x->b->bus, BASE(0) + TEST_I2CCTL_CMD, 4, UAM_ACC_LE, x->cmd);
+    }
+    return ns_now() - t;
+}
+
+/* targets 0: the memory built into the controller. */
+static void i2c_bus(unsigned targets)
+{
+    static const struct { const char *name; uint32_t cmd; } cmds[] = {
+        { "read a byte", TEST_I2C_READ }, { "write a byte", TEST_I2C_WRITE },
+        { "start", TEST_I2C_START },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    uam_device *c = test_i2cctl_create(b.m, "ctl");
+    if (!c || !uam_i2c_bus_create(b.m, "i2c0", 8)
+        || uam_port_join_named(b.m, "ctl:bus", "i2c0:bus") != UAM_OK)
+        fail("an I2C bus");
+    for (unsigned k = 0; k < (targets ? targets : 1); k++) {
+        char name[8], need[16], offer[16];
+        snprintf(name, sizeof(name), "mem%u", k);
+        snprintf(need, sizeof(need), "i2c0:t%u", k);
+        snprintf(offer, sizeof(offer), "%s:i2c", name);
+        uam_device *t = test_i2cmem_create(b.m, name, (uint8_t)(0x50 + k), 0);
+        if (!t || uam_port_join_named(b.m, need, offer) != UAM_OK)
+            fail("an I2C target");
+        if (!targets)
+            test_i2cctl_builtin(c, t);
+    }
+    bm_map(&b, c, BASE(0), TEST_I2CCTL_SIZE, NULL);
+    bm_seal(&b);
+    i2c_wr(&b, TEST_I2CCTL_TIME, 0);
+    for (unsigned k = 0; k < NB(cmds); k++) {
+        char label[120], how[24] = "built-in";
+        if (targets)
+            snprintf(how, sizeof(how), "bus, %u target%s", targets, targets > 1 ? "s" : "");
+        snprintf(label, sizeof(label), "test,i2c-ctl\ttransfer\t%s\t%s\tbus", cmds[k].name, how);
+        measure(label, i2c_n, &(i2cb){ .b = &b, .cmd = cmds[k].cmd });
+    }
+    bm_free(&b);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -1101,6 +1173,9 @@ int main(int argc, char **argv)
     type_i8259();
     type_i8254();
     type_pci_cam();
+    i2c_bus(0);
+    i2c_bus(1);
+    i2c_bus(8);
     mini_uart(0);
     mini_uart(2);
     return 0;
