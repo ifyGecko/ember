@@ -363,7 +363,8 @@ T-state whose change the sample sees).
   reservation is cleared.
 - A reservation is not snooped. With several processors it is dropped at the end of each
   scheduling slice, so a store-conditional may always fail; stores from devices do not clear
-  it. The ISA's exception and interrupt entry and return clear it.
+  it, unless the device says so (`uam_space_break_reservations`, `uam/space.h`). The ISA's
+  exception and interrupt entry and return clear it.
 
 Guest conventions differ (RISC-V `sc` writes 0 on success). Lifters invert as needed.
 
