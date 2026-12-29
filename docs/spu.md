@@ -127,6 +127,29 @@ An SPU reaches another's mailboxes and signals with a transfer of 4 bytes to suc
 (`sndsig`, or a put). A proxy command may be given from inside a transfer. Local stores appear
 in main storage with `uam_space_map_shared`.
 
+## A main processor and its SPUs
+
+`tests/boards/ppc64_spu_test.c` (`ppc64-spu-test`, of ember's tests) is a machine of 64-bit
+PowerPC harts and up to eight SPUs, with all of the table above in one device, and
+`tests/firmware-ppc64-spu/joined.c` a program for it: SPUs loaded by proxy commands or through
+the mapping, parallel work, mailboxes and signals, one line counted in by both kinds of
+processor, every interrupt, stop, restart and single steps. What to know for such a board:
+
+- **One machine.** The harts share memory, so they belong to one machine, and the threaded runner
+  gives a machine one host thread: `uam-run --threads` refuses a board of one machine. It runs
+  two such machines on two threads.
+- **Atomic updates** work between `getllar`/`putllc` and a main processor's reservation at the
+  addresses of main storage. A local store's mapping there is no place for them: the CBEA has
+  software map it caching-inhibited and not coherent with the SPU's own accesses (3.2.1.1), and
+  leaves the atomic commands undefined on such storage (7.8). A main processor's reservation
+  ends with its turn, so `--quantum 1` lets none succeed, here as on `ppc64-ref`.
+- **Names.** pcs of different harts are in different programs: give `--break`, `--log-pc`,
+  `--fuzz-begin`, `--fuzz-crash-pc` and `--cov-range` their `hart=`. Block coverage of all harts
+  counts equal pcs in one place, and a fuzz verdict `crash-fault pc=` does not say whose pc it
+  is.
+- **gdb** gets a stub per architecture, at PORT and PORT+1; the machine runs while both clients
+  let it.
+
 ## Tools
 
 - **gdb** knows no SPU. The stub serves a description of `r0` to `r127` (128 bits), `pc`, `srr0`,
