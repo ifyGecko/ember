@@ -325,12 +325,15 @@ deterministic. One machine's console at most is on stdio (the process has one st
 where it enters its machine, as a timer of that machine's clock, and closes with every
 machine's state digest, the world's, and the bound of the last run; `--replay FILE` runs the
 world again from the log, on the turn runner or with `--threads`, reading no live input,
-and says whether the digests agree (`uam/record.h`; the guide is [`record.md`](record.md)). Two rules keep
+and says whether the digests agree (`uam/record.h`; the guide is [`record.md`](record.md)). Three rules keep
 a recording and its replay alike where host input meets the turns: a machine woken by
 host input after waiting with nothing armed skips no further than the earliest time a
-message could still reach it, and at the end of a bounded run a machine taking a recorded
-stream that waits parked is run on, waiting, to the bound, as the replay (its next entry
-armed) runs it. A replay on threads that ends by a machine's stop with others ahead of it
+message could still reach it; one woken by a message or a cross wire's change waits on the
+same way, up to that change's tick, before its run may look at the host; and at the end of a
+bounded run a machine taking a recorded stream that waits parked is run on, waiting, to the
+bound, as the replay (its next entry armed) runs it. The host is not looked at while a machine
+is run on so: what it read would enter where the machine slept, behind the others. A machine
+with a slot, on a host loop, is woken by the same rules without a recorder too. A replay on threads that ends by a machine's stop with others ahead of it
 (the stop is not where host timing left them, see [`threads.md`](threads.md)) compares no
 digests and keeps the run's exit status; bound it in world time (`--max-time`) for digests.
 

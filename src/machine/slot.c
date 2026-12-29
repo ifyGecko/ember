@@ -78,6 +78,9 @@ struct uam_slot {
     bool          pending;      /* a request stands: for `want`, at the timer's tick */
     uint32_t      want;
     uam_timer     t;
+    uint32_t      in_want;      /* a change from outside not entered yet, for this occupant: */
+    uam_timer     in_t;         /* ... entered by this timer (a host's: in no snapshot) */
+    bool          in_waits;     /* ... or, not armed, once the world wakes the machine */
     uam_signal    present;
     slot_line   **line;
     uint32_t      n_lines;
@@ -312,6 +315,49 @@ static void slot_fire(void *ctx)
     change(s, s->want);
 }
 
+/* ---- changes from outside ------------------------------------------------------------------ */
+
+/* The change asked for from outside enters: the last thing of its tick, as live input under a
+ * recorder does; under one it is written to the log. */
+static void in_fire(void *ctx)
+{
+    uam_slot *s = ctx;
+    const uint32_t want = s->in_want;
+    const uint64_t at = s->in_t.when;
+    change(s, want);
+    if (s->m->world->rec)
+        uam_record_change_(s, at, want);
+}
+
+void uam_slot_enter_(uam_slot *s, uint32_t k) { change(s, k); }
+
+void uam_slot_forget_asked_(uam_slot *s)
+{
+    uam_clock_cancel(&s->m->clock, &s->in_t);
+    s->in_waits = false;
+}
+
+static void in_arm(uam_slot *s)
+{
+    s->in_waits = false;
+    uam_clock_arm(&s->m->clock, &s->in_t, uam_clock_now(&s->m->clock) + 1);
+}
+
+bool uam_machine_slots_wait_(const uam_machine *m)
+{
+    for (uint32_t i = 0; i < m->n_slots; i++)
+        if (m->slots[i]->in_waits)
+            return true;
+    return false;
+}
+
+void uam_machine_slots_woken_(uam_machine *m)
+{
+    for (uint32_t i = 0; i < m->n_slots; i++)
+        if (m->slots[i]->in_waits)
+            in_arm(m->slots[i]);
+}
+
 /* ---- the slot's brick --------------------------------------------------------------------- */
 
 static bool overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn)
@@ -435,6 +481,7 @@ static void slot_save(uam_brick *b, uam_state_writer *w)
 static void slot_restore(uam_brick *b, uam_state_reader *r)
 {
     uam_slot *s = uam_device_slot(uam_device_of(b));
+    uam_slot_forget_asked_(s);   /* asked of the run that is undone */
     uam_state_expect_u32(r, s->n_occ, "occupants");
     /* the snapshot's places are the regions away from where sealing left them */
     uam_state_expect_u32(r, s->initial, "initial occupant");
@@ -475,6 +522,11 @@ static void slot_describe(uam_brick *b, void (*line)(void *ctx, const char *text
                  (unsigned long long)s->t.when);
         line(ctx, t);
     }
+    if (s->in_waits || s->in_t.armed) {
+        snprintf(t, sizeof(t), "from outside, not entered yet: %s",
+                 s->in_want ? s->occ[s->in_want - 1]->brick.name : "take out");
+        line(ctx, t);
+    }
     for (uint32_t k = 0; k < s->n_occ; k++) {
         snprintf(t, sizeof(t), "occupant %u: %s (%s)%s", (unsigned)k + 1, s->occ[k]->brick.name,
                  s->occ[k]->brick.type->type, s->in == k + 1 ? "" : ", parked");
@@ -487,6 +539,7 @@ static void slot_destroy(uam_brick *b)
 {
     uam_slot *s = uam_device_slot(uam_device_of(b));
     uam_clock_cancel(&s->m->clock, &s->t);
+    uam_slot_forget_asked_(s);
     s->in = 0;
 }
 
@@ -561,6 +614,9 @@ uam_slot *uam_slot_add(uam_machine *m, const char *name)
     s->d = d;
     s->m = m;
     uam_timer_init(&s->t, slot_fire, s);
+    uam_timer_init(&s->in_t, in_fire, s);
+    s->in_t.host = true;   /* input: no snapshot holds it, no other timer's rank counts it */
+    s->in_t.order = UAM_TIMER_ORDER_INPUT;
     uam_line_out(&d->dev.brick, "present", &s->present);
     m->slots[m->n_slots++] = s;
     return s;
@@ -953,6 +1009,53 @@ uam_status uam_slot_request(uam_slot *s, uam_device *dev, uint64_t when)
     uam_machine_touch_(s->m);
     uam_clock_arm(c, &s->t, when > now ? when : now + 1);
     return UAM_OK;
+}
+
+uam_status uam_slot_change(uam_slot *s, uam_device *dev)
+{
+    if (!s)
+        return UAM_ERR_INVALID;
+    uam_machine *m = s->m;
+    uam_world *w = m->world;
+    if (!uam_world_sealed(w)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: a change before the world is sealed "
+                "(uam_slot_initial says what is in at power-on)", slot_name(s));
+        return UAM_ERR_INVALID;
+    }
+    const uint32_t k = dev ? occupant(s, dev) : 0;
+    if (dev && !k)
+        return UAM_ERR_INVALID;
+    if (w->runner && w->runner->thr) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: a change from outside on threads is refused, as "
+                "live input is (REDESIGN 25.9: the turn runner takes it)", slot_name(s));
+        return UAM_ERR_ILLEGAL;
+    }
+    char why[200];
+    if (w->rec && uam_record_no_input_(m, why, sizeof(why))) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: a change from outside is refused: %s",
+                slot_name(s), why);
+        return UAM_ERR_ILLEGAL;
+    }
+    s->in_want = k;
+    uam_machine_touch_(m);   /* a restore drops it, so it must reach this machine */
+    if (w->n > 1)
+        m->run.host_input = true;   /* as a console's: its idle, or the world's runner, looks */
+    if (uam_world_machine_parked_(m))
+        s->in_waits = true;   /* its time stands behind the others': woken first */
+    else if (!s->in_t.armed)
+        in_arm(s);
+    return UAM_OK;
+}
+
+bool uam_slot_asked(const uam_slot *s, uam_device **dev, uint64_t *when)
+{
+    if (!s || (!s->in_waits && !s->in_t.armed))
+        return false;
+    if (dev)
+        *dev = s->in_want ? s->occ[s->in_want - 1] : NULL;
+    if (when)
+        *when = s->in_waits ? UINT64_MAX : s->in_t.when;
+    return true;
 }
 
 uam_device *uam_slot_now(const uam_slot *s) { return s && s->in ? s->occ[s->in - 1] : NULL; }

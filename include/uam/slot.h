@@ -54,12 +54,23 @@
  * is sealed has its seal op called as any brick and its `detach` op after it, and no reset
  * until it is put in.
  *
+ * From outside the run: a person, a tool, the host program (uam_slot_change). Such a change is
+ * input, and enters as live input does under a recorder (record.h): at the tick after the one
+ * it was asked for at, from a timer of the class UAM_TIMER_ORDER_INPUT, the last thing of its
+ * tick, whether the run is recorded or not. A recorder writes it to its log, and a replay
+ * makes it at the same tick. It leaves a request of the run's that stands as it is: that one
+ * is still made, at its own tick. On a machine asleep in a world of several, which the others
+ * may have run past, it enters the tick after the time the machine is woken at, as its
+ * console's input does (world.h).
+ *
  * Snapshots (format 6, unchanged). The slot's record holds which occupant is in, the request
  * that stands with its timer, and the levels of its lines; every occupant saves its own
  * record, parked or not; the regions' places are the space's (snapshot.h). A restore puts
  * the occupancy back whatever is in the slot then, calling no line's sink, no reset and no
  * `detach`: each brick restores its own state. What is in at power-on is the machine's
- * configuration: a machine sealed with another initial occupant refuses the snapshot.
+ * configuration: a machine sealed with another initial occupant refuses the snapshot. A
+ * change from outside that has not entered yet is in no snapshot, as input not read yet is
+ * not, and a restore of the machine drops it.
  *
  * What an occupant may be: a device of the slot's machine, one with cross wires (wire.h)
  * included. Not a remote window (an edge of the world's time), not a slot. Its type has a
@@ -152,6 +163,23 @@ uam_status  uam_slot_port_to(uam_slot *s, const char *end, uam_device *dev, cons
  * is not this call's: it would be in no log.)
  */
 uam_status  uam_slot_request(uam_slot *s, uam_device *dev, uint64_t when);
+
+/*
+ * From outside the run (a person, a tool, the host program), on the thread that runs the
+ * world, between runs or at a host poll (a host loop's tick or descriptor, a monitor's
+ * command): put dev in, or NULL: take out what is in, at the next tick, as input (above). One
+ * asked for before the last has entered takes its place. A world of several machines makes it
+ * in its own runs (uam_world_run), not in one of the machine alone.
+ *
+ * UAM_ERR_INVALID, logged: the world is not sealed, or dev is not an occupant.
+ * UAM_ERR_ILLEGAL, logged: while a replay follows its log on the slot's machine (record.h; one
+ * that diverged takes it again), after a recorder was told to stop its input, or on a world
+ * whose runner is the threaded one, which takes no live input.
+ */
+uam_status  uam_slot_change(uam_slot *s, uam_device *dev);
+/* Whether a change from outside was asked for and has not entered, and then what it puts in
+ * (*dev; NULL: takes out) and when (UINT64_MAX: once the world has woken the machine). */
+bool        uam_slot_asked(const uam_slot *s, uam_device **dev, uint64_t *when);
 
 /* What is in: NULL if the slot is empty. */
 uam_device *uam_slot_now(const uam_slot *s);

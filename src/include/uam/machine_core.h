@@ -604,6 +604,16 @@ struct uam_machine {
 uam_status uam_machine_slots_connect(uam_machine *m);
 void       uam_machine_slots_park(uam_machine *m);
 void       uam_machine_slots_free(uam_machine *m);
+/* Changes from outside (uam_slot_change). uam_slot_enter_: the replayer's, occupant k (0:
+ * none) in now, from its timer. uam_slot_forget_asked_: one not entered yet is dropped.
+ * uam_machine_slots_wait_: whether one waits for the world's runner to wake the machine
+ * (uam_world_machine_parked_: it waits, and others may have run past it); the runner then
+ * brings its clock up and calls uam_machine_slots_woken_, which arms them. */
+void uam_slot_enter_(struct uam_slot *s, uint32_t k);
+void uam_slot_forget_asked_(struct uam_slot *s);
+bool uam_machine_slots_wait_(const uam_machine *m);
+void uam_machine_slots_woken_(uam_machine *m);
+bool uam_world_machine_parked_(const uam_machine *m);
 /* Whether b, a brick of a machine that has slots, is an occupant out of its slot: no reset
  * reaches it. */
 bool       uam_brick_parked_(const uam_brick *b);
@@ -748,7 +758,10 @@ static inline bool uam_gate_reads_(const uam_backend *b)
  * uam_record_save_ writes machine m's places ("replay/STREAM"); a restore of m calls
  * uam_record_restore_begin_, uam_record_place_ for each such record, uam_record_restored_
  * when it succeeded; a restore of the world (or of its machine) is bracketed by
- * uam_record_before_restore_ (after every check passed) and uam_record_after_restore_. */
+ * uam_record_before_restore_ (after every check passed) and uam_record_after_restore_.
+ * uam_record_change_: slot s's change from outside entered at tick `time` (occupant k; 0:
+ * out): a recorder's entry. uam_record_no_input_: why machine m takes no such change now (a
+ * replay follows its log there, a recorder stopped its input), in why[n]; false: it does. */
 void        uam_world_records_free(uam_world *w);
 bool        uam_record_replays_(const uam_backend *b);
 bool        uam_record_takes_(const uam_world *w, const uam_machine *m);
@@ -758,6 +771,9 @@ void        uam_record_place_(uam_machine *m, const char *name, uam_state_reader
 void        uam_record_restored_(uam_machine *m);
 void        uam_record_before_restore_(uam_world *w);
 void        uam_record_after_restore_(uam_world *w);
+struct uam_slot;
+void        uam_record_change_(struct uam_slot *s, uint64_t time, uint32_t k);
+bool        uam_record_no_input_(const uam_machine *m, char *why, size_t n);
 /* World time (world.h): tick `now` of a clock of `hz` in world units (`unit` a second),
  * rounding down; a world time in the clock's ticks, rounding up (UINT64_MAX for
  * UAM_LINK_NEVER). per_tick: world units a tick where that is whole, else 0. As a link node

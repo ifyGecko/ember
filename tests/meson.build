@@ -201,6 +201,8 @@ uam_test_run = executable('uam-test-run',
 # The library needs no libm; a few tests compare against the host's own arithmetic with it.
 m_dep = cc.find_library('m', required: false)
 core_dep = declare_dependency(include_directories: core_inc, dependencies: [uam_dep, m_dep])
+# What a unit test takes besides its own file: the test cards of boards/card.c.
+unit_srcs = { 'record': ['boards/card.c'] }
 foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'fuzz',
              'mutate', 'oracles', 'smp', 'ppc', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
              'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link', 'xlate', 'bricks',
@@ -210,7 +212,8 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
              'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80',
              'cycles_6502', 'cycles_pic', 'record', 'video', 'bus_offsets', 'code_pages', 'reg_key', 'slot']
   # (test_record replays the logs of older formats kept in unit/record-logs)
-  test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep,
+  test(n, executable('test_' + n, ['unit/test_' + n + '.c'] + unit_srcs.get(n, []),
+      dependencies: core_dep,
       c_args: n == 'record' ? ['-DRECORD_LOGS="' + src_root / 'tests/unit/record-logs' + '"'] : []),
     suite: 'unit', kwargs: std)
 endforeach

@@ -8,7 +8,10 @@
  * restored across a change either way, into the machine and into a fresh one, whole and
  * partial (uam_world_snapshot_restore_changed), and refused by a machine sealed with another
  * occupant in; a parked occupant's record standing still
- * over a run; slots behind slots.
+ * over a run; slots behind slots. A change from outside (uam_slot_change), without a recorder
+ * (test_record.c has it with one): its tick, last of all that is due there; one asked for
+ * before the last entered; beside a request that stands; in no snapshot, and dropped by a
+ * restore, a partial one too; on a machine asleep in a world, woken for it; what refuses it.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -797,6 +800,106 @@ static void test_parked_still(void)
     uam_world_free(r.w);
 }
 
+/* ---- changes from outside ----------------------------------------------------------------------- */
+
+/* The change asked for of s: dev, at tick `when`. */
+static bool asked_is(const uam_slot *s, const uam_device *dev, uint64_t when)
+{
+    uam_device *d = NULL;
+    uint64_t t = 0;
+    return uam_slot_asked(s, &d, &t) && d == dev && t == when;
+}
+
+static void test_outside(void)
+{
+    rig r = rig_new(1, 40);
+    uam_device *a = &r.a->dev, *b = &r.b->dev;
+    run(&r, 100);
+    const uint64_t at = digest(&r);
+    uam_snapshot *s = NULL;
+    CHECK(uam_slot_change(r.s, b) == UAM_OK && asked_is(r.s, b, now(&r) + 1), "asked for b");
+    check_in(&r, 1, "not entered");
+    CHECK(digest(&r) == at && uam_snapshot_take(r.m, &s) == UAM_OK, "in no snapshot");
+    run(&r, 2);
+    check_in(&r, 2, "entered at the next tick");
+    CHECK(!uam_slot_asked(r.s, NULL, NULL), "entered");
+
+    /* Two before the tick: the later; the tick is the first's. */
+    CHECK(uam_slot_change(r.s, a) == UAM_OK && uam_slot_change(r.s, NULL) == UAM_OK
+          && asked_is(r.s, NULL, now(&r) + 1), "the last asked for counts");
+    events[0] = 0;
+    run(&r, 2);
+    check_in(&r, 0, "taken out");
+    CHECK(!strstr(events, "a."), "a was never in: %s", events);
+
+    /* The run's requests: one for the same tick is made first, a later one still made. */
+    uam_slot_request(r.s, a, now(&r) + 1);
+    CHECK(uam_slot_change(r.s, b) == UAM_OK, "asked for");
+    events[0] = 0;
+    run(&r, 2);
+    check_in(&r, 2, "the request first, then the change");
+    CHECK(strstr(events, "a.reset"), "a was in between: %s", events);
+    uam_slot_request(r.s, a, now(&r) + 30);
+    CHECK(uam_slot_change(r.s, NULL) == UAM_OK, "asked for");
+    run(&r, 10);
+    check_in(&r, 0, "the change, the request to come");
+    run(&r, 25);
+    check_in(&r, 1, "the request made");
+
+    /* A restore drops it. */
+    CHECK(uam_slot_change(r.s, b) == UAM_OK && uam_snapshot_restore(r.m, s) == UAM_OK
+          && !uam_slot_asked(r.s, NULL, NULL), "dropped by a restore");
+    run(&r, 5);
+    check_in(&r, 1, "never entered");
+    CHECK(uam_slot_change(r.s, b) == UAM_OK, "asked for after it");
+    run(&r, 2);
+    check_in(&r, 2, "after the restore");
+    uam_snapshot_free(s);
+
+    rig o = rig_new(1, 0);
+    REFUSED(uam_slot_change(r.s, &o.a->dev) != UAM_ERR_INVALID, "a is not one of its occupants (a, b)");
+    CHECK(uam_slot_change(NULL, a) == UAM_ERR_INVALID, "no slot");
+    uam_world_free(o.w);
+    uam_world_free(r.w);
+    r = rig_add(uam_world_new(), "main", 1, 0, 0);
+    REFUSED(uam_slot_change(r.s, NULL) != UAM_ERR_INVALID, "a change before the world is sealed");
+    uam_world_free(r.w);
+}
+
+/* A partial restore of a world finds the machine a change was only asked of; on threads there
+ * is none. */
+static void test_outside_world(void)
+{
+    uam_world *w = uam_world_new();
+    rig x = rig_add(w, "x", 1, 40, 0), y = rig_add(w, "y", 2, 40, 0);
+    CHECK(uam_clock_set_hz(uam_machine_clock(x.m), 1000000) == UAM_OK
+          && uam_clock_set_hz(uam_machine_clock(y.m), 1000000) == UAM_OK
+          && uam_world_seal(w) == UAM_OK, "sealed");
+    CHECK(!uam_world_run(w, uam_machine_world_span(x.m, 50)), "a run");
+    uam_world_snapshot *ws = NULL;
+    CHECK(uam_world_snapshot_take(w, &ws) == UAM_OK, "a world snapshot");
+    unsigned n = 9;
+    CHECK(uam_slot_change(x.s, &x.b->dev) == UAM_OK, "asked of x");
+    CHECK(uam_world_snapshot_restore_changed(w, ws, &n) == UAM_OK && n == 1
+          && !uam_slot_asked(x.s, NULL, NULL), "dropped: %u machines restored", n);
+    CHECK(uam_slot_change(y.s, NULL) == UAM_OK, "asked of y");
+    CHECK(!uam_world_run(w, uam_machine_world_span(x.m, 100)), "a run");
+    check_in(&x, 1, "x");
+    check_in(&y, 0, "y");
+    uam_world_snapshot_free(ws);
+    uam_world_free(w);
+
+    w = uam_world_new();
+    x = rig_add(w, "x", 1, 40, 0), y = rig_add(w, "y", 2, 40, 0);
+    uam_clock_set_hz(uam_machine_clock(x.m), 1000000);
+    uam_clock_set_hz(uam_machine_clock(y.m), 1000000);
+    CHECK(uam_world_add_threaded_runner(w, "runner", NULL) && uam_world_seal(w) == UAM_OK,
+          "on threads");
+    REFUSED(uam_slot_change(x.s, NULL) != UAM_ERR_ILLEGAL,
+            "slot0: a change from outside on threads is refused, as live input is");
+    uam_world_free(w);
+}
+
 int main(void)
 {
     uam_log_set_threshold(UAM_LOG_WARN);
@@ -809,6 +912,8 @@ int main(void)
     test_snapshot();
     test_partial();
     test_parked_still();
+    test_outside();
+    test_outside_world();
     printf("test_slot: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

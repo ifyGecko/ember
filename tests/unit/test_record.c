@@ -27,14 +27,24 @@
  * source, an input stream (uam/input.h) whose events the first machine's port takes two at
  * a time, as the program reads its status, and two of two harts in rounds on their cost
  * tables whose recording and replays are each cut once more before every pause point,
- * where host timing has them. Refusals: a log not read, the
+ * where host timing has them.
+ *
+ * Changes from outside (uam_slot_change; stage S3): opts.slot gives each machine a slot with
+ * two cards, one running by itself, whose memory the program reads, and a HAND that asks for
+ * a change of any of them at host polls the host's clock picks (inside another machine's turn
+ * and while one sleeps included), twice over at times, and between runs. Every configuration
+ * above records and replays with it, on several harts, a bus-timed hart, a world, threads, from
+ * snapshots in the middle. Apart from the hand: the tick a change enters, with a recorder and
+ * without one; one asked for and not entered in no snapshot, dropped by a restore, its time
+ * pending in the log; what refuses one; the log's own checks on a log the recorder wrote.
+ * Refusals: a log not read, the
  * world's brick list, start or script, a tool's write while recording, a write during a
  * replay ends it as diverged, recording on threads.
  *
  * The log's formats: logs of formats 1, 2 and 3, written by the embers that wrote them and kept
  * in unit/record-logs, replayed to their digests; a log of format 4 with a source and an entry
- * of every kind, put together here byte by byte (nothing records slots, drives or link nodes
- * yet), read whole and refused at begin by the source's name; every field that can be wrong
+ * of every kind, put together here byte by byte (nothing records drives or link nodes yet),
+ * read whole and refused at begin by the source's name; every field that can be wrong
  * wrong, every prefix and every byte changed, refused or read, never worse. Stores: the log
  * names those a device took, a replay on others is refused, a store that writes through
  * refuses a recording and a replay.
@@ -55,7 +65,10 @@
 #include "uam/monitor.h"
 #include "uam/netdev.h"
 #include "uam/record.h"
+#include "uam/slot.h"
 #include "uam/snapshot.h"
+
+#include "../boards/card.h"
 
 static int n_checks, n_failed;
 static const char *where = "";
@@ -456,6 +469,19 @@ static const uint8_t sleeper_irq[] = {
     0x85, 0x16,         /* 051E STA $16 */
     0x40,               /* 0520 RTI */
 };
+/* With a slot the program goes on here before it begins again: at 0x0440 what the card in it
+ * wrote to its memory last ($CFFC) into $18, its id ($B000) into $19. */
+static const uint8_t slot_part[] = {
+    0xAD, 0xFC, 0xCF,   /* 0440 LDA $CFFC */
+    0x18,               /* 0443 CLC */
+    0x65, 0x18,         /* 0444 ADC $18 */
+    0x85, 0x18,         /* 0446 STA $18 */
+    0xAD, 0x00, 0xB0,   /* 0448 LDA $B000 */
+    0x18,               /* 044B CLC */
+    0x65, 0x19,         /* 044C ADC $19 */
+    0x85, 0x19,         /* 044E STA $19 */
+    0x4C, 0x00, 0x04,   /* 0450 JMP 0400 */
+};
 static const uint8_t vectors[] = { 0x00, 0x04, 0x00, 0x05 };   /* FFFC reset, FFFE irq */
 
 typedef enum { CLOCK_INSN, CLOCK_UNIT, CLOCK_CYCLE } clock_kind;
@@ -468,8 +494,42 @@ typedef enum { SHAPE_ONE, SHAPE_HARTS, SHAPE_PAIR, SHAPE_SLEEPER } shape_kind;
 static const char *const shape_name[] = { "one hart", "two harts in rounds",
                                           "a world of two", "a world of two, one asleep" };
 
+static FILE *log_file;
+static int   saved_stderr;
+
+/* What is logged from here on (up to `lvl`) goes to a file; log_release gives it. */
+static void log_capture(uam_log_level lvl)
+{
+    fflush(stderr);
+    log_file = tmpfile();
+    saved_stderr = dup(2);
+    dup2(fileno(log_file), 2);
+    uam_log_set_threshold(lvl);
+}
+
+static const char *log_release(void)
+{
+    static char buf[4096];
+    fflush(stderr);
+    uam_log_set_threshold(UAM_LOG_ERROR);
+    dup2(saved_stderr, 2);
+    close(saved_stderr);
+    rewind(log_file);
+    const size_t n = fread(buf, 1, sizeof(buf) - 1, log_file);
+    buf[n] = 0;
+    fclose(log_file);
+    return buf;
+}
+
+struct rig;
+static void hand_tick(void *ctx);
+
 typedef struct rig {
     uam_world   *w;
+    uam_slot    *slot[2];   /* opts.slot */
+    bool         hand;      /* asks for changes of them from outside */
+    bool         pester;    /* at every poll, of the last */
+    gen          hg;
     unsigned     nm;
     bool         cut;       /* opts.cut */
     uam_machine *m[2];
@@ -493,6 +553,11 @@ typedef struct opts {
     bool        input;       /* a live input stream too, taken by the first machine's port */
     const char *disk;        /* a store "disk" of this image, taken by the port */
     unsigned    disk_flags;  /* UAM_BLK_* */
+    bool        slot;        /* a slot in each machine */
+    bool        shuffled;    /* ... whose occupants are declared the other way round */
+    bool        still;       /* ... that no hand changes */
+    bool        pester;      /* ... of the last machine, changed at every poll of the host */
+    bool        timed;       /* one hart, its bus timed (CLOCK_CYCLE) */
     bool        cut;         /* each run cut once more before each pause point, where host
                               * timing has it (run_to) */
     place_kind  place;
@@ -505,13 +570,39 @@ static uam_replayer *g_rep;
 static const uint64_t HZ = 1000000;
 static const uint64_t CROSS_PS = 40000000;   /* 40 ticks of a machine */
 
+#define SLOT_BASE 0xB000u
+
+/* A slot at SLOT_BASE: "card", which counts by itself into its memory every 977 ticks, and
+ * "card2", which arms nothing (a machine asleep with it in has no timer), in at power-on. */
+static uam_slot *slot_make(uam_machine *m, uam_space *sp, bool shuffled)
+{
+    uam_slot *s = uam_slot_add(m, "slot0");
+    uam_device *c[2] = { test_card_create(m, "card", 1), test_card_create(m, "card2", 2) };
+    CHECK(s && c[0] && c[1], "the slot and its cards");
+    test_card_autorun(c[0], 977);
+    for (unsigned k = 0; k < 2; k++) {
+        uam_device *d = c[k ^ shuffled];
+        const char *ram = k ^ shuffled ? "card2-ram" : "card-ram";
+        test_card_memory(d, sp, SLOT_BASE + TEST_CARD_RAM_SIZE);
+        CHECK(uam_space_map_ram_ex(sp, ram, SLOT_BASE + TEST_CARD_RAM_SIZE, TEST_CARD_RAM_SIZE,
+                                   &(uam_map_attrs){ .disabled = true }, NULL) == UAM_OK
+              && uam_slot_occupant(s, d) == UAM_OK
+              && uam_slot_map(s, d, sp, SLOT_BASE, TEST_CARD_SIZE, NULL) == UAM_OK
+              && uam_slot_region(s, d, sp, ram) == UAM_OK, "an occupant");
+    }
+    CHECK(uam_slot_initial(s, c[1]) == UAM_OK, "what is in");
+    return s;
+}
+
 static void machine_make(rig *g, unsigned i, const opts *o)
 {
     const bool sleeper_m = o->shape == SHAPE_SLEEPER && i == 1;
     uam_machine *m = g->m[i] = uam_machine_new(g->w, g->nm == 1 ? "main" : i ? "b" : "a");
     const unsigned nh = o->shape == SHAPE_HARTS ? 2 : 1;
     uam_space *sp = uam_machine_space(m);
-    CHECK(uam_space_map_ram(sp, "ram", 0, 0xD000) == UAM_OK, "ram");
+    /* (below a slot's card: what the program reads with none in) */
+    CHECK(uam_space_map_ram_ex(sp, "ram", 0, 0xD000, &(uam_map_attrs){ .prio = o->slot ? -1 : 0 },
+                               NULL) == UAM_OK, "ram");
     CHECK(uam_space_map_ram(sp, "high", 0xE000, 0x2000) == UAM_OK, "high ram");
     uam_clock *root = uam_machine_clock(m);
     if (o->k != CLOCK_INSN || g->nm > 1)
@@ -527,6 +618,8 @@ static void machine_make(rig *g, unsigned i, const opts *o)
             uam_clock *hc = uam_cycle_clock(m, cname, root, 1, 1);
             CHECK(hc && uam_hart_set_clock(hart, hc) == UAM_OK, "the hart on a cycle clock");
             CHECK(uam_hart_set_unit_cost(hart, o->k == CLOCK_UNIT) == UAM_OK, "unit cost");
+            if (o->timed)
+                CHECK(uam_hart_set_bus_timing(hart, true) == UAM_OK, "the bus timed");
         }
     }
     char tty[8];
@@ -561,6 +654,8 @@ static void machine_make(rig *g, unsigned i, const opts *o)
         uam_blockdev *bd = uam_blockdev_open_file(g->w, "disk", o->disk, 512, o->disk_flags);
         CHECK(bd && uam_backend_take(&bd->backend, &p->dev.brick) == UAM_OK, "the disk");
     }
+    if (o->slot)
+        g->slot[i] = slot_make(m, sp, o->shuffled);
     if (o->extra && i == 0)
         CHECK(uam_device_new(m, "extra", sizeof(port), &port_ops) != NULL, "the extra");
     uam_machine_set_reset_pc(m, 0x0400);
@@ -579,7 +674,9 @@ static bool rig_make(rig *g, const opts *o)
     g->w = uam_world_new();
     g->nm = o->shape >= SHAPE_PAIR ? 2 : 1;
     if (o->shape == SHAPE_SLEEPER) {
-        CHECK(pipe(g->pipe) == 0 && write(g->pipe[1], "x", 1) == 1, "the sleeper's descriptor");
+        /* (with a slot it stays quiet: the machine then parks, and a change wakes it) */
+        CHECK(pipe(g->pipe) == 0 && (o->slot || write(g->pipe[1], "x", 1) == 1),
+              "the sleeper's descriptor");
     }
     for (unsigned i = 0; i < g->nm; i++)
         machine_make(g, i, o);
@@ -609,6 +706,11 @@ static bool rig_make(rig *g, const opts *o)
             uam_bus_load_bytes(bus, 0x0500, sleeper_irq, sizeof(sleeper_irq));
         } else {
             uam_bus_load_bytes(bus, 0x0400, program, sizeof(program));
+            if (o->slot) {
+                const uint8_t on = 0x40;   /* the last JMP: 0440 */
+                uam_bus_load_bytes(bus, 0x0400 + sizeof(program) - 2, &on, 1);
+                uam_bus_load_bytes(bus, 0x0440, slot_part, sizeof(slot_part));
+            }
         }
         uam_bus_load_bytes(bus, 0xFFFC, vectors, sizeof(vectors));
         CHECK(uam_machine_reset(g->m[i], 0x0400) == UAM_OK, "reset");
@@ -623,8 +725,38 @@ static bool rig_make(rig *g, const opts *o)
         for (unsigned i = 0; i < g->nm; i++)
             CHECK(uam_host_add_chardev(g->host, &g->cd[i]->cd) == UAM_OK, "a chardev");
         CHECK(uam_host_attach(g->host, g->w) == UAM_OK, "the host loop attached");
+        if (o->slot && !o->still && o->place == PLACE_RECORDER) {
+            g->hand = true;
+            g->pester = o->pester;
+            gen_seed(&g->hg, 7);
+            CHECK(uam_host_add_tick(g->host, hand_tick, g) >= 0, "the hand");
+        }
     }
     return true;
+}
+
+/* A change of some slot of the world, or two of which the later counts. */
+static void hand_asks(rig *g)
+{
+    for (unsigned n = 1 + rng_next(&g->hg.rng) % 2; n; n--) {
+        uam_slot *s = g->slot[rng_next(&g->hg.rng) % g->nm];
+        const unsigned k = (unsigned)(rng_next(&g->hg.rng) % 3);
+        CHECK(uam_slot_change(s, k ? uam_slot_occupant_at(s, k - 1) : NULL) == UAM_OK,
+              "a change asked for");
+    }
+    g->hg.given++;
+}
+
+static void hand_tick(void *ctx)
+{
+    rig *g = ctx;
+    if (g->hand && g->pester) {   /* (the quiet card or none: the machine can park) */
+        uam_slot *s = g->slot[g->nm - 1];
+        CHECK(uam_slot_change(s, ++g->hg.given & 1 ? uam_slot_find(s, "card2") : NULL)
+              == UAM_OK, "a change asked for");
+    } else if (g->hand && gen_gives(&g->hg)) {
+        hand_asks(g);
+    }
 }
 
 static void rig_free(rig *g)
@@ -684,6 +816,8 @@ static void run_until(rig *g, uint64_t t)
  * hart inside its turn, end alike however they are cut, REDESIGN 19.9). */
 static uint64_t run_to(rig *g, unsigned i)
 {
+    if (g->hand && host_ns() >> 6 & 1)
+        hand_asks(g);   /* between two runs */
     if (g->cut) {
         const uint64_t from = i ? pause_at[i - 1] : 0, span = pause_at[i] - from;
         run_until(g, from + 1 + (host_ns() >> 4) % (span - 1));
@@ -695,6 +829,13 @@ static uint64_t run_to(rig *g, unsigned i)
     } else {
         const bool ended = uam_world_run(g->w, uam_machine_world_span(g->m[0], pause_at[i]));
         CHECK(!ended, "pause %u: the world's run ended before its bound", i);
+    }
+    /* A change that waits for its machine to be woken: the machine is asleep, and marked. */
+    for (unsigned k = 0; g->hand && k < g->nm; k++) {
+        uint64_t when = 0;
+        CHECK(!uam_slot_asked(g->slot[k], NULL, &when) || when != UINT64_MAX
+              || (uam_world_machine_parked_(g->m[k]) && g->m[k]->run.host_input),
+              "pause %u: a change of %s's slot waits for nothing", i, uam_machine_name(g->m[k]));
     }
     return digest_now(g->w);
 }
@@ -728,6 +869,10 @@ static uint64_t record_run(const opts *base, const char *log, uint64_t *d, unsig
     begin_rec(&g, UAM_RECORD_POWER_ON);
     run_pauses(&g, d, 0);
     const uint64_t entries = uam_recorder_entries(g_rec);
+    if (g.hand) {
+        hand_asks(&g);   /* and one the recording's end leaves waiting */
+        CHECK(g.hg.given >= 3, "the hand asked %u times", g.hg.given);
+    }
     CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
     *polls = rig_polls(&g);
     CHECK(g.cd[0]->g.given >= 2 && g.nd->g.given >= 2, "the sources gave (%u, %u times), the "
@@ -792,8 +937,9 @@ static void write_all(const char *path, const uint8_t *data, size_t len)
 
 static void set_where(char *buf, size_t n, const opts *o, const char *what)
 {
-    snprintf(buf, n, "%s: %s, %s, %s%s%s%s", what, kind_name[o->k],
+    snprintf(buf, n, "%s: %s, %s, %s%s%s%s%s%s", what, kind_name[o->k],
              o->jit ? "jit" : "interpreter", shape_name[o->shape],
+             o->slot ? ", slots" : "", o->timed ? ", its bus timed" : "",
              o->input ? ", an input stream" : "", o->threads ? ", replayed on threads" : "",
              o->cut ? ", cut anywhere" : "");
     where = buf;
@@ -1088,7 +1234,18 @@ static void test_stopped(const opts *base)
     begin_rec(&g, UAM_RECORD_POWER_ON);
     run_to(&g, 0);
     /* (stand for a signal: the host's stop lands where host timing has the run) */
+    if (g.hand)
+        hand_asks(&g);   /* dropped by the stop */
     CHECK(uam_recorder_stop_input(g_rec) == UAM_OK, "stop input");
+    if (g.hand) {
+        g.hand = false;
+        log_capture(UAM_LOG_ERROR);
+        const bool none = !uam_slot_asked(g.slot[0], NULL, NULL)
+                          && uam_slot_change(g.slot[0], NULL) == UAM_ERR_ILLEGAL;
+        const char *said = log_release();
+        CHECK(none && strstr(said, "slot0: a change from outside is refused: the recorder /rec "
+                                   "takes no more input"), "no change after it: %s", said);
+    }
     const uint64_t bound = pause_at[0] + 1 + (host_ns() >> 4) % 5000;
     if (g.nm == 1) {
         uam_machine_set_max_time(g.m[0], bound);
@@ -1136,6 +1293,16 @@ static void test_loop(unsigned rounds)
          * where host timing has them */
         { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_HARTS, .cut = true },
         { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_HARTS, .cut = true },
+        /* slots changed from outside */
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE, .slot = true },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_ONE, .slot = true, .timed = true },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_HARTS, .slot = true, .cut = true },
+        { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_PAIR, .slot = true },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_SLEEPER, .slot = true },
+        { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_SLEEPER, .slot = true },
+        { .k = CLOCK_UNIT, .jit = true, .shape = SHAPE_SLEEPER, .slot = true, .pester = true },
+        /* (its slot left alone: a machine asleep that only the other's wire wakes) */
+        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_SLEEPER, .slot = true, .still = true },
     };
     const uint64_t t0 = host_ns();
     const int failed0 = n_failed;
@@ -1542,33 +1709,6 @@ static bool make_log(bytes *o, const uint8_t *real, size_t len, wrong w)
     return true;
 }
 
-static FILE *log_file;
-static int   saved_stderr;
-
-/* What is logged from here on (up to `lvl`) goes to a file; log_release gives it. */
-static void log_capture(uam_log_level lvl)
-{
-    fflush(stderr);
-    log_file = tmpfile();
-    saved_stderr = dup(2);
-    dup2(fileno(log_file), 2);
-    uam_log_set_threshold(lvl);
-}
-
-static const char *log_release(void)
-{
-    static char buf[4096];
-    fflush(stderr);
-    uam_log_set_threshold(UAM_LOG_ERROR);
-    dup2(saved_stderr, 2);
-    close(saved_stderr);
-    rewind(log_file);
-    const size_t n = fread(buf, 1, sizeof(buf) - 1, log_file);
-    buf[n] = 0;
-    fclose(log_file);
-    return buf;
-}
-
 /* Whether a replayer takes the log `b` (its reason not to, in *why). */
 static bool readable(const char *path, const uint8_t *b, size_t n, const char **why)
 {
@@ -1646,10 +1786,11 @@ static void test_format4(void)
     b.b[8] = 3;
     CHECK(!readable(bad, b.b, b.n, &why) && strstr(why, "corrupt"), "in format 3: %s", why);
 
-    /* Read whole, and refused at begin by the first source nothing replays yet. */
+    /* Read whole, and refused at begin by the first source the world has not or nothing
+     * replays yet. */
     static const struct { wrong w; const char *why; unsigned n; } begun[] = {
-        { FINE, "the log records the slot slot0", 8 },
-        { SLOT_ONLY, "the log records the slot slot0", 3 },
+        { FINE, "the log's slot slot0 is no slot of machine main", 8 },
+        { SLOT_ONLY, "the log's slot slot0 is no slot of machine main", 3 },
         { DRIVE_ONLY, "the log records the drive fdc.a", 2 },
         { NODE_ONLY, "the log records the link node n0", 5 },
     };
@@ -1690,6 +1831,187 @@ static void test_format4(void)
             b.b[i] ^= x[k];
         }
     free(real);
+}
+
+/* ---- changes from outside ------------------------------------------------------------------- */
+
+static uint64_t now_of(const rig *g) { return uam_clock_now(uam_machine_clock(g->m[0])); }
+
+static uam_device *card_of(const rig *g, unsigned i, const char *name)
+{
+    return uam_slot_find(g->slot[i], name);
+}
+
+/* Record six changes at given ticks (one asked for twice, one of what is in already) and one
+ * the end leaves waiting; the digest at the last tick. */
+#define N_ASKED 6
+#define ASK_END 9000u
+static uint64_t record_asked(const opts *base, const char *log, unsigned *seen)
+{
+    opts o = *base;
+    o.place = PLACE_RECORDER;
+    o.still = true;
+    o.log = log;
+    rig g;
+    if (!rig_make(&g, &o))
+        return 0;
+    begin_rec(&g, UAM_RECORD_POWER_ON);
+    static const char *const what[N_ASKED] = { "card", NULL, "card2", "card2", "card", NULL };
+    const uint64_t before = uam_recorder_entries(g_rec);
+    *seen = 0;
+    for (unsigned k = 0; k < N_ASKED; k++) {
+        run_until(&g, 1000 * (k + 1));
+        uam_device *d = what[k] ? card_of(&g, 0, what[k]) : NULL, *want;
+        uint64_t when = 0;
+        if (k == 2)
+            CHECK(uam_slot_change(g.slot[0], NULL) == UAM_OK, "one the next replaces");
+        CHECK(uam_slot_change(g.slot[0], d) == UAM_OK, "asked for");
+        CHECK(uam_slot_asked(g.slot[0], &want, &when) && want == d && when == now_of(&g) + 1,
+              "it enters a tick after: at %llu, asked at %llu", ULL(when), ULL(now_of(&g)));
+        CHECK(uam_slot_now(g.slot[0]) != d || k == 3, "not made yet");
+        run_until(&g, 1000 * (k + 1) + 20);
+        CHECK(uam_slot_now(g.slot[0]) == d && !uam_slot_asked(g.slot[0], NULL, NULL), "made");
+    }
+    *seen = (unsigned)(uam_recorder_entries(g_rec) - before);
+    CHECK(*seen >= N_ASKED, "an entry each: %u", *seen);
+    run_until(&g, ASK_END);
+    const uint64_t d = digest_now(g.w);
+    CHECK(uam_slot_change(g.slot[0], card_of(&g, 0, "card")) == UAM_OK
+          && digest_now(g.w) == d, "one asked for and not entered is in no snapshot");
+    CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+    CHECK(uam_slot_asked(g.slot[0], NULL, NULL), "it stands after the recording's end");
+    run_until(&g, ASK_END + 20);
+    CHECK(uam_slot_now(g.slot[0]) == card_of(&g, 0, "card"), "and enters, in no log");
+    rig_free(&g);
+    return d;
+}
+
+static bool begin_refused(const opts *base, const char *log, bool asked, const char *want)
+{
+    opts o = *base;
+    o.place = PLACE_REPLAYER;
+    o.log = log;
+    rig g;
+    char why[300] = "";
+    if (!rig_make(&g, &o) || !g_rep)
+        return false;
+    if (asked)
+        CHECK(uam_slot_change(g.slot[0], NULL) == UAM_OK, "asked for before the replay");
+    log_capture(UAM_LOG_ERROR);
+    const bool no = uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why))
+                    == UAM_ERR_INVALID;
+    log_release();
+    CHECK(no && strstr(why, want), "refused by \"%s\": %s", want, why);
+    rig_free(&g);
+    return no;
+}
+
+/* What the source's index and name stand for, and what is refused. */
+static void test_changes(bool jit)
+{
+    where = jit ? "changes, jit" : "changes, interpreter";
+    char log[128], bad[128];
+    path_of(log, sizeof(log), "c.log");
+    path_of(bad, sizeof(bad), "bad.log");
+    opts o = { .k = CLOCK_CYCLE, .jit = jit, .slot = true };
+    unsigned n = 0;
+    const uint64_t d = record_asked(&o, log, &n);
+
+    /* Replayed: the program refused a change while it follows the log, the monitor's way ends
+     * the replay and is taken. */
+    for (int tool = 0; tool < 2; tool++) {
+        opts p = o;
+        p.place = PLACE_REPLAYER;
+        p.log = log;
+        rig g;
+        char why[300];
+        if (!rig_make(&g, &p) || !g_rep) {
+            CHECK(false, "the replay's world");
+            return;
+        }
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK,
+              "begin: %s", why);
+        run_until(&g, 3500);
+        log_capture(UAM_LOG_ERROR);
+        const uam_status st = uam_slot_change(g.slot[0], NULL);
+        const char *said = log_release();
+        CHECK(st == UAM_ERR_ILLEGAL && strstr(said, "slot0: a change from outside is refused: "
+              "the replay /rep follows its log"), "refused: %s", said);
+        if (tool) {
+            uam_record_tool_input(g.w, "the test", "slot");
+            CHECK(uam_slot_change(g.slot[0], NULL) == UAM_OK, "taken by a replay that ended");
+        }
+        run_until(&g, ASK_END);
+        uam_replay_result res;
+        uam_replayer_result(g_rep, &res);
+        if (tool)
+            CHECK(res.diverged && strstr(res.why, "slot by the test")
+                  && uam_slot_now(g.slot[0]) == NULL, "diverged: %s", res.why);
+        else
+            CHECK(res.agree && res.entered == res.entries && digest_now(g.w) == d,
+                  "the replay agrees: %s", res.why);
+        rig_free(&g);
+    }
+
+    /* Occupants declared in another order: the brick lists differ first. A log whose entry
+     * names another: by the entry. */
+    opts x = o;
+    x.shuffled = true;
+    begin_refused(&x, log, false, "in the log");
+    begin_refused(&o, log, true, "slot0: a change from outside asked for before the replay has "
+                                 "not entered");
+    uint8_t *b = NULL;
+    size_t len = 0;
+    CHECK(read_all(log, &b, &len) && len > 64, "the log");
+    if (!b)
+        return;
+    /* (a change's entry: index 1, "card") */
+    static const uint8_t in[] = { 1, 0, 0, 0, 4, 0, 'c', 'a', 'r', 'd' };
+    size_t at = 0;
+    for (size_t i = 0; i + sizeof(in) <= len && !at; i++)
+        at = !memcmp(b + i, in, sizeof(in)) ? i : 0;
+    CHECK(at, "the entry in the log");
+
+    /* Cut anywhere it is refused; with any byte changed it is refused when read, or at begin,
+     * or replays without agreeing by accident with what was not recorded. */
+    if (jit) {
+        free(b);
+        return;
+    }
+    const char *why;
+    unsigned taken = 0, began = 0, refused = 0;
+    for (size_t i = 0; i < len; i++)
+        taken += readable(bad, b, i, &why);
+    CHECK(!taken, "%u of the log's %zu prefixes read as a log", taken, len);
+    for (size_t i = 0; i < len; i++)
+        for (int k = 0; k < 3; k++) {
+            static const uint8_t f[] = { 0x01, 0x80, 0xFF };
+            b[i] ^= f[k];
+            const bool ok = readable(bad, b, len, &why);
+            CHECK(ok || strstr(why, "bad.log: "), "byte %zu changed: %s", i, why);
+            opts p = o;
+            p.place = PLACE_REPLAYER;
+            p.log = bad;
+            rig g;
+            if (ok && rig_make(&g, &p)) {
+                char no[300] = "";
+                log_capture(UAM_LOG_ERROR);
+                const bool go = uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, no, sizeof(no))
+                                == UAM_OK;
+                if (go)
+                    uam_machine_run(g.m[0], 3000);
+                log_release();
+                began += go;
+                refused += !go;
+                CHECK(go || no[0], "byte %zu changed: refused without a reason", i);
+                CHECK(i < at - 17 || i >= at + sizeof(in) || !go, "byte %zu, of a change, "
+                      "changed and taken", i);
+                rig_free(&g);
+            }
+            b[i] ^= f[k];
+        }
+    CHECK(refused, "%u changed logs read were refused at begin, %u began", refused, began);
+    free(b);
 }
 
 /* ---- stores ------------------------------------------------------------------------------ */
@@ -1862,6 +2184,22 @@ int main(int argc, char **argv)
             for (int jit = 0; jit < 2; jit++) {
                 const opts o = { .k = (clock_kind)k, .jit = jit, .shape = (shape_kind)shape };
                 test_exact(&o);
+                opts s = o;
+                s.slot = true;
+                char buf[200];
+                set_where(buf, sizeof(buf), &s, "changes from outside");
+                round_trip(&s, 2, false);
+                s.timed = true;
+                if (k == CLOCK_CYCLE && shape == SHAPE_ONE) {
+                    set_where(buf, sizeof(buf), &s, "changes from outside");
+                    round_trip(&s, 2, false);
+                }
+                s.timed = false;
+                s.pester = true;
+                if (shape == SHAPE_SLEEPER) {
+                    set_where(buf, sizeof(buf), &s, "a machine asleep changed at every poll");
+                    round_trip(&s, 2, false);
+                }
             }
     for (int shape = SHAPE_ONE; shape <= SHAPE_SLEEPER; shape++) {
         const opts o = { .k = CLOCK_CYCLE, .jit = false, .shape = (shape_kind)shape };
@@ -1872,10 +2210,20 @@ int main(int argc, char **argv)
             t.threads = true;
             test_snapshots(&t);
         }
+        opts s = o;
+        s.slot = true;
+        test_snapshots(&s);
+        test_stopped(&s);
+        if (shape >= SHAPE_PAIR) {
+            s.threads = true;
+            test_snapshots(&s);
+        }
     }
     test_refusals();
     test_kept();
     test_format4();
+    test_changes(false);
+    test_changes(true);
     test_stores();
     test_placing();
     test_loop(rounds);
