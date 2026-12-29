@@ -923,17 +923,45 @@ The AArch64 JIT emits Advanced SIMD for every V op (`src/exec/jit_a64_vop.c`), w
 registers and loads by halves. Its results are checked under user-mode emulation only; nothing was
 timed on an AArch64 host, so neither its gain nor whether those two choices pay there is known.
 
-**The SPU** (`tests/firmware-spu/bench.s`, three kernels over 4 KiB of words, 20 000 rounds; best of
-five runs, on a busy host):
+**The SPU** (`tests/firmware-spu/bench.s`, three kernels over 4 KiB of words, 20 000 rounds). An
+instruction there works on 128 bits. It was 64-bit IR on the register's two halves, or a helper
+call where that would take too many ops (`shufb`, `absdb`, halfword shifts by a register); it is V
+ops now wherever there is one ([`uam-isa.md`](uam-isa.md) 10m). The whole run, fastest of 9 (the
+interpreter: of 2), on a host with AVX2, load average 8 to 11:
 
-| kernel | instructions | interpreter | JIT | JIT, MIPS |
-|---|---|---|---|---|
-| INT: `lqx`, `roti`, `a`, `mpyu`, `xor`, `shlhi` | 51.3M | 2.917 s | 0.050 s | 1025 |
-| SHUFFLE: `shufb`, `rotqbyi`, `selb`, `stqx` | 51.3M | 2.351 s | 0.233 s | 220 |
-| FLOAT: `fma`, `fa`, `stqx` | 35.9M | 2.008 s | 0.620 s | 58 |
+| kernel | instructions | JIT, before | V ops | ratio | interpreter, before | V ops |
+|---|---|---|---|---|---|---|
+| INT: `lqx`, `roti`, `a`, `mpyu`, `xor`, `shlhi` | 51.3M | 0.052 s | 0.034 s | 0.64 | 3.87 s | 1.61 s |
+| SHUFFLE: `shufb`, `rotqbyi`, `selb`, `stqx` | 51.3M | 0.236 s | 0.052 s | 0.22 | 3.11 s | 1.76 s |
+| FLOAT: `fma`, `fa`, `stqx` (the helper still) | 35.9M | 0.599 s | 0.599 s | 1.00 | 2.36 s | 2.28 s |
 
-An instruction there works on 128 bits. `shufb` is one helper call, a single-precision
-instruction one that computes four elements in integers; the rest is IR on two 64-bit halves.
+One instruction in a chain of 32, each on the result of the one before, in ns (fastest of 7, load 2
+to 8):
+
+| | before | V op | | before | V op | | before | V op |
+|---|---|---|---|---|---|---|---|---|
+| `shufb` | 32.0 | 1.15 | `shl` | 1.90 | 0.46 | `ceqb` | 2.17 | 0.47 |
+| `absdb` | 25.9 | 0.90 | `rot` | 2.31 | 0.79 | `cgtb` | 2.71 | 0.47 |
+| `shlh` | 23.6 | 1.06 | `rotma` | 1.81 | 0.48 | `clgth` | 2.39 | 0.64 |
+| `roth` | 23.8 | 1.13 | `roti` | 1.05 | 0.68 | `ceqbi` | 2.26 | 0.81 |
+| `rothm` | 22.7 | 1.54 | `rotmai` | 1.43 | 0.46 | `mpy` | 2.65 | 1.01 |
+| `rotmah` | 24.1 | 2.06 | `shlqbyi` | 0.79 | 0.65 | `mpyu` | 1.73 | 1.21 |
+| `a` | 1.01 | 0.47 | `rotqbyi` | 0.73 | 0.65 | `mpya` | 3.25 | 1.20 |
+| `sf` | 1.15 | 0.46 | `xshw` | 1.18 | 0.65 | `mpyh` | 2.29 | 1.21 |
+| `cg` | 2.33 | 1.06 | `xswd` | 1.18 | 1.38 | `avgb` | 1.15 | 0.65 |
+
+What decides is the neighbours. A value that goes from halves in general registers to a V op and
+back waits for two stores and a load by halves; with every logic and immediate form left as IR, a
+chain of `a`, `xori`, `roti`, `andi`, `ahi` took 33 ms where all IR took 7.4 and all V ops 5.3. With
+every one a V op, a loop that loads a word, ANDs and compares it took 1.9 times as long as before,
+and is no loop the executor can skip while it waits. So logic, and sums with an immediate, are V ops
+where a V op of the same block left an operand (`follows`, `spu_lift.c`), and none of the ten
+mixtures tried got slower: 0.48 (a 32-bit multiply of `mpyh`, `mpyh`, `mpyu`) to 0.94 (addresses).
+
+Tried and left: compares of words stay IR for the compare pass; loads, constants, `clz`, `cntb`,
+`sumb`, `gb*`, `fsm*`, carries in and quadword shifts by a register have no V op that would do them.
+Without AVX2 a shift of words by a register is a call, 6 to 8 ns where the IR took 2.
+
 To repeat it: `build/tests/firmware-spu/spuasm -D FLOAT -D ROUNDS=20000 tests/firmware-spu/bench.s
 b.elf`, then `uam-run -b spu-ref --jit --stats b.elf`.
 

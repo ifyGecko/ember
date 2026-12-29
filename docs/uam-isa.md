@@ -105,6 +105,11 @@ names for trace printing (the gdb stub has its own, `uam_gdb_arch`). The IR itse
 Hardwired registers such as RISC-V `x0` are the lifter's job: `GET x0` is replaced by the
 immediate 0, and writes to `x0` are dropped.
 
+An ISA may ask for bytes behind its register file (`uam_isa.regfile_scratch`) that `GET`, `PUT`
+and `VOP` reach as well: a place for what one instruction needs between its ops, a V op's
+constant operand for example. They are no state. No snapshot, digest or register view has them,
+and an instruction reads there only what it wrote.
+
 ### 3.3 Operands
 
 An operand (a `ref`) is one of the following:
@@ -175,7 +180,7 @@ Ops that accept a guard: `PUT, LD, ST, AMO, CAS, SYSRD, SYSWR, HELPER (effectful
 | Time | `COST` (only on blocks of a hart that charges costs on a cycle clock, §7.3) | 1 |
 | Instrumentation | `COV CMPLOG FRAME` (inserted by passes only, §7.5, §7.6, §7.7) | 3 |
 | **Total, base set** | | **51** (48 + 3) |
-| Profile V (§7.9, §11) | `VOP` (one opcode, 51 operations; only in blocks of an ISA that declares V) | 1 |
+| Profile V (§7.9, §11) | `VOP` (one opcode, 56 operations; only in blocks of an ISA that declares V) | 1 |
 | Profile F (§7.8, §11) | `FADD FSUB FMUL FDIV FSQRT FMA FCVT FTOI FFROMI FCMP FCLASS FENV` (only in blocks of an ISA that declares F) | 12 |
 
 Some opcodes are left out on purpose. `NOT`, `NEG`, `MOV`, `SGT`/`UGT`, `ROTL`, `MULHSU`, and
@@ -717,20 +722,22 @@ unless it says otherwise; *limited* is replaced by the nearest value the lane ca
 | `addc` `subc` | 8-64 | 1 or 0: the carry out of `x + y`, and of `x + ~y + 1` (1 if `x >= y`) |
 | `avgu` `avgs` | 8-64 | `(x + y + 1) >> 1`, the sum exact, unsigned or signed |
 | `minu` `mins` `maxu` `maxs` | 8-64 | the lesser, the greater |
+| `absdu` | 8-64 | the greater less the lesser, unsigned |
 | `cmpeq` `cmpgtu` `cmpgts` | 8-64 | all ones if equal, greater unsigned, greater signed, else 0; summary C |
-| `shl` `shr` `sar` | 8-64 | `x` shifted by the count `y`: as `SHL`, `LSHR` and `ASHR` (§7.1), `W` or more giving 0 or the sign; with the immediate `UAM_V_MODULO` by `y mod W` |
+| `shl` `shr` `sar` | 8-64 | `x` shifted by the count `y`: as `SHL`, `LSHR` and `ASHR` (§7.1), `W` or more giving 0 or the sign; with the immediate `UAM_V_MODULO` by `y mod W`, with `UAM_V_MODULO_2W` by `y mod 2W`, with `UAM_V_NEGATED_2W` by `-y mod 2W` |
 | `rotl` | 8-64 | `x` rotated left by `y mod W` |
 | `shli` `shri` `sari` `rotli` | 8-64 | the same by the immediate, below `W` |
 | `bshl` `bshr` | 8 | the whole slot shifted by 0 to 15 bytes, zeros in |
 | `concat` | 8 | 16 bytes from byte `imm` (0 to 15) of `a` followed by `b` |
 | `splat` | 8-64 | lane `imm` of `a` in every lane |
-| `perm` | 8 | of the 32 bytes of `a` followed by `b`, the one the low five bits of `z` number |
+| `perm` | 8 | of the 32 bytes of `a` followed by `b`, the one the low five bits of `z` number. With the immediate `UAM_V_CONSTANTS` a `z` from 0x80 up stands for a byte itself: 0 below 0xC0, 0xFF below 0xE0, else 0x80 |
 | `mergeh` `mergel` | 8-64 | the lanes of `a`'s and `b`'s upper (lower) halves in turn, `a`'s first |
 | `pack` | 16-64 | `a`'s lanes, then `b`'s, in `W / 2` bits: the low half |
 | `packuu` `packsu` `packss` | 16-64 | the same, limited: from unsigned to unsigned, signed to unsigned, signed to signed; summary S |
 | `unpackh` `unpackl` | 8-32 | the lanes of `a`'s upper (lower) half, sign-extended to `2W` bits |
 | `mul` `muladd` | 8-64 | `x * y`, `x * y + z`, the low `W` bits |
 | `muleu` `mules` `mulou` `mulos` | 8-32 | the whole products, in `2W` bits, of the even lanes (0, 2, ...) or the odd ones, unsigned or signed |
+| `mulaeu` `mulaes` `mulaou` `mulaos` | 8-32 | the same products, each plus `c`'s lane of `2W` bits there, cut to `2W` bits |
 | `msum` | 8, 16 | in each 32 bits: `c`'s plus the products of `a`'s and `b`'s lanes there. The immediate: `a` and `c` signed (`UAM_V_A_SIGNED`), `b` signed (`UAM_V_B_SIGNED`), the exact sum limited, as signed as `a` (`UAM_V_SATURATE`), rather than cut; summary S |
 
 **Summary.** An op that asks for it defines `dst`, 32 bits. S: `UAM_V_SATURATED` (1) if any
@@ -1516,31 +1523,34 @@ that report nothing (REDESIGN 20.4).
 
 ## 10m. Registers of 128 bits and nothing else (SPU)
 
-The SPU needed no new IR; these are conventions of its lifter (`isa/spu`), whose references
+These are conventions of its lifter (`isa/spu`), whose references
 are to the SPU ISA document, Version 1.2.
 
-- **A register is two 64-bit halves**, one 128-bit little-endian integer in the register file
-  as PowerPC's vector registers are (10c), and an instruction is 64-bit ops on both, its elements
-  side by side in them. Only the `sv_` functions of `spu_lift.c` know the representation.
-- **IR for nearly every integer instruction**: the insertion controls (`cbd` to `cdx`, shifts
-  by the address), sums, differences, carries and borrows (`addx`, `cg`, `cgx`, `sfx`, `bg`,
-  `bgx`: a carry out is the majority of the top bits), the compares (a borrow or a carry in
-  the top bit, spread over the element; but the left half of a word compare is two `EQ`, `SLT`
-  or `ULT` and a `SELECT` each, which costs no more and which the compare pass, 7.6, sees), the multiplies (two 64-bit `MUL`s a half), the sign
-  extensions, `clz`, `cntb`, `avgb`, `sumb`, the masks and gathered bits (`fsm*`, `gb*`: a
-  multiplication copies or collects the bits), every shift and rotate by an immediate, those of
-  words by a register, and those of the quadword, where the IR's rule that a count of 64 or
-  more gives 0 makes a 128-bit shift three shifts a half without a test.
-- **One `HELPER` with the decoded instruction** (`spu_ops.c`, plain integer C) for the rest:
-  `shufb`, `absdb`, and the halfword shifts and rotates by a register (`shlh`, `roth`, `rothm`,
-  `rotmah`), whose eight counts would each need their own ops.
-- **Single precision is another helper** (`spu_fp.c`), not F ops: it is no IEEE arithmetic
+- **A register is a slot of the V profile** (7.9), one 128-bit little-endian integer in the
+  register file as PowerPC's vector registers are (10c), and an instruction on elements is a V op,
+  or two or three. The counts of its shifts are `shl`, `shr` and `sar`'s modulo twice the element's
+  width, for the right shifts ("rotate and mask") negated first, and `shufb` is `perm` with
+  `UAM_V_CONSTANTS`. A V op's operand that is an immediate, and what `mpyh` has between its ops,
+  is in a scratch slot behind the register file (`regfile_scratch`, 3.2).
+- **The rest is lifted on the register's two 64-bit halves** (the `sv_` functions of `spu_lift.c`):
+  loads and stores, constants, the insertion controls (`cbd` to `cdx`, shifts by the address), sums
+  with a carry in (`addx`, `cgx`, `sfx`, `bgx`: a carry out is the majority of the top bits), `clz`,
+  `cntb`, `sumb`, the masks and gathered bits (`fsm*`, `gb*`: a multiplication copies or collects
+  the bits), and the shifts of the quadword by a register, where the IR's rule that a count of 64 or
+  more gives 0 makes a 128-bit shift three shifts a half without a test. So are the compares of
+  words: the left half of one is two `EQ`, `SLT` or `ULT` and a `SELECT` each, which the compare
+  pass (7.6) sees.
+- **Logic, and sums with an immediate, follow their operands**: V ops where one of the same block
+  left an operand, else ops on the halves. They are a program's counters, addresses and tests as
+  well as parts of a computation, and a value that changes sides goes through memory
+  ([`jit-perf.md`](jit-perf.md), "The SPU").
+- **Single precision is a helper** (`spu_fp.c`), not F ops: it is no IEEE arithmetic
   (exponent 255 is an ordinary one, denormal operands and results are 0, results are cut), and
   its flags are kept per element in the FPSCR, which one accumulator could not tell apart. The
   helper computes the four elements on `uam_fpxr_*` (`src/fp/fp_xr.c`, integers only) and ORs
   their flags into the FPSCR itself; `fscrrd` and `fscrwr` are IR, with a mask for the bits that
   exist. The compares and conversions, though they raise nothing, are the helper's too.
-- **Double precision is a third** (`spu.fp64`), on the shared core's binary64 (`uam/fp.h`) with
+- **Double precision is another** (`spu.fp64`), on the shared core's binary64 (`uam/fp.h`) with
   a rounding mode of each doubleword's own. It is IEEE 754's but for denormal operands, which
   read as zeros with a flag, and NaN results, always the default NaN with one. The compares and
   `dftsv`, optional in the ISA, are in models with `UAM_SPU_OPT_DFCMP` and invalid without.
