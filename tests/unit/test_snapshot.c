@@ -1303,7 +1303,7 @@ static void test_disk_state(void)
             CHECK(dma != NULL, "place the device");
             dev = uam_fdc_create(m, "fdc");
             CHECK(uam_port_join_named(m, "fdc:dma", "dma:ch2") == UAM_OK, "fdc: join channel 2");
-            CHECK(uam_fdc_insert(dev, 1, bd, false) == UAM_OK, "fdc: insert");
+            CHECK(uam_fdc_declare(dev, 1, bd, true) == UAM_OK, "fdc: a disk");
         }
         build_ready(m, false);
         if (dev)

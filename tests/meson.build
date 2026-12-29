@@ -337,6 +337,11 @@ test('spi', executable('test_spi', 'unit/test_spi.c', 'boards/spi_dev.c', depend
 test('media', executable('test_media', 'unit/test_media.c', 'boards/disk.c', dependencies: core_dep),
   suite: ['unit', 'disk'], kwargs: std)
 
+# The floppy controller's disks (unit/test_fdc.c, uam/dev/fdc.h on uam/media.h): what declaring
+# refuses, changes at rest and under a transfer, snapshots, the bytes a drive with one saves.
+test('fdc', executable('test_fdc', 'unit/test_fdc.c', dependencies: core_dep),
+  suite: ['unit', 'disk'], kwargs: std)
+
 # The runner's prefix streams (src/runner/prefix.c): each line onto the target whole, in one
 # call, however many calls wrote it, beside another stream's (REDESIGN 22.9).
 test('prefix', executable('test_prefix', 'unit/test_prefix.c', '../src/runner/prefix.c',
@@ -973,6 +978,11 @@ if have_x86
   test('store-run', python,
     args: [files('runner/store-run.py'), uam_test_run, fw_x86['biosrom']],
     suite: ['x86', 'runner'], kwargs: std)
+  # floppies changed under a guest (runner/floppy-run.py), by the run and from outside it: split
+  # by snapshots, recorded, replayed.
+  test('floppy-run', python,
+    args: [files('runner/floppy-run.py'), uam_test_run, fw_x86['biosrom'], fw_x86['floppy']],
+    suite: ['x86', 'runner', 'disk'], kwargs: std)
   snapshots += [
     ['x86-selftest', uam_test_run, 'x86_64-test', fw_x86['selftest'], ['1000', '5000', '15000', '--'] + raw0],
     ['x86-legacy', uam_run, 'x86_64-ref', fw_x86['legacy'], ['300', '700', '900', '--'] + raw0],

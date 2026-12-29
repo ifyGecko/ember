@@ -7,8 +7,8 @@
  * resetting nor running, a line's level reaching its sink at sealing, a device's clock,
  * every join form (named maps, a ROM device, a hart's line) and run-time decoding, a load
  * through a hart not reset refused and an image placed after the reset, and the CPU model
- * setters of every ISA that has one refused after sealing; a floppy's medium changed after
- * sealing warned of once, and all that names a removed device gone with it.
+ * setters of every ISA that has one refused after sealing; all that names a removed device
+ * gone with it.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,8 +17,6 @@
 
 #include "test_machine.h"
 #include "uam/dev/clint.h"
-#include "uam/dev/fdc.h"
-#include "uam/dev/i8237.h"
 #include "uam/dev/plic.h"
 #include "uam/dev/uart16550.h"
 #include "uam/isa/arm.h"
@@ -678,35 +676,6 @@ static void test_unsealed(void)
     tm_free(m);
 }
 
-/* The medium of a floppy drive changed on a sealed machine is in no snapshot and no log: the
- * controller says so the first time, and takes the change. Before sealing it says nothing. */
-static void test_floppy_change(void)
-{
-    uam_machine *m = tm_new(&uam_isa_rv32);
-    uam_device *dma = uam_i8237_create(m, "dma", uam_machine_space(m));
-    uam_device *fdc = uam_fdc_create(m, "fdc");
-    CHECK(dma && fdc && uam_port_join_named(m, "fdc:dma", "dma:ch2") == UAM_OK, "a controller");
-    log_capture();
-    uam_status st = uam_fdc_insert(fdc, 0, NULL, false);
-    const char *log = log_release();
-    CHECK(st == UAM_OK && !*log, "before sealing: %s", log);
-    tm_sealed(m);
-    log_capture();
-    st = uam_fdc_insert(fdc, 2, NULL, false);
-    log = log_release();
-    CHECK(st == UAM_ERR_INVALID && !*log, "no such drive, nothing changed: %s", log);
-    log_capture();
-    st = uam_fdc_insert(fdc, 1, NULL, false);
-    log = log_release();
-    CHECK(st == UAM_OK && count_lines(log, "\n") == 1
-          && HAS_LINE(log, "main/fdc", "drive 1", "no snapshot and no log"), "after it: %s", log);
-    log_capture();
-    st = uam_fdc_insert(fdc, 0, NULL, false);
-    log = log_release();
-    CHECK(st == UAM_OK && !*log, "once: %s", log);
-    tm_free(m);
-}
-
 /* ---- joins of every form, and what decodes at run time ----------------------------------- */
 
 static void test_joins(void)
@@ -1000,7 +969,6 @@ int main(void)
     test_refused();
     test_after();
     test_unsealed();
-    test_floppy_change();
     test_joins();
     test_models();
     test_removed(false);

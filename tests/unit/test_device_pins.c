@@ -5409,7 +5409,7 @@ static void dfdc_build(pm *p)
     p->view[p->nview++] = uam_i8237_page(dma);
     if (!f || !dma ||
         uam_port_join(uam_port_of(&f->brick, "dma"), uam_port_of(&dma->brick, "ch2")) != UAM_OK ||
-        uam_fdc_insert(f, 0, test_disk(p, "floppy", 512, 2880), false) != UAM_OK)
+        uam_fdc_declare(f, 0, test_disk(p, "floppy", 512, 2880), true) != UAM_OK)
         fail_exit("fdc", "partners");
     map(p, f, BASE(0), 6, 0, "fdc");
     map(p, uam_fdc_dir(f), BASE(1), 1, 0, "fdc-dir");

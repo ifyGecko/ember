@@ -40,7 +40,8 @@
  * request of one sector and of four to a store in host memory, made inside the write of the test
  * disk's command register (boards/disk.h), through the base (`base`), and by the device's own
  * calls of the store, by way of a buffer (`own, buffer`) or into its window at once
- * (`own, straight`).
+ * (`own, straight`). Then the floppy controller over it: a sector's whole command, its bytes
+ * through the DMA controller or through the FIFO.
  *
  * Each measure is a batch whose size is chosen once (doubled until a batch takes 20 ms),
  * then timed --runs times; the best run is printed in nanoseconds per operation, and the
@@ -74,6 +75,7 @@
 #include "uam/dev/apic.h"
 #include "uam/dev/avr32_intc.h"
 #include "uam/dev/clint.h"
+#include "uam/dev/fdc.h"
 #include "uam/dev/gptimer.h"
 #include "uam/dev/hpet.h"
 #include "uam/dev/i8237.h"
@@ -1243,6 +1245,76 @@ static void media_base(unsigned own)
     bm_free(&b);
 }
 
+/* ---- the floppy controller ----------------------------------------------------------------- */
+
+typedef struct fdcb {
+    bm     *b;
+    uint8_t op;
+    bool    pio;
+} fdcb;
+
+static void fdc_out(bm *b, unsigned at, uint8_t v) { bus_wr(b, BASE(0) + at, 1, UAM_ACC_LE, v); }
+
+/* n commands of one sector, status bytes read: a driver's whole path but for its waits. */
+static uint64_t floppy_n(void *ctx, uint64_t n)
+{
+    const fdcb *x = ctx;
+    bm *b = x->b;
+    const uint8_t cmd[9] = { x->op, 0, 0, 0, 1, 2, 18, 0x1B, 0xFF };
+    const uint8_t mode = x->op == 0x46 ? 0x56 : 0x5A;   /* channel 2, reloading itself */
+    fdc_out(b, 2, 0x0C);
+    fdc_out(b, 5, 0x03), fdc_out(b, 5, 0xDF), fdc_out(b, 5, x->pio ? 3 : 2);
+    static const struct { uint8_t at, v; } dma[] = {
+        { 0xC, 0 }, { 4, 0 }, { 4, 0x80 }, { 5, 0xFF }, { 5, 1 }, { 0xA, 2 },
+    };
+    for (unsigned k = 0; k < NB(dma); k++)
+        bus_wr(b, BASE(1) + dma[k].at, 1, UAM_ACC_LE, dma[k].v);
+    bus_wr(b, BASE(1) + 0xB, 1, UAM_ACC_LE, mode);
+    uint64_t v = 0;
+    const uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++) {
+        for (unsigned k = 0; k < 9; k++)
+            uam_bus_write(b->bus, BASE(0) + 5, 1, UAM_ACC_LE, k == 6 && x->pio ? 1 : cmd[k]);
+        for (unsigned k = 0; x->pio && k < 512; k++)
+            if (x->op == 0x46)
+                uam_bus_read(b->bus, BASE(0) + 5, 1, UAM_ACC_LE, &v);
+            else
+                uam_bus_write(b->bus, BASE(0) + 5, 1, UAM_ACC_LE, k);
+        for (unsigned k = 0; k < 7; k++) {
+            uam_bus_read(b->bus, BASE(0) + 5, 1, UAM_ACC_LE, &v);
+            if (!k && (v & 0xC0) != (x->pio ? 0x40u : 0))
+                fail("a floppy command");
+        }
+    }
+    return ns_now() - t;
+}
+
+static void floppy(void)
+{
+    static const struct { const char *name; uint8_t op; bool pio; } cmds[] = {
+        { "read a sector\tDMA", 0x46, false }, { "write a sector\tDMA", 0x45, false },
+        { "read a sector\tFIFO", 0x46, true }, { "write a sector\tFIFO", 0x45, true },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    uam_device *dma = uam_i8237_create(b.m, "dma", uam_machine_space(b.m));
+    uam_device *d = uam_fdc_create(b.m, "fdc");
+    uam_blockdev *bd = uam_blockdev_create_memory(uam_machine_world(b.m), "store", 2880, 512);
+    if (!dma || !d || !bd || uam_port_join_named(b.m, "fdc:dma", "dma:ch2") != UAM_OK
+        || uam_fdc_declare(d, 0, bd, true) != UAM_OK
+        || uam_space_map_ram(uam_machine_space(b.m), "ram", 0, 0x10000) != UAM_OK)
+        fail("a floppy controller");
+    bm_map(&b, d, BASE(0), 6, NULL);
+    bm_map(&b, dma, BASE(1), 16, NULL);
+    bm_seal(&b);
+    for (unsigned k = 0; k < NB(cmds); k++) {
+        char label[120];
+        snprintf(label, sizeof(label), "pc,82077-fdc\tcommand\t%s\tbus", cmds[k].name);
+        measure(label, floppy_n, &(fdcb){ .b = &b, .op = cmds[k].op, .pio = cmds[k].pio });
+    }
+    bm_free(&b);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -1303,6 +1375,7 @@ int main(int argc, char **argv)
     spi_bus(8);
     for (unsigned own = 0; own < 3; own++)
         media_base(own);
+    floppy();
     mini_uart(0);
     mini_uart(2);
     return 0;

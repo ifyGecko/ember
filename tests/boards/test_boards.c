@@ -20,7 +20,9 @@
  *                    controller (PCI 00:04.0, compatibility mode) decodes
  *                    0x1F0/0x3F6 (IRQ 14) and 0x170/0x376 (IRQ 15)
  *   -o floppy=PATH   82077 floppy controller (0x3F0-0x3F5/0x3F7, IRQ 6,
- *                    DMA 2), drive A: (-o floppyb=PATH: drive B:)
+ *                    DMA 2), drive A: (-o floppyb=PATH: drive B:), "fdc.a" and "fdc.b" to
+ *                    --medium and the monitor
+ *   -o floppy-spare=PATH  another disk drive A: may hold, out at power-on
  *   -o vga=1         VGA at 0x3B0-0x3DF and 0xA0000-0xBFFFF (PCI 00:05.0);
  *                    --image vgabios=PATH is its BIOS, at 0xC0000 and behind
  *                    the function's expansion ROM BAR; -o vgadump=1 prints the
@@ -152,7 +154,7 @@ typedef struct x86_test {
     uam_device   *pic, *ioapic;
     void         *ref_data;                    /* x86_64-ref's board state */
     void        (*ref_fini)(uam_machine *m);
-    uam_blockdev *disk, *cdrom, *nvme, *ide[3], *floppy[2];
+    uam_blockdev *disk, *cdrom, *nvme, *ide[3], *floppy[2], *spare;
     uam_device   *vga;
     bool          vgadump;
 } x86_test;
@@ -255,7 +257,9 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
     for (unsigned i = 0; i < 2; i++)
         if ((st = uam_board_open_disk(m, cfg, fd_keys[i], 512, &t->floppy[i])) != UAM_OK)
             return st;
-    if (t->floppy[0] || t->floppy[1]) {
+    if ((st = uam_board_open_disk(m, cfg, "floppy-spare", 512, &t->spare)) != UAM_OK)
+        return st;
+    if (t->floppy[0] || t->floppy[1] || t->spare) {
         uam_device *fdc = uam_fdc_create(m, "fdc");
         if ((st = made(fdc)) != UAM_OK ||
             (st = uam_port_join(uam_port_of(&fdc->brick, "dma"), uam_port_of(&dma->brick, "ch2"))) != UAM_OK ||
@@ -263,10 +267,10 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
             (st = map_io(m, "fdc-dir", 0x3F7, 1, uam_fdc_dir(fdc))) != UAM_OK)
             return st;
         for (unsigned i = 0; i < 2; i++)
-            if (t->floppy[i] && (st = uam_fdc_insert(fdc, i, t->floppy[i], false)) != UAM_OK) {
-                uam_log(UAM_LOG_ERROR, "x86_64-test", "%s: not a floppy image size", fd_keys[i]);
+            if (t->floppy[i] && (st = uam_fdc_declare(fdc, i, t->floppy[i], true)) != UAM_OK)
                 return st;
-            }
+        if (t->spare && (st = uam_fdc_declare(fdc, 0, t->spare, false)) != UAM_OK)
+            return st;
         if ((st = isa_line(m, uam_line_of(&fdc->brick, "irq"), 6)) != UAM_OK)
             return st;
     }

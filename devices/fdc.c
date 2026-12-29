@@ -7,17 +7,18 @@
  * non-DMA mode) and a result phase (RQM | DIO | busy until the host has read
  * every result byte).
  *
+ * The drives are the media base's (uam/media.h), with no latency: a sector is read and
+ * written inside the call that asks for it.
+ *
  * Register names for tools: a names-only table (uam/regs.h, UAM_REGS_DESCRIBE) per view
  * through the `regs` op; the decode below does not use it. Which byte of which phase the
  * FIFO moves (a command, a parameter, a result, data) is not named.
  */
 #include <string.h>
-#include <stdlib.h>
 
 #include "uam/dev/fdc.h"
 #include "uam/dev/i8237.h"
 #include "uam/regs.h"
-#include "uam/world.h"
 
 #define MSR_RQM 0x80
 #define MSR_DIO 0x40
@@ -30,10 +31,13 @@
 enum phase { PH_CMD, PH_RESULT, PH_PIO_IN, PH_PIO_OUT };
 
 typedef struct fdrive {
-    uam_blockdev *bd;
-    bool          ro, changed;
-    uint8_t       pcn, head;     /* cylinder the head is over, last head used */
-    uint8_t       spt, heads, tracks;
+    uam_media   m;
+    struct fdc *f;
+    bool        changed;
+    uint8_t     pcn, head;       /* cylinder the head is over, last head used */
+    uint8_t     spt, heads, tracks;   /* the medium's (take_geometry); 0: nothing is in */
+    uint8_t    *to;              /* read_sector's: where the sector goes, and how it ended */
+    uam_status  st;
 } fdrive;
 
 typedef struct fdc {
@@ -54,7 +58,6 @@ typedef struct fdc {
     unsigned    bpos;
     uint8_t     x_c, x_h, x_r, x_n, x_eot, x_drive;
     bool        x_mt, x_write;
-    bool        change_told;     /* uam_fdc_insert has warned (not state) */
 } fdc;
 
 static fdc *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, fdc, dev); }
@@ -99,27 +102,44 @@ static void result(fdc *f, const uint8_t *r, unsigned n)
     f->phase = n ? PH_RESULT : PH_CMD;
 }
 
-static bool geometry(fdrive *d)
+typedef struct fd_format { uint32_t sectors; uint8_t tracks, heads, spt; } fd_format;
+
+/* The format of a medium, by its size; NULL: none has it. */
+static const fd_format *format_of(const uam_blockdev *bd)
 {
-    static const struct { uint32_t sectors; uint8_t tracks, heads, spt; } fmt[] = {
+    static const fd_format fmt[] = {
         { 320, 40, 1, 8 }, { 360, 40, 1, 9 }, { 640, 40, 2, 8 }, { 720, 40, 2, 9 },
         { 1440, 80, 2, 9 }, { 2400, 80, 2, 15 }, { 2880, 80, 2, 18 }, { 3360, 80, 2, 21 },
         { 5760, 80, 2, 36 },
     };
-    for (size_t i = 0; i < sizeof(fmt) / sizeof(fmt[0]); i++)
-        if (d->bd && d->bd->sectors == fmt[i].sectors) {
-            d->tracks = fmt[i].tracks;
-            d->heads = fmt[i].heads;
-            d->spt = fmt[i].spt;
-            return true;
-        }
-    return false;
+    for (size_t i = 0; i < UAM_ARRAY_LEN(fmt); i++)
+        if (bd->sectors == fmt[i].sectors)
+            return &fmt[i];
+    return NULL;
+}
+
+/* The geometry follows the medium: it is in no state, and an empty drive has none, so a drive
+ * is the same however it came to hold what it holds. */
+static void take_geometry(fdrive *d)
+{
+    const uam_blockdev *bd = uam_media_now(&d->m);
+    const fd_format *g = bd ? format_of(bd) : NULL;   /* (every medium declared has one) */
+    d->tracks = g ? g->tracks : 0;
+    d->heads = g ? g->heads : 0;
+    d->spt = g ? g->spt : 0;
+}
+
+/* The medium's write-protect tab: its store is read-only. */
+static bool write_protected(const fdrive *d)
+{
+    const uam_blockdev *bd = uam_media_now(&d->m);
+    return bd && bd->backend.mode == UAM_STORE_READ_ONLY;
 }
 
 static uint8_t st3(const fdc *f, unsigned drv, unsigned head)
 {
     const fdrive *d = &f->d[drv];
-    return (uint8_t)(0x20 | (d->ro ? 0x40 : 0) | (d->pcn == 0 ? 0x10 : 0) |
+    return (uint8_t)(0x20 | (write_protected(d) ? 0x40 : 0) | (d->pcn == 0 ? 0x10 : 0) |
                      (d->heads == 2 ? 0x08 : 0) | (head ? 4 : 0) | drv);
 }
 
@@ -128,6 +148,30 @@ static uint8_t st3(const fdc *f, unsigned drv, unsigned head)
 static uint64_t lba_of(const fdrive *d, unsigned c, unsigned h, unsigned r)
 {
     return ((uint64_t)c * d->heads + h) * d->spt + (r - 1);
+}
+
+static void sector_done(void *ctx, uint32_t tag, uam_status st, const uint8_t *data, uint32_t len)
+{
+    (void)tag;
+    fdrive *d = ctx;
+    d->st = st;
+    if (data && d->to)
+        memcpy(d->to, data, len);
+}
+
+/* One sector of what is in d, moved before either returns. */
+static uam_status read_sector(fdrive *d, uint64_t lba, uint8_t *to)
+{
+    d->to = to;
+    const uam_status st = uam_media_read(&d->m, 0, lba, 1);
+    d->to = NULL;
+    return st == UAM_OK ? d->st : st;
+}
+
+static uam_status write_sector(fdrive *d, uint64_t lba, const uint8_t *from)
+{
+    const uam_status st = uam_media_write(&d->m, 0, lba, from, 1);
+    return st == UAM_OK ? d->st : st;
 }
 
 /* The sector after (c, h, r), with multi-track; false past the end of the track(s). */
@@ -169,12 +213,12 @@ static void rw_dma(fdc *f)
         uint8_t sec[512];
         if (f->x_write) {
             unsigned n = uam_i8237_call_dma(&f->dma, sec, 512, &tc);
-            if (n < 512 || uam_blockdev_write(d->bd, lba, sec, 1) != UAM_OK) {
+            if (n < 512 || write_sector(d, lba, sec) != UAM_OK) {
                 rw_result(f, 0x40, 0x10, 0x00);       /* overrun */
                 return;
             }
         } else {
-            if (uam_blockdev_read(d->bd, lba, sec, 1) != UAM_OK) {
+            if (read_sector(d, lba, sec) != UAM_OK) {
                 rw_result(f, 0x40, 0x20, 0x20);       /* data error */
                 return;
             }
@@ -208,13 +252,26 @@ static void pio_sector(fdc *f)
     if (f->x_write) {
         f->phase = PH_PIO_OUT;
     } else {
-        if (uam_blockdev_read(d->bd, lba_of(d, f->x_c, f->x_h, f->x_r), f->buf, 1) != UAM_OK) {
+        if (read_sector(d, lba_of(d, f->x_c, f->x_h, f->x_r), f->buf) != UAM_OK) {
             rw_result(f, 0x40, 0x20, 0x20);
             return;
         }
         f->phase = PH_PIO_IN;
     }
     raise(f);
+}
+
+/* What is in drive d changed, between two accesses. A sector on its way through the FIFO was the
+ * old medium's: the command ends as one that finds no address mark. */
+static void medium_changed(void *ctx, uam_blockdev *now)
+{
+    (void)now;
+    fdrive *d = ctx;
+    fdc *f = d->f;
+    take_geometry(d);
+    d->changed = true;
+    if ((f->phase == PH_PIO_IN || f->phase == PH_PIO_OUT) && d == &f->d[f->x_drive])
+        rw_result(f, 0x40, 0x01, 0x00);
 }
 
 /* ---- commands ------------------------------------------------------------- */
@@ -239,7 +296,7 @@ static void execute(fdc *f)
     case 0x07:                                           /* RECALIBRATE */
         d->pcn = 0;
         f->st0 = (uint8_t)(0x20 | drv);                  /* seek end */
-        if (d->bd)
+        if (uam_media_now(&d->m))
             d->changed = false;
         result(f, NULL, 0);
         raise(f);
@@ -248,7 +305,7 @@ static void execute(fdc *f)
         d->pcn = f->cmd[2];
         d->head = (uint8_t)head;
         f->st0 = (uint8_t)(0x20 | (head << 2) | drv);
-        if (d->bd)
+        if (uam_media_now(&d->m))
             d->changed = false;                          /* a step clears disk change */
         result(f, NULL, 0);
         raise(f);
@@ -308,7 +365,7 @@ static void execute(fdc *f)
         f->x_h = (uint8_t)head;
         f->x_r = 1;
         f->x_n = 2;
-        if (!d->bd) {
+        if (!uam_media_now(&d->m)) {
             rw_result(f, 0x40, 0x01, 0x00);              /* missing address mark */
             return;
         }
@@ -324,11 +381,11 @@ static void execute(fdc *f)
         f->x_eot = f->cmd[6];
         f->x_mt = (c & 0x80) != 0;
         f->x_write = op == 0x05 || op == 0x09;
-        if (!d->bd) {
+        if (!uam_media_now(&d->m)) {
             rw_result(f, 0x40, 0x01, 0x00);
             return;
         }
-        if (f->x_write && d->ro) {
+        if (f->x_write && write_protected(d)) {
             rw_result(f, 0x40, 0x02, 0x00);              /* not writable */
             return;
         }
@@ -346,8 +403,8 @@ static void execute(fdc *f)
         f->x_h = (uint8_t)head;
         f->x_c = d->pcn;
         f->x_n = f->cmd[2];
-        if (!d->bd || d->ro) {
-            rw_result(f, 0x40, d->bd ? 0x02 : 0x01, 0x00);
+        if (!uam_media_now(&d->m) || write_protected(d)) {
+            rw_result(f, 0x40, uam_media_now(&d->m) ? 0x02 : 0x01, 0x00);
             return;
         }
         uint8_t sec[512];
@@ -357,7 +414,7 @@ static void execute(fdc *f)
             if (uam_i8237_call_dma(&f->dma, id, 4, NULL) < 4)
                 break;
             if (id[2] >= 1 && id[2] <= d->spt && id[0] < d->tracks && id[1] < d->heads)
-                uam_blockdev_write(d->bd, lba_of(d, id[0], id[1], id[2]), sec, 1);
+                write_sector(d, lba_of(d, id[0], id[1], id[2]), sec);
             f->x_r = id[2];
         }
         rw_result(f, 0x00, 0x00, 0x00);
@@ -377,7 +434,7 @@ static void fifo_write(fdc *f, uint8_t b)
         f->buf[f->bpos++] = b;
         if (f->bpos == 512) {
             fdrive *d = &f->d[f->x_drive];
-            uam_blockdev_write(d->bd, lba_of(d, f->x_c, f->x_h, f->x_r), f->buf, 1);
+            write_sector(d, lba_of(d, f->x_c, f->x_h, f->x_r), f->buf);
             if (advance(f, d)) pio_sector(f);
             else               rw_result(f, 0x40, 0x80, 0x00);
         }
@@ -514,8 +571,9 @@ static void fdc_reset(uam_brick *brick, uam_reset_kind kind)
     f->intr = false;
     f->reset_polls = 0;
     for (unsigned i = 0; i < 2; i++) {
+        uam_media_cancel(&f->d[i].m);
         f->d[i].pcn = f->d[i].head = 0;
-        f->d[i].changed = f->d[i].bd != NULL;
+        f->d[i].changed = uam_media_now(&f->d[i].m) != NULL;
     }
     update_irq(f);
 }
@@ -536,8 +594,8 @@ static void fdc_save(uam_brick *brick, uam_state_writer *w)
     uam_state_put_u32(w, f->bpos);
     uam_state_put_bytes(w, f->buf, sizeof(f->buf));
     uam_state_put_signal(w, &f->irq);
-    for (unsigned i = 0; i < 2; i++)   /* the inserted disks' contents (volatile ones), last */
-        uam_blockdev_save(f->d[i].bd, w);
+    for (unsigned i = 0; i < 2; i++)   /* what is in, and what was written to the media: last */
+        uam_media_save(&f->d[i].m, w);
 }
 
 static void fdc_restore(uam_brick *brick, uam_state_reader *r)
@@ -561,8 +619,10 @@ static void fdc_restore(uam_brick *brick, uam_state_reader *r)
         f->bpos = 0;
     uam_state_get_bytes(r, f->buf, sizeof(f->buf));
     uam_state_get_signal(r, &f->irq);
-    for (unsigned i = 0; i < 2; i++)
-        uam_blockdev_load(f->d[i].bd, r);
+    for (unsigned i = 0; i < 2; i++) {
+        uam_media_restore(&f->d[i].m, r);
+        take_geometry(&f->d[i]);
+    }
 }
 
 /* ---- names for tools (the 82077AA data sheet's names) ---- */
@@ -643,33 +703,35 @@ uam_device *uam_fdc_create(uam_machine *m, const char *name)
     uam_signal_init(&f->irq);
     uam_line_out(&f->dev.brick, "irq", &f->irq);
     uam_i8237_need_dma(&f->dev.brick, "dma", &f->dma, UAM_PORT_REQUIRED);
+    for (unsigned i = 0; i < 2; i++) {
+        f->d[i].f = f;
+        uam_media_init(&f->d[i].m, &f->dev, i ? "b" : "a", 512, sector_done, medium_changed,
+                       &f->d[i]);
+    }
     return &f->dev;
 }
 
 uam_device *uam_fdc_regs(uam_device *d) { return d; }
 uam_device *uam_fdc_dir(uam_device *d)  { return &from_dev(d)->dirv; }
 
-uam_status uam_fdc_insert(uam_device *dv, unsigned drive, uam_blockdev *bd, bool read_only)
+uam_media *uam_fdc_drive(uam_device *d, unsigned drive)
 {
-    fdc *f = from_dev(dv);
-    if (drive > 1 || (bd && bd->sector_size != 512))
-        return UAM_ERR_INVALID;
-    if (uam_world_sealed(uam_machine_world(dv->brick.machine)) && !f->change_told) {
-        f->change_told = true;
-        uam_log(UAM_LOG_WARN, "fdc", "%s/%s: the medium of drive %u changed after sealing: the "
-                "change is in no snapshot and no log", uam_machine_name(dv->brick.machine),
-                uam_brick_name(&dv->brick), drive);
-    }
-    fdrive *d = &f->d[drive];
-    if (d->bd && d->bd != bd)
-        uam_backend_take(&d->bd->backend, NULL);   /* ejected */
-    d->bd = bd;
-    d->ro = read_only;
-    d->changed = true;
-    if (bd && !geometry(d)) {
-        d->bd = NULL;
+    return drive < 2 ? &from_dev(d)->d[drive].m : NULL;
+}
+
+uam_status uam_fdc_declare(uam_device *dv, unsigned drive, uam_blockdev *bd, bool initial)
+{
+    const char *why = drive > 1 ? "it has drives 0 and 1"
+                      : bd && bd->sector_size == 512 && !format_of(bd) ? "no floppy has its size"
+                      : NULL;
+    if (why) {
+        uam_log(UAM_LOG_ERROR, "fdc", "%s: declaring %s for drive %u: %s",
+                uam_brick_name(&dv->brick), bd ? uam_brick_name(&bd->backend.brick) : "?", drive,
+                why);
         return UAM_ERR_INVALID;
     }
-    return bd ? uam_backend_take(&bd->backend, &dv->brick) : UAM_OK;   /* a persistent store
-                                                                        * notes it */
+    fdrive *d = &from_dev(dv)->d[drive];
+    const uam_status st = uam_media_declare(&d->m, bd, initial);
+    take_geometry(d);
+    return st;
 }
