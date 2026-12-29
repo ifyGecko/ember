@@ -292,7 +292,7 @@ translation of its microcode to `uam/gfx_ir.h`, is a board project's. `gfx.md`, 
 **The capture stream.** Version 1 of its format. Outside snapshots and recordings: after a restore
 the device sends the memory again. A lost reader ends the stream, not the run.
 
-**The viewer.** OpenGL through EGL, SDL2 for the window; no Vulkan. Tested with Mesa's
+**The viewer.** OpenGL through EGL, SDL2 for the window; no Vulkan. Tested with a
 software driver only; what GLSL leaves to a driver is listed in `gfx-view.md`. A shader with long
 loops can hold a GPU until its driver steps in.
 
