@@ -228,6 +228,11 @@ and its replay start from the same disk, and the log names the image by a digest
 another is refused. Working the digest out reads the whole image once, when the recording or the
 replay begins: seconds for a large one.
 
+A boot flash's image is such a store too (`x86_64-ref --image flash=`), named in the log; what
+the guest programs is the machine's memory, in every snapshot. A floppy changed under the guest
+is a change of medium (above): with `--medium fdc.a=STORE@TICK` the run's own, given to the replay
+again; with the monitor's `medium` an entry of the log.
+
 A run that writes its host file as it goes, a disk with `-o KEY-mode=rw` or a flash with `-o
 persist=1`, is not recorded and not replayed: the replay would start from what the recording
 left in the file, and leave another behind it. Record on the volatile disk.
@@ -378,7 +383,7 @@ part of the state.
 | another image, reset entry or option | before the run (exit 2) | `the world's state differs from the log's start (digest 0x..., the log's 0x...: another image, another reset entry, or options that change the machine)` | the recording's command line |
 | another board shape | before the run (exit 2) | `machine main's brick 3 is device uam,test-finisher "test" in the log, hart rv32imac "hart1" in the world` | the recording's `-o` |
 | another script | before the run (exit 2) | `the scripted stream /input differs from the log's (keys.txt): digest 0x..., the log's 0x...` | the recording's script |
-| `--record` or `--replay` with a disk or a flash that writes its host file | before the run (exit 2) | `the store /disk (blockdev-file), taken by main/ahci, writes through to its host file: a replay would start from what the recording left there; open it volatile (the default)`; `the flash main/flash writes through to its host file: ...` | drop `-o KEY-mode=rw`, `-o persist=1` |
+| `--record` or `--replay` with a disk or a flash that writes its host file | before the run (exit 2) | `the store /disk (blockdev-file), taken by main/ahci, writes through to its host file: a replay would start from what the recording left there; open it volatile (the default)`; `the store /flash (blockdev-file), taken by main/flash, ...` | drop `-o KEY-mode=rw`, `-o persist=1` |
 | another disk image, or the disk in another mode | before the run (exit 2) | `the store /disk's image differs from the log's (digest 0x..., the log's 0x...)`; `the store /disk is volatile in the log, read-only in the world`; `the store /disk has 128 sectors of 512 bytes in the log, 129 of 512 in the world` | the recording's image and `-o KEY-mode` |
 | a stream recorded but scripted now, or the reverse | before the run (exit 2) | `/console is recorded in the log, scripted in the world` | a live console spec (`stdio`, `stdout`, `null`, `pty`) |
 | a slot whose occupants the board declares otherwise | before the run (exit 2) | `the slot slot0's occupant 2 is card2 in the log, card3 in the world` (or the board's shape, above, where the bricks differ) | the recording's board and `-o` |

@@ -1,7 +1,7 @@
 # TODO
 
 What is left after step 10 of the redesign and the clean-up stage that followed it
-(2026-12-29, ABI 100). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
+(2026-12-29, ABI 101). What was closed, and how, is in `REDESIGN.md`: 16.12, 18.7, 19.17,
 20.13, 21.12, 22.13 and 23.19 for steps 3 and 5 to 10, 12.1 for the clean-up stage;
 measurements in `docs/jit-perf.md`. The design work is in `REDESIGN.md`.
 
@@ -45,16 +45,9 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
   left it, and only a device or ISA that places its regions again from its own restored
   state is right (PCI's BARs, `bus_restore`; x86's APIC page, `x86_restored`). An older ember
   refuses a snapshot that holds a `places` record ("holds state for 'places'"). *(read)*
-- **The flash device writes its host file itself** (`uam_cfi_flash_set_backing_file`,
-  `write_through` in `devices/cfi_flash.c`), outside the backends. Its machine is marked as
-  writing through, so fuzzing, `--record` and `--replay` refuse it. Scheduled: step 11, S6b, a
-  store in its place. *(read)*
 - **A replay of a log of format 1 with entries disagrees at its end** (exit 133), its entries
   all entered: format 2 made the streams' places part of the state, and the log's digests have
   none. So since 2026-12-22; `docs/record.md` says it. *(seen)*
-- **Which medium is in a floppy drive is in no snapshot and no log:** `uam_fdc_insert`
-  (`devices/fdc.c`) works at any time, and only the drive's `changed` flag is saved; a change
-  after sealing is warned of, once. Scheduled: step 11, S6b, on the media base. *(read)*
 - **Two board registrations at once from two threads race** (`uam_board_register` reads
   the count and stores without a lock); the registry is documented as written before
   any world is sealed. *(read)*
@@ -261,9 +254,9 @@ step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22
 Next is step 11, specified in `REDESIGN.md` section 25 (2026-12-28, stages S0 to S8;
 S0, defects first, S1, the log's format 4 and stores volatile by default, S2, slots changed
 by the run itself, S3, slots changed from outside as input a recording logs, S4, the I2C
-bus, S5, the SPI bus, and S6, the media base for storage with a generic test device, are done,
-25.19): the floppy controller and the flash file on that base (S6b); and the recording of link
-ports on a hub outside the process, which `--record` refuses until then.
+bus, S5, the SPI bus, S6, the media base for storage with a generic test device, and S6b, the
+floppy controller and the flash file on stores, are done, 25.19): the recording of link ports
+on a hub outside the process, which `--record` refuses until then.
 
 Deferred by the owner: steps 12, 13 and 14 and the V profile until a real need; a hold per
 interrupt line and the 6502's and Z80's chip-exact items until a board depends on one; a

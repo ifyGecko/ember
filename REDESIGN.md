@@ -12923,7 +12923,8 @@ void       uam_media_restore(uam_media *d, uam_state_reader *r);
   only when the medium is not the one of sealing or something waits (as landed: always by a drive
   that declares several, 25.19), then the overlay of every
   declared medium by `uam_blockdev_save`, as today's controllers write theirs. A drive with
-  one medium and nothing waiting saves the bytes a hand-written controller saves.
+  one medium and nothing waiting saves the bytes a hand-written controller saves (since S6b: none
+  for a medium that keeps nothing in memory, and none for a drive with no medium).
 - **A restore** with nothing written since the snapshot costs what it does today (the store's
   snapshot id).
 - **Test device:** `test,disk` (sector, count, data window, status, an interrupt; a drive of
@@ -13658,3 +13659,58 @@ rows, `ef26609` the monitor's `medium`, `fb6c298` `--medium`, `3561262` the reco
    clean under the address and undefined-behaviour sanitizers, `disk-run` with its threaded world
    among the seven run under the thread sanitizer. Twelve planted faults were each caught, one of
    them only after a test was added for it, which found the defect of 8.
+
+**S6b** (2026-12-29, ABI 101, snapshot format 6, record log format 4; commits `df830be` the FIFO's
+place, `15c6eef` drives at rest, `0134582` the floppy controller, `8ae5875` the recorder's test,
+`15bb2d8` the flash, `d0cb366` that test's race, and this section's commit).
+
+1. *The floppy controller.* `uam_fdc_declare(fdc, drive, bd, initial)` before sealing, and
+   `uam_fdc_drive(fdc, drive)`, the drive to change; `uam_fdc_insert` and S0's warning are gone. The
+   drives are `NAME.a` and `NAME.b`, latency 0. A medium of a size no format has is refused when
+   it is declared.
+2. *What 25.13 left open about it,* settled so. The write-protect tab is the store's: a read-only one is
+   protected, and the `read_only` argument is gone. So a disk opened `ro` now answers a write with
+   "not writable" where, its argument not given, it answered with an overrun. A disk that changes
+   under a transfer through the FIFO ends the command as one that finds no address mark; by DMA a
+   transfer is one access and nothing falls inside it. The geometry follows the medium and is in
+   no record.
+3. *The bytes.* A drive at rest with one disk, or with none, saves what it saved: the record's length and
+   hash and the machine's digest were equal to `50e4169`'s in 36 cases (no disk, one in A, in B, in
+   both; volatile, read-only, written through; untouched, after a read, after a write), and so were
+   the image files written. S6's base wrote its marked form for a drive with no medium and for a
+   read-only or written-through one; it writes nothing now. The word that leads a marked record
+   counts the device's drives, so that a reader cannot take the second drive's for the first's.
+4. *The flash.* `uam_cfi_flash_set_store(dev, bd)`; `uam_cfi_flash_set_backing_file` is gone. The array's
+   region is reached from sealing on, so the image is read when the store is handed over and put
+   into the array at sealing, and the copy freed. A program or an erase writes the sectors it
+   touched where the store is persistent, and nothing else is written.
+5. *What it refuses for writing through:* an image that is no whole number of sectors (`cut`, new in
+   `uam_blockdev`), as specified, and one that does not cover the flash, which was not: the old file
+   grew when a program lay beyond its end, and a store cannot. With `-o persist=1` an image must
+   so be whole 4 KiB blocks. A store only read may be shorter, and what of its image is no whole
+   sector is left out, with a warning: those bytes, 511 at most, read 0xFF where they were loaded.
+6. *No device touches a host file:* `devices/` includes neither `fcntl.h` nor `unistd.h`, and `stdio.h`
+   for `snprintf` alone.
+7. *A defect found on the way,* older than step 11: a transfer through the FIFO that ended on a
+   sector's last byte left the place in the buffer at 512, and a restore made it 0, so the machine
+   restored had another digest than its snapshot. The guest saw nothing of it.
+8. *Tests.* `test_fdc`; `floppy.asm`, a boot sector that waits for its disks to be changed, on
+   `x86_64-test` with `-o floppy-spare=PATH` (`floppy-run`); `test_record`'s worlds have a floppy
+   controller worked by a device; `test_core`'s flash cases on both kinds of store; `store-run` has a
+   boot flash programmed and erased by its guest. No row was added to the snapshot table.
+9. *Figures.* `regbench`, a sector's whole command through the controller, against the same rows built at
+   `50e4169`, 21 rounds in turn on each of two processors, load 1.3 to 2.9, medians: read by DMA
+   4757 ns against 4744 and 4741 against 4745, written 3155 against 3137 and 3158 against 3149; read
+   through the FIFO 1.6 and 1.9 % faster, written within 0.5 %. The bar of 25.11 is 5 %.
+10. *Gates.* The full suite 897 (`fdc` and `floppy-run` are the new ones) and the one expected failure;
+   the repeat sets, `slot`, `disk`, `world`, `cut`, `kept`, `places`, `threads-long`, `fuzz` and
+   `test_record 1000` three times without a failure; against `3cb9d5c` the generated code identical
+   but for the four new rows and the base set's differences those of S6, against `50e4169` both
+   identical; skills 198; no bar of the world bench missed. The operating-system table is level
+   with `50e4169`'s (+0.1 % in the geometric mean, medians of nine over three copies of each
+   binary). *Copies, because* `build/uam-run` as it lay on the disk measured 5 % slower in the mean
+   and 12 % on `os-ppc-h4`, and a copy of the same bytes did not: compare two builds by copies of
+   both, as `--float` does. gcc and clang build without a compiler warning; twelve tests added or
+   touched clean under the address and undefined-behaviour sanitizers, `test_record` and
+   `floppy-run` under the thread sanitizer, which found a race in the first one's new device.
+   Eleven planted faults were each caught.
