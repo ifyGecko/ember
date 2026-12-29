@@ -278,8 +278,9 @@ src/exec/         interp.c interp_cycles.c (the interpreter's cycle form) interp
                   stepped.c (the stepped interpreter, a test executor) tcache.c run.c
                   run_cycles.c (the run loop's cycle form) run_loop.inc (the run loop's
                   body, in both forms) cpu.c jit.c jit_x86.c
-                  jit_x86_vop.c (V ops as host vector instructions)
-                  jit_a64.c coverage.c cmp.c frames.c vop.c (the V profile's operations) spin.c jit.h
+                  jit_a64.c jit_vop.c (native V ops: slots in host vector registers)
+                  jit_x86_vop.c jit_a64_vop.c (their instructions)
+                  coverage.c cmp.c frames.c vop.c (the V profile's operations) spin.c jit.h
                   jit_impl.h execops.h vop.h spin.h
 analysis/         cov.c (the edge-coverage pass) cmp.c (the compare pass) frames.c (the frame pass)
 src/loader/       loader.c
@@ -1080,7 +1081,8 @@ devices.
   arena, linking, profiling) and a code generator per host instruction set, behind
   `src/exec/jit_impl.h`: `jit_x86.c` (x86-64) and `jit_a64.c` (little-endian AArch64), which emit
   the same block layout, frame discipline and chaining protocol; `test_jitdiff` holds each to
-  the interpreter. `jit_x86_vop.c` is the x86-64 one's V ops. Elsewhere `--jit` falls back to the interpreter. The arena is mapped
+  the interpreter. `jit_x86_vop.c` and `jit_a64_vop.c` are their V ops, on what `jit_vop.c`
+  knows of the slots. Elsewhere `--jit` falls back to the interpreter. The arena is mapped
   read-write-execute on Linux; on macOS it is a `MAP_JIT` mapping that the core opens for
   writing only while it places a block or links a slot, and AArch64 code never touches `x18`.
   The x87 model keeps its registers in the 80-bit format and computes on them with the
@@ -1816,6 +1818,7 @@ Implemented (`meson test -C build`):
   sealing's rules. `test_jitdiff`'s level V puts V ops in its random blocks. Both run again at
   each level of host instructions below the host's best (`vprofile-level*`, `jitdiff-vlevel*`,
   `-baseline`), `vprofile` also checking which operations were compiled natively;
-  `vop-enc-x86` reads every encoding of the native code's tables back with `objdump`.
+  `vop-enc-x86` and `vop-enc-a64` read every encoding of the native code's tables back with
+  `objdump`, on any host.
 
 Planned: riscv-tests / riscv-arch-test, golden text-form tests for the lifters.

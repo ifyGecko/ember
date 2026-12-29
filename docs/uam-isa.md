@@ -750,14 +750,14 @@ cost was the way to it (the call through the ABI, the instruction word decoded a
 CR6 read and written through the state's accessors): an op that names its slots is a direct call
 of a function that does the one operation, without any new kind of value. The IR also says enough
 for a code generator to keep slots in host registers within a block, so that a chain of ops need
-not wait on the store of the one before; the x86-64 one does.
+not wait on the store of the one before; both JITs' do (`src/exec/jit_vop.c`).
 
 **V op or base IR.** A lifter should use the V op wherever there is one, also for what a few
 64-bit ops on the two halves would do (logic, modulo sums, merges): it is one host instruction or
 two where the code generator has them and one call in the interpreter. Base IR remains for what
 moves between slots and temporaries, loads and stores first of all. A slot written as two halves
 and then read as a whole costs a host that loads 16 bytes a failed store forwarding, unless its
-code generator loads such a slot by halves, as the x86-64 one does.
+code generator loads such a slot by halves, as both do.
 
 **No floats.** AltiVec's float lanes have rules of their own (NaN choice, flush of subnormals by
 VSCR[NJ], no flags), which neither an F op nor a host instruction gives alone; they are a helper's.
@@ -768,8 +768,9 @@ ember ships look at `IMARK`s, `EXIT`s and scalar compares only; a `cmpeq` of lan
 
 **Backends.** One function per operation and lane width in portable C (`src/exec/vop.c`) is the
 definition. The interpreter calls it, and so do both JITs, directly, with the addresses of the
-slots and the immediate, where they have no host instructions for the operation. The x86-64 JIT
-has them for nearly all (`src/exec/jit_x86_vop.c`), by what the host offers:
+slots and the immediate, where they have no host instructions for the operation. The AArch64 JIT
+has them for every one (`src/exec/jit_a64_vop.c`: Advanced SIMD, which every AArch64 host has),
+the x86-64 JIT for nearly all (`src/exec/jit_x86_vop.c`), by what the host offers:
 
 | Host | Operations that become native with it |
 |---|---|
@@ -780,7 +781,7 @@ has them for nearly all (`src/exec/jit_x86_vop.c`), by what the host offers:
 | never | `msum` of 16-bit lanes with one of `a` and `b` signed, and of 8-bit lanes with only `b` signed and the sum limited |
 
 `UAM_JIT_VNATIVE=N` in the environment lowers the level (0 none, 1 SSE2, 2 SSSE3, 3 SSE4.1,
-4 SSE4.2, 5 AVX2) and `UAM_JIT_BASELINE=1` makes it SSE2, for the tests; what a block computes is
+4 SSE4.2, 5 AVX2; on AArch64 0 or 1) and `UAM_JIT_BASELINE=1` makes it SSE2, for the tests; what a block computes is
 the same at every level. The native code keeps the slots it uses in host registers from one V op
 to the next and stores every result at once, so the register file is never behind. A block with a
 `VOP` is not a wait loop to skip (`spin.c`).
@@ -1524,7 +1525,7 @@ its lifter may emit (`uam_isa.profiles`), and a pass the ones it knows (`uam_pas
 |---|---|---|---|
 | **Base** | | `IMARK` to `COST` (§5) | every ISA, every backend |
 | **F**: scalar binary32 and binary64 floating point (§7.8) | `UAM_PROFILE_F`, ops `UAM_P_PROF_F` | `FADD` to `FENV`, appended after `COST` | declared by x86-64 (SSE), MIPS32 (CP1), PowerPC and Xtensa; the interpreter and both JITs run every op, the x86-64 JIT some as host instructions |
-| **V**: integer lanes in 128-bit slots of the register file (§7.9) | `UAM_PROFILE_V`, op `UAM_P_PROF_V` | `VOP`, after `FENV` | declared by PowerPC with the vector facility (`uam_isa_ppc32v`, `uam_isa_ppc64`); the interpreter calls `vop.c`, and both JITs where they have no host instructions for the operation: the x86-64 one has them for nearly all, the AArch64 one for none |
+| **V**: integer lanes in 128-bit slots of the register file (§7.9) | `UAM_PROFILE_V`, op `UAM_P_PROF_V` | `VOP`, after `FENV` | declared by PowerPC with the vector facility (`uam_isa_ppc32v`, `uam_isa_ppc64`); the interpreter calls `vop.c`, and both JITs where they have no host instructions for the operation: the x86-64 one has them for nearly all, the AArch64 one for all |
 
 The verifier rejects an opcode at or above `UAM_OP__COUNT`, and an op of a profile the
 block's ISA did not declare. Sealing refuses a hart whose ISA declares a profile that a pass

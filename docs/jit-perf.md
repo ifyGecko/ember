@@ -919,6 +919,10 @@ Two things carry the kernels, tried one at a time in the same run (idot, imat):
 - **A slot last written by halves is loaded by halves** (`movq`, `movhps`), as `lvx`'s two loads
   leave it: 0.500 s and 2.749 s with one 16-byte load, whose store forwarding fails.
 
+The AArch64 JIT emits Advanced SIMD for every V op (`src/exec/jit_a64_vop.c`), with the same slots in
+registers and loads by halves. Its results are checked under user-mode emulation only; nothing was
+timed on an AArch64 host, so neither its gain nor whether those two choices pay there is known.
+
 ## Not done yet
 
 - **The x86 gap** (x86 at about 1.35-1.65x RV32's kernel time): writes live at block exits.
