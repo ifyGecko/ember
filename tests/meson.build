@@ -26,7 +26,7 @@
 #   spi           an SPI bus likewise (uam/spi.h)
 #   disk          the media base (uam/media.h): a disk whose medium is changed
 #   calls         a guest's calls answered by an instrument (uam/calls.h): every ISA's, and
-#                 rv32-test -o calls=1 end to end
+#                 rv32-test, 6502-test and z80-test -o calls=1 end to end
 #   kept          harts whose caches are kept: x86 with PAE paging, four MIPS processors with
 #                 a TLB each, through snapshots, restores and fuzz iterations
 #   example       the out-of-tree example board (examples/external-board)
@@ -204,7 +204,7 @@ summary({
 # the generic components they leave out (the 0xB2 SMI port, storage, VGA, printer, virtio-net).
 uam_test_run = executable('uam-test-run',
   'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
-  'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c',
+  'boards/m6502_test.c', 'boards/calls8.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c',
   'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
   'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/iomap.c', 'boards/ppc64_spu_test.c',
   dependencies: uam_dep)
@@ -274,24 +274,28 @@ test('entry_held', executable('test_entry_held', 'unit/test_entry_held.c', 'unit
 # (boards/stamp.c), the timer read, the sample point with the 6502's own latency, cuts and
 # snapshots, interpreter = JIT; 6502-test's bus option (boards/m6502_test.c).
 test('bus_probe_6502', executable('test_bus_probe_6502', 'unit/test_bus_probe_6502.c', 'boards/stamp.c',
-    'boards/m6502_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
+    'boards/calls8.c', 'boards/m6502_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
 # The differential bus-timing test (unit/test_bus_6502.c, REDESIGN 23.6, stage T4): the bus-timed
 # interpreter, the bus-timed JIT and the stepped interpreter (src/include/uam/stepped.h) with an
 # independent bus-cycle table (unit/bus_table_6502.c) on every opcode and model, the sample point,
 # generated sequences cut and restored, against logging memory devices (boards/busram.c); with
-# stalls and steals (stage T5: the devices' stall and DMA options).
+# stalls and steals (stage T5: the devices' stall and DMA options); and with BRKs that an instrument
+# answers (unit/bus_calls.h).
 test('bus_6502', executable('test_bus_6502', 'unit/test_bus_6502.c', 'unit/bus_table_6502.c',
-    'boards/busram.c', 'boards/stamp.c', 'boards/m6502_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
+    'boards/busram.c', 'boards/stamp.c', 'boards/calls8.c', 'boards/m6502_test.c',
+    include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
 # The Z80's differential bus-timing test (unit/test_bus_z80.c, REDESIGN 23.19 T6): the bus-timed
 # interpreter, the JIT and the stepped interpreter's two modes driven by an independent bus-cycle
 # table (unit/bus_table_z80.c) on every opcode of every page and both models, the sample point
 # with EI's latency and /NMI, generated sequences cut and restored, stalls and steals, probes of
-# the schedule derived by hand, against logging memory and I/O devices (boards/busram.c), and
-# z80-test's bus option (boards/z80_test.c); with --long many more.
+# the schedule derived by hand, against logging memory and I/O devices (boards/busram.c), with RSTs
+# that an instrument answers (unit/bus_calls.h), and z80-test's bus option (boards/z80_test.c);
+# with --long many more.
 test('bus_z80', executable('test_bus_z80', 'unit/test_bus_z80.c', 'unit/bus_table_z80.c',
-    'boards/busram.c', 'boards/stamp.c', 'boards/z80_test.c', include_directories: include_directories('boards'), dependencies: core_dep),
+    'boards/busram.c', 'boards/stamp.c', 'boards/calls8.c', 'boards/z80_test.c',
+    include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
 # Audio streams (unit/test_audio.c, REDESIGN 23.9, stage B4): the chunk digest, the digest, WAV
 # and pipe sinks, and the sample-generating test device (boards/tone.c) presenting on a
@@ -377,8 +381,9 @@ test('spi', executable('test_spi', 'unit/test_spi.c', 'boards/spi_dev.c', depend
 test('media', executable('test_media', 'unit/test_media.c', 'boards/disk.c', dependencies: core_dep),
   suite: ['unit', 'disk'], kwargs: std)
 
-# Calls answered (unit/test_calls.c, uam/calls.h): every ISA's call instructions, the refusals,
-# snapshots, records, charges, several harts.
+# Calls answered (unit/test_calls.c, uam/calls.h): every ISA's call instructions, those that raise
+# no exception too, the refusals, snapshots, records, charges, several harts, an instrument placed
+# and removed in the middle of a run.
 test('calls', executable('test_calls', 'unit/test_calls.c', dependencies: core_dep),
   suite: ['unit', 'calls'], kwargs: std)
 
@@ -2002,6 +2007,19 @@ if have_rv
                  ['1', '300', '301', '9000', '20000', '--', '-o', 'calls=1']]]
 endif
 
+# Calls that raise no exception, answered on the 8-bit test boards (-o calls=1, boards/calls8.h):
+# on the instruction clock, on a cycle clock and with the bus timed.
+calls8 = []   # [name, board, image, options, the pc of its work, a free address]
+foreach t : ((have_6502 ? [['6502', fw_6502['callstest'], '0x8040', '0x3000']] : [])
+             + (have_z80 ? [['z80', fw_z80['callstest'], '0x200', '0x9800']] : []))
+  foreach how : [['', []], ['-cycle', ['-o', 'clock=cycle']], ['-bus', ['-o', 'clock=cycle', '-o', 'bus=1']]]
+    calls8 += [[t[0] + '-calls' + how[0], t[0] + '-test', t[1], ['-o', 'calls=1'] + how[1], t[2], t[3]]]
+  endforeach
+endforeach
+foreach c : calls8
+  snapshots += [[c[0], uam_test_run, c[1], c[2], ['1', '100', '101', '3000', '4001', '--'] + c[3]]]
+endforeach
+
 # A run split by --save-snapshot / --load-snapshot must equal the uninterrupted run, on the
 # stock boards and on the out-of-tree example board.
 foreach s : snapshots
@@ -2035,6 +2053,7 @@ custom_target('identity-list', output: 'identity.list',
 test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
   'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
   'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/iomap.c', 'boards/ppc64_spu_test.c',
+  'boards/m6502_test.c', 'boards/z80_test.c', 'boards/calls8.c', 'boards/stamp.c', 'boards/busram.c',
   dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
 # digest, on every backend and host. A change that moves the rounds' interleaving moves it
@@ -2219,6 +2238,15 @@ if have_rv
   test('calls-run', python, args: [files('runner/calls-run.py'), uam_test_run, uam_mon,
     rv['callstest']], suite: ['calls', 'runner'], kwargs: std)
 endif
+foreach c : calls8
+  foreach mode : ['interp', 'jit']
+    test(c[0] + '-' + mode, uam_test_run, args: ['-b', c[1]] + c[3] + (mode == 'jit' ? ['--jit'] : [])
+      + [c[2]], suite: 'calls', kwargs: std)
+  endforeach
+  test('restore-repeat-' + c[0], sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run, c[2],
+    'at:' + c[4], '-b', c[1]] + c[3] + ['--fuzz-input', 'mem:' + c[5] + ',max=4'],
+    suite: ['fuzz', 'calls'], kwargs: std)
+endforeach
 # A disk whose medium is changed (rv32-test -o disk=1, tests/firmware/disktest.c, uam/media.h), by
 # its guest between requests and while some wait: its own run is a row of the snapshot table
 # above. Here the run on each backend, alone and with --medium changes beside the guest's, those

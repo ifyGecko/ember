@@ -13,6 +13,8 @@
  *                 which sealing checks): each access at its cycle inside its instruction,
  *                 due timers fired before a device access, the model's sample point.
  *                 Off by default: the hart is 6502-ref's.
+ *   calls=1       its BRKs offered to an instrument that answers some (calls8.h): the UART at
+ *                 0x7F00, the line on IRQ line 3
  * With clock=cycle the stamping device counts the hart's cycles, as 6502-ref's timers do.
  */
 #include <string.h>
@@ -21,6 +23,7 @@
 #include "uam/isa/m6502.h"
 #include "uam/world.h"
 
+#include "calls8.h"
 #include "stamp.h"
 #include "test_boards.h"
 
@@ -62,6 +65,9 @@ static uam_status m6502_test_build(uam_world *w, const uam_board_config *cfg)
     if (hc != uam_machine_clock(m) && (st = uam_device_set_clock(dev, hc)) != UAM_OK)
         return st;
 
+    if ((st = test_calls8_add(m, cfg, "6502-test", "a", 0, 0x7F00, "hart0:irq3")) != UAM_OK)
+        return st;
+
     const char *bus = uam_board_config_option(cfg, "bus");
     if (bus && strcmp(bus, "0") && strcmp(bus, "1")) {
         uam_log(UAM_LOG_ERROR, "6502-test", "bus=%s: 1 or 0", bus);
@@ -75,6 +81,6 @@ static uam_status m6502_test_build(uam_world *w, const uam_board_config *cfg)
 const uam_board test_board_m6502 = {
     .name = "6502-test",
     .description = "6502-ref plus a cycle-stamping device at 0x7F40 and, with -o bus=1, bus timing "
-                   "on the hart (-o model=r65c02 too) (tests only)",
+                   "on the hart (-o model=r65c02 too); -o calls=1: BRKs answered (tests only)",
     .build = m6502_test_build,
 };

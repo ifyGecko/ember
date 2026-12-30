@@ -1,7 +1,8 @@
 #!/bin/sh
 # restore-repeat.sh RUN IMAGE BEGIN ARG... - every fuzz iteration starts from the begin
 # snapshot as the first did. The iterations begin at BEGIN (sym:NAME, the ELF symbol; or
-# lst:LISTING:TEXT, the address of the first line of a NASM listing whose source holds TEXT)
+# lst:LISTING:TEXT, the address of the first line of a NASM listing whose source holds TEXT; or
+# at:ADDRESS, in hex, for an image without symbols)
 # and run to the guest's own end (its test finisher). Four inputs (different bytes, which the
 # guest never reads) are replayed on the interpreter and on the JIT (RUN ARG... --fuzz-begin
 # BEGIN --fuzz-replay DIR IMAGE): each must give the first input's verdict, instruction count
@@ -23,6 +24,7 @@ lst:*)
     rest=${spec#lst:}
     v=$(awk -v t="${rest#*:}" 'index($0, t) && $2 ~ /^[0-9A-F]+$/ { print $2; exit }' "${rest%%:*}")
     ;;
+at:0x*) v=${spec#at:0x} ;;
 *) v= ;;
 esac
 [ -n "$v" ] || { echo "restore-repeat: no begin address for $spec" >&2; exit 1; }

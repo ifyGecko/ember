@@ -21,6 +21,8 @@
  *          sealing checks): each access at its T-state inside its instruction, due timers
  *          fired before a device access, the model's sample point. Off by default: the hart
  *          is z80-ref's.
+ *   calls=1  its RSTs offered to an instrument that answers some (calls8.h): the UART at port
+ *          0, the line ORed into /INT
  * With clock=cycle the four devices count the hart's T-states, as z80-ref's CTC does.
  */
 #include <string.h>
@@ -31,6 +33,7 @@
 #include "uam/world.h"
 
 #include "busram.h"
+#include "calls8.h"
 #include "stamp.h"
 #include "test_boards.h"
 
@@ -78,6 +81,9 @@ static uam_status z80_test_build(uam_world *w, const uam_board_config *cfg)
         || (st = uam_wire_named(m, "iostamp:irq", "hart0:nmi")) != UAM_OK)
         return st;
 
+    if ((st = test_calls8_add(m, cfg, "z80-test", "af", 8, UAM_Z80_IO_BASE, "int:in")) != UAM_OK)
+        return st;
+
     const char *bus = uam_board_config_option(cfg, "bus");
     if (bus && strcmp(bus, "0") && strcmp(bus, "1")) {
         uam_log(UAM_LOG_ERROR, "z80-test", "bus=%s: 1 or 0", bus);
@@ -91,6 +97,7 @@ static uam_status z80_test_build(uam_world *w, const uam_board_config *cfg)
 const uam_board test_board_z80 = {
     .name = "z80-test",
     .description = "z80-ref plus cycle-stamping and logging memory devices in memory (0xE040, 0xE080) "
-                   "and on ports (0x40, 0x80) and, with -o bus=1, bus timing on the hart (tests only)",
+                   "and on ports (0x40, 0x80) and, with -o bus=1, bus timing on the hart; -o calls=1: "
+                   "RSTs answered (tests only)",
     .build = z80_test_build,
 };

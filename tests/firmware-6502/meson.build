@@ -2,6 +2,7 @@
 # sdas6500: the common part, the model's part and the generated instruction vectors, as
 # one source, linked at 0x8000 (the board's ROM) and written as a raw image of the ROM.
 # The cycle self-test (selftest-cycles.s, run with -o clock=cycle) likewise, per model.
+# callstest.s, one image for every model: the calls test (6502-test -o calls=1).
 # The fuzz target is built with SDCC (mos6502): fuzztarget.bin and its symbols
 # (fuzztarget.bin.syms, for tests/fuzz/fuzz-check.sh).
 
@@ -50,6 +51,18 @@ if have_6502
         "$@" "$work/selftest-cycles.ihx" "$bin"
         ''', 'sh', sdas6500, sdld, '@INPUT@', '@PRIVATE_DIR@', '@OUTPUT@', python, files('ihx2bin.py')])}
   endforeach
+  # A guest whose BRKs an instrument answers (callstest.s, 6502-test -o calls=1), on any model.
+  fw_6502 += {'callstest': custom_target('6502-callstest',
+    output: 'callstest.bin',
+    input: 'callstest.s',
+    depend_files: files('ihx2bin.py'),
+    command: [sh, '-ec', '''
+      sdas=$1 sdld=$2 src=$3 work=$4 bin=$5; shift 5
+      mkdir -p "$work"
+      "$sdas" -los "$work/callstest.rel" "$src"
+      "$sdld" -i "$work/callstest.ihx" "$work/callstest.rel" > /dev/null
+      "$@" "$work/callstest.ihx" "$bin"
+      ''', 'sh', sdas6500, sdld, '@INPUT@', '@PRIVATE_DIR@', '@OUTPUT@', python, files('ihx2bin.py')])}
   foreach name, t : fw_6502
     firmware_all += t
   endforeach
