@@ -1241,6 +1241,7 @@ endif
 
 # Which hart a stop is of: the closing line and a replay's verdict (stop-hart.sh)
 test('stop-hart', sh, args: [files('runner/stop-hart.sh'), uam_run], suite: 'runner', kwargs: std)
+test('stop-tools', python, args: [files('runner/stop-tools.py'), uam_run], suite: ['runner', 'gdb', 'monitor'], kwargs: std)
 
 # ... and its traces (--trace exc/blocks/mmio/sysreg/irq/console/dma, --history,
 # --trace-file, --log-stamp, --unknown-mmio stop, with --fuzz-replay)

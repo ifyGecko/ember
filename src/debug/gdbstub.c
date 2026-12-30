@@ -470,6 +470,12 @@ static const char *thread_field(uam_gdb *g, char *buf, size_t n)
 static void report(uam_gdb *g, uam_stop_reason why, bool *done)
 {
     *done = false;
+    /* A stop that is not the stub's own (a debug trap, a fault loop, another tool's hook) is of
+     * the hart that ended the run, not of the one last resumed. */
+    const uam_hart *by = g->interrupted || g->watch_hit || g->bp_hit ? NULL
+                                                                     : uam_machine_ended_by(g->m);
+    if (by && own(g, uam_hart_index(by)))
+        g->stop_cpu = uam_hart_index(by);
     switch (why) {
     case UAM_STOP_REQUEST:
     case UAM_STOP_HALT: {
@@ -480,9 +486,15 @@ static void report(uam_gdb *g, uam_stop_reason why, bool *done)
         return;
     }
     case UAM_STOP_ERROR:
-    case UAM_STOP_FAULT_LOOP:
-        put_packet(g, "T06");  /* SIGABRT: inspect the state */
+    case UAM_STOP_FAULT_LOOP: {
+        /* SIGABRT: inspect the state (of the hart it names, where there are several) */
+        char th[32], buf[64];
+        g->cur = g->stop_cpu;
+        snprintf(buf, sizeof(buf), "T06%s", uam_machine_nharts(g->m) > 1
+                                                ? thread_field(g, th, sizeof(th)) : "");
+        put_packet(g, buf);
         return;
+    }
     case UAM_STOP_TIME_LIMIT:
         put_packet(g, "T0e");      /* SIGALRM: the virtual time budget is spent */
         return;

@@ -94,6 +94,7 @@ struct uam_monitor {
     bool               autostart;
     bool               in_run;        /* inside uam_machine_run */
     bool               stop_wanted;   /* a "stop" asked the executor to stop */
+    bool               revived;       /* a snapshot or a reset since the last run (mon_revive) */
     bool               quit;
     int64_t            quit_code;
     bool               quit_has_code;
@@ -452,10 +453,13 @@ static const char *hart_name(uam_hart *h)
     return uam_brick_name(uam_hart_brick(h));
 }
 
-/* The hart that ran last (where the machine stopped). */
+/* Where the machine is: the hart that ended its last run; where no one hart did (a step, a
+ * bound), or the state is another since (a snapshot, a reset), the one whose turn it is. */
 static uam_hart *cur_hart(uam_monitor *mon)
 {
-    uam_hart *h = uam_machine_hart(mon->m, uam_machine_current_cpu(mon->m));
+    uam_hart *h = mon->revived ? NULL : uam_machine_ended_by(mon->m);
+    if (!h)
+        h = uam_machine_hart(mon->m, uam_machine_current_cpu(mon->m));
     return h ? h : client_hart(mon, NULL);
 }
 
@@ -772,6 +776,7 @@ static bool reachable(const uam_monitor *mon)
 
 void mon_revive(uam_monitor *mon, const char *why)
 {
+    mon->revived = true;
     if (mon->top) {   /* a machine of a world: the world's monitor is stopped already */
         uam_machine_cancel_stop(mon->m);
         return;
@@ -2830,6 +2835,8 @@ static uam_stop_reason serve_world(uam_monitor *mon)
         else
             ended = uam_world_run(w, mon->w_runfor ? mon->w_runfor_end : UAM_LINK_NEVER);
         mon->in_run = false;
+        for (unsigned k = 0; k < mon->n_sub; k++)
+            mon->sub[k]->revived = false;
         const bool runfor = mon->w_runfor;
         mon->w_step = -1;
         mon->w_runfor = false;
@@ -3016,6 +3023,7 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
             why = UAM_STOP_INSN_LIMIT;
         } else {
             mon->in_run = true;
+            mon->revived = false;
             why = uam_machine_run(m, limit == UINT64_MAX ? 0 : limit - done);
             mon->in_run = false;
         }
