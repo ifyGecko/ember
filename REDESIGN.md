@@ -13925,8 +13925,8 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0, S1, S3, S5 and S7 have landed (26.16); nothing else is built. The owner has taken the five
-decisions (26.13); the text below is written as they were taken.
+library (26.1). S0 to S3, S5 and S7 have landed (26.16); nothing else is built. The owner has taken the five
+decisions, and three more on what the stages brought up (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
 system call, a software interrupt, a breakpoint, a conditional trap); it is **answered** when a
@@ -14061,15 +14061,20 @@ uint64_t        uam_calls_answered(const uam_instrument *i);
 - **Delay slots.** The branch's target is gone when the trap is delivered, so `next_known` is
   false. Answering without setting `next` stops the run with a line (26.7).
 - **Calls that are no trap** (x86's SYSCALL, the 6502's BRK, the Z80's RST): with an instrument on
-  the hart, the lifter puts a helper in front that offers the call, and leaves the block if it was
-  answered. Declined, the instruction runs as ever. Placing or removing an instrument discards the
-  hart's translations; a hart without one lifts the bytes it lifts now. The SPU's stop keeps its
-  port.
+  the hart, or its calls traced, the lifter puts a helper in front that offers the call
+  (`uam_lift_calls`, `uam_cpu_offer_call`) and, by failing, leaves the block if it was answered: the run
+  loop goes on at the pc the call left, and no exception is made of it. Declined, the instruction runs as
+  ever. An ISA that has such calls says so (`lifts_calls`); on its harts placing the first instrument,
+  removing the last and the trace's flag discard the translations. A hart without one lifts the bytes it
+  lifts now. The SPU's stop keeps its port. SYSENTER is #UD in ember in every mode: nothing to offer.
 - **Time.** An answered call costs its own instruction, count and static cycles, and no vector's.
   On a cycle clock the handler may charge more through `cycles`, taken as a steal (23, T5) at the
   boundary behind the call, which knows the charge itself: the limit rule has nothing to foresee,
   and `max_cycles` is what the handler is held to. The instruction clock counts instructions only.
-  Under bus timing the vector's accesses do not happen, and the handler's are a tool's: no stall.
+  Under bus timing the vector's accesses do not happen, nor the instruction's own that would enter (BRK's
+  pushes and vector, RST's pushes): those cycles are no access. The handler's are a tool's: no stall. The
+  charge follows the instruction's cycles. The limit rule looks at the instruction with its accesses, as
+  what the handler will say cannot be known before.
 - **State.** The handler's own goes into snapshots through `uam_instrument_save_as`, as a rule
   set's counts do. A snapshot is never taken inside a call, so every cut lies before or behind one.
 - **Repeatability.** Record and replay see nothing new: the handler runs again. It keeps the rule
@@ -14341,7 +14346,8 @@ a block, an access or a restore.
 **The step's own bars,** each an A/B of two builds run in turn, ten runs, the medians:
 
 - *Calls:* the loop of 26.1 with an answered call within 1.10 of the pc hook's time measured the
-  same day (27.0 ns on the JIT, 43.9 ns on the interpreter in the study); the guest's own vector
+  same day (27.0 ns on the JIT, 43.9 ns on the interpreter in the study), and so for the calls that do not
+  trap; the guest's own vector
   with no instrument placed within 1.02 of the build before.
 - *Translation:* port open, a transfer within 1.02 of the build before at 16, 128, 4096 and 16384
   bytes; port joined to an answer of one page, at most 15 ns a transfer more, and 10 ns for each
@@ -14387,11 +14393,12 @@ order of the two swapped every round, load below 1 at the start, all but the fuz
   the interpreter and the JIT, `next` checked against the declined run's return address; ARM in an
   IT block, compressed and 16-bit forms, delay slots, x86's prefixes and single-step flag; two
   instruments in order; an observer's stop, then the same call offered again; a charge on a cycle
-  clock against the limit rule at every cut; bus timing on the 6502 and the Z80 (S2: no ISA of S1's
-  is bus-timed).
+  clock against the limit rule at every cut; an instrument placed and removed in the middle of a run
+  (S2). Bus timing with calls is in `test_bus_6502` and `test_bus_z80`, beside the stepped interpreter.
 - **`rv32-test -o calls=1`** with a firmware of its own that prints and counts through calls: rows in
   `cut-`, `ahead-`, `cutu-`, `aheadu-`; new identity rows; `restore-repeat-calls` with a handler
-  that keeps state; record and replay rounds in `test_record`; a dtester world `calls`.
+  that keeps state; record and replay rounds in `test_record`; a dtester world `calls`. The same rows for
+  `6502-test` and `z80-test -o calls=1`, on the instruction clock, on a cycle clock and bus-timed.
 - **`test_dma_map`** (unit): the helper over holes, one-byte answers, bad answers, the test boards'
   table. **`test_spu_mfc`**
   again with the port joined to an identity map, every old case unchanged; then misses at the
@@ -14484,6 +14491,20 @@ The owner took all five on 2026-12-29, each as recommended: 1(a), 2(b), 3(a), 4(
      recorded session. The recorder would have to tell two writers of one stream apart, and the log
      to say so. Deferred in 26.14.
 
+Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
+
+6. **The cost of a further page of a translated transfer** (S3, 9). *Taken:* some 17 ns for each further
+   page that does not follow the one before it is accepted, against the 10 ns of 26.9's bar.
+   - Not taken: more work on it. The questions must all be answered before a byte moves, so they
+     cannot hide behind the copying.
+7. **The brain's OPTIONS bit 3** (S5, 4). *Taken:* kept. The brain sets it on every machine, so on one hart
+   that one frame differs by a bit from the step's start.
+   - Not taken: a flag in HELLO on a machine of several harts, which would keep the frame and change what a
+     brain without the bit sees there.
+8. **A sleeping guest with `--input tool` and a monitor** (S7, 6). *Taken:* kept. It waits for an event
+   instead of ending as a deadlock; without either the run ends as it did.
+   - Not taken: the deadlock there too, which ends a session before its first `event`.
+
 **Settled without a ruling,** by the priorities:
 
 - An answered call is no exception: no count, no history line, no observer.
@@ -14512,21 +14533,19 @@ The owner took all five on 2026-12-29, each as recommended: 1(a), 2(b), 3(a), 4(
 
 - No machine of two ISAs was fuzzed for this study. That their pcs share buckets follows from the
   hash. *(read)*
-- *For the owner:* the brain sets OPTIONS bit 3 on every machine, so on one hart that one frame, brain to
-  ember, differs by a bit from the step's start; what ember sends there is the same bytes (26.16, S5, 4).
-  A HELLO flag on a machine of several harts would keep the frame and change what a brain without the bit
-  sees there. *(seen)*
-- *For the owner:* with `--input tool` and a monitor, a guest asleep with nothing to wake it is waited for:
-  a client may still enter something (26.16, S7, 6). Without either the run ends as a deadlock, as it did.
-  *(seen)*
 - WHO has 8 bits for the group. By ISA that is plenty; by hart (S6) a machine of more than 256 harts
   would need S6 to refuse it or to say the rest in a later field. *(read)*
 - In a world whose machines nothing joins, the target can use up its budget before a peer that
   would have stopped earlier has its turn: a timeout, not `crash-peer`, unless the iteration's time
   is bounded too. *(seen)* S5 left it: it is about which machine has a turn, not about whose a verdict is.
 - Why the plain guest loop measures 1.0 to 1.7 % faster after S0 is not known (26.16, 6).
-- *For the owner:* the bar of 10 ns for each further page of a translated transfer is missed, at some 17
-  (26.16, S3, 9); a transfer of four pages takes 1.15 of the time it takes untranslated. *(seen)*
+- *For the owner:* what an answered call of S2's leaves undone (26.16, S2, 4): SYSCALL's RCX and R11, BRK's
+  I flag, RST's WZ keep their values, as for a call that never entered anything. A guest that counts on
+  RCX and R11 being lost sees no difference; one that reads them does. Each is a line in its helper. *(read)*
+- A steal that falls due inside an interrupt's entry, on a bus-timed hart whose stack stalls, is taken at the
+  end of the handler's first instruction by the interpreter and the JIT, and at that instruction's first access by
+  the stepped interpreter: two cycles' difference in where, none in how long. Older than this step, seen
+  with no instrument (26.16, S2, 8). *(seen)*
 - *For the owner:* the trace of calls is not in `--trace all` (26.16, S1, 7), and an answered call loses
   the hart's reservation (S1, 5). Both can be turned round in a line. *(read)*
 - clang refuses three lines written before this step, which gcc takes: one in
@@ -14652,6 +14671,105 @@ bench rows, and this section's commit).
     `test_record` has both without host load, on unit cost and the cost table and both backends: "streams
     that stay full" failed on every run, "stopped inside a round" at all of its 312 stops. Logs recorded
     before this keep their fault: such a replay says that it does not agree.
+
+**S2** (2026-12-30, ABI 110; snapshot format 6, record log format 4 and fuzz protocol 2
+unchanged).
+
+1. *What is built.* `uam_cpu_offer_call` (`uam/cpu.h`), which an ISA's helper calls in front of
+   the instruction; `uam_lift_calls` and `uam_isa.lifts_calls` (`uam/isa.h`); the helpers:
+
+   | ISA | Offered | Number | Next |
+   |---|---|---|---|
+   | x86-64 | `syscall` in 64-bit code with EFER.SCE set (elsewhere it is #UD and no call) | 0 | the instruction behind |
+   | 6502, every model | `brk` | the byte behind the opcode, read when the call is made | behind that byte |
+   | Z80 | `rst`, all eight | the vector | the instruction behind |
+
+   All are of class SYSTEM. SYSENTER is not the same work: ember has its MSRs and no instruction,
+   #UD in every mode. A vector that a device puts on the Z80's bus in interrupt mode 0 is an
+   interrupt.
+2. *Leaving the block.* An answered call makes the helper fail, and the run loop, told by the
+   core (`call_left`), goes on where the call left the pc. The first form was an exit behind the
+   helper, on a condition; it cost three or four operations more and was at 1.18 to 1.36 of the
+   pc hook. Making the call's record from words handed over in registers, and the 6502's number
+   read through a host address kept per page, took the rest (10).
+3. *Translations.* What the blocks hold follows `call_on`: an instrument that answers calls, or
+   `--trace call`, which shows such calls as `not offered` where nobody answers. When it changes,
+   the hart's translations go.
+4. *What an answered call leaves undone,* chosen: all the instruction does to enter. No push, no
+   mask, no mode; SYSCALL leaves RCX and R11, BRK the I flag (and D on a 65C02), RST the internal
+   WZ. The Z80's R counts the fetches of the opcode and its prefixes, and Q is that of an
+   instruction that sets no flags.
+5. *Time,* chosen: the instruction's static cycles as if it had been declined (BRK 7, RST 11 and
+   4 for a prefix, SYSCALL one instruction), then the charge, a steal at the boundary behind, as
+   S1's. The handler's clock stands behind those cycles.
+6. *Bus timing.* The accesses are not made and the cycles are cycles without one, which decides
+   where a steal lands. The sample point is where every instruction's is: a line a device raises
+   early in the call is seen behind it; one the handler raises has risen at the instruction's end
+   and is seen one instruction later. Timers due inside the call fire behind the handler, those
+   due before it began fire before it (`uam_bus_reach_call`), which matters where the call
+   continues an instruction that made no access: RST behind EI or an ignored prefix. A steal due
+   there waits for the next access or the boundary, as behind any such cycle. The limit rule and
+   `entry_accesses` are as they were: the first looks at the instruction with its accesses, as
+   the answer is not known before, so near a time limit the hart may stop a little shorter than
+   an answered call needs. The stepped interpreter is told of an answer: it compares the cycles
+   with its table's and walks none.
+7. *Found by the long bus tests, in this stage's own forms:* a line raised by a timer during EI,
+   and again by the handler of the RST behind it, was stamped with the handler's time, and the
+   interrupt came one instruction later than on the stepped interpreter. The first correction
+   took the steals due before the call too, which the stepped interpreter does not, and the two
+   parted behind such a steal. Now 6's rule; `test_bus_z80` sweeps a line, a steal in the first
+   cycles, and a handler that raises the line or declines, and shows both without `--long`. The
+   same runs showed a fault of `test_bus_6502`'s, not of the library's: it judged a disagreement
+   by the opcode found in memory at the end of the run, where a sequence had written over its
+   handler. It keeps the opcode of the time. The sanitizers found the JIT's helper bridge asking
+   a CPU without a hart whether a call was answered.
+8. *Found on the way, older, not fixed:* on a bus-timed hart whose stack stalls, a steal due
+   inside an interrupt's entry (between its accesses and the handler's first block) is taken at
+   the end of the handler's first instruction by the interpreter and the JIT, and at that
+   instruction's first access by the stepped interpreter. A Z80, IM 1, every access stalling one
+   cycle, a NOP during which /INT rises, a steal of 2 due at any of the T-states 5, 6, 9, 10, 13,
+   14, 17 and 18: that instruction's access is 2 cycles apart, the total the same. An RST with no
+   instrument shows it too. The cause is read in `run_loop.inc`, step 6: a deadline is set at a
+   steal only if the steal is still to come. In 26.15.
+9. *Tests.* `test_calls`: the three ISAs' forms, snapshots, records, charges cut at every cycle,
+   an instrument placed and removed and the trace switched in the middle of a run, on the
+   instruction clock, on a cycle clock and bus-timed; EFER.SCE; the number across a page, a bank
+   switched and a byte written over. `test_bus_6502`, `test_bus_z80`: an answered call by hand
+   with a steal and a line at each cycle, and generated programs with calls, on the interpreter,
+   the JIT and the stepped interpreter's two modes, with stalls and DMA, cut and restored
+   (`tests/unit/bus_calls.h`). `6502-test` and `z80-test -o calls=1` (`tests/boards/calls8.c`)
+   with a guest each, `callstest.s`, on three clocks: run on both backends, the snapshot table's
+   rows with `cut-` and `ahead-`, `restore-repeat-`. `test_record`: a 6502 or a Z80 that calls as
+   the second hart. `regbench`'s `calls` rows for the three.
+10. *The call bar,* load about 1, medians of ten runs (`brk`: twenty), each of a fresh copy, ns a
+    loop, answered against a pc hook on the same instruction:
+
+    | | Interpreter | Ratio (bar 1.10) | JIT | Ratio |
+    |---|---|---|---|---|
+    | `ecall` (S1's) | 45.3 / 46.2 | 0.982 | 28.2 / 27.5 | 1.026 |
+    | `syscall` | 103.5 / 101.8 | 1.017 | 35.2 / 34.6 | 1.017 |
+    | `brk` | 64.0 / 60.8 | 1.051 | 30.3 / 27.6 | 1.098 |
+    | `rst` | 111.3 / 109.1 | 1.020 | 31.3 / 29.2 | 1.072 |
+
+    `brk` on the JIT stands at the bar: 1.081 and 1.105 in two sets of ten, 1.098 in one of twenty.
+    It reads its number. With no instrument, over `c501e72`: `tools/xbench.sh --os`, the best of
+    three rounds, 0.998 in the mean over 25 guests, 0.971 to 1.017 a guest; the 6502 0.989, the
+    65C02 0.992, the Z80 1.005; fuzzing, twelve runs, executions a second: havoc 1.001,
+    input-to-state 1.007, trim 1.006.
+11. *Gates.* The whole suite: 1293 and the expected failure (1253 before). `cut` 339 a round,
+    three rounds; `world`, `kept` and `places` ten; `threads-long`; `fuzz` three; `calls`, 23
+    now, ten; `test_record 1500`, 27644481 checks; the long bus tests, 2630346 and 12989184
+    checks; `record`, `calls`, `record-tick` and the new rows forty times over on twelve
+    processes, four rounds: none failed. `tools/identity.sh code` and `base` against `c501e72`:
+    every row there was is the same, six new. Skills 217. The unit and calls suites under the
+    address and undefined-behaviour sanitizers.
+12. *Faults planted,* one at a time: fourteen, twelve caught. Caught: translations kept when who
+    listens changes, the timers due before a call left for behind it, the steals taken with them,
+    the stepped interpreter not told, R not counted, Q kept, the charge dropped, EFER.SCE not
+    looked at, BRK going on at its signature, the signature's page or the map's change not looked
+    at, the answered call left as an exception. Not caught, as neither changes anything: a
+    declined call's pc not put back (the run loop sets it), and the ISA not told of registers a
+    handler wrote (`uam_hart_reg_write` tells it).
 
 **S3** (2026-12-30, ABI 107; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
 

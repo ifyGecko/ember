@@ -333,12 +333,12 @@ step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22
 reopens each.
 
 Step 16 is under way (section 26). Landed (26.16): S0, a run's verdict names the hart that ended it,
-S1, a handler that answers a guest's call where the call is a trap, S3, the port through which a
-device has its addresses translated, with the SPU's memory flow controller its first user, and S5, a
-fuzz verdict's hart and group, on the wire and in what the brain keeps. Left, stages S2, S4 and S6 to
-S10 of 26.11: the calls that are no trap, a hart's own view as the answerer of that port, fuzz
-coverage by group, input events from the monitor and from programs with
-waits, and the guides. Its five decisions are taken (26.13).
+S1 and S2, a handler that answers a guest's call, where the call is a trap and where it is not, S3,
+the port through which a device has its addresses translated, with the SPU's memory flow controller
+its first user, S5, a fuzz verdict's hart and group, on the wire and in what the brain keeps, and S7,
+input events entered by the monitor and by programs. Left, stages S4, S6 and S8 to S10 of 26.11: a
+hart's own view as the answerer of that port, fuzz coverage by group, waits in a script and for a
+program, events as a fuzz input, and the guides. Its eight decisions are taken (26.13).
 
 Step 15, high-level emulation (section 24), begins with a study.
 
