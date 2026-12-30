@@ -62,7 +62,8 @@ static void frames_restore(uam_brick *b, uam_state_reader *r)
             uam_state_fail(r, "frames: too deep");
             return;
         }
-        uam_state_get_bytes(r, tmp, sizeof(uam_frame) * k);
+        if (k)   /* (as saved: a hart with no frame, or not covered, has the count alone) */
+            uam_state_get_bytes(r, tmp, sizeof(uam_frame) * k);
         if (i < f->n && f->st[i]) {
             memcpy(f->st[i]->f + 1, tmp, sizeof(uam_frame) * k);
             f->st[i]->top = f->st[i]->f + 1 + k;

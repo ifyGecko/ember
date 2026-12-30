@@ -295,6 +295,12 @@ static void test_frames_snapshot(const prog *p, backend bk)
     uam_machine *m = machine_for(p, bk);
     uam_instrument *fr = guard_on(m, UAM_GUARD_STOP);
     CHECK(fr, "%s: guard on", tag);
+    /* Before the first call, no frame saved. */
+    uam_snapshot *none = NULL;
+    CHECK(uam_snapshot_take(m, &none) == UAM_OK, "%s: take before a call", tag);
+    CHECK(none && uam_snapshot_restore(m, none) == UAM_OK
+          && uam_frame_depth(uam_frames_state(fr, 0)) == 0, "%s: restore with no frame", tag);
+    uam_snapshot_free(none);
     /* Stop inside g: its frame is live. */
     for (int i = 0; i < 50 && uam_machine_cpu(m, 0)->pc != p->g; i++)
         uam_machine_run(m, 1);
