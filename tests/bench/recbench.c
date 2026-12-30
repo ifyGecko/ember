@@ -22,7 +22,12 @@
  * three for one of exact time (`exact`: due the next tick, all time granted): recorded at the
  * node's gate, replayed from the log with no hub.
  *
- *   taskset -c 4 build/tests/recbench [--runs N] [--entries N] [--message BYTES] [--log FILE]
+ * With --tool the entry is one event of an input stream (uam/input.h): `plain` puts it into the
+ * stream as a source does, `tool` enters it as a tool does (uam_input_enter: at the next tick, by
+ * a timer), `record` the same under a recorder, `replay` that log (REDESIGN 26.9).
+ *
+ *   taskset -c 4 build/tests/recbench [--runs N] [--entries N] [--message BYTES | --tool]
+ *                                     [--log FILE]
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -34,6 +39,7 @@
 #include "uam/chardev.h"
 #include "uam/device.h"
 #include "uam/host.h"
+#include "uam/input.h"
 #include "uam/isa/m6502.h"
 #include "uam/link.h"
 #include "uam/machine_core.h"
@@ -44,22 +50,33 @@
 typedef struct sink {
     uam_device   dev;
     uam_chardev *cd;
+    uam_input   *in;       /* --tool */
     uint64_t     got;
 } sink;
 
 static size_t sink_can(void *ctx) { (void)ctx; return 4096; }
 static void sink_rx(void *ctx, const uint8_t *b, size_t n) { (void)b; ((sink *)ctx)->got += n; }
 
+static void sink_ev(void *ctx, const uam_input_event *ev, size_t n)
+{
+    (void)ev;
+    ((sink *)ctx)->got += n;
+}
+
 static void sink_seal(uam_brick *b)
 {
     sink *s = UAM_CONTAINER_OF(uam_device_of(b), sink, dev);
     uam_chardev_set_frontend(s->cd, sink_can, sink_rx, s);
+    if (s->in)
+        uam_input_set_frontend(s->in, NULL, sink_ev, s);
 }
 
 static void sink_destroy(uam_brick *b)
 {
     sink *s = UAM_CONTAINER_OF(uam_device_of(b), sink, dev);
     uam_chardev_set_frontend(s->cd, NULL, NULL, NULL);
+    if (s->in)
+        uam_input_set_frontend(s->in, NULL, NULL, NULL);
 }
 
 static uam_status sink_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
@@ -82,8 +99,10 @@ static const uam_device_ops sink_ops = {
     .read = sink_read, .write = sink_write,
 };
 
-typedef enum { PLAIN, RECORD, REPLAY } mode;
-static const char *const mode_name[] = { "plain", "record", "replay" };
+typedef enum { PLAIN, RECORD, REPLAY, TOOL, N_MODES } mode;
+static const char *const mode_name[] = { "plain", "record", "replay", "tool" };
+
+static bool tool;              /* --tool */
 
 static long payload = -1;      /* --message */
 static uam_link_sync sync_of;
@@ -129,6 +148,8 @@ static bool make(rig *g, mode md, const char *log)
     if (!g->cd || !g->s)
         return false;
     g->s->cd = g->cd;
+    if (tool && !(g->s->in = uam_input_tool_open(g->w, "input")))
+        return false;
     uam_recorder *r = md == RECORD ? uam_world_add_recorder(g->w, "rec", log) : NULL;
     uam_replayer *p = md == REPLAY ? uam_world_add_replayer(g->w, "rep", log) : NULL;
     if (payload >= 0) {
@@ -147,7 +168,7 @@ static bool make(rig *g, mode md, const char *log)
     }
     if ((md == RECORD && !r) || (md == REPLAY && !p) || uam_world_seal(g->w) != UAM_OK)
         return false;
-    if (r && (uam_recorder_watch(r, &g->cd->backend) != UAM_OK
+    if (r && (uam_recorder_watch(r, tool ? &g->s->in->backend : &g->cd->backend) != UAM_OK
               || uam_recorder_begin(r, UAM_RECORD_POWER_ON) != UAM_OK))
         return false;
     char why[256];
@@ -171,12 +192,19 @@ static double run(mode md, long n, const char *log)
     const uint8_t c = 'x';
     static uint8_t data[65536];
     uam_link_msg msg = { .src = 1, .len = (uint32_t)(payload > 0 ? payload : 0), .data = data };
+    const uam_input_event ev = { 0, UAM_INPUT_KEY, UAM_KEY_A, 1 };
+    uint8_t evb[UAM_INPUT_EVENT_SIZE];
+    uam_input_encode(&ev, 1, evb);
     const double t0 = now_s();
     for (long i = 0; i < n; i++) {
         if (g.n && md != REPLAY) {
             msg.time = (uam_sched_now(sc) + 1) * 1000;   /* a tick is 1000 units */
             uam_link_node_input(g.n, 0, &msg);
-        } else if (md != REPLAY)
+        } else if (tool && md == PLAIN)
+            uam_stream_input(&g.s->in->backend, uam_sched_now(sc), evb, sizeof(evb));
+        else if (tool && md != REPLAY)
+            uam_input_enter(g.s->in, &ev, 1, NULL);
+        else if (md != REPLAY)
             uam_stream_input(b, uam_sched_now(sc), &c, 1);
         uam_sched_skip_to(sc, uam_sched_now(sc) + 1);
         uam_sched_run_due(sc);
@@ -203,23 +231,26 @@ static double run(mode md, long n, const char *log)
 
 static void rows(const char *what, int runs, long n, const char *log)
 {
-    double best[3], worst[3];
-    for (int md = PLAIN; md <= REPLAY; md++) {
+    double best[N_MODES], worst[N_MODES];
+    const int last = tool ? TOOL : REPLAY;
+    for (int md = PLAIN; md <= last; md++) {
         best[md] = 1e30;
         worst[md] = 0;
     }
     for (int k = 0; k < runs; k++)
-        for (int md = PLAIN; md <= REPLAY; md++) {
+        for (int md = PLAIN; md <= last; md++) {
             const double t = run((mode)md, n, log);
             best[md] = t < best[md] ? t : best[md];
             worst[md] = t > worst[md] ? t : worst[md];
         }
-    for (int md = PLAIN; md <= REPLAY; md++)
+    for (int md = PLAIN; md <= last; md++)
         printf("%s%s\t%.2f ns/entry\tspread %.0f%%\t%s\n", what, mode_name[md], best[md],
                100.0 * (worst[md] - best[md]) / best[md],
                md == PLAIN ? "(the stream entry and the tick)" : "");
     printf("%srecord\t%.2f ns/entry over plain\n", what, best[RECORD] - best[PLAIN]);
     printf("%sreplay\t%.2f ns/entry over plain\n", what, best[REPLAY] - best[PLAIN]);
+    if (tool)
+        printf("%stool\t%.2f ns/entry over plain\n", what, best[TOOL] - best[PLAIN]);
 }
 
 int main(int argc, char **argv)
@@ -234,12 +265,19 @@ int main(int argc, char **argv)
             n = atol(argv[++i]);
         else if (!strcmp(argv[i], "--message") && i + 1 < argc)
             payload = atol(argv[++i]);
+        else if (!strcmp(argv[i], "--tool"))
+            tool = true;
         else if (!strcmp(argv[i], "--log") && i + 1 < argc)
             log = argv[++i];
         else {
-            fprintf(stderr, "usage: recbench [--runs N] [--entries N] [--message BYTES] [--log FILE]\n");
+            fprintf(stderr, "usage: recbench [--runs N] [--entries N] [--message BYTES | --tool] "
+                    "[--log FILE]\n");
             return 2;
         }
+    }
+    if (tool && payload >= 0) {
+        fprintf(stderr, "recbench: --message or --tool, not both\n");
+        return 2;
     }
     if (payload > 65536) {
         fprintf(stderr, "recbench: a message of at most 65536 bytes\n");
@@ -258,7 +296,7 @@ int main(int argc, char **argv)
     }
     uam_log_set_threshold(UAM_LOG_ERROR);
     if (payload < 0)
-        rows("", runs, n, log);
+        rows(tool ? "event " : "", runs, n, log);
     else
         for (sync_of = UAM_LINK_FREE; sync_of <= UAM_LINK_EXACT; sync_of += UAM_LINK_EXACT)
             rows(sync_of == UAM_LINK_FREE ? "free " : "exact ", runs, n, log);
