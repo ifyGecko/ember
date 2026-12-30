@@ -74,6 +74,7 @@
 #include "uam/input.h"
 #include "uam/isa/m6502.h"
 #include "uam/isa/riscv.h"
+#include "uam/isa/z80.h"
 #include "uam/link.h"
 #include "uam/media.h"
 #include "uam/monitor.h"
@@ -963,7 +964,8 @@ typedef struct opts {
     unsigned    link;        /* a link node of the last machine on a hub: 1 + a uam_link_sync */
     unsigned    drops;       /* ... which goes away after so many polls that gave */
     uint64_t    latency;     /* ... its first port's, in ps (0: 50 us) */
-    bool        calls;       /* a second hart in each machine whose calls an instrument answers */
+    unsigned    calls;       /* a second hart in each machine whose calls an instrument answers:
+                              * 1 + a caller_kind */
     bool        full;        /* the guest takes no input: the streams stay full */
     bool        cut;         /* each run cut once more before each pause point, where host
                               * timing has it (run_to) */
@@ -1001,27 +1003,32 @@ static uam_slot *slot_make(uam_machine *m, uam_space *sp, bool shuffled)
     return s;
 }
 
-/* "caller": an RV32 hart that calls in a loop, and the instrument that answers most of its calls
+/* "caller": a hart that calls in a loop, and the instrument that answers most of its calls
  * (calls.h). What it gives the guest is folded from the bytes the 6502 keeps of its input and the
  * machine's time, into a state of its own, so that it tells one input, or a handler that was
- * not run again, from another; every seventh is declined, to a vector that skips it. */
+ * not run again, from another. An RV32's ecall traps, every seventh declined, to a vector that
+ * skips it; a 6502's BRK and a Z80's RST do not (REDESIGN 26.16, S2), and are all answered (what
+ * they would enter is the first hart's memory). */
 #define CALLER 0xE100u
-typedef struct caller { uam_machine *m; uint32_t kept; } caller;
+typedef enum { CALLER_RV32, CALLER_6502, CALLER_Z80 } caller_kind;
+typedef struct caller { uam_machine *m; uint32_t kept; caller_kind k; } caller;
 static caller callers[2];
 
 static uam_call_verdict caller_serve(void *ctx, uam_hart *h, uam_call *c)
 {
     caller *k = ctx;
     uint64_t n, v = 0;
-    uam_hart_reg_read(h, "a0", &n);
-    if (n % 7 == 0)
+    static const char *const in[] = { "a0", "x", "bc" }, *const out[] = { "a1", "a", "hl" };
+    static const uint32_t mask[] = { 0xFFFFFFFFu, 0xFF, 0xFFFF };
+    CHECK(uam_hart_reg_read(h, in[k->k], &n) == UAM_OK, "what the caller asks");
+    if (k->k == CALLER_RV32 && n % 7 == 0)
         return UAM_CALL_DECLINED;
     for (unsigned a = 0; a < 0x20; a += 4) {
         uam_space_read(uam_machine_space(k->m), a, 4, UAM_ACC_LE, &v);
         k->kept = (k->kept ^ (uint32_t)v) * 0x01000193u;
     }
     k->kept += (uint32_t)uam_clock_now(uam_machine_clock(k->m));
-    uam_hart_reg_write(h, "a1", k->kept);
+    uam_hart_reg_write(h, out[k->k], (k->kept + (uint32_t)n) & mask[k->k]);
     c->cycles = k->kept % 20;
     return UAM_CALL_ANSWERED;
 }
@@ -1030,7 +1037,9 @@ static void caller_restore(void *ctx, uam_state_reader *r) { ((caller *)ctx)->ke
 
 static void caller_make(uam_machine *m, unsigned i, const opts *o)
 {
-    uam_hart *h = uam_machine_add_hart(m, "caller", &uam_isa_rv32);
+    static const uam_isa *const isas[] = { &uam_isa_rv32, &uam_isa_m6502, &uam_isa_z80 };
+    const caller_kind k = (caller_kind)(o->calls - 1);
+    uam_hart *h = uam_machine_add_hart(m, "caller", isas[k]);
     CHECK(h, "the caller");
     if (o->k != CLOCK_INSN) {
         uam_clock *hc = uam_cycle_clock(m, "caller.clock", uam_machine_clock(m), 1, 1);
@@ -1038,15 +1047,23 @@ static void caller_make(uam_machine *m, unsigned i, const opts *o)
                   && uam_hart_set_unit_cost(h, o->k == CLOCK_UNIT) == UAM_OK, "its clock");
     }
     uam_hart_set_reset_pc(h, CALLER);
-    callers[i] = (caller){ .m = m };
-    uam_instrument *s = uam_calls_create(m, "calls0", NULL, &(uam_calls_config){
+    callers[i] = (caller){ .m = m, .k = k };
+    uam_instrument *s = uam_calls_create(m, "calls0", uam_hart_brick(h), &(uam_calls_config){
         .fn = caller_serve, .ctx = &callers[i], .max_cycles = 19, .save = caller_save,
         .restore = caller_restore });
     CHECK(s && uam_instrument_save_as(s, "calls0") == UAM_OK, "the instrument");
 }
 
-static void caller_load(uam_machine *m)
+static void caller_load(uam_machine *m, caller_kind k8)
 {
+    /* loop: inx; brk 42; sta E200; jmp loop -- loop: inc bc; rst 10; ld (E200),hl; jp loop */
+    static const uint8_t m65[] = { 0xE8, 0x00, 0x42, 0x8D, 0x00, 0xE2, 0x4C, 0x00, 0xE1 },
+                         z80[] = { 0x03, 0xD7, 0x22, 0x00, 0xE2, 0xC3, 0x00, 0xE1 };
+    if (k8 != CALLER_RV32) {
+        uam_space_load_bytes(uam_machine_space(m), CALLER, k8 == CALLER_6502 ? m65 : z80,
+                             k8 == CALLER_6502 ? sizeof m65 : sizeof z80);
+        return;
+    }
     /* la t0, 40; csrw mtvec, t0; lui s1, 0xE; loop: addi a0, a0, 1; ecall;
      * add s0, s0, a1; sw s0, 0x200(s1); j loop; (nop) -- 40: csrr t0, mepc; addi t0, t0, 4;
      * csrw mepc, t0; mret */
@@ -1231,8 +1248,10 @@ static bool rig_make(rig *g, const opts *o)
         }
         uam_bus_load_bytes(bus, 0xFFFC, vectors, sizeof(vectors));
         if (o->calls)
-            caller_load(g->m[i]);
+            caller_load(g->m[i], callers[i].k);
         CHECK(uam_machine_reset(g->m[i], 0x0400) == UAM_OK, "reset");
+        if (o->calls == 1 + CALLER_6502)   /* (its reset vector is the first hart's) */
+            uam_hart_set_pc(uam_brick_hart(uam_machine_find(g->m[i], "caller")), CALLER);
         if (o->jit)
             CHECK(uam_machine_set_jit(g->m[i], true), "the JIT");
     }
@@ -1534,12 +1553,15 @@ static void write_all(const char *path, const uint8_t *data, size_t len)
 
 static void set_where(char *buf, size_t n, const opts *o, const char *what)
 {
+    static const char *const caller_name[] = { ", calls answered", ", a 6502's calls answered",
+                                               ", a Z80's calls answered" };
     static const char *const link_name[] = { ", a free hub", ", a loose hub", ", an exact hub" };
     snprintf(buf, n, "%s: %s, %s, %s%s%s%s%s%s%s%s%s", what, kind_name[o->k],
              o->jit ? "jit" : "interpreter", shape_name[o->shape],
              o->slot ? ", slots" : "", o->drives ? ", drives" : o->floppy ? ", floppies" : "",
              o->link ? o->drops ? ", a hub that goes away" : link_name[o->link - 1] : "", o->timed ? ", its bus timed" : "",
-             o->input ? ", an input stream" : o->tool ? ", a tool's input" : "", o->calls ? ", calls answered" : "", o->threads ? ", replayed on threads" : "",
+             o->input ? ", an input stream" : o->tool ? ", a tool's input" : "",
+             o->calls ? caller_name[o->calls - 1] : "", o->threads ? ", replayed on threads" : "",
              o->cut ? ", cut anywhere" : "");
     where = buf;
 }
@@ -1949,11 +1971,17 @@ static void test_loop(unsigned rounds)
         { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_SLEEPER, .link = 1 + UAM_LINK_FREE,
           .drops = 3 },
         /* a hart beside whose calls are answered by a handler with a state, from the input */
-        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE, .calls = true, .cut = true },
-        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_ONE, .calls = true, .cut = true },
-        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_ONE, .calls = true },
-        { .k = CLOCK_UNIT, .jit = false, .shape = SHAPE_PAIR, .calls = true },
-        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_PAIR, .calls = true },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE, .calls = 1, .cut = true },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_ONE, .calls = 1, .cut = true },
+        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_ONE, .calls = 1 },
+        { .k = CLOCK_UNIT, .jit = false, .shape = SHAPE_PAIR, .calls = 1 },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_PAIR, .calls = 1 },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE, .calls = 1 + CALLER_6502, .cut = true },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_ONE, .calls = 1 + CALLER_Z80, .cut = true },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_PAIR, .calls = 1 + CALLER_Z80 },
+        { .k = CLOCK_UNIT, .jit = true, .shape = SHAPE_PAIR, .calls = 1 + CALLER_6502 },
+        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_ONE, .calls = 1 + CALLER_Z80 },
+        { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_ONE, .calls = 1 + CALLER_6502 },
         /* what a tool enters into an input stream */
         { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE, .tool = true },
         { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_ONE, .tool = true, .timed = true },
@@ -3062,8 +3090,8 @@ int main(int argc, char **argv)
                 const opts o = { .k = (clock_kind)k, .jit = jit, .shape = (shape_kind)shape };
                 test_exact(&o);
                 opts c = o;
-                c.calls = true;
-                test_exact(&c);
+                for (c.calls = 1; c.calls <= 1 + CALLER_Z80; c.calls++)
+                    test_exact(&c);
                 opts s = o;
                 s.slot = true;
                 char buf[200];
@@ -3134,9 +3162,10 @@ int main(int argc, char **argv)
         test_snapshots(&tl);
         test_stopped(&tl);
         opts c = o;
-        c.calls = true;
-        test_snapshots(&c);
-        test_stopped(&c);
+        for (c.calls = 1; c.calls <= 1 + CALLER_Z80; c.calls++) {
+            test_snapshots(&c);
+            test_stopped(&c);
+        }
         if (shape >= SHAPE_PAIR) {
             s.threads = d.threads = f.threads = true;
             test_snapshots(&s);

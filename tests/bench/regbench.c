@@ -53,6 +53,8 @@
  * served by an instrument that answers it (`answered`), by a pc hook at the ecall (`pc hook`), by an
  * exception observer that stops the run for this program to serve it (`observer`) - each sets a0
  * and goes on behind the call - and by the guest's own vector (`vector`).
+ * After them the calls that raise no exception, x86-64's syscall, the 6502's brk and the Z80's rst
+ * (REDESIGN 26.16, S2), in the same loop, answered or served by a pc hook.
  *
  * Each measure is a batch whose size is chosen once (doubled until a batch takes 20 ms),
  * then timed --runs times; the best run is printed in nanoseconds per operation, and the
@@ -115,6 +117,9 @@
 #include "../boards/disk.h"
 #include "../boards/spi_dev.h"
 #include "../unit/regs_mini_uart.h"
+#include "../../isa/m6502/m6502.h"
+#include "../../isa/x86/x86.h"
+#include "../../isa/z80/z80.h"
 
 static unsigned    runs = 10;
 static const char *filter;
@@ -1471,6 +1476,109 @@ static uint64_t call_n(void *ctx, uint64_t n)
     return loops ? (uint64_t)((double)took * (double)n / loops) : took;
 }
 
+/* The calls that raise no exception (SYSCALL, BRK, RST), answered and beside them a pc hook that
+ * does the same and goes on behind the instruction. */
+static const struct lifted {
+    const char    *name;
+    const uam_isa *isa;
+    uint32_t       reg, bits;     /* where the handler's result goes */
+    uint8_t        at, len;       /* the call's in the loop at 0x1000, and its length */
+    uint8_t        code[8];       /* an increment, the call, a jump back */
+} lifted[] = {
+    { "syscall", &uam_isa_x86_64, X86_OFF_GPR(X86_RBX), 64, 3, 2,
+      { 0x48, 0xFF, 0xC0, 0x0F, 0x05, 0xEB, 0xF9 } },
+    { "brk", &uam_isa_m6502, M6502_A, 8, 1, 2, { 0xE8, 0x00, 0x42, 0x4C, 0x00, 0x10 } },
+    { "rst", &uam_isa_z80, Z80_A, 8, 1, 1, { 0x04, 0xD7, 0xC3, 0x00, 0x10 } },
+};
+static const struct lifted *lifted_now;
+
+static uam_call_verdict lifted_answer(void *ctx, uam_hart *h, uam_call *c)
+{
+    (void)ctx;
+    (void)c;
+    uam_cpu_reg_write(uam_hart_cpu(h), lifted_now->reg, lifted_now->bits, 7);
+    return UAM_CALL_ANSWERED;
+}
+
+static uam_hook_action lifted_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    (void)ctx;
+    uam_cpu_reg_write(cpu, lifted_now->reg, lifted_now->bits, 7);
+    uam_cpu_set_pc(cpu, pc + lifted_now->len);
+    return UAM_HOOK_CONTINUE;
+}
+
+/* n loops, of 3 instructions, or of 2 and the hook's. */
+static uint64_t lifted_n(void *ctx, uint64_t n)
+{
+    callb *x = ctx;
+    const uint64_t t = ns_now();
+    if (uam_machine_run(x->b.m, n * (x->how == SERVE_HOOK ? 2 : 3)) != UAM_STOP_INSN_LIMIT)
+        fail("a run of calls that ended");
+    return ns_now() - t;
+}
+
+/* 64-bit mode with SYSCALL on, the first 2 MiB mapped as they are. */
+static void lifted_long_mode(uam_machine *m)
+{
+    static const uint64_t gdt[] = { 0, 0x00AF9A000000FFFFull, 0x00CF92000000FFFFull };
+    uam_space *sp = uam_machine_space(m);
+    uam_cpu *cpu = uam_machine_cpu(m, 0);
+    for (unsigned i = 0; i < NB(gdt); i++)
+        uam_space_write(sp, 0x8000 + 8 * i, 8, UAM_ACC_LE, gdt[i]);
+    uam_space_write(sp, 0x9000, 8, UAM_ACC_LE, 0xA007);
+    uam_space_write(sp, 0xA000, 8, UAM_ACC_LE, 0xB007);
+    uam_space_write(sp, 0xB000, 8, UAM_ACC_LE, 0x87);
+    if (cpu->isa->sysreg_write(cpu, X86_SR_GDTR_BASE, 0x8000) != UAM_OK
+        || cpu->isa->sysreg_write(cpu, X86_SR_GDTR_LIMIT, sizeof(gdt) - 1) != UAM_OK
+        || cpu->isa->sysreg_write(cpu, X86_SR_CR4, CR4_PAE) != UAM_OK
+        || cpu->isa->sysreg_write(cpu, X86_SR_CR3, 0x9000) != UAM_OK
+        || x86_wrmsr(cpu, MSR_EFER, EFER_LME | EFER_SCE) != UAM_OK
+        || cpu->isa->sysreg_write(cpu, X86_SR_CR0, CR0_ET | CR0_PE | CR0_PG) != UAM_OK
+        || x86_load_seg_nocheck(cpu, X86_SEG_CS, 0x08) != UAM_OK
+        || x86_load_seg_nocheck(cpu, X86_SEG_SS, 0x10) != UAM_OK)
+        fail("64-bit mode");
+}
+
+static void calls_lifted(void)
+{
+    for (unsigned i = 0; i < NB(lifted); i++)
+        for (unsigned jit = 0; jit < 2; jit++)
+            for (unsigned how = 0; how <= SERVE_HOOK; how++) {
+                const struct lifted *l = lifted_now = &lifted[i];
+                char label[120];
+                snprintf(label, sizeof(label), "calls\t%s\tloop\t%s\t%s", l->name,
+                         how == SERVE_HOOK ? "pc hook" : "answered", jit ? "jit" : "interp");
+                if (filter && !strstr(label, filter))
+                    continue;
+                callb x = { .how = how };
+                bm_new(&x.b, l->isa);
+                uam_machine *m = x.b.m;
+                uam_hart *h = uam_machine_hart(m, 0);
+                if (uam_space_map_ram(uam_machine_space(m), "ram", 0, 0x10000) != UAM_OK)
+                    fail("ram");
+                uam_machine_set_reset_pc(m, 0x1000);
+                if (how == SERVE_ANSWERED
+                    && !uam_calls_create(m, "calls0", NULL, &(uam_calls_config){ .fn = lifted_answer }))
+                    fail("the instrument");
+                bm_seal(&x.b);
+                for (unsigned k = 0; k < sizeof(l->code); k++)
+                    bus_wr(&x.b, 0x1000 + k, 1, UAM_ACC_LE, l->code[k]);
+                if ((jit && !uam_machine_set_jit(m, true))
+                    || uam_machine_reset(m, 0x1000) != UAM_OK)
+                    fail("a hart that calls");
+                if (l->isa == &uam_isa_x86_64)
+                    lifted_long_mode(m);
+                uam_hart_set_pc(h, 0x1000);   /* (a 6502 was reset through its vector) */
+                if (how == SERVE_HOOK
+                    && uam_hart_add_pc_hook(h, 0x1000 + l->at, lifted_hook, NULL) != UAM_OK)
+                    fail("a hook");
+                lifted_n(&x, 10000);   /* warm */
+                measure(label, lifted_n, &x);
+                bm_free(&x.b);
+            }
+}
+
 static void calls(void)
 {
     static const char *const ways[] = { "answered", "pc hook", "observer", "vector" };
@@ -1510,6 +1618,7 @@ static void calls(void)
             measure(label, call_n, &x);
             bm_free(&x.b);
         }
+    calls_lifted();
 }
 
 int main(int argc, char **argv)
