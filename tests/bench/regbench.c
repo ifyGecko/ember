@@ -45,7 +45,8 @@
  *
  * Then the SPU's memory flow controller (uam/dev/spu_mfc.h; REDESIGN 26.9's bar): a get and a put of
  * 16, 128, 4096 and 16384 bytes between the local store and main storage, both RAM, given as a
- * proxy command and, at delay 0, completed inside the call.
+ * proxy command and, at delay 0, completed inside the call; and again with its addresses translated
+ * by a table of 4 KiB pages (uam/dma_map.h), no two of which follow each other.
  *
  * Then a guest's calls (uam/calls.h; the same bar): one RV32 hart in RAM looping over
  * `addi s0,s0,1; ecall; j`, by the interpreter and by the JIT, a whole loop timed, with the call
@@ -104,6 +105,7 @@
 #include "uam/dev/pic32_intc.h"
 #include "uam/dev/plic.h"
 #include "uam/dev/spu_mfc.h"
+#include "uam/dma_map.h"
 #include "uam/dev/uart16550.h"
 #include "uam/dev/vga.h"
 #include "uam/dev/virtio_net.h"
@@ -1347,7 +1349,21 @@ static uint64_t mfc_n(void *ctx, uint64_t n)
     return took;
 }
 
-static void spu_mfc(void)
+/* A table of 4 KiB pages, no two of which follow each other: each is an answer of its own. */
+static bool mfc_map(void *ctx, const uam_dma_ask *ask, uam_dma_answer *out)
+{
+    const uint8_t *frame = ctx;
+    const uint32_t room = 0x1000 - (uint32_t)(ask->addr & 0xFFF);
+    *out = (uam_dma_answer){ .paddr = (uint64_t)frame[ask->addr >> 12 & 63] << 12 | (ask->addr & 0xFFF),
+                             .len = ask->len < room ? ask->len : room };
+    return true;
+}
+static const uam_port_dma_map_ops mfc_map_ops = { mfc_map };
+static const uam_device_ops mfc_map_dev = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "bench-map", .flags = UAM_BRICK_STATELESS },
+};
+
+static void spu_mfc_on(bool joined)
 {
     static const struct { const char *name; uint16_t opcode; } ops[] = { { "get", 0x40 }, { "put", 0x20 } };
     static const uint32_t sizes[] = { 16, 128, 4096, 16384 };
@@ -1362,16 +1378,33 @@ static void spu_mfc(void)
     if (!mfc || uam_port_join_named(b.m, "hart0:mfc", "mfc:mfc") != UAM_OK
         || uam_port_join_named(b.m, "mfc:events", "hart0:events") != UAM_OK)
         fail("a memory flow controller");
+    uint8_t frame[64];
+    for (unsigned i = 0; i < 64; i++)
+        frame[i] = (uint8_t)(i ^ 1);
+    if (joined) {
+        uam_device *d = uam_device_new(b.m, "table", sizeof(*d), &mfc_map_dev);
+        if (!d)
+            fail("a table of pages");
+        uam_port_offer_dma_map(&d->brick, "dma-map", &mfc_map_ops, frame);
+        if (uam_port_join_named(b.m, "mfc:map", "table:dma-map") != UAM_OK)
+            fail("a table of pages");
+    }
     bm_seal(&b);
     for (unsigned o = 0; o < NB(ops); o++)
         for (unsigned k = 0; k < NB(sizes); k++) {
             char label[120];
-            snprintf(label, sizeof(label), "spu-mfc\ttransfer\t%u bytes\t%s\tproxy",
-                     (unsigned)sizes[k], ops[o].name);
+            snprintf(label, sizeof(label), "spu-mfc\ttransfer\t%u bytes%s\t%s\tproxy",
+                     (unsigned)sizes[k], joined ? ", translated" : "", ops[o].name);
             measure(label, mfc_n, &(mfcb){ .mfc = mfc, .cmd = { .opcode = ops[o].opcode, .tag = 1,
                     .size = sizes[k], .lsa = 0x10000, .ea = 0x20000 } });
         }
     bm_free(&b);
+}
+
+static void spu_mfc(void)
+{
+    spu_mfc_on(false);
+    spu_mfc_on(true);
 }
 
 /* ---- calls -------------------------------------------------------------------------- */
