@@ -33,7 +33,7 @@ import subprocess
 import sys
 
 RE_REPLAY = re.compile(r"^replay: (.*?): (ok|crash-fault|crash-guard|crash-oracle|crash-peer|hang|timeout|rejected)"
-                       r"(.*?) insns=(\d+) buckets=(\d+)\s*$")
+                       r"(.*?) insns=(\d+) buckets=(\d+)( hart=\S+ \(\S+\)| harts=\S+)?\s*$")
 
 MEANING = {
     "ok": "The input ran to the end of the iteration and nothing was detected. If it was "
@@ -124,7 +124,8 @@ def replay_line(out):
 
 
 def verdict_text(m):
-    return "%s%s insns=%s buckets=%s" % (m.group(2), m.group(3), m.group(4), m.group(5))
+    return "%s%s insns=%s buckets=%s%s" % (m.group(2), m.group(3), m.group(4), m.group(5),
+                                           m.group(6) or "")
 
 
 def section(text, start):
@@ -260,7 +261,8 @@ def main():
         peer = re.search(r"machine=(\S+)", m1.group(3)) if verdict == "crash-peer" else None
         w("## Where\n\n- pc: %s%s\n- Instructions from the begin pc: %s\n"
           % (pc.group(1) if pc else "(none in the verdict)",
-             " (machine %s's, the peer that stopped)" % peer.group(1) if peer else "", m1.group(4)))
+             " (machine %s's, the peer that stopped)" % peer.group(1) if peer
+             else (m1.group(6) or "").replace(" hart=", ", hart ", 1), m1.group(4)))
         w("- Function, instruction, source line: TODO (`objdump -d`, `addr2line -f -e`, or Ghidra)\n\n")
         if excs:
             w("Exceptions, interrupts and resets during the input, in order (the first "

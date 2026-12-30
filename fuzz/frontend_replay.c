@@ -245,6 +245,27 @@ static void print_guard(FILE *out, const uam_guard_hit *h)
             (unsigned long long)(h->start + h->len));
 }
 
+/* On a machine of several harts, what the line ends with: " hart=hart2 (spu)", the hart that
+ * crashed, or for a hang or a timeout, which no one hart is to blame for, where each stands:
+ * " harts=hart0@0x80001230,hart1@0x1a40". */
+static void print_harts(FILE *out, const uam_fuzz *f, const uam_fuzz_result *r)
+{
+    uam_machine *m = uam_fuzz_machine(f);
+    const unsigned n = uam_machine_nharts(m);
+    if (n < 2)
+        return;
+    if (r->verdict == UAM_FUZZ_HANG || r->verdict == UAM_FUZZ_TIMEOUT) {
+        for (unsigned i = 0; i < n; i++) {
+            uam_hart *h = uam_machine_hart(m, i);
+            fprintf(out, "%s%s@0x%llx", i ? "," : " harts=", uam_brick_name(uam_hart_brick(h)),
+                    (unsigned long long)uam_hart_pc(h));
+        }
+    } else if (r->hart && r->verdict != UAM_FUZZ_OK) {
+        fprintf(out, " hart=%s (%s)", uam_brick_name(uam_hart_brick(r->hart)),
+                uam_hart_isa(r->hart)->name);
+    }
+}
+
 #define UNINIT_RANK 2
 
 /* "replay: NAME: uninit differs=path,output (filled run: ok, insns=N); read before any write:
@@ -371,7 +392,9 @@ static uam_status replay_report(void *ctx, uint64_t id, uam_fuzz_verdict v, uint
     case UAM_FUZZ_TIMEOUT:
         break;
     }
-    fprintf(r->out, " insns=%llu buckets=%zu\n", (unsigned long long)res->insns, hit);
+    fprintf(r->out, " insns=%llu buckets=%zu", (unsigned long long)res->insns, hit);
+    print_harts(r->out, r->f, res);
+    fputc('\n', r->out);
     if (verdict_rank(v) > r->rank) {
         r->rank = verdict_rank(v);
         r->exit_status = uam_fuzz_exit_status(v);

@@ -34,17 +34,17 @@ import sys
 import tempfile
 
 RE_REPLAY = re.compile(r"^replay: (.*?): (ok|crash-fault|crash-guard|crash-oracle|crash-peer|hang|timeout|rejected)"
-                       r"(.*?) insns=(\d+) buckets=(\d+)\s*$")
+                       r"(.*?) insns=(\d+) buckets=(\d+)(?: hart=\S+ (\(\S+\))| harts=\S+)?\s*$")
 
 
-def signature(verdict, details):
+def signature(verdict, details, isa=None):
     """What must stay the same: the verdict, its pc, and a fault's kind (crash-peer: the
-    machine that stopped and why)."""
+    machine that stopped and why); on a machine of several harts the crashing hart's ISA."""
     pc = re.search(r"pc=(0x[0-9a-f]+)", details)
     kind = re.search(r"\(([a-z-]+-(?:fault|misaligned|xlate)|trap|sysreg|reset)\b", details)
     if verdict == "crash-peer":
         kind = re.search(r"(machine=\S+ \([^)]*\))", details)
-    return (verdict, pc.group(1) if pc else "", kind.group(1) if kind else "")
+    return (verdict, pc.group(1) if pc else "", (kind.group(1) if kind else "") + (isa or ""))
 
 
 def replay(fuzz, path, timeout):
@@ -61,7 +61,7 @@ def replay(fuzz, path, timeout):
         at = line.find("replay: ")          # console output may share the line
         m = RE_REPLAY.search(line[at:]) if at >= 0 else None
         if m:
-            out[os.path.basename(m.group(1))] = signature(m.group(2), m.group(3))
+            out[os.path.basename(m.group(1))] = signature(m.group(2), m.group(3), m.group(6))
     if not out:
         err = [l for l in p.stderr.decode("utf-8", "replace").splitlines() if l.strip()][-3:]
         sys.stderr.write("minimize: the replay printed no verdict (exit status %d). Its last "

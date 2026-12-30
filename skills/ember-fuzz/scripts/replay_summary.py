@@ -22,7 +22,7 @@ import sys
 from collections import defaultdict
 
 RE_LINE = re.compile(r"replay: (.*): (ok|crash-fault|crash-guard|crash-oracle|crash-peer|hang|timeout|rejected)"
-                     r"(.*?) insns=(\d+) buckets=(\d+)$")
+                     r"(.*?) insns=(\d+) buckets=(\d+)(?: hart=\S+ (\(\S+\))| harts=\S+)?$")
 RANK = {"crash-fault": 0, "crash-guard": 1, "crash-oracle": 2, "crash-peer": 3, "hang": 4,
         "timeout": 5, "rejected": 6, "ok": 7}
 # " (read 1 at 0x80000470: +0 into guard g_buf [0x80000470, 0x80000570))"
@@ -34,7 +34,9 @@ RE_GUARD = re.compile(r" \((read|write) (\d+) at 0x[0-9a-f]+: (?:\+\d+ into|\d+ 
 RE_KIND = re.compile(r" \((return|heap-[a-z-]+): .*\)")
 
 
-def signature(verdict, rest):
+def signature(verdict, rest, isa=None):
+    """isa: "(NAME)", the crashing hart's on a machine of several harts (a pc means something in
+    one ISA's code alone)."""
     rest = rest.strip()
     rest = RE_GUARD.sub(r" (\1 \2, guard \3)", rest)
     rest = RE_KIND.sub(r" (\1)", rest)
@@ -46,7 +48,7 @@ def signature(verdict, rest):
         rest = re.sub(r" detail=0x[0-9a-f]+", "", rest)
     elif verdict == "rejected":
         rest = ""
-    return rest
+    return "%s %s" % (rest, isa) if isa else rest
 
 
 def size(path):
@@ -70,9 +72,9 @@ def main(argv=None):
         if not m:
             other += "replay: " in ln
             continue
-        path, verdict, rest, insns, buckets = m.groups()
+        path, verdict, rest, insns, buckets, isa = m.groups()
         total += 1
-        groups[(verdict, signature(verdict, rest))].append((size(path), path, int(insns), int(buckets)))
+        groups[(verdict, signature(verdict, rest, isa))].append((size(path), path, int(insns), int(buckets)))
 
     if not total:
         print("no replay lines found in %s (run with --fuzz-replay, stdout)" % a.replay)

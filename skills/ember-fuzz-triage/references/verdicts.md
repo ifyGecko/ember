@@ -8,7 +8,9 @@ replay: PATH: VERDICT [pc=0x...] [(details)] insns=N buckets=N
 
 `pc` is where the input stopped, `insns` the instructions it ran from the begin pc,
 `buckets` how much coverage it touched (two inputs with different `buckets` took different
-paths). This page explains each verdict, what to do first, and the usual root causes.
+paths). On a machine of several harts a crash's line ends with the hart that crashed and its
+ISA, ` hart=NAME (isa)`, and a hang's or timeout's with every hart's pc,
+` harts=hart0@0x...,hart1@0x...`. This page explains each verdict, what to do first, and the usual root causes.
 
 ## crash-fault: the processor took an exception
 

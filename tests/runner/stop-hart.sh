@@ -1,8 +1,8 @@
 #!/bin/sh
 # Which hart a stop is of (uam_machine_ended_by): on two harts, the second ending the run in
 # one way each, the closing line gives that hart's pc and names it, the exit status is as
-# ever, and a fuzz replay's verdict has the same pc. The first hart ending it: the line of a
-# machine of one hart.
+# ever, and a fuzz replay's verdict has the same pc and names the hart; a timeout's line has
+# every hart's pc. The first hart ending it: the line of a machine of one hart.
 #   stop-hart.sh UAM-RUN
 set -u
 RUN=$1
@@ -33,6 +33,8 @@ image "$T/unmapped" $HEAD 200002B7 0002A283 0000006F
 image "$T/exit" $HEAD 001002B7 00033337 33330313 0062A023 0000006F
 # the fault loop on the first hart (beqz for bnez: hart 1 spins)
 image "$T/first" F14022F3 00028463 0000006F 400002B7 30529073 00028067
+# j .: both harts spin
+image "$T/spin" $HEAD 0000006F
 
 # run NAME IMAGE STATUS PATTERN ARG...: the closing line and the exit status, both backends
 run() {
@@ -66,7 +68,21 @@ for jit in "" --jit; do
     "$RUN" -b rv32-ref -o cpus=2 $jit --fuzz-begin 0x80000008 --fuzz-end 0x80000800 \
         --fuzz-crash-exc none --fuzz-input mem:0x80001000,max=16 --fuzz-replay "$T/in" \
         "$T/loop" </dev/null >"$T/out" 2>&1 || true
-    grep -q 'replay: .*: crash-fault pc=0x40000000 (fetch fault loop' "$T/out" ||
-        fail "replay $jit: $(cat "$T/out")"
+    grep -Eq '^replay: .*: crash-fault pc=0x40000000 \(fetch fault loop.* buckets=[0-9]+ hart=hart1 \(rv32imac\)$' \
+        "$T/out" || fail "replay $jit: $(cat "$T/out")"
+    # nobody ends the run
+    # shellcheck disable=SC2086
+    "$RUN" -b rv32-ref -o cpus=2 $jit --fuzz-begin 0x80000008 --fuzz-end 0x80000800 \
+        --fuzz-iter-insns 5000 --fuzz-input mem:0x80001000,max=16 --fuzz-replay "$T/in" \
+        "$T/spin" </dev/null >"$T/out" 2>&1 || true
+    grep -Eq '^replay: .*: timeout insns=5000 buckets=[0-9]+ harts=hart0@0x80000008,hart1@0x8000000c$' \
+        "$T/out" || fail "replay of a timeout $jit: $(cat "$T/out")"
+    # a machine of one hart: neither field
+    # shellcheck disable=SC2086
+    "$RUN" -b rv32-ref $jit --fuzz-begin 0x80000008 --fuzz-end 0x80000800 \
+        --fuzz-iter-insns 5000 --fuzz-input mem:0x80001000,max=16 --fuzz-replay "$T/in" \
+        "$T/spin" </dev/null >"$T/out" 2>&1 || true
+    grep -Eq '^replay: .*: timeout insns=5000 buckets=[0-9]+$' "$T/out" ||
+        fail "replay on one hart $jit: $(cat "$T/out")"
 done
 echo "stop-hart: ok"
