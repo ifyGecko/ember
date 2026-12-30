@@ -200,7 +200,8 @@
  * place's (above).
  *
  * Stopping a recording from outside (a signal): uam_recorder_stop_input lets go of what is
- * kept, reads no more input, and the caller runs on to a bound of its choosing (uam-run: one
+ * kept, reads no more input (the tick an entry was to come at stays one where the turns of
+ * harts in rounds end, and is in the log as a pending time), and the caller runs on to a bound of its choosing (uam-run: one
  * tick past the machine furthest on) where uam_recorder_end closes the log; the replay ends
  * there in the same state.
  *

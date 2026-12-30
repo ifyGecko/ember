@@ -1890,6 +1890,52 @@ static void test_loop(unsigned rounds)
            n_failed != failed0 ? ", stopped at the first failure" : "");
 }
 
+/* Input asked for and let go of by a stop while harts in rounds stand between the turn it ended
+ * and the tick it was to enter at: the replay's harts take the same turns. The run is paused by
+ * its instructions, 1 to 39 of them past the asking, so that some pause is there; `slot`: a
+ * change from outside, else bytes a poll read. */
+static void test_stopped_in_turn(clock_kind k, bool jit, bool slot)
+{
+    char buf[200], log[128], why[300];
+    opts o = { .k = k, .jit = jit, .shape = SHAPE_HARTS, .full = true, .slot = slot, .still = true };
+    set_where(buf, sizeof(buf), &o, "stopped inside a round");
+    path_of(log, sizeof(log), "h.log");
+    o.log = log;
+    unsigned waited = 0;
+    for (unsigned n = 1; n < 40; n++) {
+        rig g;
+        o.place = PLACE_RECORDER;
+        if (!rig_make(&g, &o))
+            return;
+        begin_rec(&g, UAM_RECORD_POWER_ON);
+        run_until(&g, 1000);   /* (before the host's first poll) */
+        if (slot)
+            CHECK(uam_slot_change(g.slot[0], uam_slot_occupant_at(g.slot[0], 0)) == UAM_OK, "asked");
+        else
+            for (unsigned i = 0; i < 2; i++)   /* (the second gives, if not the first) */
+                uam_chardev_poll(&g.cd[0]->cd);
+        uam_machine_set_max_time(g.m[0], 0);
+        uam_machine_run(g.m[0], n);
+        waited += slot ? uam_slot_asked(g.slot[0], NULL, NULL) : !uam_recorder_entries(g_rec);
+        CHECK(uam_recorder_stop_input(g_rec) == UAM_OK, "stop input");
+        run_until(&g, 20000);
+        const uint64_t d = digest_now(g.w), entries = uam_recorder_entries(g_rec);
+        CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+        rig_free(&g);
+        o.place = PLACE_REPLAYER;
+        if (!rig_make(&g, &o) || !g_rep)
+            return;
+        CHECK(uam_replayer_begin(g_rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK, "%s", why);
+        uam_machine_run(g.m[0], 0);
+        uam_replay_result res;
+        uam_replayer_result(g_rep, &res);
+        CHECK(res.agree && res.entered == entries && digest_now(g.w) == d,
+              "stopped %u instructions on: %s", n, res.why);
+        rig_free(&g);
+    }
+    CHECK(waited > 1, "%u stops came before the input entered", waited);
+}
+
 /* ---- refusals ------------------------------------------------------------------------- */
 
 /* What a recorder refuses of a node, and a replay of a world whose node is not the log's. */
@@ -3015,6 +3061,9 @@ int main(int argc, char **argv)
             if (o.threads)
                 test_snapshots(&o);
         }
+    for (int k = CLOCK_UNIT; k <= CLOCK_CYCLE; k++)
+        for (int v = 0; v < 4; v++)
+            test_stopped_in_turn((clock_kind)k, v & 1, v >> 1);
     test_node_refusals();
     test_refusals();
     test_kept();

@@ -359,6 +359,8 @@ typedef struct rec_source {
     uint32_t     index;            /* in the log's table */
     place        at, start;        /* its place now; at the current log's start */
     place        got;              /* a restore's (record "replay/NAME"; none: 0, 0) */
+    uam_timer    rest;             /* once input was stopped: at the tick an entry was to come */
+    uint64_t     rest_at;          /* that tick (0: none was to) */
 } rec_source;
 
 typedef struct rec_stream {
@@ -496,6 +498,9 @@ static void put_entry(uam_recorder *r, uint8_t tag, rec_source *s, uint64_t time
     s->at.h = place_mix(s->at.h, time, data, len);
 }
 
+/* A stopped source's tick: nothing enters (uam_recorder_stop_input). */
+static void rest_fire(void *ctx) { (void)ctx; }
+
 /* s among the recorder's sources, at the next index. */
 static bool add_source(uam_recorder *r, rec_source *s)
 {
@@ -504,6 +509,9 @@ static bool add_source(uam_recorder *r, rec_source *s)
         return false;
     r->src = v;
     s->index = r->n_src;
+    uam_timer_init(&s->rest, rest_fire, s);
+    s->rest.host = true;
+    s->rest.order = UAM_TIMER_ORDER_INPUT;
     r->src[r->n_src++] = s;
     return true;
 }
@@ -1167,14 +1175,21 @@ static void rec_release(uam_recorder *r)
         uam_clock_cancel(uam_machine_clock(s->src.m), &s->t);
         s->n_ev = 0;
     }
+    for (uint32_t i = 0; i < r->n_src; i++) {
+        uam_clock_cancel(uam_machine_clock(r->src[i]->m), &r->src[i]->rest);
+        r->src[i]->rest_at = 0;
+    }
 }
 
 /* Source k's entry armed and not entered: its time (a stream's what is kept, a slot's or
- * a drive's a change from outside, a node's a line event); UINT64_MAX: none. */
+ * a drive's a change from outside, a node's a line event; the one a stop let go of, reached
+ * since or not); UINT64_MAX: none. */
 static uint64_t pending_time(const uam_recorder *r, uint32_t k)
 {
     const rec_source *s = r->src[k];
     uint64_t when;
+    if (s->rest_at)
+        return s->rest_at;
     if (s->chg)
         return uam_change_asked(s->chg, NULL, &when) ? when : UINT64_MAX;
     if (s->cls == SRC_NODE) {
@@ -1209,12 +1224,12 @@ static bool waits_on(const uam_machine *m)
  * the bound of the world's last run when it ended there; the log closed. */
 static uam_status rec_close(uam_recorder *r)
 {
-    /* Every source's pending time: an entry armed and not entered when the log closes
-     * (UINT64_MAX: none), ascending on each machine, each time once. A timer is a barrier
-     * of harts in rounds (run.c): one due before the log's end and not entered (harts in
-     * rounds enter between turns) decides where a hart's turn ended and so where the later
-     * harts stand: the replay arms one at each, entering nothing. (One due at the end
-     * decides nothing: the time limit is tested before the barrier, run.c.) */
+    /* Every source's pending time: an entry armed and not entered when the log closes, or
+     * let go of by a stop (UINT64_MAX: none), ascending on each machine, each time once. A
+     * timer is a barrier of harts in rounds (run.c): one due before the log's end and not
+     * entered (harts in rounds enter between turns) decides where a hart's turn ended and so
+     * where the later harts stand: the replay arms one at each, entering nothing. (One due at
+     * the end decides nothing: the time limit is tested before the barrier, run.c.) */
     const uint32_t ns = r->n_src;
     uint64_t *pend = malloc((ns ? 2 * (size_t)ns : 1) * sizeof(*pend));   /* and a sorting row */
     if (!pend)
@@ -1333,7 +1348,20 @@ uam_status uam_recorder_stop_input(uam_recorder *r)
 {
     if (!r || !r->head.begun || r->head.ended)
         return UAM_ERR_INVALID;
+    if (r->no_input)
+        return UAM_OK;
     r->no_input = true;
+    /* What was to enter is let go of, its tick is not: harts in rounds may have ended their
+     * turns at it already (run.c), so the others end theirs there too, and the log has it
+     * among its pending times, where the replay's do. */
+    for (uint32_t i = 0; i < r->n_src; i++) {
+        rec_source *s = r->src[i];
+        const uint64_t at = pending_time(r, i);
+        if (at == UINT64_MAX)
+            continue;
+        s->rest_at = at;
+        uam_clock_arm(uam_machine_clock(s->m), &s->rest, at);
+    }
     for (uint32_t i = 0; i < r->n; i++) {
         rec_stream *s = r->s[i];
         uam_clock_cancel(uam_machine_clock(s->src.m), &s->t);
@@ -2279,7 +2307,7 @@ static void rep_arm(rep_mach *mm)
 }
 
 /* A pending time of the log reached: nothing to enter (the recording's entry was armed
- * there, never entered); the next. */
+ * there and never entered: closed before it, or stopped); the next. */
 static void rep_pend_fire(void *ctx)
 {
     rep_mach *mm = ctx;
