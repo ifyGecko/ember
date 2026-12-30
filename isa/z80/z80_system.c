@@ -19,6 +19,8 @@
 
 #include "z80.h"
 #include "uam/bus.h"
+#include "uam/calls.h"
+#include "uam/hot.h"
 #include "uam/port.h"
 #include "uam/wire.h"
 
@@ -430,6 +432,34 @@ static void z80_restore(uam_cpu *cpu, uam_state_reader *r)
     s->last_line = uam_state_get_u32(r) & 1;
 }
 
+/* ---- helpers ------------------------------------------------------------------- */
+
+/* RST, in front of it: (pc | vector << 16 | length << 24); fails where answered, to leave the block
+ * (uam_cpu_offer_call). The instruction's register writes wait in the lifter's queue behind it,
+ * so an answered one leaves here what RST leaves beside the stack, WZ and the pc: its fetches
+ * counted in R, and no flags set (Q). */
+UAM_HOT("95_call")
+static uint64_t helper_call(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
+{
+    (void)b; (void)c;
+    const uint16_t pc = (uint16_t)a;
+    const uint8_t vector = (uint8_t)(a >> 16), len = (uint8_t)(a >> 24);
+    uam_cpu *cpu = env;
+    if (!uam_cpu_offer_call(cpu, UAM_CALL_SYSTEM, vector, pc, (uint16_t)(pc + len), 7 + 4 * len))
+        return 0;
+    cpu->regfile[Z80_RCNT] = (uint8_t)(cpu->regfile[Z80_RCNT] + len);   /* (each an opcode fetch) */
+    cpu->regfile[Z80_QV] = 0;
+    *st = UAM_ERR_FAULT;
+    return 0;
+}
+
+const uam_helper_desc z80_helpers[Z80_HELPER__COUNT] = {
+    [Z80_HELPER_CALL] = { .name = "z80_call", .n_args = 1, .arg_width = { 32 },
+                          .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE
+                                    | UAM_HELPER_MAY_FAULT,
+                          .fn = helper_call },
+};
+
 const uam_isa uam_isa_z80 = {
     .name           = "z80",
     .addr_width     = 32,
@@ -437,6 +467,7 @@ const uam_isa uam_isa_z80 = {
     .regfile_size   = Z80_REGFILE_SIZE,
     .regs           = z80_regs,
     .n_regs         = UAM_ARRAY_LEN(z80_regs),
+    .helpers        = { z80_helpers, Z80_HELPER__COUNT },
     .init           = z80_init,
     .fini           = z80_fini,
     .reset          = z80_reset,
@@ -458,4 +489,5 @@ const uam_isa uam_isa_z80 = {
     .steal_halts    = z80_steal_halts,
     .entry_accesses = z80_entry_accesses,
     .widest_access  = 1,   /* a byte at a time (isa.h) */
+    .lifts_calls    = true,   /* RST */
 };

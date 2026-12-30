@@ -492,6 +492,18 @@ static inline void uam_cpu_request_exit(uam_cpu *cpu)
     cpu->icount_stop = 0;   /* native code reads it after the call that led here */
 }
 
+/* For an ISA's helper in front of a call instruction that raises no exception (isa.h,
+ * uam_lift_calls): the call offered to the instruments that answer calls (calls.h): the
+ * instruction's class, number, pc and the pc behind it, and the static cycles its own cost counts
+ * on a cycle clock, which the block has charged. false: declined, nothing changed, the
+ * instruction runs as ever. true: answered (or a handler broke its contract, and the run
+ * stops), cpu->pc where the hart goes on: the helper completes what else the instruction leaves
+ * and returns a failure (UAM_ERR_FAULT), which here raises no exception but leaves the block
+ * there, for the run loop. The instruction has cost its static cycles; none of its accesses is
+ * made. */
+bool uam_cpu_offer_call(uam_cpu *cpu, unsigned cls, uint64_t number, uint64_t pc, uint64_t next,
+                        uint32_t cycles);
+
 /* The ISA's virtual-to-physical mapping changed (e.g. a TLB write or an
  * address-space-id switch). Code translated through non-fixed mappings
  * (uam_xlate.fixed == false) is discarded before it runs again. */

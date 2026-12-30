@@ -55,6 +55,9 @@ enum {
     Z80_SYS_SHADOW,  /* write: an EI whose shadow the block could not hold (see irq_take) */
 };
 
+enum { Z80_HELPER_CALL, Z80_HELPER__COUNT };
+extern const uam_helper_desc z80_helpers[Z80_HELPER__COUNT];
+
 /* ISA-private hart state. */
 typedef struct z80_state {
     uam_z80_config cfg;

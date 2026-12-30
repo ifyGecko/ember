@@ -80,6 +80,7 @@
 #include "uam/world.h"
 
 #include "../../isa/z80/z80.h"
+#include "bus_calls.h"
 #include "bus_table_z80.h"
 #include "busram.h"
 #include "test_boards.h"
@@ -133,6 +134,14 @@ static uint64_t g_stall, case_steal_k, case_steal_n;
 static bool g_stall_hi;   /* the stalls in `hi` alone (the stack and IM 2's vector): an allowance of 1 */
 static bool g_dma;
 
+/* With g_calls, an instrument answers the rig's calls (bus_calls.h), and the generated programs
+ * have some; with g_calls_plain every one, charging g_calls_charge. */
+static bool g_calls, g_calls_plain, g_calls_raise;   /* (raise: and driving the line) */
+static uint32_t g_calls_charge;
+static uint64_t calls_answered, calls_declined;
+#define SEQ_AT    0x0200u   /* the generated sequences */
+#define CALL_MARK 0x1FF0u   /* the handler's bytes */
+
 typedef struct rig {
     uam_machine *m;
     uam_hart    *h;
@@ -143,6 +152,7 @@ typedef struct rig {
     uam_stepped_diff diff[MAX_DIFF];
     unsigned     n_diff;
     uint64_t     irq_icount, n_irq;
+    bus_calls    calls;
 } rig;
 
 static rig *cur_rig[N_EX];
@@ -238,6 +248,11 @@ static void rig_make_bus(rig *g, model_id md, exec_id ex, unsigned slot, bool bu
               && test_busram_set_stall(g->io, g_stall) == UAM_OK, "the stalls");
     if (g_dma)
         CHECK(test_busram_set_dma(g->lo, g->h, DMA_AT, 7) == UAM_OK, "the DMA");
+    if (g_calls) {
+        g->calls = (bus_calls){ .m = g->m, .acc = "af", .acc_mask = 0xFFFF, .line_at = LINE_AT, .mark = CALL_MARK, .elsewhere = SEQ_AT,
+                                .plain = g_calls_plain, .raise = g_calls_raise, .charge = g_calls_charge };
+        CHECK(bus_calls_place(&g->calls), "the instrument");
+    }
     if (g_before_seal)
         g_before_seal(g);
     tm_seal_at(g->m, 0x0100);
@@ -869,7 +884,6 @@ static bool safe(unsigned pg, uint8_t op)
 
 static bool is_jr(const uint8_t *c) { return c[0] == 0x10 || c[0] == 0x18 || (c[0] & 0xE7) == 0x20; }
 
-#define SEQ_AT  0x0200u
 #define SEQ_MAX 0x0C00u
 
 static uint8_t seq_code[SEQ_MAX];
@@ -890,6 +904,13 @@ static size_t gen_sequence(uint8_t *code, size_t max)
         do
             op = (uint8_t)rnd();
         while (!safe(pg, op));
+        if (g_calls && !rn(8)) {   /* RST, at times prefixed or behind EI */
+            const unsigned how = rn(6);
+            starts[ns++] = n;
+            if (how < 2)
+                code[n++] = how ? 0xDD : 0xFB;
+            code[n++] = (uint8_t)(0xC7 | rn(8) << 3);
+        }
         uint8_t c[6];
         for (int k = 0; k < 6; k++)
             c[k] = pick8();
@@ -1019,7 +1040,8 @@ static void test_sequences(uint64_t seed, unsigned per_model, uint64_t run_cycle
                 if (e == EX_R || e == EX_C) {
                     uam_stepped_stats st;
                     uam_hart_stepped_stats(g.h, &st);
-                    CHECK(test_busram_syncs(g.hi) >= st.cycles && st.cycles >= whole[e].icount,
+                    CHECK(test_busram_syncs(g.hi) >= st.cycles && st.cycles + st.answered * 1 >= whole[e].icount
+                              && st.answered == g.calls.answered,
                           "sequence %u on %s (%c): the devices synced every T-state (%llu, %llu stepped)", q,
                           model_name[md], exec_letter[e], ULL(test_busram_syncs(g.hi)), ULL(st.cycles));
                     quiet_diffs = true;
@@ -1028,6 +1050,8 @@ static void test_sequences(uint64_t seed, unsigned per_model, uint64_t run_cycle
                 }
                 if (e == EX_I)
                     seq_insns += whole[e].icount;
+                calls_answered += g.calls.answered;
+                calls_declined += g.calls.declined;
                 rig_free(&g);
             }
             if (!intact)
@@ -1793,6 +1817,105 @@ static void test_refusals(void)
 
 /* ---- the speed and a firmware image ------------------------------------------------------- */
 
+/* Sequences with calls in them, an instrument answering most (bus_calls.h; REDESIGN 26.16,
+ * S2), as part 3 and as the DMA's: I = J = C over the whole run, cut and restored. */
+static void test_call_sequences(uint64_t seed, unsigned per_model, uint64_t run_cycles)
+{
+    g_calls = true;
+    test_sequences(seed ^ 0xCA11, per_model, run_cycles);
+    test_dma_sequences(seed ^ 0xCA12, per_model, run_cycles);
+    g_calls = false;
+    CHECK(calls_answered > 20 * per_model && calls_declined > 2 * per_model, "the sequences made calls: %llu "
+          "answered, %llu declined", ULL(calls_answered), ULL(calls_declined));
+}
+
+/* One answered call: every executor makes the same of it, with a steal from each of its cycles,
+ * with a line raised in each, both. It takes its own cycles and its charge and makes no access
+ * of its own (the one logged is the handler's, at the instruction's end); a line raised in it
+ * is polled where every instruction's is. */
+static void test_answered_call(void)
+{
+    g_calls = g_calls_plain = true;
+    for (unsigned md = 0; md < N_MODELS; md++)
+        for (unsigned charge = 0; charge < 6; charge += 5)
+            for (unsigned st = 0; st < 2; st++) {
+                g_calls_charge = charge;
+                g_stall = st;
+                rig r[N_EX];
+                for (int e = 0; e < N_EX; e++)
+                    rig_make(&r[e], (model_id)md, (exec_id)e, (unsigned)e);
+                for (unsigned c = 0; c < 10; c++) {   /* each vector; prefixed; behind EI */
+                    state s = { .pc = 0x0400, .sp = 0x4000, .af = 0x1234, .im = 1, .iff = true };
+                    const unsigned v = (c & 7) * 8, len = c < 8 ? 1 : 2, n = 7 + 4 * len;
+                    s.code[0] = (uint8_t)(c == 8 ? 0xDD : c == 9 ? 0xFB : 0xC7 | v);
+                    if (c >= 8)
+                        s.code[1] = (uint8_t)(0xC7 | v);
+                    case_steal_n = 0;
+                    run_case(r, &s, (model_id)md);
+                    for (int e = 0; e < N_EX; e++) {
+                        outcome o;
+                        set_state(&r[e], &s);
+                        const uint64_t c0 = uam_hart_cycles(r[e].h), i0 = uam_hart_icount(r[e].h);
+                        uam_machine_run(r[e].m, c == 9 ? 3 : 2);   /* and the NOP behind it */
+                        outcome_of(&r[e], &o, c0, i0);
+                        uint64_t rr = 0, sp = 0;
+                        rr = uam_hart_cpu(r[e].h)->regfile[Z80_RCNT];
+                        uam_hart_reg_read(r[e].h, "sp", &sp);
+                        CHECK(o.cycles == n + charge + 4 && o.n == 1 && o.log[0].addr == CALL_MARK && o.log[0].t == n
+                                  && o.log[0].v == v && sp == s.sp && uam_hart_pc(r[e].h) == s.pc + len + 1u
+                                  && (rr & 0x7F) == len + 1,
+                              "RST %02x answered on %s (%c), case %u, charge %u: %llu T-states, %zu accesses, the first at "
+                              "%llu, SP %04llx, pc %04llx, R %02llx", v, model_name[md], exec_letter[e], c, charge,
+                              ULL(o.cycles), o.n, ULL(o.n ? o.log[0].t : 0), ULL(sp), ULL(uam_hart_pc(r[e].h)), ULL(rr));
+                    }
+                    /* (a steal due inside the interrupt's entry behind it is another matter:
+                     * REDESIGN 26.16, S2) */
+                    for (unsigned k = 0; k <= n + charge; k += c && !long_mode_g ? 3 : 1) {
+                        case_steal_n = 2 + k % 2;
+                        case_steal_k = k;
+                        run_case(r, &s, (model_id)md);
+                        run_sample(r, &s, (model_id)md, n + 2 + charge, 0);
+                    }
+                    case_steal_n = 0;
+                    run_sample(r, &s, (model_id)md, n + 2 + charge, 0);
+                    run_sample(r, &s, (model_id)md, n + 2 + charge, 1);
+                }
+                for (int e = 0; e < N_EX; e++)
+                    rig_free(&r[e]);
+            }
+    /* a handler that raises the line itself, beside a device that raises it in each cycle, before
+     * the call behind EI or an ignored prefix among them */
+    g_calls_raise = true;
+    g_calls_charge = 0;
+    for (unsigned md = 0; md < N_MODELS; md++)
+        for (g_stall = 0; g_stall < 2; g_stall++) {
+            rig r[N_EX];
+            for (int e = 0; e < N_EX; e++)
+                rig_make(&r[e], (model_id)md, (exec_id)e, (unsigned)e);
+            static const uint8_t code[][3] = { { 0xD7 }, { 0xDD, 0xD7 }, { 0xFB, 0xD7 }, { 0xDD, 0xFB, 0xD7 } };
+            for (unsigned c = 0; c < 4; c++) {
+                state s = { .pc = 0x0400, .sp = 0x4000, .af = 0x1234, .im = 1, .iff = true };
+                memcpy(s.code, code[c], 3);
+                for (unsigned k = 0; k < (c ? 12u : 4u); k++) {   /* (and a steal in the first cycles) */
+                    case_steal_n = k ? 2 : 0;
+                    case_steal_k = k - 1;
+                    for (unsigned d = 0; d < 2; d++) {   /* answered, declined */
+                        for (int e = 0; e < N_EX; e++)
+                            r[e].calls.decline = d;
+                        run_sample(r, &s, (model_id)md, 24, 0);
+                    }
+                }
+            }
+            case_steal_n = 0;
+            for (int e = 0; e < N_EX; e++)
+                rig_free(&r[e]);
+        }
+    g_calls_raise = false;
+    g_calls = g_calls_plain = false;
+    g_calls_charge = 0;
+    g_stall = 0;
+}
+
 static double now_s(void)
 {
     struct timespec ts;
@@ -1966,6 +2089,11 @@ int main(int argc, char **argv)
     test_irq_entry_held();
     test_irq_entry_world();
     test_dma_sequences(seed, long_mode ? 24 : 3, long_mode ? 12000 : 4000);
+    const uint64_t seqs1 = seqs_run;
+    test_answered_call();
+    test_call_sequences(seed, long_mode ? 24 : 3, long_mode ? 12000 : 4000);
+    printf("test_bus_z80: %llu sequences with calls (%llu answered, %llu declined)\n", ULL(seqs_run - seqs1),
+           ULL(calls_answered), ULL(calls_declined));
     printf("test_bus_z80: %.1f s on probes and single instructions, %.1f s on sequences, %.1f s on stalls and steals\n",
            t1 - t0, t2 - t1, now_s() - t2);
     printf("test_bus_z80: %llu probes, %llu single-instruction states, %llu sample-point runs, %llu sequences (%llu "
@@ -1975,7 +2103,7 @@ int main(int argc, char **argv)
            ULL(seq_irqs), ULL(seq_cuts), ULL(n_faults));
     printf("test_bus_z80: %llu stall and steal states, %llu sample-point sweeps with a steal, %llu sequences with the DMA, "
            "%llu cuts of an interrupt's entry (%llu holding it at the limit)\n",
-           ULL(t5_cases), ULL(t5_samples), ULL(seqs_run - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
+           ULL(t5_cases), ULL(t5_samples), ULL(seqs1 - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
     printf("test_bus_z80: %llu cut runs of a steal by hand (one inside a stall)\n", ULL(n_sbh_cuts));
     CHECK(seq_irqs > 5 * seqs_run, "the sequences took %llu interrupts", ULL(seq_irqs));
     printf("unaccepted disagreements by kind: table-only %llu, unmade-write %llu, ir-only %llu, offset %llu, cycles %llu, "

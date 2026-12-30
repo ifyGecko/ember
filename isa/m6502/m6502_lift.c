@@ -721,6 +721,8 @@ static lift_result lift_insn(m65_lifter *L)
     }
     case O_BRK: {
         const uint16_t ret = (uint16_t)(L->pc + 2);   /* BRK skips a signature byte */
+        if (uam_lift_calls(L->lc))   /* offered first (uam/calls.h): answered, the block is left */
+            uam_helper(L->b, &uam_isa_m6502.helpers, M6502_HELPER_CALL, imm(L, L->pc), NONE, NONE, NONE);
         s = get8(L, M6502_S);
         push(L, &s, imm(L, ret >> 8), 2);
         push(L, &s, imm(L, ret & 0xFF), 3);

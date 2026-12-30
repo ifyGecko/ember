@@ -1304,4 +1304,5 @@ const uam_isa uam_isa_x86_64 = {
     .profiles       = UAM_PROFILE_F,
     .fp_arch        = &uam_fp_sse,
     .fp_fold        = x86_fp_fold,
+    .lifts_calls    = true,   /* SYSCALL */
 };

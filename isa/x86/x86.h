@@ -338,6 +338,8 @@ enum {
     X86_H_STMXCSR,       /* () -> MXCSR, the F ops' flags folded in first (cannot fault) */
     X86_H_LDMXCSR,       /* (value): MXCSR = value, after the fold; #GP(0) for a reserved bit */
     X86_H_SSE_CHECK,     /* (): may SSE run? #UD (CR0.EM, no CR4.OSFXSR), #NM (CR0.TS) */
+    X86_H_CALL,          /* (pc, next) SYSCALL offered to who answers calls; fails where answered,
+                          * to leave the block (uam_cpu_offer_call) */
     X86_H__COUNT
 };
 extern const uam_helper_desc x86_helpers[X86_H__COUNT];

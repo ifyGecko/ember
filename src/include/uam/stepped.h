@@ -168,9 +168,9 @@ bool       uam_hart_stepped(const uam_hart *h);
 
 /* What it has done since placement: instructions stepped, cycles walked, accesses the
  * executor made of its own (the reference mode's table-only reads), disagreements, steals
- * taken inside an instruction. */
+ * taken inside an instruction, calls an instrument answered (of the instructions). */
 typedef struct uam_stepped_stats {
-    uint64_t insns, cycles, own_reads, diffs, steals;
+    uint64_t insns, cycles, own_reads, diffs, steals, answered;
 } uam_stepped_stats;
 void uam_hart_stepped_stats(const uam_hart *h, uam_stepped_stats *out);
 
@@ -179,5 +179,8 @@ void uam_hart_stepped_stats(const uam_hart *h, uam_stepped_stats *out);
  * the hart. */
 const char *uam_stepped_misfit(const uam_hart *h);
 void        uam_stepped_free(uam_hart *h);
+/* The instruction being stepped is a call that an instrument answered (exec/call.c): it takes
+ * its cycles (compared with the table's), and makes none of the accesses the table names. */
+void        uam_stepped_answered(uam_hart *h);
 
 #endif /* UAM_STEPPED_H */

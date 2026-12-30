@@ -11,6 +11,11 @@
  * What an instruction leaves beside the pc: an IT block goes on (ARM), a loop the hardware
  * closes behind the call goes round (Xtensa); both also where the handler moves the hart
  * elsewhere, and across a snapshot at that boundary.
+ * The calls that raise no exception (x86's SYSCALL, the 6502's BRK, the Z80's RST; REDESIGN
+ * 26.16, S2) are offered by their ISA's helper: the same, declined they enter the guest's
+ * software with no exception; placing and removing the instrument, and the trace, in the middle
+ * of a run translate the code anew. The cuts, the records and the charges below run on each of
+ * the three too, on both clocks and bus-timed where the ISA is.
  * Then, on RISC-V: the refusals of REDESIGN 26.7 and those of calls.h; instruments in their
  * order, removed inside a handler, stops asked for by one; a program that is calls and little
  * else, whose handler keeps state, cut and restored at every instruction; recorded and
@@ -24,6 +29,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../../isa/x86/x86.h"
 #include "test_machine.h"
 #include "uam/calls.h"
 #include "uam/clock.h"
@@ -31,11 +37,13 @@
 #include "uam/isa/arm.h"
 #include "uam/isa/avr.h"
 #include "uam/isa/avr32.h"
+#include "uam/isa/m6502.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
 #include "uam/isa/x86.h"
 #include "uam/isa/xtensa.h"
+#include "uam/isa/z80.h"
 #include "uam/record.h"
 #include "uam/snapshot.h"
 #include "uam/state.h"
@@ -140,7 +148,7 @@ static uam_hook_action count_exc(void *ctx, uam_cpu *cpu, const uam_exception *e
 #define BRK UAM_CALL_BREAK
 #define TRP UAM_CALL_TRAP
 
-typedef enum kind { RV, MIPS, M16, UMIPS, PPC, PPC_BOOKE, PPC64, ARM, AVR32, XT, X86 } kind;
+typedef enum kind { RV, MIPS, M16, UMIPS, PPC, PPC_BOOKE, PPC64, ARM, AVR32, XT, X86, X64, M65, Z80 } kind;
 
 typedef struct call_case {
     const char *name;
@@ -214,9 +222,63 @@ static const call_case cases[] = {
     { "x86 into", X86, false, 2, 5, { 0xB0, 0x7F, 0x04, 0x01, 0xCE }, TRP, 4, 4, 5, false },
     { "x86 sti; int n", X86, false, 1, 3, { 0xFB, 0xCD, 0x21 }, SYS, 0x21, 1, 3, false },
     { "x86 ud2", X86, false, 0, 2, { 0x0F, 0x0B }, 0, 0, 0, 0, false },
+
+    { "x86 syscall", X64, false, 0, 2, { 0x0F, 0x05 }, SYS, 0, 0, 2, false },
+    { "x86 syscall, prefixed", X64, false, 1, 4, { 0x90, 0x48, 0x0F, 0x05 }, SYS, 0, 1, 4, false },
+    { "x86 sti; syscall", X64, false, 1, 3, { 0xFB, 0x0F, 0x05 }, SYS, 0, 1, 3, false },
+    { "x86 64-bit int n", X64, false, 0, 2, { 0xCD, 0x42 }, SYS, 0x42, 0, 2, false },
+    { "x86 32-bit syscall", X86, false, 0, 2, { 0x0F, 0x05 }, 0, 0, 0, 0, false },   /* #UD */
+    { "x86 sysenter", X64, false, 0, 2, { 0x0F, 0x34 }, 0, 0, 0, 0, false },         /* #UD */
+
+    { "6502 brk", M65, false, 0, 2, { 0x00, 0x42 }, SYS, 0x42, 0, 2, false },
+    { "6502 brk behind", M65, false, 2, 4, { 0xE8, 0xC8, 0x00, 0xFF }, SYS, 0xFF, 2, 4, false },
+    { "z80 rst 00", Z80, false, 0, 1, { 0xC7 }, SYS, 0x00, 0, 1, false },
+    { "z80 rst 08", Z80, false, 0, 1, { 0xCF }, SYS, 0x08, 0, 1, false },
+    { "z80 rst 10", Z80, false, 0, 1, { 0xD7 }, SYS, 0x10, 0, 1, false },
+    { "z80 rst 18", Z80, false, 0, 1, { 0xDF }, SYS, 0x18, 0, 1, false },
+    { "z80 rst 20", Z80, false, 0, 1, { 0xE7 }, SYS, 0x20, 0, 1, false },
+    { "z80 rst 28", Z80, false, 0, 1, { 0xEF }, SYS, 0x28, 0, 1, false },
+    { "z80 rst 30", Z80, false, 0, 1, { 0xF7 }, SYS, 0x30, 0, 1, false },
+    { "z80 rst 38", Z80, false, 0, 1, { 0xFF }, SYS, 0x38, 0, 1, false },
+    { "z80 rst, prefixed", Z80, false, 0, 2, { 0xFD, 0xD7 }, SYS, 0x10, 0, 2, false },
+    { "z80 ei; rst", Z80, false, 1, 2, { 0xFB, 0xE7 }, SYS, 0x20, 1, 2, false },
 };
 
+/* A call that raises no exception: its lifter offers it. */
+static bool lifted(const call_case *c)
+{
+    return c->k == M65 || c->k == Z80 || (c->k == X64 && c->cls && !c->number);
+}
 static bool thumb(const call_case *c) { return c->k == ARM && c->n == 3; }
+
+/* The x86 hart in 64-bit mode at CPL 0, SYSCALL enabled and going to `entry`: 2 MiB of memory
+ * mapped as it is, the tables from 0x8000 on. */
+static void long_mode(uam_machine *m, uint64_t entry)
+{
+    static const uint64_t gdt[] = { 0, 0x00AF9A000000FFFFull, 0x00CF92000000FFFFull, 0x00CFF2000000FFFFull,
+                                    0x00AFFA000000FFFFull };
+    uam_space *sp = uam_machine_space(m);
+    uam_cpu *cpu = uam_machine_cpu(m, 0);
+    uam_status st = UAM_OK;
+    for (unsigned i = 0; i < UAM_ARRAY_LEN(gdt); i++)
+        uam_space_write(sp, 0x8000 + 8 * i, 8, UAM_ACC_LE, gdt[i]);
+    uam_space_write(sp, 0x9000, 8, UAM_ACC_LE, 0xA007);
+    uam_space_write(sp, 0xA000, 8, UAM_ACC_LE, 0xB007);
+    uam_space_write(sp, 0xB000, 8, UAM_ACC_LE, 0x87);
+#define SET(id, v) do { if (st == UAM_OK) st = cpu->isa->sysreg_write(cpu, id, v); } while (0)
+    SET(X86_SR_GDTR_BASE, 0x8000);
+    SET(X86_SR_GDTR_LIMIT, sizeof gdt - 1);
+    SET(X86_SR_CR4, CR4_PAE);
+    SET(X86_SR_CR3, 0x9000);
+    if (st == UAM_OK) st = x86_wrmsr(cpu, MSR_EFER, EFER_LME | EFER_SCE);
+    SET(X86_SR_CR0, CR0_ET | CR0_PE | CR0_PG);
+#undef SET
+    if (st == UAM_OK) st = x86_wrmsr(cpu, MSR_STAR, UINT64_C(0x0010000800000000));   /* 08/10; 23/2B and 1B */
+    if (st == UAM_OK) st = x86_wrmsr(cpu, MSR_LSTAR, entry);
+    if (st == UAM_OK) st = x86_load_seg_nocheck(cpu, X86_SEG_CS, 0x08);
+    if (st == UAM_OK) st = x86_load_seg_nocheck(cpu, X86_SEG_SS, 0x10);
+    CHECK(st == UAM_OK && x86_priv_code(cpu->priv) == X86_CODE64, "64-bit mode");
+}
 
 /* A sealed machine at the program's start (*at, with its instruction-set bits); a spin after
  * the program where the hart may run on. */
@@ -225,7 +287,7 @@ static uam_machine *make(const call_case *c, bool jit, uint64_t *at)
     static const uam_isa *const isas[] = {
         &uam_isa_rv32, &uam_isa_mips32, &uam_isa_mips32, &uam_isa_mips32, &uam_isa_ppc32,
         &uam_isa_ppc32, &uam_isa_ppc64, &uam_isa_arm, &uam_isa_avr32, &uam_isa_xtensa,
-        &uam_isa_x86_64,
+        &uam_isa_x86_64, &uam_isa_x86_64, &uam_isa_m6502, &uam_isa_z80,
     };
     uint64_t pc = 0x1000, pa = 0x1000, base = 0;
     uam_machine *m = c->k == MIPS || c->k == M16 || c->k == UMIPS || c->k == ARM || c->k == XT
@@ -246,7 +308,7 @@ static uam_machine *make(const call_case *c, bool jit, uint64_t *at)
     }
     CHECK(st == UAM_OK, "%s: the model", c->name);
     CHECK(uam_space_map_ram(sp, "ram", base, 0x100000) == UAM_OK, "RAM");
-    if (c->k == PPC || c->k == PPC_BOOKE || c->k == X86)
+    if (c->k == PPC || c->k == PPC_BOOKE || c->k == X86 || c->k == X64)
         CHECK(uam_space_map_ram(sp, "high", 0xFFF00000u, 0x100000) == UAM_OK, "high RAM");
     if (c->k == MIPS || c->k == M16 || c->k == UMIPS)
         CHECK(uam_space_map_ram(sp, "boot", 0x1FC00000u, 0x1000) == UAM_OK, "boot RAM");
@@ -258,6 +320,10 @@ static uam_machine *make(const call_case *c, bool jit, uint64_t *at)
         CHECK(cpu->isa->sysreg_write(cpu, 230, 1u << 18) == UAM_OK, "PS");
     if (c->k == AVR32)    /* SR: supervisor mode, debug events not masked */
         CHECK(cpu->isa->sysreg_write(cpu, 0, 1u << 22) == UAM_OK, "SR");
+    if (c->k == X64)
+        long_mode(m, 0x2000);
+    if (c->k == M65)      /* (it was reset through its vector) */
+        uam_hart_set_pc(h, pc);
     *at = pc;
     return m;
 }
@@ -344,7 +410,8 @@ static void test_isa(const call_case *c, bool jit)
         tm_free(m);
     }
     for (unsigned k = 1; k < 3; k++)
-        CHECK(end[k] == end[0] && pc[k] == pc[0] && count[k] == count[0] && count[0] == 1,
+        CHECK(end[k] == end[0] && pc[k] == pc[0] && count[k] == count[0] && count[0] == !lifted(c)
+                  && (!lifted(c) || pc[0] != at + c->next),
               "%s %s: %s, the hart is at 0x%llx after %llu exceptions; with no instrument 0x%llx, %llu",
               c->name, how, k == 1 ? "declined" : "of another class", ULL(pc[k]), ULL(count[k]),
               ULL(pc[0]), ULL(count[0]));
@@ -493,7 +560,32 @@ static void test_observer(bool jit)
     tm_free(m);
 }
 
-/* ---- the RISC-V rig --------------------------------------------------------------------- */
+/* ---- the rig ---------------------------------------------------------------------------- */
+
+/* The program, on RISC-V but where a part of main says otherwise: a loop of four instructions,
+ * the second a call; the register it counts in, which the handler reads, and one the handler
+ * writes and the loop uses. */
+static kind rig_kind = RV;
+static bool rig_bus;       /* on a cycle clock, bus-timed too */
+static uint32_t rig_div = 1;   /* the machine's ticks a cycle of the hart takes */
+
+static const uam_isa *rig_isa(void)
+{
+    return rig_kind == RV ? &uam_isa_rv32 : rig_kind == X64 ? &uam_isa_x86_64
+         : rig_kind == M65 ? &uam_isa_m6502 : &uam_isa_z80;
+}
+static const char *rig_in(void)
+{
+    return rig_kind == RV ? "a0" : rig_kind == X64 ? "rax" : rig_kind == M65 ? "x" : "bc";
+}
+static const char *rig_out(void)
+{
+    return rig_kind == RV ? "a1" : rig_kind == X64 ? "rdx" : rig_kind == M65 ? "a" : "hl";
+}
+static uint32_t rig_outv(uint64_t v)
+{
+    return (uint32_t)(rig_kind == M65 ? v & 0xFF : rig_kind == Z80 ? 0x4000 | (v & 0xFFF) : v);
+}
 
 /* addi a0, a0, 1; ecall; add a2, a2, a1; j the first */
 static const uint32_t rv_loop[] = { 0x00150513, 0x00000073, 0x00B60633, 0xFF5FF06F };
@@ -517,13 +609,14 @@ static uam_call_verdict keep(void *ctx, uam_hart *h, uam_call *c)
 {
     rig *g = ctx;
     uint64_t a0;
-    uam_hart_reg_read(h, "a0", &a0);
+    if (uam_hart_reg_read(h, rig_in(), &a0) != UAM_OK)
+        abort();
     g->calls++;
     if (g->decline && a0 % g->decline == 0)
         return UAM_CALL_DECLINED;
     g->now = uam_clock_now(uam_machine_clock(g->m));
     g->kept = g->kept * 31 + a0 + g->now;
-    uam_hart_reg_write(h, "a1", (uint32_t)g->kept);
+    uam_hart_reg_write(h, rig_out(), rig_outv(g->kept));
     c->cycles = g->charge ? (uint32_t)(a0 % (g->charge + 1)) : 0;
     return UAM_CALL_ANSWERED;
 }
@@ -542,14 +635,17 @@ static void rig_new(rig *g, uam_world *w, bool cycles)
 {
     *g = (rig){ 0 };
     g->m = uam_machine_new(w, "main");
-    g->h = g->m ? uam_machine_add_hart(g->m, "hart0", &uam_isa_rv32) : NULL;
+    g->h = g->m ? uam_machine_add_hart(g->m, "hart0", rig_isa()) : NULL;
     if (!g->h)
         exit(1);
-    CHECK(uam_space_map_ram(uam_machine_space(g->m), "ram", 0, 0x4000) == UAM_OK, "RAM");
+    CHECK(uam_space_map_ram(uam_machine_space(g->m), "ram", 0, rig_kind == RV ? 0x4000 : 0x10000) == UAM_OK, "RAM");
+    if (rig_kind == X64)
+        CHECK(uam_space_map_ram(uam_machine_space(g->m), "high", 0xFFF00000u, 0x100000) == UAM_OK, "high RAM");
     if (cycles) {
-        uam_clock *hc = uam_cycle_clock(g->m, "hart0.clock", uam_machine_clock(g->m), 1, 1);
+        uam_clock *hc = uam_cycle_clock(g->m, "hart0.clock", uam_machine_clock(g->m), 1, rig_div);
         CHECK(hc && uam_hart_set_clock(g->h, hc) == UAM_OK
-                  && uam_hart_set_unit_cost(g->h, false) == UAM_OK, "a cycle clock");
+                  && uam_hart_set_unit_cost(g->h, false) == UAM_OK
+                  && uam_hart_set_bus_timing(g->h, rig_bus) == UAM_OK, "a cycle clock");
     }
     uam_timer_init(&g->t, fire, g);
     uam_machine_set_reset_pc(g->m, RV_CODE);
@@ -558,14 +654,41 @@ static void rig_new(rig *g, uam_world *w, bool cycles)
 static void rig_load(rig *g, bool jit)
 {
     static const uint32_t vec[] = { 0x341022F3, 0x00428293, 0x34129073, 0x30200073 };
+    /* inx; brk 42; sta $10; jmp 1000 */
+    static const uint8_t m65[] = { 0xE8, 0x00, 0x42, 0x85, 0x10, 0x4C, 0x00, 0x10 };
+    /* inc bc; rst 10; ld (hl),c; jr 1000 */
+    static const uint8_t z80[] = { 0x03, 0xD7, 0x71, 0x18, 0xFB };
+    /* inc eax; syscall; add ebx, edx; jmp 1000 */
+    static const uint8_t x64[] = { 0xFF, 0xC0, 0x0F, 0x05, 0x01, 0xD3, 0xEB, 0xF8 };
     uam_space *sp = uam_machine_space(g->m);
+    CHECK(uam_machine_set_jit(g->m, jit) == jit, "the JIT");
+    if (rig_kind == M65) {
+        uam_space_load_bytes(sp, RV_CODE, m65, sizeof m65);
+        uam_space_write(sp, 0xFFFE, 2, UAM_ACC_LE, 0x2000);
+        uam_space_write(sp, 0x2000, 1, UAM_ACC_LE, 0x40);        /* rti */
+        CHECK(uam_hart_reg_write(g->h, "x", 0) == UAM_OK, "x");
+        uam_hart_set_pc(g->h, RV_CODE);   /* (it was reset through its vector) */
+        return;
+    }
+    if (rig_kind == Z80) {
+        uam_space_load_bytes(sp, RV_CODE, z80, sizeof z80);
+        uam_space_write(sp, 0x10, 1, UAM_ACC_LE, 0xC9);          /* ret */
+        CHECK(uam_hart_reg_write(g->h, "bc", 0) == UAM_OK && uam_hart_reg_write(g->h, "hl", 0x4000) == UAM_OK
+                  && uam_hart_reg_write(g->h, "sp", 0x5000) == UAM_OK, "bc, hl, sp");
+        return;
+    }
+    if (rig_kind == X64) {
+        uam_space_load_bytes(sp, RV_CODE, x64, sizeof x64);
+        uam_space_write(sp, 0x2000, 4, UAM_ACC_LE, 0x070F48);    /* sysretq */
+        long_mode(g->m, 0x2000);
+        return;
+    }
     for (unsigned k = 0; k < UAM_ARRAY_LEN(rv_loop); k++)
         uam_space_write(sp, RV_CODE + 4 * k, 4, UAM_ACC_LE, rv_loop[k]);
     for (unsigned k = 0; k < UAM_ARRAY_LEN(vec); k++)
         uam_space_write(sp, 0x2000 + 4 * k, 4, UAM_ACC_LE, vec[k]);
     uam_cpu *cpu = uam_machine_cpu(g->m, 0);
     CHECK(cpu->isa->sysreg_write(cpu, 0x305, 0x2000) == UAM_OK, "mtvec");
-    CHECK(uam_machine_set_jit(g->m, jit) == jit, "the JIT");
 }
 
 static bool rig_place(rig *g, uint32_t max)
@@ -796,7 +919,8 @@ static void test_snapshots(bool jit, bool cycles)
     ref.decline = 4;
     uam_machine_run(ref.m, N_CUT);
     const uint64_t want = digest(ref.m);
-    CHECK(ref.calls > 5 && exceptions(ref.m, 0) > 1, "the loop makes calls, some declined");
+    CHECK(ref.calls > 5 && uam_calls_answered(ref.i) + 1 < ref.calls && (exceptions(ref.m, 0) > 1) == (rig_kind == RV),
+          "the loop makes calls, some declined");
     tm_free(ref.m);
     for (unsigned cut = 0; cut <= N_CUT; cut++) {
         rig g, o;
@@ -900,7 +1024,10 @@ static void test_charge(bool jit)
     for (uint64_t a = 1; a <= ref.calls; a++)
         extra += a % (MAX + 1);
     const uint64_t end = uam_hart_cycles(ref.h), want = digest(ref.m);
-    CHECK(end == INSNS + extra && ref.calls == INSNS / 4, "%llu instructions and %llu charged: %llu "
+    /* what one pass costs beside the charge: inx 2, brk 7, sta 3, jmp 3; inc bc 6, rst 11,
+     * ld (hl),c 7, jr 12; one an instruction elsewhere */
+    const uint64_t pass = rig_kind == M65 ? 15 : rig_kind == Z80 ? 36 : 4;
+    CHECK(end == INSNS / 4 * pass + extra && ref.calls == INSNS / 4, "%llu instructions and %llu charged: %llu "
           "cycles", (unsigned long long)INSNS, ULL(extra), ULL(end));
     tm_free(ref.m);
 
@@ -940,6 +1067,8 @@ static void test_charge(bool jit)
     REFUSED(uam_machine_run(g.m, INSNS) == UAM_STOP_ERROR, "the handler charged 1 cycles, max_cycles is 0");
     tm_free(g.m);
 
+    if (rig_kind != RV)
+        return;
     /* a timer due inside a charge fires at the boundary behind it, before the next
      * instruction, as inside a steal: call 9 charges 9 cycles from cycle 34 + 36 on */
     rig_make(&g, jit, true, MAX);
@@ -987,6 +1116,235 @@ static void test_harts(bool jit)
     tm_free(m);
 }
 
+/* Placing, removing and tracing in the middle of a run, on code translated before: the next
+ * call is offered, or is not, wherever the change comes; the run without any ends as one that
+ * never had the instrument, and code that holds offers behaves as code that holds none. */
+static void test_mid_run(bool jit, bool cycles)
+{
+    const char *how = jit ? "jit" : "interp";
+    rig plain, g;
+    rig_new(&plain, uam_world_new(), cycles);
+    tm_sealed(plain.m);
+    rig_load(&plain, jit);
+    rig_new(&g, uam_world_new(), cycles);
+    tm_sealed(g.m);
+    rig_load(&g, jit);
+    CHECK(!uam_machine_exec(g.m, 0)->call_on, "nobody listens");
+    uint64_t want = 0;
+    for (unsigned k = 0; k < 24; k++) {
+        /* on for a while beside one that is not: a handler that declines all changes nothing */
+        seen d = { .v = UAM_CALL_DECLINED };
+        uam_machine_run(plain.m, 97 + k);
+        uam_machine_run(g.m, 40 + k);
+        uam_instrument *i = uam_calls_create(g.m, "sys0", NULL, &(uam_calls_config){ .fn = look, .ctx = &d });
+        uam_machine_run(g.m, 57);
+        CHECK(d.n >= 10, "%s: placed at round %u: offered %u calls", how, k, d.n);
+        want = d.n;
+        uam_instrument_remove(i);
+        CHECK(digest(g.m) == digest(plain.m) && uam_hart_pc(g.h) == uam_hart_pc(plain.h)
+                  && uam_hart_cycles(g.h) == uam_hart_cycles(plain.h),
+              "%s: round %u: another state than with no instrument", how, k);
+    }
+    /* removed: none is offered; answered calls then not (the guest's vector entered) */
+    seen a = { .v = UAM_CALL_ANSWERED };
+    uam_instrument *i = uam_calls_create(g.m, "sys0", NULL, &(uam_calls_config){ .fn = look, .ctx = &a });
+    uam_machine_run(g.m, 100);
+    CHECK(a.n >= 24 && a.n <= 26, "%s: %u of a hundred instructions answered calls", how, a.n);
+    uam_instrument_remove(i);
+    const unsigned n = a.n;
+    uam_machine_run(g.m, 100);
+    CHECK(a.n == n && want, "%s: removed, and still asked", how);
+    /* the trace alone: the calls it cannot answer */
+    FILE *out = tmpfile();
+    uam_hart_set_trace_out(g.h, out);
+    uam_instrument *trace = uam_trace_create(g.m, "trace", NULL, UAM_TRACE_CALL);
+    uam_machine_run(g.m, 50);
+    uam_trace_set_flags(trace, 0);
+    const long len = ftell(out);
+    uam_machine_run(g.m, 50);
+    char text[8192];
+    fflush(out);
+    CHECK(len > 0 && ftell(out) == len, "%s: the trace ends with its flag", how);
+    rewind(out);
+    text[fread(text, 1, sizeof(text) - 1, out)] = 0;
+    unsigned lines = 0;
+    for (const char *q = text; (q = strstr(q, " not offered icount=")); q++)
+        lines++;
+    CHECK(lines == 10 && strstr(text, rig_kind == M65 ? "call: system number=66 pc=0x1001 not offered"
+                                    : rig_kind == Z80 ? "call: system number=16 pc=0x1001 not offered"
+                                                      : "call: system number=0 pc=0x1002 not offered"),
+          "%s: the trace, %u lines:\n%s", how, lines, text);
+    fclose(out);
+    tm_free(g.m);
+    tm_free(plain.m);
+}
+
+/* What a handler writes into a register that blocks are translated under (the 6502's D, set and
+ * cleared from call to call) holds from the next instruction on. */
+static uam_call_verdict set_d(void *ctx, uam_hart *h, uam_call *c)
+{
+    (void)c;
+    return uam_hart_reg_write(h, "p", (*(unsigned *)ctx)++ & 1 ? 0x24 : 0x2C) == UAM_OK ? UAM_CALL_ANSWERED
+                                                                                        : UAM_CALL_DECLINED;
+}
+static void test_keys(bool jit)
+{
+    /* brk 00; lda #9; adc #1; jmp 1000 */
+    static const uint8_t code[] = { 0x00, 0x00, 0xA9, 0x09, 0x69, 0x01, 0x4C, 0x00, 0x10 };
+    rig_kind = M65;
+    rig g;
+    unsigned n = 0;
+    rig_new(&g, uam_world_new(), false);
+    uam_calls_create(g.m, "sys0", NULL, &(uam_calls_config){ .fn = set_d, .ctx = &n });
+    tm_sealed(g.m);
+    rig_load(&g, jit);
+    uam_space_load_bytes(uam_machine_space(g.m), RV_CODE, code, sizeof code);
+    for (unsigned k = 0; k < 12; k++) {
+        uam_machine_run(g.m, 3);
+        const uint64_t a = reg(g.m, "a");
+        CHECK(n == k + 1 && a == (k & 1 ? 0x0A : 0x10), "%s: D written by call %u: 9 + 1 is %02llx",
+              jit ? "jit" : "interp", k, ULL(a));
+        uam_machine_run(g.m, 1);
+    }
+    tm_free(g.m);
+    rig_kind = RV;
+}
+
+/* A BRK's number is the byte behind it as it is mapped and stands when the call is made: in the
+ * next page, of two regions one over the other, written over between two calls. */
+static uam_call_verdict note(void *ctx, uam_hart *h, uam_call *c)
+{
+    uint64_t *seen_of = ctx;
+    (void)h;
+    seen_of[c->pc == 0x1FFF] = c->number;
+    return UAM_CALL_ANSWERED;
+}
+static void test_signature(bool jit, bool alone)
+{
+    /* brk 11 (alone: sty 11); nop; jmp 1fff */
+    const uint8_t low[] = { alone ? 0x84 : 0x00, 0x11, 0xEA, 0x4C, 0xFF, 0x1F };
+    static const uint8_t tail[][5] = { { 0x42, 0x4C, 0xF0, 0x1F }, { 0x24, 0x4C, 0xF0, 0x1F } };
+    uint64_t n[2] = { alone ? 0x11 : 0, 0 };
+    rig_kind = M65;
+    rig g;
+    rig_new(&g, uam_world_new(), false);
+    uam_space *sp = uam_machine_space(g.m);
+    CHECK(uam_space_map_ram_ex(sp, "bank", 0x2000, 0x1000, &(uam_map_attrs){ .prio = 1 }, NULL) == UAM_OK, "a bank");
+    uam_calls_create(g.m, "sys0", NULL, &(uam_calls_config){ .fn = note, .ctx = n });
+    tm_sealed(g.m);
+    rig_load(&g, jit);
+    uam_region *bank = uam_space_region(sp, "bank");
+    uam_space_load_bytes(sp, 0x1FF0, low, sizeof low);
+    uam_space_write(sp, 0x1FFF, 1, UAM_ACC_LE, 0);
+    uam_space_load_bytes(sp, 0x2000, tail[1], 4);
+    CHECK(uam_space_region_enable(sp, bank, false) == UAM_OK, "the bank off");
+    uam_space_load_bytes(sp, 0x2000, tail[0], 4);
+    uam_hart_set_pc(g.h, 0x1FF0);
+    for (unsigned k = 0; k < 12; k++) {
+        const bool on = k & 1, over = k >= 8;
+        CHECK(uam_space_region_enable(sp, bank, on) == UAM_OK, "the bank");
+        if (over)
+            uam_space_write(sp, 0x2000, 1, UAM_ACC_LE, 0x60 + k);
+        uam_machine_run(g.m, 5);
+        const uint64_t want = over ? 0x60 + k : on ? 0x24 : 0x42;
+        CHECK(n[0] == 0x11 && n[1] == want, "%s: round %u: numbers %02llx and %02llx, not 11 and %02llx",
+              jit ? "jit" : "interp", k, ULL(n[0]), ULL(n[1]), ULL(want));
+    }
+    tm_free(g.m);
+    rig_kind = RV;
+}
+
+/* An answered RST sets no flags: SCF behind it takes bits 5 and 3 from F and A, as behind any
+ * instruction that sets none, and not from A alone, as behind the CP in front of it. */
+static void test_q(bool jit)
+{
+    /* xor a; cp 28; rst 10; scf */
+    static const uint8_t code[] = { 0xAF, 0xFE, 0x28, 0xD7, 0x37 };
+    rig_kind = Z80;
+    rig g;
+    seen a = { .v = UAM_CALL_ANSWERED };
+    rig_new(&g, uam_world_new(), false);
+    uam_calls_create(g.m, "sys0", NULL, &(uam_calls_config){ .fn = look, .ctx = &a });
+    tm_sealed(g.m);
+    rig_load(&g, jit);
+    uam_space_load_bytes(uam_machine_space(g.m), RV_CODE, code, sizeof code);
+    uam_machine_run(g.m, 4);
+    CHECK(a.n == 1 && (reg(g.m, "af") & 0x29) == 0x29, "%s: scf behind an answered rst: af %04llx",
+          jit ? "jit" : "interp", ULL(reg(g.m, "af")));
+    tm_free(g.m);
+    rig_kind = RV;
+}
+
+/* On a hart slower than its machine's clock, which then follows the hart's cycles from the outside:
+ * the time a handler reads there is the end of the call. */
+static void test_slow_clock(bool jit)
+{
+    rig_div = 3;
+    rig g;
+    rig_make(&g, jit, true, 0);
+    /* what the first two instructions of a pass cost, and a pass (test_charge) */
+    const uint64_t call = rig_kind == M65 ? 9 : rig_kind == Z80 ? 17 : 2,
+                   pass = rig_kind == M65 ? 15 : rig_kind == Z80 ? 36 : 4;
+    for (uint64_t k = 0; k < 20; k++) {
+        uam_machine_run(g.m, k % 3 ? 4 : 2);
+        if (k % 3 == 0)
+            uam_machine_run(g.m, 2);
+        CHECK(g.calls == k + 1 && g.now == 3 * (k * pass + call), "%s, %s: call %llu at tick %llu, not %llu",
+              rig_isa()->name, jit ? "jit" : "interp", ULL(g.calls), ULL(g.now), ULL(3 * (k * pass + call)));
+    }
+    tm_free(g.m);
+    rig_div = 1;
+}
+
+/* A SYSCALL while EFER.SCE is off is #UD, and no call. */
+static void test_no_sce(bool jit)
+{
+    rig_kind = X64;
+    rig g;
+    rig_make(&g, jit, false, 0);
+    unsigned observed = 0;
+    uam_hart_add_exc_hook(g.h, count_exc, &observed);
+    CHECK(x86_wrmsr(uam_machine_cpu(g.m, 0), MSR_EFER, EFER_LME) == UAM_OK, "EFER");
+    uam_machine_run(g.m, 2);
+    CHECK(!g.calls && observed >= 1, "syscall without SCE: offered %llu, observed %u", ULL(g.calls), observed);
+    tm_free(g.m);
+    rig_kind = RV;
+}
+
+/* A handler of a lifted call that breaks its contract: the run stops at the call itself, also
+ * behind an instruction it is one block with, and goes on from there. */
+static void test_lifted_misuse(bool jit)
+{
+    static const kind ks[] = { X64, M65, Z80 };
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(ks); k++)
+        for (int what = 0; what <= B_STEALS; what++) {
+            rig_kind = ks[k];
+            const uint64_t at = ks[k] == X64 ? 0x1002 : 0x1001, behind = at + (ks[k] == Z80 ? 1 : 2);
+            rig g;
+            rig_new(&g, uam_world_new(), true);
+            bad b = { .m = g.m, .what = what };
+            uam_instrument *i = uam_calls_create(g.m, "sys0", NULL,
+                                                 &(uam_calls_config){ .fn = misuse, .ctx = &b, .max_cycles = 200 });
+            tm_sealed(g.m);
+            rig_load(&g, jit);
+            CHECK(uam_snapshot_take(g.m, &b.s) == UAM_OK, "a snapshot");
+            log_capture();
+            const uam_stop_reason r = uam_machine_run(g.m, 2);
+            log_release();
+            const uint64_t pc = uam_hart_pc(g.h);
+            const bool stops = what == B_CHARGE || what == B_RESTORE || what == B_STEALS;
+            CHECK(stops ? r == UAM_STOP_ERROR && pc == at
+                        : r == (what == B_STOP ? UAM_STOP_REQUEST : UAM_STOP_INSN_LIMIT) && pc == behind,
+                  "misuse %d of a lifted call on %s: stopped %d at 0x%llx", what, rig_isa()->name, r, ULL(pc));
+            uam_instrument_remove(i);
+            CHECK(uam_snapshot_restore(g.m, b.s) != UAM_OK, "the instrument was the snapshot's");
+            CHECK(what == B_STOP || uam_machine_run(g.m, 40) == UAM_STOP_INSN_LIMIT, "and the machine runs on");
+            uam_snapshot_free(b.s);
+            tm_free(g.m);
+        }
+    rig_kind = RV;
+}
+
 int main(void)
 {
     for (unsigned jit = 0; jit < 2; jit++) {
@@ -1003,7 +1361,29 @@ int main(void)
             test_record(jit, cycles);
         }
         test_charge(jit);
+        test_slow_clock(jit);
         test_harts(jit);
+        static const kind ks[] = { X64, M65, Z80 };
+        for (unsigned k = 0; k < UAM_ARRAY_LEN(ks); k++)
+            for (unsigned mode = 0; mode < (ks[k] == X64 ? 2u : 3u); mode++) {   /* 2: bus-timed */
+                rig_kind = ks[k];
+                rig_bus = mode == 2;
+                test_snapshots(jit, mode > 0);
+                test_record(jit, mode > 0);
+                test_mid_run(jit, mode > 0);
+                if (mode) {
+                    test_charge(jit);
+                    test_slow_clock(jit);
+                }
+            }
+        rig_kind = RV;
+        rig_bus = false;
+        test_no_sce(jit);
+        test_keys(jit);
+        test_signature(jit, false);
+        test_signature(jit, true);
+        test_q(jit);
+        test_lifted_misuse(jit);
     }
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;

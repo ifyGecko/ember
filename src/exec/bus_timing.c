@@ -574,6 +574,26 @@ void uam_bus_steal_inside(uam_exec *x)
         take_first(x, land_at(x, bt->steal[0].at, x->cpu->cycles));
 }
 
+/* A call about to be offered (call.c) on a bus-timed hart that stands at the instruction's end,
+ * its `cost` cycles charged: the timers due before its first cycle that nobody fired yet, as it
+ * continues an instruction that made no access (the Z80's behind EI), fired at the cycle before
+ * it. A line they drove is then stamped before the handler drives it, as they were due. What is
+ * due inside the call waits for the boundary behind it; a steal, wherever it is due, for the
+ * next access or that boundary, as behind any cycle that is no access. */
+void uam_bus_reach_call(uam_exec *x, uint32_t cost)
+{
+    uam_cycle_node *cc = uam_cycle_of(x->cpu->clock);
+    const uint64_t back = (uint64_t)cost + 1;
+    if (x->cpu->cycles < back)
+        return;
+    x->cpu->cycles -= back;
+    uam_cycle_moved(cc);
+    if (uam_sched_next(x->sched) <= uam_sched_now(x->sched))
+        fire(x);
+    x->cpu->cycles += back;
+    uam_cycle_moved(cc);
+}
+
 bool uam_bus_steal_woke(uam_exec *x)
 {
     uam_bus_hart *bt = &x->bt;

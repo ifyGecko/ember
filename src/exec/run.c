@@ -782,7 +782,8 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
     lift_core core = { .x = x, .fault_st = UAM_OK };
     uam_lift_ctx lc = { .cpu = cpu, .b = &x->b, .pc = pc,
                         .max_insns = x->max_block_insns, .fetch = lift_fetch, .core = &core,
-                        .hooked = x->n_hooks ? lift_hooked : NULL };
+                        .hooked = x->n_hooks ? lift_hooked : NULL,
+                        .calls = x->call_on };
     *st = isa->lift(&lc);
     if (*st != UAM_OK) {
         if (*st == UAM_ERR_FAULT) {

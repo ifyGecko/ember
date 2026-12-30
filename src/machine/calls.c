@@ -8,6 +8,9 @@
 #include "uam/exec.h"
 #include "uam/machine_core.h"
 
+/* The ISA has call instructions: some that trap, or some its lifter offers. */
+static bool has_calls(const uam_isa *isa) { return isa->call_of || isa->lifts_calls; }
+
 static void calls_destroy(uam_brick *b)
 {
     uam_calls *c = (uam_calls *)(void *)b;
@@ -69,7 +72,7 @@ uam_instrument *uam_calls_create(uam_machine *m, const char *name, uam_brick *ta
     }
     unsigned with = 0;
     for (uint32_t i = lo; i < hi; i++)
-        with += uam_hart_isa(uam_machine_hart(m, i))->call_of != NULL;
+        with += has_calls(uam_hart_isa(uam_machine_hart(m, i)));
     if (!with) {
         if (target)
             uam_log(UAM_LOG_ERROR, "machine", "calls %s: %s (%s): its ISA has no call "
@@ -89,7 +92,7 @@ uam_instrument *uam_calls_create(uam_machine *m, const char *name, uam_brick *ta
     c->lo = c->hi = lo;
     for (uint32_t i = lo; i < hi; i++) {
         uam_exec *x = uam_machine_exec(m, i);
-        if (x->cpu->isa->call_of && uam_subs_add(&x->call_subs, NULL, NULL, c) < 0) {
+        if (has_calls(x->cpu->isa) && uam_subs_add(&x->call_subs, NULL, NULL, c) < 0) {
             uam_log(UAM_LOG_ERROR, "machine", "calls %s: out of memory", nm);
             uam_instrument_remove(&c->base);   /* off the harts it is on so far */
             return NULL;

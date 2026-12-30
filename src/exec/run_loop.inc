@@ -488,6 +488,10 @@
                 return fault_stopped(x, NULL);
             break;
         case UAM_BR_FAULT:
+            if (__builtin_expect(x->call_left, 0)) {   /* a call answered (call.c): cpu->pc is set */
+                x->call_left = false;
+                break;
+            }
             if (x->fault_stop)
                 return fault_stopped(x, &r.exc);
             if (!deliver(x, &r.exc))

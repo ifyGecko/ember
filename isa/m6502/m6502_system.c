@@ -21,6 +21,8 @@
 
 #include "m6502.h"
 #include "uam/bus.h"
+#include "uam/calls.h"
+#include "uam/hot.h"
 #include "uam/wire.h"
 
 /* ---- models -------------------------------------------------------------------- */
@@ -371,6 +373,32 @@ static uint64_t helper_arr_dec(void *env, uint64_t t, uint64_t c, uint64_t unuse
 
 #define DEC3(n, f) { .name = n, .n_args = 3, .arg_width = { 8, 8, 8 }, .result_width = 16, \
                      .effect = UAM_HELPER_PURE, .fn = f }
+/* BRK, in front of it: (pc); fails where answered, to leave the block (uam_cpu_offer_call). The
+ * number is the signature byte behind the opcode, read now as a debugger does: by the host
+ * address of its page, kept while the bus says it holds, else through the bus. */
+UAM_HOT("95_call")
+static uint64_t helper_call(void *env, uint64_t pc, uint64_t b, uint64_t c, uam_status *st)
+{
+    (void)b; (void)c;
+    uam_cpu *cpu = env;
+    m6502_state *s = m6502_st(cpu);
+    const uint16_t at = (uint16_t)(pc + 1);
+    uint64_t number;
+    if (!s->sig_known || s->sig_gen != cpu->bus->direct_gen || s->sig_page != (at & UAM_PAGE_MASK)) {
+        s->sig_known = true;
+        s->sig_page = at & UAM_PAGE_MASK;
+        s->sig_host = uam_bus_page_host(cpu->bus, at, false);
+        s->sig_gen = cpu->bus->direct_gen;
+    }
+    if (s->sig_host)
+        number = s->sig_host[at & ~UAM_PAGE_MASK];
+    else if (uam_bus_read(cpu->bus, at, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &number) != UAM_OK)
+        number = 0;
+    if (uam_cpu_offer_call(cpu, UAM_CALL_SYSTEM, number, pc, (uint16_t)(pc + 2), 7))
+        *st = UAM_ERR_FAULT;
+    return 0;
+}
+
 const uam_helper_desc m6502_helpers[M6502_HELPER__COUNT] = {
     [M6502_HELPER_ADC_NMOS] = DEC3("m6502_adc_dec_nmos", helper_adc_nmos),
     [M6502_HELPER_ADC_CMOS] = DEC3("m6502_adc_dec_cmos", helper_adc_cmos),
@@ -378,6 +406,10 @@ const uam_helper_desc m6502_helpers[M6502_HELPER__COUNT] = {
     [M6502_HELPER_SBC_CMOS] = DEC3("m6502_sbc_dec_cmos", helper_sbc_cmos),
     [M6502_HELPER_ARR_DEC]  = { .name = "m6502_arr_dec", .n_args = 2, .arg_width = { 8, 8 },
                                 .result_width = 16, .effect = UAM_HELPER_PURE, .fn = helper_arr_dec },
+    [M6502_HELPER_CALL] = { .name = "m6502_call", .n_args = 1, .arg_width = { 32 },
+                            .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE
+                                      | UAM_HELPER_MAY_FAULT,
+                            .fn = helper_call },
 };
 #undef DEC3
 
@@ -554,4 +586,5 @@ const uam_isa uam_isa_m6502 = {
     .steal_halts    = m6502_steal_halts,
     .entry_accesses = m6502_entry_accesses,
     .widest_access  = 1,   /* a byte at a time (isa.h) */
+    .lifts_calls    = true,   /* BRK */
 };

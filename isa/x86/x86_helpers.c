@@ -7,6 +7,7 @@
  * failure through *st; take_exception then delivers it precisely.
  */
 #include "x86.h"
+#include "uam/calls.h"
 
 uint64_t x86_h_sse(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st);
 
@@ -242,6 +243,15 @@ static uint64_t h_syscall(void *env, uint64_t next, uint64_t b, uint64_t c, uam_
     return s->lstar;
 }
 
+/* In front of SYSCALL (uam/calls.h), where it would not raise #UD. */
+static uint64_t h_call(void *env, uint64_t pc, uint64_t next, uint64_t c, uam_status *st)
+{
+    CPU; (void)c;
+    if ((x86_st(cpu)->efer & EFER_SCE) && uam_cpu_offer_call(cpu, UAM_CALL_SYSTEM, 0, pc, next, 1))
+        *st = UAM_ERR_FAULT;
+    return 0;
+}
+
 static uint64_t h_sysret(void *env, uint64_t osz, uint64_t b, uint64_t c, uam_status *st)
 {
     CPU; (void)b; (void)c;
@@ -384,4 +394,5 @@ const uam_helper_desc x86_helpers[X86_H__COUNT] = {
     H(X86_H_LDMXCSR,  "x86_ldmxcsr",  1, 0,  RWF, x86_h_ldmxcsr, 0),
     H(X86_H_SSE_CHECK, "x86_sse_check", 0, 32, UAM_HELPER_READS_STATE | UAM_HELPER_MAY_FAULT,
       x86_h_sse_check, 0),
+    H(X86_H_CALL,     "x86_call",     2, 0,  RWF, h_call, 0),
 };

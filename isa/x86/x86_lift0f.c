@@ -432,6 +432,8 @@ static lr system_0f(xl *x)
     case 0x05: {
         if (x->code != X86_CODE64)
             return x_ud(x);
+        if (uam_lift_calls(x->lc))   /* offered first (uam/calls.h): answered, the block is left */
+            x_helper(x, X86_H_CALL, x_imm(x, x->pc), x_imm(x, x->next), NONE);
         x_jump(x, x_helper(x, X86_H_SYSCALL, x_imm(x, x->next), NONE, NONE), UAM_EXIT_CALL);
         return LR_END;
     }

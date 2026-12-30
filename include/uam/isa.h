@@ -140,12 +140,24 @@ typedef struct uam_lift_ctx {
      * block (cpu->priv) ends the block before a hooked continuation, so the hook fires;
      * a hooked continuation it still emits fails translation (uam_hart_add_pc_hook, hart.h). */
     bool       (*hooked)(struct uam_lift_ctx *lc, uint64_t pc);
+    /* Whether the block offers the call instructions that raise no exception
+     * (uam_lift_calls). */
+    bool         calls;
 } uam_lift_ctx;
 
 static inline bool uam_lift_hooked(uam_lift_ctx *lc, uint64_t pc)
 {
     return lc->hooked && lc->hooked(lc, pc);
 }
+
+/* Is someone listening for the hart's calls (an instrument that answers them, or their
+ * trace; calls.h)? Then a lifter whose ISA has uam_isa.lifts_calls puts an offer in front of
+ * each call instruction it lifts whole: a helper of the module that may fault and calls
+ * uam_cpu_offer_call (cpu.h), which leaves the block where the call was answered, before the
+ * instruction changed anything (a register, memory, a deferred write: a handler sees the hart as
+ * it stood in front of the instruction). Behind it the instruction as ever. Where nobody listens
+ * the block is what it would be without this; the core translates anew when that changes. */
+static inline bool uam_lift_calls(const uam_lift_ctx *lc) { return lc->calls; }
 
 /*
  * A register space of the hart that is not memory (x86's MSRs, PowerPC's SPRs and DCRs,
@@ -382,9 +394,10 @@ typedef struct uam_isa {
      * byte at a time sets 1. */
     uint8_t                  widest_access;
 
-    /* Optional, together: the ISA's call instructions, for the instruments that answer them
-     * (calls.h; REDESIGN 26.3). NULL: the ISA has none, and such an instrument is refused on
-     * its harts.
+    /* Optional, together: the ISA's call instructions that raise an exception, for the
+     * instruments that answer them (calls.h; REDESIGN 26.3). NULL: it has none; an ISA
+     * without them and without lifts_calls (below) has no call instruction, and such an
+     * instrument is refused on its harts.
      * call_of: whether the trap `exc` (of kind UAM_EXC_TRAP) is a call the hart would
      * deliver to its guest now, before anything of it was entered: *call's cls, number,
      * next and next_known (the core fills the rest in), and *rest, what call_answered needs
@@ -400,6 +413,10 @@ typedef struct uam_isa {
     bool       (*call_of)(uam_cpu *cpu, const uam_exception *exc, struct uam_call *call,
                           uint64_t *rest);
     void       (*call_answered)(uam_cpu *cpu, const struct uam_call *call, uint64_t rest);
+    /* The ISA has call instructions that raise no exception, which its lifter offers where
+     * uam_lift_calls says so (REDESIGN 26.3). What completing one leaves beside the pc is its
+     * helper's to do, once uam_cpu_offer_call has returned true. */
+    bool         lifts_calls;
 } uam_isa;
 
 /* The entries uam_isa.entry_accesses counts. UAM_ENTRY_IRQ: irq_take's (its pushes, vector

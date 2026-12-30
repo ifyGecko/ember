@@ -144,6 +144,9 @@ uint64_t uam_bus_steal_cycle(struct uam_exec *x, unsigned kind, uint64_t *land);
  * ended, no access after them) taken there, each where the one before ends or at its own
  * cycle if later. */
 void uam_bus_steal_inside(struct uam_exec *x);
+/* A call about to be offered on a bus-timed hart at its end, `cost` cycles from its start: the
+ * timers due before that start, which an instruction it continues left. */
+void uam_bus_reach_call(struct uam_exec *x, uint32_t cost);
 
 /* ------------------------------------------------------------------------ */
 /* Translation cache                                                         */
@@ -430,6 +433,8 @@ typedef struct uam_exec {
     /* uam_exec_request_fault_stop, uam_exec_request_stop_at_fault */
     bool             fault_stop;
     bool             call_on;        /* a trap may be a call someone wants to hear of (below) */
+    bool             call_left;      /* the block that ended with a failed helper left for an
+                                      * answered call (uam_cpu_offer_call): no exception */
     uint64_t        *fault_stop_pc;
     uam_stop_reason  fault_stop_why;
     /* uam_exec_request_call */

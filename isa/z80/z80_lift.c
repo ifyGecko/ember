@@ -902,6 +902,9 @@ static lift_result lift_main(z80_lifter *L)
         return LIFT_CONTINUE;
     }
     default:                                                            /* RST */
+        if (uam_lift_calls(L->lc))   /* offered first (uam/calls.h): answered, the block is left */
+            uam_helper(L->b, &uam_isa_z80.helpers, Z80_HELPER_CALL,
+                       imm(L, (L->pc & 0xFFFFu) | y << 19 | (uint32_t)L->len << 24), NONE, NONE, NONE);
         push16(L, imm(L, next_pc(L)));
         qput(L, 16, Z80_WZ, imm(L, y * 8u));
         return jump(L, imm(L, y * 8u), UAM_EXIT_CALL);

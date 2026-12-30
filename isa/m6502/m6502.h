@@ -36,7 +36,7 @@ enum {
 
 enum {
     M6502_HELPER_ADC_NMOS, M6502_HELPER_ADC_CMOS, M6502_HELPER_SBC_NMOS, M6502_HELPER_SBC_CMOS,
-    M6502_HELPER_ARR_DEC, M6502_HELPER__COUNT
+    M6502_HELPER_ARR_DEC, M6502_HELPER_CALL, M6502_HELPER__COUNT
 };
 
 /* A decimal helper's result: the byte, then C, Z, N and V. */
@@ -56,6 +56,11 @@ typedef struct m6502_state {
     uint8_t  stopped;      /* 0, or 1 + the M6502_SYS_STOP value */
     bool     halted;       /* a bus fault the core has no answer for */
     unsigned last_line;    /* what irq_take entered (irq_lines) */
+    /* where the byte behind a BRK is read (M6502_HELPER_CALL): the host address of the page
+     * sig_page (NULL: through the bus), good while the bus's direct_gen is sig_gen */
+    bool           sig_known;
+    const uint8_t *sig_host;
+    uint32_t sig_page, sig_gen;
 } m6502_state;
 
 static inline m6502_state *m6502_st(uam_cpu *cpu) { return (m6502_state *)cpu->isa_state; }

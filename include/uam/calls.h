@@ -5,7 +5,8 @@
  * A call is an instruction whose purpose is to enter other software: a system call, a
  * software interrupt, a breakpoint, a conditional trap whose condition held. An instrument of
  * type "calls" (instrument.h), on one hart or on every hart whose ISA has call instructions,
- * is asked before the hart takes the exception such an instruction raises:
+ * is asked before the hart takes the exception such an instruction raises, or, where it raises
+ * none (x86's syscall, the 6502's brk, the Z80's rst), before the instruction does anything:
  *
  *     static uam_call_verdict serve(void *ctx, uam_hart *h, uam_call *c)
  *     {
@@ -22,8 +23,14 @@
  * Answered, it was no exception: nothing counts, observes, traces or records one, and the
  * call costs its own instruction (its count and its cycles) and what the handler charges.
  * Declined, the next instrument is asked, in the order placed, and after the last the hart
- * takes the exception exactly as with no instrument. A hart without one pays nothing until
- * it takes an exception, and one test there.
+ * takes the exception, or runs the instruction, exactly as with no instrument. A hart without
+ * one pays one test where it takes an exception and nothing elsewhere: an instruction that
+ * raises none is offered by code its translation holds only while an instrument is there (or
+ * calls are traced), and placing or removing one discards the hart's translations.
+ *
+ * What the instruction does to enter other software is not done when it was answered: nothing is
+ * pushed, no mode or mask changes, syscall writes neither rcx nor r11, brk leaves the I flag (and
+ * D on a 65C02), rst leaves the internal WZ. The Z80's R counts the instruction's fetches.
  *
  * What a handler may do: read and write the hart's registers and memory as a pc hook may,
  * drive devices and lines, arm timers, ask for a stop (uam_machine_stop, seen at the next
@@ -33,7 +40,11 @@
  * when the hart goes on.
  *
  * Time: the machine's clock stands behind the instruction, as for the devices the
- * instruction before it reached.
+ * instruction before it reached. On a cycle clock that is behind all its static cycles (brk 7,
+ * rst 11, and 4 more for each prefix), answered or not. On a bus-timed hart the accesses that
+ * would enter are not made (brk's pushes and its vector, rst's pushes), those cycles being no
+ * access; a line the handler drives has changed at the instruction's end, so the hart sees it
+ * one instruction later, as any change behind its sample point. What the handler itself reads and writes takes no time.
  *
  * Repeatability. The instrument is altering: snapshots and recorded logs name it, and a
  * replay runs the handler again. So the handler must do the same every time: it sees time
@@ -55,11 +66,15 @@
  *              immediate twi and tdi compare with)
  *   ARM        svc (SYSTEM), bkpt (BREAK), ARM and Thumb; number: the immediate
  *   x86        int n (SYSTEM); int3, int1 (BREAK); into (TRAP); number: the vector. A gate's
- *              privilege is not looked at: no gate is used. syscall and sysenter are no
- *              traps and are not offered
+ *              privilege is not looked at: no gate is used. syscall (SYSTEM), where
+ *              EFER.SCE is on in 64-bit code; elsewhere it is #UD, as sysenter is everywhere
  *   AVR32      scall (SYSTEM); breakpoint (BREAK) unless debug events are masked
  *   Xtensa     syscall (SYSTEM); break, break.n (BREAK) below the debug level; number: the
  *              immediates s and t, s in the high four bits
+ *   6502       brk (SYSTEM); number: the byte behind the opcode, 0 if nothing answers there; next:
+ *              behind that byte
+ *   Z80        rst (SYSTEM); number: its vector, 00h to 38h. An rst that a device puts on the bus
+ *              in interrupt mode 0 is an interrupt and is not offered
  * An illegal instruction, a fault or an arithmetic exception is no call.
  *
  * Dependencies: instrument.h, hart.h.

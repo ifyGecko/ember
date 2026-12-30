@@ -397,6 +397,21 @@ static void step_finish(uam_cpu *cpu, bool boundary)
     }
 }
 
+/* An answered call: what the instruction does to enter other software is not done, so no
+ * cycle of the table is walked; its time is its cycles, all of them no access, and the timers
+ * and steals due in them are the run loop's at the boundary, as on the fast path. */
+void uam_stepped_answered(uam_hart *h)
+{
+    uam_stepped *s = h->stepped;
+    if (!s->active)
+        return;
+    s->active = false;
+    s->stats.answered++;
+    replan(s);
+    if (s->cost != s->plan.n)
+        tell(s, h->cpu, UAM_SD_CYCLES, s->plan.n, (int)s->cost, 0, false, 0);
+}
+
 static void step_end(uam_cpu *cpu) { step_finish(cpu, true); }
 /* A continuation's IMARK, before it charges its cost: the instruction before it ended. */
 static void step_cont(uam_cpu *cpu) { step_finish(cpu, false); }

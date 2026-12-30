@@ -343,8 +343,14 @@ int jit_br_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t
         jc->helper_calls[id]++;
     uint64_t r = hd->fn(jc->cpu, v[0], v[1], v[2], &st);
     chain_check(jc);
-    if (st != UAM_OK)
+    if (st != UAM_OK) {
+        const uam_hart *h = jc->cpu->hart;   /* (none: a bare CPU, which nobody answers) */
+        if (h && h->exec->call_left) {   /* a call answered: no exception to describe (run_loop.inc) */
+            jc->res.kind = UAM_BR_FAULT;
+            return 1;
+        }
         return jit_fault_simple(jc, UAM_EXC_HELPER, id);
+    }
     jc->scratch = hd->result_width ? r & uam_mask(hd->result_width) : 0;
     return 0;
 }
