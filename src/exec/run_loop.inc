@@ -112,10 +112,10 @@
                 /* A timer asked for a stop: seen here, at its tick, before the hart runs,
                  * waits or skips a spin's passes. A reset it requested is taken at this
                  * boundary (0), not after the next block, whose end depends on where the
-                 * run was cut. */
+                 * run was cut; and so is a fault stop (uam_machine_stop_at_fault). */
                 if (uam_run_stop_asked(c))
                     return UAM_STOP_REQUEST;
-                if (c->reset_request)
+                if (c->reset_request || x->fault_stop)
                     continue;
             }
         }
