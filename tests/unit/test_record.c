@@ -864,6 +864,14 @@ static const uint8_t slot_part[] = {
     0x85, 0x19,         /* 044E STA $19 */
     0x4C, 0x00, 0x04,   /* 0450 JMP 0400 */
 };
+/* opts.full: at 0x0400 the time of a read is added into $10 for ever and no byte is taken: the
+ * streams fill and stay full. */
+static const uint8_t taker_of_none[] = {
+    0xAD, 0x04, 0xD0,   /* 0400 LDA $D004 */
+    0x65, 0x10,         /* 0403 ADC $10 */
+    0x85, 0x10,         /* 0405 STA $10 */
+    0x4C, 0x00, 0x04,   /* 0407 JMP 0400 */
+};
 static const uint8_t vectors[] = { 0x00, 0x04, 0x00, 0x05 };   /* FFFC reset, FFFE irq */
 
 typedef enum { CLOCK_INSN, CLOCK_UNIT, CLOCK_CYCLE } clock_kind;
@@ -951,6 +959,7 @@ typedef struct opts {
     unsigned    drops;       /* ... which goes away after so many polls that gave */
     uint64_t    latency;     /* ... its first port's, in ps (0: 50 us) */
     bool        calls;       /* a second hart in each machine whose calls an instrument answers */
+    bool        full;        /* the guest takes no input: the streams stay full */
     bool        cut;         /* each run cut once more before each pause point, where host
                               * timing has it (run_to) */
     place_kind  place;
@@ -1199,6 +1208,8 @@ static bool rig_make(rig *g, const opts *o)
         if (o->shape == SHAPE_SLEEPER && i == 1) {
             uam_bus_load_bytes(bus, 0x0400, sleeper, sizeof(sleeper));
             uam_bus_load_bytes(bus, 0x0500, sleeper_irq, sizeof(sleeper_irq));
+        } else if (o->full) {
+            uam_bus_load_bytes(bus, 0x0400, taker_of_none, sizeof(taker_of_none));
         } else {
             uam_bus_load_bytes(bus, 0x0400, program, sizeof(program));
             if (o->slot) {
@@ -1457,11 +1468,11 @@ static void write_all(const char *path, const uint8_t *data, size_t len)
 static void set_where(char *buf, size_t n, const opts *o, const char *what)
 {
     static const char *const link_name[] = { ", a free hub", ", a loose hub", ", an exact hub" };
-    snprintf(buf, n, "%s: %s, %s, %s%s%s%s%s%s%s%s", what, kind_name[o->k],
+    snprintf(buf, n, "%s: %s, %s, %s%s%s%s%s%s%s%s%s", what, kind_name[o->k],
              o->jit ? "jit" : "interpreter", shape_name[o->shape],
              o->slot ? ", slots" : "", o->drives ? ", drives" : o->floppy ? ", floppies" : "",
              o->link ? o->drops ? ", a hub that goes away" : link_name[o->link - 1] : "", o->timed ? ", its bus timed" : "",
-             o->input ? ", an input stream" : o->calls ? ", calls answered" : "", o->threads ? ", replayed on threads" : "",
+             o->input ? ", an input stream" : "", o->calls ? ", calls answered" : "", o->threads ? ", replayed on threads" : "",
              o->cut ? ", cut anywhere" : "");
     where = buf;
 }
@@ -2937,6 +2948,17 @@ int main(int argc, char **argv)
                     round_trip(&s, 2, false);
                 }
             }
+    /* Streams that stay full while the host polls: what is kept has no room at any poll, and a
+     * recording in which that ends a turn of harts in rounds, which no entry tells the replay,
+     * is another run (they add up the time, which tells the turns apart). */
+    for (int k = CLOCK_UNIT; k <= CLOCK_CYCLE; k++)
+        for (int v = 0; v < 4; v++) {
+            const opts o = { .k = (clock_kind)k, .jit = v & 1, .shape = SHAPE_HARTS, .full = true,
+                             .input = true, .calls = v >> 1 };
+            char buf[200];
+            set_where(buf, sizeof(buf), &o, "streams that stay full");
+            round_trip(&o, 2, false);
+        }
     for (int shape = SHAPE_ONE; shape <= SHAPE_SLEEPER; shape++) {
         const opts o = { .k = CLOCK_CYCLE, .jit = false, .shape = (shape_kind)shape };
         test_snapshots(&o);

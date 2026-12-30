@@ -72,7 +72,8 @@ own test firmware (`build/tests/firmware/`); every output shown is a real run's.
 - **How live input enters under a recorder.** Not at the host poll that read it, as without
   one, but from a timer of the taking machine one tick later, after every other timer of
   that tick, as much as the stream has room for (a console's ring, a network queue, an
-  input queue); the rest is kept and the host is read no more until it has entered. So live
+  input queue); the rest is kept and the host is read no more until it has entered, by the
+  first poll that finds room for some of it. So live
   input under a recorder enters a tick later than without one, which only a live run can
   see. (A change from outside of what is in a slot or a drive enters a tick after it was asked
   for with a recorder and without one alike.) The replay enters each entry from the same kind of timer at the same time, so the

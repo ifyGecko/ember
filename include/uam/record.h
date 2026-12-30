@@ -13,7 +13,8 @@
  * of events) and keeps the rest, and the host loop reads nothing more from that stream
  * while it keeps anything (its descriptor is not polled, uam_chardev_room,
  * uam_netdev_can_input and uam_input_room say no room); a later poll arms the timer again
- * for what is kept. Each entry is written to the LOG with its time, its stream and its
+ * for what is kept, once the stream has room for some of it (a timer that entered nothing
+ * would end a turn of harts in rounds, which the log could not tell the replay). Each entry is written to the LOG with its time, its stream and its
  * bytes. A REPLAYER placed with a log in the
  * recorder's stead enters the logged bytes at the logged times through the same path, from
  * a timer of the same order class, and reads nothing from the host on the streams it

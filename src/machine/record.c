@@ -750,6 +750,28 @@ static void arm_next_tick(rec_stream *s)
     uam_clock_arm(root, &s->t, s->due);
 }
 
+/* What the stream has room for: bytes, whole events in bytes, or frames. */
+static size_t room_of(const rec_stream *s)
+{
+    const void *b = s->b;
+    if (s->b->cls == UAM_BACKEND_CHARDEV)
+        return UAM_CHARDEV_RXBUF - ((const uam_chardev *)b)->rx_len;
+    if (s->b->cls == UAM_BACKEND_NETDEV)
+        return UAM_NETDEV_QUEUE - ((const uam_netdev *)b)->q_len;
+    return (UAM_INPUT_QUEUE - ((const uam_input *)b)->q_len) * UAM_INPUT_EVENT_SIZE;
+}
+
+/* The timer armed for what is kept, if the stream has room for any of it now; if not, a later
+ * poll looks again. An armed timer ends the turns of harts in rounds (run.c), and only an entry
+ * tells the replay where: one that fired with no room would enter nothing, and the recording's
+ * harts would take turns the replay's do not. Room there is at the poll there is at the tick
+ * (nothing but this timer enters input), so every one that fires writes an entry. */
+static void arm_if_room(rec_stream *s)
+{
+    if (!s->t.armed && room_of(s))
+        arm_next_tick(s);
+}
+
 /* The stream's timer: enter what it has room for, each entry written. */
 static void rec_fire(void *ctx)
 {
@@ -759,16 +781,9 @@ static void rec_fire(void *ctx)
     if (s->b->cls != UAM_BACKEND_NETDEV) {
         /* bytes as the ring has room for them; an input stream's whole events as its queue
          * has (input.h) */
-        size_t n;
-        if (s->b->cls == UAM_BACKEND_CHARDEV)
-            n = UAM_CHARDEV_RXBUF - ((const uam_chardev *)(const void *)s->b)->rx_len;
-        else
-            n = (UAM_INPUT_QUEUE - ((const uam_input *)(const void *)s->b)->q_len)
-                * UAM_INPUT_EVENT_SIZE;
+        size_t n = room_of(s);
         if (n > s->len)
             n = s->len;
-        if (!n)
-            return;
         s->gate.entering = true;
         size_t got = uam_stream_input(s->b, t, s->buf, n);
         s->gate.entering = false;
@@ -777,8 +792,7 @@ static void rec_fire(void *ctx)
         s->gate.kept = s->len;
         return;
     }
-    const uam_netdev *nd = (const uam_netdev *)(const void *)s->b;
-    while (s->gate.kept && nd->q_len < UAM_NETDEV_QUEUE) {
+    while (s->gate.kept && room_of(s)) {
         const uint32_t len = (uint32_t)s->buf[0] | (uint32_t)s->buf[1] << 8
                            | (uint32_t)s->buf[2] << 16 | (uint32_t)s->buf[3] << 24;
         s->gate.entering = true;
@@ -1381,8 +1395,7 @@ size_t uam_gate_input_(uam_backend *b, uint64_t time, const void *data, size_t l
                 s->r->head.brick.name, b->brick.name);
         return 0;
     }
-    if (!s->t.armed)
-        arm_next_tick(s);
+    arm_if_room(s);
     return len;
 }
 
@@ -1392,8 +1405,7 @@ void uam_gate_poll_(uam_backend *b)
     if (g->replay || !g->kept)
         return;
     rec_stream *s = (rec_stream *)(void *)g;
-    if (!s->t.armed)
-        arm_next_tick(s);   /* what an earlier entry had no room for */
+    arm_if_room(s);   /* what an earlier entry had no room for */
 }
 
 /* ---- the replayer ------------------------------------------------------------------- */
