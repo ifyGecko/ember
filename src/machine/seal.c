@@ -181,6 +181,11 @@ static void check_needs(uam_world *w, unsigned needs, const char *who, unsigned 
                             "has no save/restore; implement them (uam/state.h) or mark it "
                             "UAM_BRICK_STATELESS");
         }
+        /* its altering instruments too: what they do is part of the run (calls.h) */
+        for (uint32_t k = 0; needs & UAM_NEED_DETERMINISTIC && k < m->n_instr; k++)
+            if (uam_instrument_unrepeatable(m->instr[k].i))
+                refuse_text(w, count, brick_text(&m->instr[k].i->brick, a, sizeof(a)), who,
+                            "is nondeterministic, and determinism is needed");
     }
     /* The stepped interpreter is a test executor (stepped.h): no tool takes it. */
     for (unsigned i = 0; i < w->n; i++) {

@@ -765,6 +765,10 @@ static void usage(FILE *out)
         "                          exc     exceptions, interrupts taken, resets; at the stop,\n"
         "                                  the exceptions by kind, cause and pc, and the\n"
         "                                  interrupt handlers entered\n"
+        "                          call    every call instruction (system call, software\n"
+        "                                  interrupt, breakpoint, trap) with its number and\n"
+        "                                  whether an instrument answered it (uam/calls.h);\n"
+        "                                  not in all\n"
         "                          mmio    every access a device serves (MMIO, ROM devices,\n"
         "                                  unmapped; x86 ports), with value, pc and icount,\n"
         "                                  with reg=NAME when the device names its registers\n"
@@ -791,7 +795,7 @@ static void usage(FILE *out)
         "                                  positions that answered\n"
         "                          all     exc, mmio, sysreg, irq, console, dma, link, slot,\n"
         "                                  i2c, spi\n"
-        "                          hart=NAME: blocks, ir and exc's lines of that hart alone;\n"
+        "                          hart=NAME: blocks, ir, call and exc's lines of that hart alone;\n"
         "                          space=NAME: mmio, mmio-summary and dma of that space alone\n"
         "      --trace-file FILE   write the traces (and --watch, --history, the log lines of\n"
         "                          --on rules) to FILE, not stderr\n"
@@ -1065,6 +1069,7 @@ static bool parse_trace_err(const char *s, unsigned *t, unsigned *rt, char *err,
         if (!strcmp(tok, "blocks"))     *t |= UAM_TRACE_BLOCKS;
         else if (!strcmp(tok, "ir"))    *t |= UAM_TRACE_IR;
         else if (!strcmp(tok, "exc"))   { *t |= UAM_TRACE_EXC; *rt |= RT_EXC_SUM; }
+        else if (!strcmp(tok, "call"))  *t |= UAM_TRACE_CALL;
         /* TODO: a trace that detects device polling loops of any shape ("polls" was
          * removed: it only found single-block loops; see the TODO at the end of
          * src/exec/spin.c). */
@@ -1074,7 +1079,7 @@ static bool parse_trace_err(const char *s, unsigned *t, unsigned *rt, char *err,
                                                | RT_I2C | RT_SPI; }
         else if (rtrace_flag(tok))      *rt |= rtrace_flag(tok);
         else if (ok) {
-            snprintf(err, errlen, "unknown trace '%s' (traces: blocks, ir, exc, mmio, "
+            snprintf(err, errlen, "unknown trace '%s' (traces: blocks, ir, exc, call, mmio, "
                      "mmio-summary, sysreg, sysreg-all, irq, console, dma, link, "
                      "slot, i2c, spi, all)", tok);
             ok = false;
@@ -1736,7 +1741,8 @@ typedef struct mon_run {
 
 static const struct { const char *name; unsigned exec, rt; } trace_names[] = {
     { "blocks", UAM_TRACE_BLOCKS, 0 }, { "ir", UAM_TRACE_IR, 0 },
-    { "exc", UAM_TRACE_EXC, RT_EXC_SUM }, { "mmio", 0, RT_MMIO },
+    { "exc", UAM_TRACE_EXC, RT_EXC_SUM }, { "call", UAM_TRACE_CALL, 0 },
+    { "mmio", 0, RT_MMIO },
     { "mmio-summary", 0, RT_MMIO_SUM }, { "sysreg", 0, RT_SYSREG },
     { "sysreg-all", 0, RT_SYSREG_ALL }, { "irq", 0, RT_IRQ }, { "console", 0, RT_CONSOLE },
     { "dma", 0, RT_DMA }, { "link", 0, RT_LINK },
@@ -5360,8 +5366,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
      * once the console is no longer held (a held stream is not live). */
     if (!monitor_failed && (fuzzing || fuzz_replay || fuzz_snapshot)
         && uam_world_require(w, UAM_NEED_DETERMINISTIC, "fuzzing") != UAM_OK) {
-        fprintf(stderr, "uam-run: %s: live input is refused (the fit: line above names the "
-                "stream): a fuzz run's input is the fuzz input and what is scripted (--console "
+        fprintf(stderr, "uam-run: %s: live input is refused, and whatever else does not "
+                "repeat (the fit: line above names it): a fuzz run's input is the fuzz input and what is scripted (--console "
                 "null, stdout, file:PATH, string:..., script:FILE; --input FILE)\n",
                 fuzzing || fuzz_replay ? "fuzzing" : "--fuzz-snapshot");
         monitor_failed = true;

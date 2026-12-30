@@ -118,6 +118,7 @@ enum uam_trace_flag {
     UAM_TRACE_BLOCKS = 1u << 0,  /* each executed block's pc (uam_trace_set_range) */
     UAM_TRACE_IR     = 1u << 1,  /* IR of each translated block */
     UAM_TRACE_EXC    = 1u << 2,  /* exceptions, interrupts and resets */
+    UAM_TRACE_CALL   = 1u << 4,  /* the call instructions reached, and who answered (calls.h) */
     /* 1u << 3: free. TODO: a trace that detects device polling loops of any shape (see
      * the TODO at the end of src/exec/spin.c). */
 };

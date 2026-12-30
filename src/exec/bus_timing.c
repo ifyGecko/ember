@@ -518,6 +518,21 @@ uam_status uam_hart_steal(uam_hart *h, uint64_t when, uint64_t cycles)
     return UAM_OK;
 }
 
+bool uam_bus_charge(uam_exec *x, uint64_t cycles)
+{
+    uam_bus_hart *bt = &x->bt;
+    if (bt->n_steal == UAM_BUS_STEALS)
+        return false;
+    const uint64_t at = x->cpu->cycles;   /* the hart's own time: the timeline may be ahead */
+    unsigned i = bt->n_steal;
+    for (; i && bt->steal[i - 1].at > at; i--)
+        bt->steal[i] = bt->steal[i - 1];
+    bt->steal[i] = (uam_bus_span){ at, cycles };
+    bt->n_steal++;
+    bt->steal_total = sat_add(bt->steal_total, cycles);
+    return true;
+}
+
 uint64_t uam_hart_steal_pending(const uam_hart *h)
 {
     return h && h->exec ? h->exec->bt.steal_total : 0;

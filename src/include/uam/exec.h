@@ -37,6 +37,7 @@
 
 #include "uam/brick.h"
 #include "uam/bus.h"
+#include "uam/calls.h"
 #include "uam/cmp.h"
 #include "uam/cov.h"
 #include "uam/cpu.h"
@@ -128,6 +129,9 @@ void     uam_bus_clear(struct uam_exec *x);
  * point's cycle, which those before it move). */
 void     uam_bus_land(struct uam_exec *x, uint64_t at, uint64_t cycles, bool stall);
 int      uam_bus_steal_boundary(struct uam_exec *x, uint64_t T);
+/* `cycles` more for the call just answered (call.c): a steal of the hart's cycle now, taken at
+ * the boundary it stands at. False: the hart holds its most steals. */
+bool     uam_bus_charge(struct uam_exec *x, uint64_t cycles);
 bool     uam_bus_steal_woke(struct uam_exec *x);
 uint64_t uam_bus_poll_late(const struct uam_exec *x);
 /* The stepped interpreter's (stepped.c): at the hart's cycle (cpu->cycles), of kind `kind`
@@ -425,6 +429,7 @@ typedef struct uam_exec {
 
     /* uam_exec_request_fault_stop, uam_exec_request_stop_at_fault */
     bool             fault_stop;
+    bool             call_on;        /* a trap may be a call someone wants to hear of (below) */
     uint64_t        *fault_stop_pc;
     uam_stop_reason  fault_stop_why;
     /* uam_exec_request_call */
@@ -448,6 +453,10 @@ typedef struct uam_exec {
     /* Bus timing's state of the hart (bus_timing.c; all 0 on a hart without it). Last: no
      * offset anything reads moves. */
     uam_bus_hart     bt;
+    /* The instruments that answer the hart's calls (calls.h), in the order placed: their
+     * uam_calls in ctx. call_on (above) is what `deliver` tests: one is placed, or calls are
+     * traced (uam_exec_calls_changed). */
+    uam_subs         call_subs;
 } uam_exec;
 
 /*
@@ -525,6 +534,15 @@ typedef struct uam_run {
     uam_cpu         *ended_by;       /* the processor whose turn ended the last run (NULL: no one
                                       * hart's, uam_machine_ended_by) */
 } uam_run;
+
+/* Inside a call's handler (calls.h): no snapshot, no run. */
+static inline bool uam_run_in_call(const uam_run *r)
+{
+    for (uint32_t i = 0; i < r->n_harts; i++)
+        if (r->harts[i]->call_subs.depth)
+            return true;
+    return false;
+}
 
 /* After a run that stopped with UAM_STOP_TIME_LIMIT: 0 if it stood at its time limit; else
  * a hart on a cost table stopped short of it, before an instruction that would have ended
@@ -690,6 +708,23 @@ void            uam_exec_history_clear(uam_exec *x);
 size_t          uam_exec_history(const uam_exec *x, uam_hist_entry *out, size_t max);
 /* Print the history: a heading, then one line per event, each starting with prefix. */
 void            uam_exec_history_print(const uam_exec *x, FILE *out, const char *prefix);
+
+/*
+ * Calls answered (calls.h; exec/call.c). An instrument of type "calls": the harts it covers,
+ * its configuration and how many calls it answered.
+ */
+typedef struct uam_calls {
+    uam_instrument   base;
+    uint32_t         lo, hi;    /* its harts, by index; of those the ones whose ISA has calls */
+    uam_calls_config cfg;
+    uint64_t         answered;
+} uam_calls;
+/* `deliver` asks here first where x->call_on: true if the exception is not to be delivered,
+ * as an instrument answered the call it is (the hart stands behind it), or broke the
+ * handler's contract (a line, and the run stops with UAM_STOP_ERROR). */
+bool            uam_exec_offer_call(uam_exec *x, const uam_exception *exc);
+/* call_subs or the trace flags changed. */
+void            uam_exec_calls_changed(uam_exec *x);
 
 /* Whether x has an instrument: a pc hook, a pass (coverage, compare logging and call
  * tracking among them), an exception, interrupt or processor observer, or a history. */

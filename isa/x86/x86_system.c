@@ -11,6 +11,7 @@
 #include "uam/bus.h"
 #include "x86.h"
 #include "uam/port.h"
+#include "uam/calls.h"
 #include "uam/wire.h"
 
 /* ---- register descriptors ------------------------------------------------ */
@@ -655,6 +656,22 @@ static void x86_take_exception(uam_cpu *cpu, const uam_exception *exc)
     x86_deliver(cpu, vec, has_err, err, ret != cpu->pc, ret, intn);
 }
 
+/* INT n, INT3, INT1 and INTO (isa.h, call_of): the trap carries the linear address behind the
+ * instruction, also where it stands in an STI or MOV SS shadow. */
+static bool x86_call_of(uam_cpu *cpu, const uam_exception *exc, uam_call *c, uint64_t *rest)
+{
+    (void)cpu;
+    (void)rest;
+    if (!(exc->cause & X86_TRAP_SOFT))
+        return false;
+    c->number = exc->cause & 0xFF;
+    c->cls = exc->cause & X86_TRAP_INTN ? UAM_CALL_SYSTEM
+           : c->number == X86_EXC_OF ? UAM_CALL_TRAP : UAM_CALL_BREAK;
+    c->next = exc->tval;
+    c->next_known = true;
+    return true;
+}
+
 /* ---- interrupts ---------------------------------------------------------- */
 
 static void x86_irq_input(uam_cpu *cpu, unsigned line, int level)
@@ -1263,6 +1280,7 @@ const uam_isa uam_isa_x86_64 = {
     .reset          = x86_reset,
     .lift           = x86_lift,
     .take_exception = x86_take_exception,
+    .call_of        = x86_call_of,
     .irq_take       = x86_irq_take,
     .irq_wakeup     = x86_irq_wakeup,
     .entry_accesses = x86_entry_accesses,

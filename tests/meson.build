@@ -25,6 +25,7 @@
 #   i2c           an I2C bus with a slot at one of its positions (uam/i2c.h)
 #   spi           an SPI bus likewise (uam/spi.h)
 #   disk          the media base (uam/media.h): a disk whose medium is changed
+#   calls         a guest's calls answered by an instrument (uam/calls.h): every ISA's
 #   kept          harts whose caches are kept: x86 with PAE paging, four MIPS processors with
 #                 a TLB each, through snapshots, restores and fuzz iterations
 #   example       the out-of-tree example board (examples/external-board)
@@ -374,6 +375,11 @@ test('spi', executable('test_spi', 'unit/test_spi.c', 'boards/spi_dev.c', depend
 # test device (boards/disk.c).
 test('media', executable('test_media', 'unit/test_media.c', 'boards/disk.c', dependencies: core_dep),
   suite: ['unit', 'disk'], kwargs: std)
+
+# Calls answered (unit/test_calls.c, uam/calls.h): every ISA's call instructions, the refusals,
+# snapshots, records, charges, several harts.
+test('calls', executable('test_calls', 'unit/test_calls.c', dependencies: core_dep),
+  suite: ['unit', 'calls'], kwargs: std)
 
 # The floppy controller's disks (unit/test_fdc.c, uam/dev/fdc.h on uam/media.h): what declaring
 # refuses, changes at rest and under a transfer, snapshots, the bytes a drive with one saves.

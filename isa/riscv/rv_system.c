@@ -11,6 +11,7 @@
 
 #include "rv.h"
 #include "uam/bus.h"
+#include "uam/calls.h"
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
@@ -73,6 +74,27 @@ static unsigned access_size(uam_cpu *cpu, uint64_t pc)
     if ((i & 0x7F) == 0x23)         /* sb, sh, sw */
         return 1u << (f3 & 3);
     return 0;
+}
+
+/* ecall and ebreak (isa.h, call_of); neither has an operand. */
+static bool rv_call_of(uam_cpu *cpu, const uam_exception *e, uam_call *c, uint64_t *rest)
+{
+    (void)rest;
+    unsigned len = 4;
+    if (e->cause == RV_EXC_ECALL_U) {
+        c->cls = UAM_CALL_SYSTEM;
+    } else if (e->cause == RV_EXC_BREAKPOINT) {
+        const uint32_t i = insn_bits(cpu, e->pc);
+        if (!i)
+            return false;
+        c->cls = UAM_CALL_BREAK;
+        len = (i & 3) == 3 ? 4 : 2;   /* c.ebreak */
+    } else {
+        return false;
+    }
+    c->next = (uint32_t)(e->pc + len);
+    c->next_known = true;
+    return true;
 }
 
 static void rv_take_exception(uam_cpu *cpu, const uam_exception *e)
@@ -484,6 +506,7 @@ const uam_isa uam_isa_rv32 = {
     .reset          = rv_reset,
     .lift           = rv_lift,
     .take_exception = rv_take_exception,
+    .call_of        = rv_call_of,
     .irq_take       = rv_irq_take,
     .irq_wakeup     = rv_irq_wakeup,
     .irq_input      = rv_irq_input,

@@ -1398,6 +1398,11 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
                  "owner runs", uam_machine_name(m));
         return UAM_ERR_INVALID;
     }
+    if (uam_run_in_call(&m->run)) {
+        snap_err("machine %s is inside the handler of a call, whose instruction is not over: "
+                 "take it before or behind the call (calls.h)", uam_machine_name(m));
+        return UAM_ERR_INVALID;
+    }
     uam_machine_take_in(m);   /* what its crossing queues hold is its own (crossing.c) */
     uam_snapshot *s = calloc(1, sizeof(*s));
     uam_state_writer *w = uam_state_writer_new(&m->sched);

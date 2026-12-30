@@ -180,6 +180,7 @@ void uam_exec_fini(uam_exec *x)
     x->cpu->cmp = NULL;
     uam_subs_free(&x->exc_hooks);
     uam_subs_free(&x->irq_hooks);
+    uam_subs_free(&x->call_subs);
     uam_subs_free(&x->cpu->obs);   /* the processor's observers are added through it */
 }
 
@@ -947,6 +948,9 @@ static uam_hook_action irq_hooks_call(uam_exec *x, uam_cpu *cpu, const uam_inter
  * instead (the exception is not delivered; cpu->pc is where it would restart). */
 static bool deliver(uam_exec *x, const uam_exception *exc)
 {
+    /* A call an instrument answers is no exception (call.c): before anyone sees one. */
+    if (__builtin_expect(x->call_on, 0) && uam_exec_offer_call(x, exc))
+        return true;
     if (trace_event(x)) {
         flockfile(x->trace_out);   /* the line whole beside another thread's */
         fprintf(x->trace_out, "exc: kind=%d (%s) pc=0x%llx cause=0x%llx tval=0x%llx icount=%llu",
@@ -1520,7 +1524,8 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
 bool uam_exec_instrumented(const uam_exec *x)
 {
     return x->n_hooks || x->n_passes || x->exc_hooks.live || x->irq_hooks.live
-        || x->cpu->obs.live || x->hist || x->cov_pass || x->cmp_pass || x->frame_pass;
+        || x->cpu->obs.live || x->hist || x->cov_pass || x->cmp_pass || x->frame_pass
+        || x->call_subs.live;
 }
 #endif
 
@@ -1868,6 +1873,12 @@ static bool of_a_hart(uam_stop_reason r)
 
 uam_stop_reason uam_run_harts(uam_run *x, uint64_t max_insns)
 {
+    /* A run inside a call's handler would run the call again, without end. */
+    if (__builtin_expect(x->in_run, 0) && uam_run_in_call(x)) {
+        uam_log(UAM_LOG_ERROR, "calls", "the handler of a call runs its machine: the hart goes "
+                "on when it returns (calls.h)");
+        return UAM_STOP_ERROR;
+    }
     for (uint32_t i = 0; i < x->n_harts; i++) {
         uam_exec *e = x->harts[i];
         e->fault_stop = false;     /* requests from outside a run are dropped */

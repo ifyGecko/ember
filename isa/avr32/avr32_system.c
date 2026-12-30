@@ -24,6 +24,7 @@
 
 #include "avr32.h"
 #include "uam/bus.h"
+#include "uam/calls.h"
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
@@ -232,6 +233,21 @@ static void do_breakpoint(uam_cpu *cpu, uint32_t pc)
     s->rar_dbg = pc;
     avr32_sr_write(cpu, (sr & ~SR_M) | (uint32_t)A32_MODE_EX << SR_M_SHIFT | SR_D | SR_DM | SR_EM | SR_GM);
     cpu->pc = s->evba + EV_BREAKPOINT;
+}
+
+/* scall, and breakpoint unless it is a no-op (isa.h, call_of); neither has an operand. */
+static bool avr32_call_of(uam_cpu *cpu, const uam_exception *e, uam_call *c, uint64_t *rest)
+{
+    (void)rest;
+    if (e->cause == A32_TRAP_SCALL)
+        c->cls = UAM_CALL_SYSTEM;
+    else if (e->cause == A32_TRAP_BREAKPOINT && !(a32_st(cpu)->sr_hi & SR_DM))
+        c->cls = UAM_CALL_BREAK;
+    else
+        return false;
+    c->next = (uint32_t)(e->pc + 2);
+    c->next_known = true;
+    return true;
 }
 
 static void avr32_take_exception(uam_cpu *cpu, const uam_exception *e)
@@ -1160,6 +1176,7 @@ const uam_isa uam_isa_avr32 = {
     .reset          = avr32_reset,
     .lift           = avr32_lift,
     .take_exception = avr32_take_exception,
+    .call_of        = avr32_call_of,
     .irq_take       = avr32_irq_take,
     .irq_wakeup     = avr32_irq_wakeup,
     .entry_accesses = avr32_entry_accesses,

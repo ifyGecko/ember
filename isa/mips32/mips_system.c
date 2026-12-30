@@ -40,6 +40,8 @@
 #include "uam/fp.h"
 
 #include "mips.h"
+#include "uam/bus.h"
+#include "uam/calls.h"
 #include "uam/wire.h"
 #include "uam/hot.h"
 
@@ -741,6 +743,66 @@ static uint32_t xlate_exception(mips_state *s, uint32_t xf, bool store, uint32_t
         s->c.badvaddr = va;
         return store ? EXC_ADES : EXC_ADEL;
     }
+}
+
+/* `n` halfwords of the instruction at va (bit 0 clear), the first the most significant; for a
+ * MIPS32 word n is 0. */
+static bool peek_insn(uam_cpu *cpu, uint32_t va, unsigned n, uint32_t *insn)
+{
+    uint32_t w = 0;
+    for (unsigned k = 0; k < (n ? n : 1); k++) {
+        const uint32_t at = va + 2 * k;
+        uam_xlate xl = { 0 };
+        uint64_t v = 0;
+        if (mips_translate(cpu, at, UAM_XLATE_DEBUG, &xl) != UAM_OK
+            || uam_bus_read(cpu->bus, xl.paddr, n ? 2 : 4, cpu->fetch_endian | UAM_ACC_DEBUG, &v)
+               != UAM_OK)
+            return false;
+        w = n ? w << 16 | (uint32_t)v : (uint32_t)v;
+    }
+    *insn = w;
+    return true;
+}
+
+/* syscall, break and the trap instructions (isa.h, call_of), in the ISA mode of pc bit 0. The
+ * number is the code field, which the exception does not carry: it is read from the
+ * instruction. In a delay slot (UAM_EXC_F_CONT) the branch's target went with the block. */
+static bool mips_call_of(uam_cpu *cpu, const uam_exception *e, uam_call *c, uint64_t *rest)
+{
+    (void)rest;
+    const uint32_t pc = (uint32_t)e->pc, va = pc & ~1u;
+    uint32_t i;
+    unsigned len = 4;
+    switch (e->cause) {
+    case EXC_SYS: c->cls = UAM_CALL_SYSTEM; break;
+    case EXC_BP:  c->cls = UAM_CALL_BREAK; break;
+    case EXC_TR:  c->cls = UAM_CALL_TRAP; break;
+    default:      return false;
+    }
+    if (!(pc & 1)) {
+        if (!peek_insn(cpu, va, 0, &i))
+            return false;
+        if (i >> 26 == 0)            /* SPECIAL: SYSCALL, BREAK 25:6; TEQ .. TNE 15:6 */
+            c->number = c->cls == UAM_CALL_TRAP ? i >> 6 & 0x3FF : i >> 6 & 0xFFFFF;
+    } else if (!peek_insn(cpu, va, 1, &i)) {
+        return false;
+    } else if (mips_has_m16(mips_st(cpu))) {
+        len = 2;                     /* RR BREAK, 10:5; MIPS16e has neither of the others */
+        c->number = i >> 5 & 0x3F;
+    } else if (i >> 10 == 0x11) {
+        len = 2;                     /* POOL16C BREAK16, 3:0 */
+        c->number = i & 0xF;
+    } else {
+        if (!peek_insn(cpu, va, 2, &i))
+            return false;
+        if (i >> 26 == 0)            /* POOL32A: SYSCALL, BREAK 25:16; TEQ .. TNE 15:12 */
+            c->number = c->cls == UAM_CALL_TRAP ? i >> 12 & 0xF : i >> 16 & 0x3FF;
+    }
+    if (!(e->flags & UAM_EXC_F_CONT)) {
+        c->next = (uint32_t)(pc + len);
+        c->next_known = true;
+    }
+    return true;
 }
 
 UAM_HOT("80_mips")
@@ -1464,6 +1526,7 @@ static bool mips_keeps_scopes(const uam_cpu *cpu)
     .reset          = mips_reset,                     \
     .lift           = mips_lift,                      \
     .take_exception = mips_take_exception,            \
+    .call_of        = mips_call_of,                   \
     .irq_take       = mips_irq_take,                  \
     .irq_wakeup     = mips_irq_wakeup,                \
     .irq_input      = mips_irq_input,                 \

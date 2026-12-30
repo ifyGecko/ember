@@ -96,7 +96,7 @@ exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'sr
   'src/exec/jit_vop.c', 'src/exec/jit_x86_vop.c', 'src/exec/jit_a64_vop.c',
   'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/vop.c', 'src/exec/spin.c', 'src/exec/interp_cycles.c',
   'src/exec/run_cycles.c', 'src/exec/interp_bus.c',
-  'src/exec/bus_timing.c', 'src/exec/stepped.c')
+  'src/exec/bus_timing.c', 'src/exec/stepped.c', 'src/exec/call.c')
 analysis_src = files('analysis/cov.c', 'analysis/cmp.c', 'analysis/frames.c')
 loader_src = files('src/loader/loader.c')
 machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine/world_link.c',
@@ -104,7 +104,7 @@ machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine
   'src/machine/backend.c', 'src/machine/record.c',
   'src/machine/handles.c', 'src/machine/clock_node.c', 'src/machine/seal.c', 'src/machine/wire.c', 'src/machine/remote.c', 'src/machine/port.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
   'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c',
-  'src/machine/mmio_rule.c', 'src/machine/instrument.c', 'src/machine/name.c',
+  'src/machine/mmio_rule.c', 'src/machine/instrument.c', 'src/machine/calls.c', 'src/machine/name.c',
   'src/machine/coverage.c', 'src/machine/hart_tools.c', 'src/machine/reset_domain.c',
   'src/machine/change.c', 'src/machine/slot.c', 'src/machine/media.c',
   'src/machine/positions.c', 'src/machine/i2c.c',

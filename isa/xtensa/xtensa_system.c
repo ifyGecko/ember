@@ -15,6 +15,7 @@
 #include "xtensa.h"
 #include "xtensa_opc.h"
 #include "uam/fp.h"
+#include "uam/calls.h"
 #include "uam/wire.h"
 
 #define L1(t) { UAM_XT_INT_##t, 1 }
@@ -425,6 +426,52 @@ static void raise(uam_cpu *cpu, uint64_t pc, uint32_t cause, bool va, uint32_t v
     if (va)
         s->excvaddr = vaddr;
     general_exception(cpu, pc, cause);
+}
+
+/*
+ * syscall, and break where it raises the debug exception (isa.h, call_of). An instruction that
+ * ends at the loop end in effect goes on at LBEG with one iteration less to go: *rest says so
+ * to xt_call_answered.
+ */
+static bool xt_call_of(uam_cpu *cpu, const uam_exception *e, uam_call *c, uint64_t *rest)
+{
+    xt_state *s = xt_st(cpu);
+    unsigned len = 3;
+    if (e->cause == XT_EXC_SYSCALL) {
+        c->cls = UAM_CALL_SYSTEM;
+    } else if (e->cause == XT_TRAP_BREAK && cintlevel(s) < s->cfg.debug_level) {
+        const bool be = s->endian == UAM_ACC_BE;
+        uint32_t w = 0;
+        len = (unsigned)(e->tval >> 8);
+        for (unsigned k = 0; k < len; k++) {
+            uint64_t b;
+            if (uam_cpu_peek(cpu, (uint32_t)(e->pc + k), 1, &b) != UAM_OK)
+                return false;
+            w |= (uint32_t)b << 8 * (be ? len - 1 - k : k);
+        }
+        if (be)
+            w = xt_be_to_le(w, len);
+        c->cls = UAM_CALL_BREAK;
+        c->number = (w >> 8 & 15) << 4 | (len == 3 ? w >> 4 & 15 : 0);   /* s, t; break.n: s */
+    } else {
+        return false;
+    }
+    c->next = (uint32_t)(e->pc + len);
+    c->next_known = true;
+    if (c->next == xt_reg(cpu, XT_LENDA)) {
+        c->next = xt_reg(cpu, XT_LBEG);
+        *rest = 1;
+    }
+    return true;
+}
+
+static void xt_call_answered(uam_cpu *cpu, const uam_call *c, uint64_t rest)
+{
+    (void)c;
+    if (!rest || !xt_reg(cpu, XT_LCOUNT))
+        return;
+    xt_set_reg(cpu, XT_LCOUNT, xt_reg(cpu, XT_LCOUNT) - 1);
+    xt_update_derived(cpu);
 }
 
 static void xt_take_exception(uam_cpu *cpu, const uam_exception *e)
@@ -1127,6 +1174,7 @@ const uam_isa uam_isa_xtensa = {
     .helpers = { xt_helper_desc, XT_H__COUNT },
     .init = xt_init, .fini = xt_fini, .reset = xt_reset, .lift = xt_lift,
     .take_exception = xt_take_exception, .irq_take = xt_irq_take,
+    .call_of = xt_call_of, .call_answered = xt_call_answered,
     .irq_wakeup = xt_irq_wakeup, .irq_input = xt_irq_input,
     .sysreg_read = xt_sysreg_read, .sysreg_write = xt_sysreg_write,
     .translate = xt_translate, .gdb = &xt_gdb, .dump_state = xt_dump_state,

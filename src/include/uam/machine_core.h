@@ -689,6 +689,8 @@ bool uam_instrument_harts(const uam_machine *m, const uam_brick *target, uint32_
 /* A snapshot restore checks the next snapshot against the machine again, in full: what it
  * compares (its bricks, its altering instruments) may have changed. */
 void uam_machine_drop_restore_cache(uam_machine *m);
+/* Whether i alters what the guest computes in a way it does not repeat (calls.h, uses_host). */
+bool uam_instrument_unrepeatable(const struct uam_instrument *i);
 /* Lighter: an instrument's altering state changed (uam_instrument_ops.altering), nothing
  * else; the next restore, cached or not, compares the altering instruments again. */
 void uam_machine_recheck_instruments(uam_machine *m);

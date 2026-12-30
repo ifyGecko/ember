@@ -183,6 +183,8 @@ typedef enum uam_byte_order {
     UAM_ORDER_SWITCHABLE,
 } uam_byte_order;
 
+struct uam_call;   /* calls.h */
+
 typedef struct uam_isa {
     const char             *name;
     unsigned                addr_width;    /* 32 or 64 */
@@ -379,6 +381,25 @@ typedef struct uam_isa {
      * the bus serves in pieces, REDESIGN 23.18). An ISA whose entries and helpers move a
      * byte at a time sets 1. */
     uint8_t                  widest_access;
+
+    /* Optional, together: the ISA's call instructions, for the instruments that answer them
+     * (calls.h; REDESIGN 26.3). NULL: the ISA has none, and such an instrument is refused on
+     * its harts.
+     * call_of: whether the trap `exc` (of kind UAM_EXC_TRAP) is a call the hart would
+     * deliver to its guest now, before anything of it was entered: *call's cls, number,
+     * next and next_known (the core fills the rest in), and *rest, what call_answered needs
+     * beside the pc. It changes nothing. False for every other trap, for a breakpoint the
+     * hart's state masks, and where the instruction cannot be read back.
+     *   next is where the hart goes on after the instruction when nothing branches: a loop
+     * the hardware closes behind it counts (Xtensa's LEND). In a branch delay slot
+     * next_known is false and next is left as it is.
+     * call_answered (optional): the call was answered and the hart goes on at that next (its
+     * pc is set): what completing the instruction leaves in the hart beside the pc (ARM's IT
+     * state, Xtensa's loop count). Not called where the handler chose another next: then
+     * pc_moved is, as after a pc hook that moved the pc. */
+    bool       (*call_of)(uam_cpu *cpu, const uam_exception *exc, struct uam_call *call,
+                          uint64_t *rest);
+    void       (*call_answered)(uam_cpu *cpu, const struct uam_call *call, uint64_t rest);
 } uam_isa;
 
 /* The entries uam_isa.entry_accesses counts. UAM_ENTRY_IRQ: irq_take's (its pushes, vector

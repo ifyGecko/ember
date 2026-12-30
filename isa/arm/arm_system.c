@@ -34,6 +34,7 @@
 #include "uam/clock.h"
 
 #include "arm.h"
+#include "uam/calls.h"
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
@@ -416,6 +417,37 @@ static uint8_t exc_it(uam_cpu *cpu, const uam_exception *e)
         it = it_advance(it);
     }
     return it;
+}
+
+/* svc and bkpt (isa.h, call_of). The instruction may stand in an IT block, whose state goes on
+ * behind it: *rest, for arm_call_answered. */
+static bool arm_call_of(uam_cpu *cpu, const uam_exception *e, uam_call *c, uint64_t *rest)
+{
+    const bool t = e->pc & 1;
+    if (e->cause == ARM_EXC_SVC) {
+        c->cls = UAM_CALL_SYSTEM;
+        c->number = e->tval;
+    } else if (e->cause == ARM_EXC_PABT && e->tval == ARM_FS_DEBUG) {
+        const uint32_t pc = (uint32_t)e->pc & ~1u;
+        uint32_t lo, hi = 0;
+        if (!peek16(cpu, pc, &lo) || (!t && !peek16(cpu, pc + 2, &hi)))
+            return false;
+        c->cls = UAM_CALL_BREAK;
+        c->number = t ? lo & 0xFF               /* imm12 : imm4, imm12 across the halfwords */
+                      : (hi & 0xF) << 12 | (lo >> 4 & 0xFF0) | (lo & 0xF);
+    } else {
+        return false;
+    }
+    c->next = (uint32_t)(e->pc + (t ? 2 : 4));
+    c->next_known = true;
+    *rest = it_advance(exc_it(cpu, e));
+    return true;
+}
+
+static void arm_call_answered(uam_cpu *cpu, const uam_call *c, uint64_t rest)
+{
+    (void)c;
+    set_it(cpu, (uint8_t)rest);
 }
 
 enum { VEC_RESET = 0x00, VEC_UNDEF = 0x04, VEC_SVC = 0x08, VEC_PABT = 0x0C, VEC_DABT = 0x10,
@@ -1157,6 +1189,8 @@ static unsigned arm_access_state(const uam_cpu *cpu)
     .reset          = arm_reset,                      \
     .lift           = arm_lift_block,                 \
     .take_exception = arm_take_exception,             \
+    .call_of        = arm_call_of,                    \
+    .call_answered  = arm_call_answered,              \
     .irq_take       = arm_irq_take,                   \
     .irq_wakeup     = arm_irq_wakeup,                 \
     .irq_input      = arm_irq_input,                  \

@@ -115,9 +115,26 @@ static uint32_t altering(const uam_machine *m, const uam_brick **v)
     return n;
 }
 
+/* The first altering instrument of w that does not do the same twice (calls.h, uses_host), of
+ * which a replay could make nothing; NULL: none. */
+static const uam_instrument *unrepeatable(const uam_world *w)
+{
+    for (unsigned i = 0; i < w->n; i++)
+        for (uint32_t k = 0; k < w->machines[i]->n_instr; k++)
+            if (uam_instrument_unrepeatable(w->machines[i]->instr[k].i))
+                return w->machines[i]->instr[k].i;
+    return NULL;
+}
+
 /* What is refused (record.h), as a reason; NULL: taken. */
 static const char *refused(const uam_world *w, bool replay, char *buf, size_t n)
 {
+    const uam_instrument *i = unrepeatable(w);
+    if (i) {
+        snprintf(buf, n, "%s/%s (%s) is nondeterministic, and determinism is needed",
+                 uam_machine_name(i->brick.machine), i->brick.name, i->brick.type->type);
+        return buf;
+    }
     if (!replay && w->runner && w->runner->thr) {
         snprintf(buf, n, "the world runs on the threaded runner: recording on threads is "
                  "refused, as live input is (REDESIGN 23.16, decision 9; the turn runner "

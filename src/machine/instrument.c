@@ -84,6 +84,11 @@ bool uam_machine_harts_instrumented(const uam_machine *m)
     return false;
 }
 
+bool uam_instrument_unrepeatable(const uam_instrument *i)
+{
+    return may_alter(i) && i->brick.type->flags & UAM_BRICK_NONDETERMINISTIC;
+}
+
 void *uam_instrument_new(uam_machine *m, const char *name, size_t size,
                          const uam_instrument_ops *ops, uam_brick *target)
 {

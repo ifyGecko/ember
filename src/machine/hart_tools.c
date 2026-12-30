@@ -148,6 +148,7 @@ static void trace_destroy(uam_brick *b)
         uam_exec *x = uam_machine_exec(b->machine, i);
         x->trace = 0;
         x->trace_lo = x->trace_hi = x->trace_after = 0;
+        uam_exec_calls_changed(x);
     }
 }
 
@@ -189,8 +190,11 @@ uam_instrument *uam_trace_create(uam_machine *m, const char *name, uam_brick *ta
 void uam_trace_set_flags(uam_instrument *i, unsigned flags)
 {
     const hart_span *c = trace_of(i);
-    for (uint32_t k = c ? c->lo : 0; c && k < c->hi; k++)
-        uam_machine_exec(i->brick.machine, k)->trace = flags;
+    for (uint32_t k = c ? c->lo : 0; c && k < c->hi; k++) {
+        uam_exec *x = uam_machine_exec(i->brick.machine, k);
+        x->trace = flags;
+        uam_exec_calls_changed(x);
+    }
 }
 
 unsigned uam_trace_flags(const uam_instrument *i)

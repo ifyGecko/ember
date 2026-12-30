@@ -30,6 +30,7 @@
 
 #include "ppc_vec.h"
 #include "uam/bus.h"
+#include "uam/calls.h"
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
@@ -448,6 +449,26 @@ static void alignment(uam_cpu *cpu, uint64_t pc, uint64_t ea)
     s->s.dar = ea;
     s->s.dsisr = align_dsisr(cpu, pc);
     enter(cpu, VEC_ALIGN, pc, 0);
+}
+
+/* sc, and the trap instructions (isa.h, call_of), on classic and Book E models alike. */
+static bool ppc_call_of(uam_cpu *cpu, const uam_exception *e, uam_call *c, uint64_t *rest)
+{
+    (void)rest;
+    const ppc_state *s = ppc_st(cpu);
+    if (e->cause == PPC_TRAP_SC) {
+        c->cls = UAM_CALL_SYSTEM;
+        c->number = e->tval;                /* LEV (ppc64) */
+    } else if (e->cause == PPC_TRAP_TRAP) {
+        const uint32_t i = (uint32_t)e->tval, op = i >> 26;
+        c->cls = UAM_CALL_TRAP;
+        c->number = op == 2 || op == 3 ? i & 0xFFFF : 0;   /* tdi, twi: SIMM */
+    } else {
+        return false;
+    }
+    c->next = ppc_ea_val(s, ppc_ea_val(s, e->pc) + 4);
+    c->next_known = true;
+    return true;
 }
 
 static void ppc_take_exception(uam_cpu *cpu, const uam_exception *e)
@@ -1443,6 +1464,7 @@ const uam_isa uam_isa_ppc32 = {
     .reset          = ppc_reset,
     .lift           = ppc_lift,
     .take_exception = ppc_take_exception,
+    .call_of        = ppc_call_of,
     .irq_take       = ppc_irq_take,
     .irq_wakeup     = ppc_irq_wakeup,
     .irq_input      = ppc_irq_input,
@@ -1481,6 +1503,7 @@ const uam_isa uam_isa_ppc32v = {
     .reset          = ppc_reset,
     .lift           = ppc_lift,
     .take_exception = ppc_take_exception,
+    .call_of        = ppc_call_of,
     .irq_take       = ppc_irq_take,
     .irq_wakeup     = ppc_irq_wakeup,
     .irq_input      = ppc_irq_input,
@@ -1518,6 +1541,7 @@ const uam_isa uam_isa_ppc64 = {
     .reset          = ppc_reset,
     .lift           = ppc_lift,
     .take_exception = ppc_take_exception,
+    .call_of        = ppc_call_of,
     .irq_take       = ppc_irq_take,
     .irq_wakeup     = ppc_irq_wakeup,
     .irq_input      = ppc_irq_input,
