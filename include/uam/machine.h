@@ -358,6 +358,13 @@ uam_clock  *uam_machine_clock(uam_machine *m);
 uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns);
 void        uam_machine_stop(uam_machine *m, int64_t status);
 int64_t     uam_machine_stop_status(const uam_machine *m);
+/* The hart that ended the machine's last run: the one that took the trap, faulted, reached
+ * the hook or the guard, or in whose turn the stop was asked for (by a device it accessed, or
+ * by a timer or a signal that came in its turn). NULL: no one hart did (a limit, a deadlock, a
+ * livelock, a stop asked for while every hart waited), or the machine has not run. Where the
+ * run stopped is then this hart's pc (uam_hart_pc), not the first hart's. Of the run, not
+ * of the machine's state: a snapshot does not hold it. */
+uam_hart   *uam_machine_ended_by(const uam_machine *m);
 bool        uam_machine_stop_pending(const uam_machine *m);
 void        uam_machine_cancel_stop(uam_machine *m);
 /* The two halves of uam_machine_stop, for a tool that owns the run (a debugger, the

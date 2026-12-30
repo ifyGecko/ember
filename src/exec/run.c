@@ -1656,8 +1656,10 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                 cpu->resv.valid = false;
                 x->slice_cpu++;
             }
-            if (r != STOP_SLICE && r != STOP_IDLE)
+            if (r != STOP_SLICE && r != STOP_IDLE) {
                 why = r;
+                x->ended_by = cpu;
+            }
         }
         if (why != UAM_STOP_NONE)
             break;
@@ -1799,8 +1801,10 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                 x->slice_cpu++;
                 x->slice_left = 0;
             }
-            if (r != STOP_SLICE && r != STOP_IDLE)
+            if (r != STOP_SLICE && r != STOP_IDLE) {
                 why = r;
+                x->ended_by = cpu;
+            }
         }
         if (why != UAM_STOP_NONE)
             break;
@@ -1845,6 +1849,23 @@ static bool exec_origin(void *ctx, uam_origin *out)
     return true;
 }
 
+/* Whether a stop is of the hart that ran: what it did, or what was asked for in its turn. A
+ * bound reached, a deadlock and a storm of timers are of the machine. */
+static bool of_a_hart(uam_stop_reason r)
+{
+    switch (r) {
+    case UAM_STOP_NONE:
+    case UAM_STOP_INSN_LIMIT:
+    case UAM_STOP_TIME_LIMIT:
+    case UAM_STOP_DEADLOCK:
+    case UAM_STOP_LIVELOCK:
+    case UAM_STOP_RESET:
+        return false;
+    default:
+        return true;
+    }
+}
+
 uam_stop_reason uam_run_harts(uam_run *x, uint64_t max_insns)
 {
     for (uint32_t i = 0; i < x->n_harts; i++) {
@@ -1862,6 +1883,7 @@ uam_stop_reason uam_run_harts(uam_run *x, uint64_t max_insns)
     uam_origin_fn prev_fn;
     void *prev_ctx;
     uam_origin_set_provider(exec_origin, x, &prev_fn, &prev_ctx);
+    x->ended_by = NULL;
     uam_stop_reason r;
     if (x->n_harts > 1) {
         r = run_smp(x, max_insns);
@@ -1879,7 +1901,10 @@ uam_stop_reason uam_run_harts(uam_run *x, uint64_t max_insns)
         uam_sched_run_passive_before(x->sched, uam_sched_now(x->sched));
         run_on(x, NULL);
         x->retired += cpu->icount - before;
+        x->ended_by = cpu;
     }
+    if (!of_a_hart(r))
+        x->ended_by = NULL;
     /* A run that ended between an access and the call it asked for: no request outlives
      * its run (the caller may restore a snapshot next). The run stops as it was going to. */
     for (uint32_t i = 0; i < x->n_harts; i++) {

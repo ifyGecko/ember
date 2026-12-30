@@ -1133,6 +1133,10 @@ void uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_board_fini
 
 void uam_machine_stop(uam_machine *m, int64_t status)        { uam_run_stop(&m->run, status); }
 int64_t uam_machine_stop_status(const uam_machine *m)         { return m->run.stop_status; }
+uam_hart *uam_machine_ended_by(const uam_machine *m)
+{
+    return m->run.ended_by ? m->harts[m->run.ended_by->index] : NULL;
+}
 /* The request's orders: exec.h (uam_run.stop_request). Pending: acquire, so that a caller
  * that sees it sees the status set before it; the others relaxed (no data rides on them). */
 bool uam_machine_stop_pending(const uam_machine *m)

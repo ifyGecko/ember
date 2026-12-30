@@ -97,7 +97,7 @@ struct uam_fuzz {
     size_t         n_marker;
     uint64_t      *snap_last_pc;   /* each processor's cov last_pc when the snapshot was taken */
     unsigned       ncpus;
-    uam_cpu       *hit_cpu;        /* the processor a boundary, crash or exception stopped */
+    uam_cpu       *hit_cpu;        /* the processor that ended the run (name_ender) */
     const char    *scheme;
     char           scheme_buf[32];
     bool           has_cov;
@@ -1193,6 +1193,19 @@ static uam_stop_reason run_iter(uam_fuzz *f)
     return world_iter(f, f->cfg.iter_insns, until);
 }
 
+/* After a run: hit_cpu is the hart that ended it, whichever way it did. The harness's hooks
+ * named it already where the stop was theirs; a fault loop, a debug trap, a refused access or
+ * another tool's stop runs none of them. Where no one hart ended the run, or in a world m did
+ * not stop (what m's last run says may be an earlier iteration's), hit_cpu stays. */
+static void name_ender(uam_fuzz *f)
+{
+    if (f->w && uam_world_reason(f->w, f->ti) == UAM_STOP_NONE)
+        return;
+    const uam_hart *h = uam_machine_ended_by(f->m);
+    if (h)
+        f->hit_cpu = uam_machine_cpu(f->m, uam_hart_index(h));
+}
+
 uam_machine *uam_fuzz_machine(const uam_fuzz *f) { return f->m; }
 const uam_world_snapshot *uam_fuzz_world_snapshot(const uam_fuzz *f) { return f->wsnap; }
 
@@ -1225,6 +1238,7 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
         r->stop = f->w ? world_iter(f, f->cfg.boot_insns, UAM_LINK_NEVER)
                        : uam_machine_run(m, f->cfg.boot_insns);
         f->ph = PH_IDLE;
+        name_ender(f);
     }
     r->pc = f->hit_cpu->pc;
     r->insns = uam_machine_icount(m) - ic0;
@@ -1301,7 +1315,8 @@ static void classify(uam_fuzz *f, uam_fuzz_result *r)
         r->peer_name = uam_machine_name(pm);
         r->peer_stop = uam_world_reason(f->w, r->peer);
         r->peer_status = uam_machine_stop_status(pm);
-        r->peer_pc = uam_hart_pc(uam_machine_default_hart(pm));
+        const uam_hart *ph = uam_machine_ended_by(pm);
+        r->peer_pc = uam_hart_pc(ph ? ph : uam_machine_default_hart(pm));
         const bool st = r->peer_stop == UAM_STOP_REQUEST || r->peer_stop == UAM_STOP_HALT;
         r->detail = UAM_FUZZ_PEER_DETAIL(r->peer, r->peer_stop,
                                          st ? (uint64_t)r->peer_status : r->peer_pc);
@@ -1517,8 +1532,7 @@ static void uninit_check(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_
             f->ph = PH_ITER;
             r2.stop = run_iter(f);
             f->ph = PH_IDLE;
-            if (r2.stop == UAM_STOP_GUARD && uam_machine_guard_last_hit(m))
-                f->hit_cpu = uam_machine_cpu(m, uam_machine_guard_last_hit(m)->cpu);
+            name_ender(f);
             r2.pc = f->hit_cpu->pc;
             r2.insns = uam_machine_icount(m) - ic0;
             ran = !f->aborted && r2.stop != UAM_STOP_ERROR;
@@ -1644,9 +1658,8 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
         uam_cmp_attach(f->cmp_inst, false);
         f->cmp_valid = true;
     }
-    if (r->stop == UAM_STOP_GUARD && uam_machine_guard_last_hit(m))
-        f->hit_cpu = uam_machine_cpu(m, uam_machine_guard_last_hit(m)->cpu);
-    r->pc = f->hit_cpu->pc;   /* the processor that ended it (processor 0 otherwise) */
+    name_ender(f);
+    r->pc = f->hit_cpu->pc;   /* the processor that ended it (the harness's hart otherwise) */
     r->insns = uam_machine_icount(m) - ic0;
     if (f->aborted)
         return UAM_ERR_INVALID;

@@ -16,7 +16,8 @@ trap 'rm -rf "$tmp"' EXIT
 fail=0
 
 digest() { sed -n 's/^uam-run: state digest \([0-9a-f]*\)$/\1/p' "$1"; }
-stop_at() { sed -n 's/^uam-run: stopped by a pc hook .* after \([0-9]*\) instructions$/\1/p' "$1"; }
+# (the line ends with the hart's name where it is not the first)
+stop_at() { sed -n 's/^uam-run: stopped by a pc hook .* after \([0-9]*\) instructions\( ([^)]*)\)\{0,1\}$/\1/p' "$1"; }
 same() {   # WHAT GOT
     if [ -n "$2" ] && [ "$2" = "$want" ]; then
         echo "[ ok ] $board $1: the uncut run's digest ($2)"

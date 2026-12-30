@@ -66,7 +66,8 @@ typedef enum uam_fuzz_verdict {
 
 /* A peer's verdict's detail: the machine's index in its world plus one in the top byte, the
  * reason it stopped (uam_stop_reason) in the next, and below them its stop status for a
- * request or halt, else the pc of its first hart (48 bits). */
+ * request or halt, else the pc of the hart that stopped it, or of its first where no one
+ * hart did (48 bits). */
 #define UAM_FUZZ_PEER_DETAIL(index, reason, low)                                          \
     ((uint64_t)((index) + 1u) << 56 | (uint64_t)((reason) & 0xFFu) << 48                  \
      | ((uint64_t)(low) & UINT64_C(0xFFFFFFFFFFFF)))
@@ -179,8 +180,9 @@ typedef struct uam_fuzz_result {
     uam_fuzz_verdict verdict;
     uint64_t         detail;
     uam_stop_reason  stop;        /* how uam_machine_run returned */
-    uint64_t         pc;          /* pc of the processor that ended it (a boundary, crash pc,
-                                   * exception or interrupt; else processor 0) */
+    uint64_t         pc;          /* pc of the processor that ended it (uam_machine_ended_by);
+                                   * no one hart did (a timeout, a hang): the harness's
+                                   * hart's (uam_fuzz_hart) */
     uint64_t         insns;       /* instructions the iteration retired (all processors) */
     bool             exc_valid;   /* a crashing exception: */
     uam_exception    exc;
@@ -192,7 +194,8 @@ typedef struct uam_fuzz_result {
     uam_fuzz_uninit_result uninit;   /* with an uninit check: see above; the touch
                                    * list is valid until the next iteration */
     /* UAM_FUZZ_CRASH_PEER: the machine that stopped (its index in the world, its name, valid
-     * while the world is), why, its stop status, and the pc of its first hart */
+     * while the world is), why, its stop status, and the pc of the hart that stopped it (no
+     * one hart did: of its first) */
     unsigned         peer;
     const char      *peer_name;
     uam_stop_reason  peer_stop;

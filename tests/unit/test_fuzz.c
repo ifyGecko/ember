@@ -20,9 +20,12 @@
 #include "test_machine.h"
 #include "uam/boards.h"
 #include "uam/dev/ahci.h"
+#include "uam/frames.h"
 #include "uam/fuzz.h"
 #include "uam/fuzz_campaign.h"
+#include "uam/guard.h"
 #include "uam/isa/arm.h"
+#include "uam/isa/avr.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
@@ -1973,10 +1976,326 @@ static void test_disks(const target *t)
     unlink(path);
 }
 
+/* ---- which hart ended it (REDESIGN 26.1) --------------------------------- */
+
+/*
+ * Two RV32 harts. Hart 0, the harness's, is past BEGIN in a loop of its own; hart 1 waits
+ * for the input, whose first word is where it goes: a stub that ends the run in one way. The
+ * verdict's detail is the crash's identity, so it has to be hart 1's pc however the run
+ * ended, not where hart 0 happened to stand. The input's second word sends hart 0 to sleep
+ * (the deadlock, which no one hart ends).
+ */
+enum {
+    WH_HART0 = 0x1000, WH_HART1 = 0x2000, WH_DEV = 0x40000000, WH_NOWHERE = 0x50000000,
+    WH_LOOP = 0x3000,    /* a fetch fault whose handler cannot be fetched */
+    WH_EXIT = 0x3100,    /* a store to the exit register: the status is the detail */
+    WH_UNMAPPED = 0x3200, /* an access the machine refuses (uam_machine_stop_at_fault) */
+    WH_HOOK = 0x3300,    /* a pc hook that is not the harness's */
+    WH_EXC = 0x3400,     /* an exception observer that is not the harness's */
+    WH_GUARD = 0x3500,   /* a guarded access */
+    WH_RETURN = 0x3600,  /* a return to where no call returns */
+    WH_CRASH = 0x3700,   /* a crash pc */
+    WH_LOAD = 0x3800,    /* a crashing exception */
+    WH_IRQ = 0x3900,     /* an interrupt */
+    WH_VECTOR = 0x3A00,  /* ... whose handler is here */
+    WH_SPIN = 0x3B00,    /* the budget runs out */
+    WH_SLEEP = 0x3C00,   /* a wait, hart 0 running on or (second word) asleep too */
+    WH_BLOCK = 0x9000,   /* the guarded word */
+};
+
+typedef struct wh_dev {
+    uam_device   dev;
+    uam_machine *m;
+} wh_dev;
+
+static uam_status wh_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)d; (void)off; (void)size;
+    *val = 0;
+    return UAM_OK;
+}
+
+/* 0: exit with the value; 4: the access is refused, the run stops at it; 8: hart 1's
+ * external interrupt. */
+static uam_status wh_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    wh_dev *w = UAM_CONTAINER_OF(d, wh_dev, dev);
+    (void)size;
+    if (off == 0)
+        uam_machine_stop(w->m, (int64_t)val);
+    if (off == 4) {
+        uam_machine_stop_at_fault(w->m, UAM_STOP_UNMAPPED);
+        return UAM_ERR_FAULT;
+    }
+    if (off == 8)
+        uam_cpu_irq_sink(uam_machine_hart(w->m, 1), UAM_RV_IRQ_MEI, 1);
+    return UAM_OK;
+}
+
+static const uam_device_ops wh_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-ends", .flags = UAM_BRICK_STATELESS },
+    .read = wh_read, .write = wh_write,
+};
+
+static uam_hook_action wh_pc_stop(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    (void)ctx; (void)cpu; (void)pc;
+    return UAM_HOOK_STOP;
+}
+static uam_hook_action wh_exc_stop(void *ctx, uam_cpu *cpu, const uam_exception *e)
+{
+    (void)ctx; (void)cpu;
+    return e->kind == UAM_EXC_TRAP ? UAM_HOOK_STOP : UAM_HOOK_CONTINUE;
+}
+static uam_hook_action wh_irq_stop(void *ctx, uam_cpu *cpu, const uam_interrupt *irq)
+{
+    (void)ctx; (void)cpu; (void)irq;
+    return UAM_HOOK_STOP;
+}
+
+static void wh_code(uam_machine *m, uint64_t at, const uint32_t *w, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++) {
+        const uint8_t b[4] = { (uint8_t)w[i], (uint8_t)(w[i] >> 8), (uint8_t)(w[i] >> 16),
+                               (uint8_t)(w[i] >> 24) };
+        uam_bus_load_bytes(uam_machine_bus(m), at + 4 * i, b, 4);
+    }
+}
+
+/* The two harts' program, hart 1's stubs with it, in machine m. */
+static void wh_program(uam_machine *m)
+{
+    enum { T0 = 5, T1 = 6, T2 = 7, S0 = 8, T3 = 28 };
+#define WH_SW(rs2, off, rs1) ((uint32_t)(rs2) << 20 | (rs1) << 15 | 2u << 12 | (uint32_t)(off) << 7 | 0x23)
+#define WH_JR(rs1)           ((uint32_t)(rs1) << 15 | 0x67)
+#define WH_CSRW(csr, rs1)    ((uint32_t)(csr) << 20 | (rs1) << 15 | 1u << 12 | 0x73)
+#define WH_CODE(at, ...) do {                                              \
+        const uint32_t c_[] = { __VA_ARGS__ };                             \
+        wh_code(m, at, c_, UAM_ARRAY_LEN(c_));                             \
+    } while (0)
+    WH_CODE(WH_HART0, RV_LUI(T1, 0x8), RV_ADDI(S0, S0, 1), RV_LW(T0, 4, T1), rv_b(0, T0, 0, -8),
+            0x10500073u /* wfi */, rv_jal(0, -4));
+    WH_CODE(WH_HART1, RV_LUI(T1, 0x8), RV_LUI(T2, WH_DEV >> 12), RV_LW(T3, 0, T1),
+            rv_b(0, T3, 0, -4), WH_JR(T3) /* no return: t0 would be a link register */);
+    WH_CODE(WH_LOOP, RV_LUI(T0, WH_NOWHERE >> 12), WH_CSRW(0x305, T0), WH_JR(T0));
+    WH_CODE(WH_EXIT, RV_ADDI(T0, 0, 3), WH_SW(T0, 0, T2), rv_jal(0, 0));
+    WH_CODE(WH_UNMAPPED, WH_SW(T0, 4, T2), rv_jal(0, 0));
+    WH_CODE(WH_HOOK, rv_jal(0, 0));
+    WH_CODE(WH_EXC, 0x00000073u /* ecall */, rv_jal(0, 0));
+    WH_CODE(WH_GUARD, RV_LUI(T0, WH_BLOCK >> 12), RV_LW(T0, 0, T0), rv_jal(0, 0));
+    WH_CODE(WH_RETURN, RV_LUI(1, 0x4), WH_JR(1));
+    WH_CODE(0x4000, rv_jal(0, 0));
+    WH_CODE(WH_CRASH, rv_jal(0, 0));
+    WH_CODE(WH_LOAD, RV_LUI(T0, WH_NOWHERE >> 12), RV_LW(T0, 0, T0), rv_jal(0, 0));
+    WH_CODE(WH_IRQ, RV_LUI(T0, 0x4), RV_ADDI(T0, T0, WH_VECTOR - 0x4000), WH_CSRW(0x305, T0),
+            RV_LUI(T0, 0x1), RV_ADDI(T0, T0, -0x800), WH_CSRW(0x304, T0) /* mie.MEIE */,
+            RV_ADDI(T0, 0, 8), WH_CSRW(0x300, T0) /* mstatus.MIE */, WH_SW(T0, 8, T2),
+            rv_jal(0, 0));
+    WH_CODE(WH_VECTOR, rv_jal(0, 0));
+    WH_CODE(WH_SPIN, rv_jal(0, 0));
+    WH_CODE(WH_SLEEP, 0x10500073u, rv_jal(0, -4));
+}
+
+typedef struct wh_case {
+    const char      *what;
+    uint32_t         to, sleep;
+    unsigned         exc;        /* the harness's crash classes */
+    uint64_t         irqs;       /* ... and lines */
+    uam_fuzz_verdict verdict;
+    uam_stop_reason  stop;
+    uint64_t         detail, pc;
+} wh_case;
+
+#define WH_H0 1   /* .pc: somewhere in hart 0's loop */
+
+static const wh_case wh_cases[] = {
+    { "a fault loop", WH_LOOP, 0, 0, 0, UAM_FUZZ_CRASH_FAULT, UAM_STOP_FAULT_LOOP,
+      WH_NOWHERE, WH_NOWHERE },
+    { "an exit from a device", WH_EXIT, 0, 0, 0, UAM_FUZZ_CRASH_ORACLE, UAM_STOP_REQUEST,
+      3, WH_EXIT + 8 },
+    { "a refused access", WH_UNMAPPED, 0, 0, 0, UAM_FUZZ_CRASH_ORACLE, UAM_STOP_UNMAPPED,
+      WH_UNMAPPED, WH_UNMAPPED },
+    { "another's pc hook", WH_HOOK, 0, 0, 0, UAM_FUZZ_CRASH_ORACLE, UAM_STOP_HOOK,
+      WH_HOOK, WH_HOOK },
+    { "another's exception observer", WH_EXC, 0, 0, 0, UAM_FUZZ_CRASH_ORACLE,
+      UAM_STOP_EXC_HOOK, WH_EXC, WH_EXC },
+    { "another's interrupt observer", WH_IRQ, 0, 0, 0, UAM_FUZZ_CRASH_ORACLE,
+      UAM_STOP_IRQ_HOOK, WH_VECTOR, WH_VECTOR },
+    { "a guard", WH_GUARD, 0, 0, 0, UAM_FUZZ_CRASH_GUARD, UAM_STOP_GUARD,
+      WH_GUARD + 4, WH_GUARD + 4 },
+    { "the return guard", WH_RETURN, 0, 0, 0, UAM_FUZZ_CRASH_GUARD, UAM_STOP_GUARD,
+      WH_RETURN + 4, 0x4000 },
+    { "a crash pc", WH_CRASH, 0, 0, 0, UAM_FUZZ_CRASH_ORACLE, UAM_STOP_HOOK,
+      WH_CRASH, WH_CRASH },
+    { "a crashing exception", WH_LOAD, 0, UAM_FUZZ_EXC_DEFAULT, 0, UAM_FUZZ_CRASH_FAULT,
+      UAM_STOP_EXC_HOOK, WH_LOAD + 4, WH_LOAD + 4 },
+    { "a crashing interrupt", WH_IRQ, 0, 0, 1u << UAM_RV_IRQ_MEI, UAM_FUZZ_CRASH_ORACLE,
+      UAM_STOP_IRQ_HOOK, 1u << UAM_RV_IRQ_MEI, WH_VECTOR },
+    /* no one hart's: the harness's hart, as ever */
+    { "the budget", WH_SPIN, 0, 0, 0, UAM_FUZZ_TIMEOUT, UAM_STOP_INSN_LIMIT, 0, WH_H0 },
+    { "a hart asleep", WH_SLEEP, 0, 0, 0, UAM_FUZZ_TIMEOUT, UAM_STOP_INSN_LIMIT, 0, WH_H0 },
+    { "a deadlock", WH_SLEEP, 1, 0, 0, UAM_FUZZ_HANG, UAM_STOP_DEADLOCK, UAM_STOP_DEADLOCK,
+      WH_H0 },
+};
+
+static void test_which_hart(backend bk, bool cycles)
+{
+    for (size_t i = 0; i < UAM_ARRAY_LEN(wh_cases); i++) {
+        const wh_case *c = &wh_cases[i];
+        const char *on = cycles ? "cycles" : "instructions";
+        uam_machine *m = tm_new(&uam_isa_rv32);
+        CHECK(m && uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_OK, "two harts");
+        uam_hart *h1 = uam_machine_hart(m, 1);
+        if (cycles)
+            for (unsigned k = 0; k < 2; k++) {
+                uam_clock *hc = uam_cycle_clock(m, k ? "hart1.clock" : "hart0.clock",
+                                                uam_machine_clock(m), 1, 1);
+                CHECK(hc && uam_hart_set_clock(uam_machine_hart(m, k), hc) == UAM_OK, "clock");
+            }
+        uam_hart_set_reset_pc(h1, WH_HART1);
+        CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 16) == UAM_OK, "map ram");
+        wh_dev *dev = (wh_dev *)uam_device_new(m, "ends", sizeof(*dev), &wh_ops);
+        CHECK(dev && uam_space_map_device(uam_machine_space(m), &dev->dev, WH_DEV, 0x1000,
+                                          NULL) == UAM_OK, "device");
+        dev->m = m;
+        wh_program(m);
+        uam_machine_set_quantum(m, 100);
+        machine_ready(m, &(target){ .base = WH_HART0 }, bk);
+
+        /* what is not the harness's stands on hart 1 alone */
+        if (c->to == WH_HOOK)
+            uam_hart_add_pc_hook(h1, WH_HOOK, wh_pc_stop, NULL);
+        if (c->to == WH_EXC)
+            uam_hart_add_exc_hook(h1, wh_exc_stop, NULL);
+        if (c->to == WH_IRQ && !c->irqs)
+            uam_hart_add_irq_hook(h1, wh_irq_stop, NULL);
+        char err[256] = "";
+        if (c->to == WH_GUARD) {
+            const uam_guard_spec g = { .addr = WH_BLOCK, .len = 4, .dir = UAM_GUARD_RW,
+                                       .action = UAM_GUARD_STOP };
+            uam_instrument *set = uam_guard_set_create(m, "guards", NULL);
+            CHECK(set && uam_guard_add(set, &g, err, sizeof(err)) > 0, "guard: %s", err);
+        }
+        if (c->to == WH_RETURN) {
+            uam_instrument *fr = uam_frames_create(m, "frames", NULL);
+            CHECK(fr && uam_frames_guard(fr, true, UAM_GUARD_STOP) == UAM_OK, "return guard");
+        }
+        const uint64_t never = 0xFFF0, crash = WH_CRASH;
+        uam_fuzz_config cfg = { .begin_pc = WH_HART0 + 4, .end_pcs = &never, .n_end_pcs = 1,
+                                .crash_pcs = &crash, .n_crash_pcs = 1, .crash_exc = c->exc,
+                                .crash_irq_lines = c->irqs, .iter_insns = 5000,
+                                .boot_insns = 1000, .map_size = MAP_SIZE };
+        uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
+        CHECK(f, "create: %s", err);
+        uam_fuzz_result r;
+        CHECK(uam_fuzz_select_route(f, "mem:0x8000,max=8", err, sizeof(err)) == UAM_OK, "route: %s", err);
+        CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "boot");
+        const uint8_t in[8] = { (uint8_t)c->to, (uint8_t)(c->to >> 8), 0, 0, (uint8_t)c->sleep };
+        for (int k = 0; k < 2; k++) {
+            CHECK(uam_fuzz_run_one(f, in, sizeof(in), &r) == UAM_OK, "%s: run", c->what);
+            CHECK(r.verdict == c->verdict && r.stop == c->stop && r.detail == c->detail,
+                  "%s/%s: %s on hart 1: %s (%s), detail 0x%llx, expected %s, 0x%llx", bk_name[bk],
+                  on, c->what, uam_fuzz_verdict_str(r.verdict), uam_stop_reason_str(r.stop),
+                  (unsigned long long)r.detail, uam_fuzz_verdict_str(c->verdict),
+                  (unsigned long long)c->detail);
+            CHECK(c->pc == WH_H0 ? r.pc >= WH_HART0 && r.pc < WH_HART0 + 0x18 : r.pc == c->pc,
+                  "%s/%s: %s on hart 1: pc 0x%llx, expected 0x%llx", bk_name[bk], on, c->what,
+                  (unsigned long long)r.pc, (unsigned long long)c->pc);
+        }
+        uam_fuzz_destroy(f);
+        tm_free(m);
+    }
+}
+
+/* A debug trap, which the AVR's BREAK raises: hart 1 of two. */
+static void test_which_hart_debug(backend bk)
+{
+    static const uint8_t code0[] = { 0x00, 0x00, 0xFF, 0xCF };   /* nop; rjmp . */
+    static const uint8_t code1[] = { 0x00, 0x00, 0x98, 0x95 };   /* nop; break */
+    uam_machine *m = tm_new(&uam_isa_avr);
+    CHECK(m && uam_machine_add_harts(m, &uam_isa_avr, 1) == UAM_OK, "two harts");
+    for (unsigned k = 0; k < 2; k++)
+        CHECK(uam_avr_configure(uam_machine_hart(m, k), &uam_avr_eplus_ref) == UAM_OK, "configure");
+    uam_hart_set_reset_pc(uam_machine_hart(m, 1), 0x200);
+    uam_bus *bus = uam_machine_bus(m);
+    CHECK(uam_bus_map_ram(bus, "flash", 0, 0x10000) == UAM_OK
+          && uam_bus_map_ram(bus, "data", UAM_AVR_DATA_BASE, 0x10000) == UAM_OK, "map");
+    uam_bus_load_bytes(bus, 0x100, code0, sizeof(code0));
+    uam_bus_load_bytes(bus, 0x200, code1, sizeof(code1));
+    machine_ready(m, &(target){ .base = 0x100 }, bk);
+    const uint64_t never = 0x800;
+    uam_fuzz_config cfg = { .begin_pc = 0x102, .end_pcs = &never, .n_end_pcs = 1,
+                            .iter_insns = 20000, .boot_insns = 1000, .map_size = MAP_SIZE };
+    char err[256] = "";
+    uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
+    CHECK(f, "create: %s", err);
+    uam_fuzz_add_route(f, "none", no_input, NULL);
+    uam_fuzz_select_route(f, "none", NULL, 0);
+    uam_fuzz_result r;
+    CHECK(uam_fuzz_boot(f, &r) == UAM_OK && r.pc == 0x102, "boot");
+    CHECK(uam_fuzz_run_one(f, NULL, 0, &r) == UAM_OK, "run");
+    CHECK(r.verdict == UAM_FUZZ_CRASH_ORACLE && r.stop == UAM_STOP_DEBUG && r.detail == 0x202
+          && r.pc == 0x202, "%s: a debug trap on hart 1: %s (%s), detail 0x%llx, pc 0x%llx",
+          bk_name[bk], uam_fuzz_verdict_str(r.verdict), uam_stop_reason_str(r.stop),
+          (unsigned long long)r.detail, (unsigned long long)r.pc);
+    uam_fuzz_destroy(f);
+    tm_free(m);
+}
+
+/* Beside the machine under test a machine of two harts, the second in a fault loop: the
+ * peer's pc, in its verdict's detail too, is that hart's. */
+static void test_which_hart_peer(backend bk)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *a = uam_machine_new(w, "a"), *b = uam_machine_new(w, "b");
+    CHECK(a && b && uam_machine_add_harts(a, &uam_isa_rv32, 1) == UAM_OK
+          && uam_machine_add_harts(b, &uam_isa_rv32, 2) == UAM_OK, "two machines");
+    uam_machine *ms[2] = { a, b };
+    for (int k = 0; k < 2; k++) {
+        CHECK(uam_bus_map_ram(uam_machine_bus(ms[k]), "ram", 0, 1 << 16) == UAM_OK, "map ram");
+        wh_program(ms[k]);
+        uam_machine_set_reset_pc(ms[k], WH_HART0);
+    }
+    uam_hart_set_reset_pc(uam_machine_hart(b, 1), WH_LOOP);
+    CHECK(uam_world_seal(w) == UAM_OK, "seal");
+    for (int k = 0; k < 2; k++) {
+        if (bk != BK_INTERP)
+            CHECK(uam_machine_set_jit(ms[k], true), "jit");
+        uam_machine_set_chain(ms[k], bk == BK_JIT);
+    }
+    const uint64_t never = 0xFFF0;
+    /* bounded in time, so that b, which nothing joins to a, has its turn */
+    uam_fuzz_config cfg = { .begin_pc = WH_HART0 + 4, .end_pcs = &never, .n_end_pcs = 1,
+                            .iter_insns = 1000000, .iter_time = uam_machine_world_span(a, 20000),
+                            .boot_insns = 1000, .map_size = MAP_SIZE };
+    char err[256] = "";
+    uam_fuzz *f = uam_fuzz_create(a, &cfg, err, sizeof(err));
+    CHECK(f, "create: %s", err);
+    uam_fuzz_add_route(f, "none", no_input, NULL);
+    uam_fuzz_select_route(f, "none", NULL, 0);
+    uam_fuzz_result r;
+    CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "boot");
+    CHECK(uam_fuzz_run_one(f, NULL, 0, &r) == UAM_OK, "run");
+    CHECK(r.verdict == UAM_FUZZ_CRASH_PEER && r.peer == 1 && r.peer_stop == UAM_STOP_FAULT_LOOP
+          && r.peer_pc == WH_NOWHERE
+          && r.detail == UAM_FUZZ_PEER_DETAIL(1, UAM_STOP_FAULT_LOOP, WH_NOWHERE),
+          "%s: a peer's fault loop on its hart 1: %s (%s), pc 0x%llx, detail 0x%llx", bk_name[bk],
+          uam_fuzz_verdict_str(r.verdict), uam_stop_reason_str(r.peer_stop),
+          (unsigned long long)r.peer_pc, (unsigned long long)r.detail);
+    uam_fuzz_destroy(f);
+    uam_world_free(w);
+}
+
 int main(void)
 {
     test_misc();
     test_nested();
+    for (int bk = BK_INTERP; bk <= BK_JIT_NOCHAIN; bk++) {
+        test_which_hart((backend)bk, false);
+        test_which_hart((backend)bk, true);
+        test_which_hart_debug((backend)bk);
+        test_which_hart_peer((backend)bk);
+    }
     const target ts[] = { rv_target(), mips_target(true), mips_target(false), arm_target(false),
                           arm_target(true), ppc_target(), ppc64_target() };
     for (size_t i = 0; i < UAM_ARRAY_LEN(ts); i++) {

@@ -186,6 +186,21 @@ static void test_stop_on_hart1(backend bk)
     CHECK(uam_machine_current_cpu(m) == 0, "%s: no hart runs after the run", b);
     CHECK(uam_machine_cpu(m, 1)->pc == HART1_PC + 8, "%s: hart 1 stopped after its store "
           "(pc 0x%llx)", b, (unsigned long long)uam_machine_cpu(m, 1)->pc);
+    CHECK(uam_machine_ended_by(m) == uam_machine_hart(m, 1), "%s: hart 1 ended the run", b);
+    tm_free(m);
+
+    /* a limit is no hart's, whichever ran at it; nor has a hart ended a run not made */
+    m = build(bk, 300);
+    CHECK(!uam_machine_ended_by(m), "%s: no run yet", b);
+    for (uint64_t n = 1; n < 1000; n += 299)
+        CHECK(uam_machine_run(m, n) == UAM_STOP_INSN_LIMIT && !uam_machine_ended_by(m),
+              "%s: %llu instructions: no hart ended the run", b, (unsigned long long)n);
+    hits h = { .stop_hart = 0, .stop_after = 2 };
+    CHECK(uam_machine_add_pc_hook(m, HART0_PC, count_hook, &h) == UAM_OK, "%s: hook", b);
+    CHECK(uam_machine_run(m, 0) == UAM_STOP_HOOK
+          && uam_machine_ended_by(m) == uam_machine_hart(m, 0), "%s: hart 0 ended the run", b);
+    CHECK(uam_machine_run(m, 1) == UAM_STOP_INSN_LIMIT && !uam_machine_ended_by(m),
+          "%s: and not the next one", b);
     tm_free(m);
 }
 

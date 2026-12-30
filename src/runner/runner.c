@@ -2140,6 +2140,20 @@ static int stop_rc(uam_stop_reason why, int64_t status)
     }
 }
 
+/* Where a machine that stopped for `why` stands: the pc of the hart that stopped it, `tag`
+ * naming it where it is not the first (" (hart1)", for the line's end); where no one hart did (a
+ * limit, a deadlock), the first hart's. (A debugger or the monitor may find a limit reached
+ * without a run: the last one's hart did not end this.) */
+static uint64_t stop_pc(uam_machine *m, uam_stop_reason why, char *tag, size_t n)
+{
+    uam_hart *first = uam_machine_default_hart(m), *h = uam_machine_ended_by(m);
+    tag[0] = 0;
+    if (!h || h == first || why == UAM_STOP_INSN_LIMIT || why == UAM_STOP_TIME_LIMIT)
+        return uam_hart_pc(first);
+    snprintf(tag, n, " (%s)", uam_brick_name(uam_hart_brick(h)));
+    return uam_hart_pc(h);
+}
+
 /* The world's unit in Hz: its hub's (a machine's node's), else the picosecond. */
 static uint64_t world_unit_hz(uam_world *w)
 {
@@ -3125,6 +3139,7 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
             continue;
         wmach *x = &o->wm[k];
         const uam_stop_reason why = uam_world_reason(w, k);
+        char tag[UAM_NAME_MAX + 4];
         if (why == UAM_STOP_NONE)
             fprintf(stderr, "uam-run: %s: %s at pc=0x%llx after %llu instructions, world time "
                     "%llu%s\n", x->name, uam_hart_waiting(uam_machine_default_hart(x->m)) ? "waiting" : "running",
@@ -3134,11 +3149,11 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
                     k < MAX_LIST && ahead[k] ? ahead_mark : "");
         else
             fprintf(stderr, "uam-run: %s: %s (status %lld) at pc=0x%llx after %llu instructions, "
-                    "world time %llu%s\n", x->name, uam_stop_reason_str(why),
+                    "world time %llu%s%s\n", x->name, uam_stop_reason_str(why),
                     (long long)uam_machine_stop_status(x->m),
-                    (unsigned long long)uam_hart_pc(uam_machine_default_hart(x->m)),
+                    (unsigned long long)stop_pc(x->m, why, tag, sizeof(tag)),
                     (unsigned long long)uam_machine_icount(x->m),
-                    (unsigned long long)uam_machine_world_time(x->m),
+                    (unsigned long long)uam_machine_world_time(x->m), tag,
                     k < MAX_LIST && ahead[k] ? ahead_mark : "");
     }
     if (by < 0)
@@ -5472,11 +5487,13 @@ static int run_main(int argc, char **argv, const ext_set *es)
             fprintf(stderr, "uam-run: rule %s: %llu of its conditions and actions could not be "
                     "carried out (-v names the first)\n", rinfo.name,
                     (unsigned long long)rinfo.failed);
-    if (!fuzzing && !monitor_failed)
-        fprintf(stderr, "uam-run: %s (status %lld) at pc=0x%llx after %llu instructions\n",
+    if (!fuzzing && !monitor_failed) {
+        char tag[UAM_NAME_MAX + 4];
+        const uint64_t at = stop_pc(m, why, tag, sizeof(tag));
+        fprintf(stderr, "uam-run: %s (status %lld) at pc=0x%llx after %llu instructions%s\n",
                 uam_stop_reason_str(why), (long long)uam_machine_stop_status(m),
-                (unsigned long long)uam_hart_pc(uam_machine_default_hart(m)),
-                (unsigned long long)uam_machine_icount(m));
+                (unsigned long long)at, (unsigned long long)uam_machine_icount(m), tag);
+    }
     if (!fuzzing && history)
         print_history(m, uam_hart_trace_out(uam_machine_default_hart(m)));
     if (!fuzzing && backtrace)

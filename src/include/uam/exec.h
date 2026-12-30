@@ -522,6 +522,8 @@ typedef struct uam_run {
     /* statistics (uam_exec_stats' idle_ticks and resets) */
     uint64_t         idle_ticks, resets;
     const char      *machine_name;   /* its machine's, which uam_origin reports (NULL: none) */
+    uam_cpu         *ended_by;       /* the processor whose turn ended the last run (NULL: no one
+                                      * hart's, uam_machine_ended_by) */
 } uam_run;
 
 /* After a run that stopped with UAM_STOP_TIME_LIMIT: 0 if it stood at its time limit; else

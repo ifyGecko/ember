@@ -665,8 +665,8 @@ uam-run: fuzz: 1 crash (peer); machines restored 10, left as they stood 6
   verdict of its own, which names that machine: a fault it stopped on, a non-zero status, a
   stop rule. A machine that stops by request or halt with status 0 has finished: the input
   goes on without it. The detail (`UAM_FUZZ_PEER_DETAIL`) holds the machine's index plus
-  one in its top byte, its stop reason below, and its status (a request or halt) or its
-  first hart's pc in the low 48 bits, so crashes of different machines and different stops
+  one in its top byte, its stop reason below, and its status (a request or halt) or the pc
+  of the hart that stopped it in the low 48 bits, so crashes of different machines and different stops
   are different identities in triage. The fuzz protocol has no reason of its own for it:
   it reaches a brain as `ORACLE` with the detail as its status. Crash pcs and exception
   classes of the other machines are refused (their fault is their own stop).
