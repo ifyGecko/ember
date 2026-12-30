@@ -58,7 +58,7 @@ own test firmware (`build/tests/firmware/`); every output shown is a real run's.
 
 - **What it holds.** Every entry of every live stream the recorder watches: a console read
   from stdio, a pty or a socket, a network port on a host interface, an input stream a
-  program feeds from the host. An entry is the stream, the virtual time it entered (the
+  program feeds from the host or a tool enters events into (`--input tool`). An entry is the stream, the virtual time it entered (the
   taking machine's ticks) and its bytes. Scripted streams are not recorded: the log names
   each by its spec and a digest of its steps, and the replay runs them as themselves.
   A change of what is in a slot (`uam/slot.h`) asked for from outside the run, by a person
@@ -89,8 +89,8 @@ own test firmware (`build/tests/firmware/`); every output shown is a real run's.
   records on the turn runner and replays on it or on the threaded runner.
 - **What it does not.** Output is not in the log: a console's output, frames and samples
   are what the replayed run makes (the same, since the run is). A tool's write (the monitor,
-  gdb) is not in the log: refused while recording, and it ends a replay. (The monitor's `slot`
-  and `medium` are no writes but input: above.) A recording made
+  gdb) is not in the log: refused while recording, and it ends a replay. (The monitor's `slot`,
+  `medium` and `event` are no writes but input: above.) A recording made
   with one set of options replays only with options that build the same machine.
 
 ## Recording and replaying with uam-run
@@ -439,8 +439,10 @@ The monitor's `snap save` and `snap load` are taken (above). So is its `slot`, w
 is in a slot: that is input, which a log holds. While recording it is made and logged; during
 a replay it ends the replay as diverged, as a write does, and is made (`replay of session.log
 diverged: slot by the monitor`). Its `medium`, which changes what is in a drive, is taken the same
-way. A program's own `uam_slot_change` or `uam_media_change` is refused while a replay follows its
-log.
+way, and so is its `event`, which enters events into an input stream; but not into one a script feeds,
+while recording: the log names the script and holds none of its stream's entries (`/input: a script feeds
+it, which the log names and does not record; record with --input tool`). A program's own
+`uam_slot_change`, `uam_media_change` or `uam_input_enter` is refused while a replay follows its log.
 
 **Observing tools** change nothing a replay compares: traces (`-t`), `--history`, `--watch`,
 a `--guard` that does not fire, `--stats` and `--jit` all replay to the log's digests. Not
@@ -597,8 +599,8 @@ uam_host_destroy(host);
 - **A signal:** `uam_recorder_stop_input`, run on to a bound of the caller's choosing, then
   `uam_recorder_end`.
 - **Tools of a program's own** that write to a machine call `uam_record_tool_write` first; one
-  that changes what is in a slot or a drive (`uam_slot_change`, `uam_media_change`) calls
-  `uam_record_tool_input`, which ends a replay so that the change is taken.
+  that changes what is in a slot or a drive (`uam_slot_change`, `uam_media_change`) or enters events
+  (`uam_input_enter`) calls `uam_record_tool_input`, which ends a replay so that it is taken.
 - **A live source of a program's own** (a window's keys, a controller): an input stream type
   (`uam_input_new` with its ops, flagged `UAM_BRICK_NONDETERMINISTIC` or with a `live` op)
   whose poll passes events with `uam_input_push`, placed on the host loop with
@@ -757,7 +759,11 @@ device's: an 8042 turns it into its scan codes, a board's matrix into a row and 
 Events are 8 bytes each in a fixed encoding (`uam_input_encode`), so the recorder takes an
 input stream as it takes a console's bytes.
 
-ember's source of events is the **scripted input file** (`uam-run --input FILE`,
+A program or a tool enters events with `uam_input_enter` (the monitor's `event`), as one entry a tick
+later; `uam-run --input tool` (`uam_input_tool_open`) opens a stream nothing else feeds. A recording
+holds such entries, and its replay takes `--input tool` too.
+
+ember's own source of events is the **scripted input file** (`uam-run --input FILE`,
 `uam_input_script_open`). One step a line, written as a console's `script:FILE` is: the
 keyword, a space, its text; blank lines and lines starting with `#` skipped; the escapes
 `\n \r \t \\ \xHH`.
@@ -959,7 +965,7 @@ the restore follow it.
 | `uam/dev/scanout.h` | `uam_scanout_presenter_create`, `uam_scanout_presenter_skipped`: a presenter of any surface in memory |
 | `uam/clock.h` | `uam_clock_arm_passive`, `uam_clock_cancel_passive`, `uam_machine_settled`: a presenter's timer |
 | `uam/audio.h` | `uam_audio_samples`, `uam_audio_chunks`, `_dropped`, `_frames`, `uam_audio_chunk_digest`, `uam_audio_open` and the sinks, `uam_audio_digest_get`, `_marks`, `uam_audio_wav_files`, `uam_audio_new` |
-| `uam/input.h` | the event and its kinds, `uam_key` and `uam_key_name`, `_from_name`, `uam_input_encode`, `_decode`, `uam_input_set_frontend`, `_accept_input`, `_push`, `_room`, `_hold`, `uam_input_new`; the scripted input file: `uam_input_script_open`, `_create`, `_watch`, `_left` |
+| `uam/input.h` | the event and its kinds, `uam_key` and `uam_key_name`, `_from_name`, `uam_input_encode`, `_decode`, `uam_input_set_frontend`, `_accept_input`, `_push`, `_room`, `_hold`, `uam_input_new`; from a tool: `uam_input_tool_open`, `uam_input_enter`, `_asked`, `_refuses`, `_parse`; the scripted input file: `uam_input_script_open`, `_create`, `_watch`, `_left` |
 | `uam/dev/i8042.h` | `uam_i8042_take_input` |
 | `uam/host.h` | `uam_host_add_input`, the host loop that polls live streams |
 | `uam/clock.h` | `UAM_TIMER_ORDER_INPUT`, the order class of a recorded or replayed entry's timer |

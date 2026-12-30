@@ -13925,7 +13925,7 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0, S1, S3 and S5 have landed (26.16); nothing else is built. The owner has taken the five
+library (26.1). S0, S1, S3, S5 and S7 have landed (26.16); nothing else is built. The owner has taken the five
 decisions (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
@@ -14213,8 +14213,9 @@ unused, it changes nothing and nothing refuses it.
 ```c
 /* n events as one entry, a tick from now, after everything else of that tick; *tick: when. */
 uam_status uam_input_enter(uam_input *in, const uam_input_event *ev, size_t n, uint64_t *tick);
-/* One event line of the script's grammar ("press enter", "axis 0 -120"). */
-uam_status uam_input_parse(const char *line, uint8_t device, uam_input_event *ev, size_t max,
+/* One event line of the script's grammar ("press enter", "axis 0 -120"); a "device N" line sets
+ * *device and gives no event. */
+uam_status uam_input_parse(const char *line, uint8_t *device, uam_input_event *ev, size_t max,
                            size_t *n, char *why, size_t nwhy);
 ```
 
@@ -14222,15 +14223,18 @@ uam_status uam_input_parse(const char *line, uint8_t device, uam_input_event *ev
   path `uam_change_outside` takes, a machine asleep in a world woken as there. Under a recorder the
   events go to the recorder's keeping, which has the same tick and class, and are written as the
   stream's ordinary entries (tag 1): log format 4 as it is. Entries asked for in one tick enter in
-  the order asked. What the queue has no room for enters as the frontend takes some.
+  the order asked. What the queue has no room for enters as the frontend takes some, a tick after it
+  did, never at a poll of the host's.
 - **Not yet entered** is in no snapshot and a restore drops it, as a change asked for is (25.8).
 - **A replay** ends as diverged before the entry is made (`uam_record_tool_input`), as for a slot.
 - **Threads:** refused, as live input is.
 - **A scripted stream** takes a tool's events too, but not while recording: its entries are not in
   the log, only its name. Refused with a line that names `--input tool`.
+- **Asleep.** A machine asleep with nothing armed is waited for, not ended as a deadlock, while the host
+  loop serves a tool's descriptor (the monitor's) and a device took a tool's stream (26.16, S7, 6).
 
 **The monitor.** `event [/STREAM] "LINE"...`: each argument one event line, all of them one entry;
-the answer holds the tick. Alone it lists the input streams. Allowed on a running machine. The name
+the answer holds the tick, or `later` where it is not known yet. Alone it lists the input streams. Allowed on a running machine. The name
 is new because `input` already hands bytes to a board's named inputs.
 
 **What a frame is** (decision 4). A period the board declares, before sealing:
@@ -14399,7 +14403,9 @@ order of the two swapped every round, load below 1 at the start, all but the fuz
   buckets; two harts of one ISA are one; `--cov-by` each way; a one-hart machine's map, lines and
   wire bytes equal to those before (`cov_golden.txt` unmoved). The brain against a mixed board, and
   a brain that does not know WHO.
-- **`test_input`:** every event line entered by a tool, with and without a recorder, digests equal;
+- **`test_input`:** every event line parsed for a tool; a tool's session with and without a recorder,
+  the events, their ticks and the instructions equal (a snapshot under a recorder holds the log's place, so
+  the digests are the recording's and its replay's);
   the refusals; each new step, cut everywhere and restored mid-wait; `frame` with and without
   `--video`, digests equal. `test_record`: tool events at random polls, recorded and replayed.
   `monitor-check.py`: `event`, `until frame`. The route: one input run twice gives one digest.
@@ -14510,6 +14516,9 @@ The owner took all five on 2026-12-29, each as recommended: 1(a), 2(b), 3(a), 4(
   ember, differs by a bit from the step's start; what ember sends there is the same bytes (26.16, S5, 4).
   A HELLO flag on a machine of several harts would keep the frame and change what a brain without the bit
   sees there. *(seen)*
+- *For the owner:* with `--input tool` and a monitor, a guest asleep with nothing to wake it is waited for:
+  a client may still enter something (26.16, S7, 6). Without either the run ends as a deadlock, as it did.
+  *(seen)*
 - WHO has 8 bits for the group. By ISA that is plenty; by hart (S6) a machine of more than 256 harts
   would need S6 to refuse it or to say the rest in a later field. *(read)*
 - In a world whose machines nothing joins, the target can use up its budget before a peer that
@@ -14745,3 +14754,67 @@ bench rows, and this section's commit).
    pair, and others) were each caught; three only after a test was added for them.
 9. *The bar.* Load below 1.2 at the start, medians of twelve runs in turn with `d7f1df1`, a fresh copy of the program for
    each, one core, executions a second over the build before: havoc 0.997, input-to-state 1.011, trim 1.000.
+
+
+**S7** (2026-12-30, ABI 109; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
+
+1. *What is built.* `src/machine/input_tool.c`: `uam_input_tool_open` (type `input-tool`), `uam_input_enter`,
+   and two calls 26.6 did not have: `uam_input_asked` (how many events have not come in, and when the next do)
+   and `uam_input_refuses` (whether an entry would be refused, and the line). `uam_input_parse` is the
+   script's own parser of event lines, cut out of it (`event_line`, `src/host/input_script.c`): the wait words
+   stay with the script, where S8 adds its own. The monitor's `event`; `uam-run --input tool`; a row of
+   `recbench`.
+2. *`uam_input_parse` takes the device by address.* `device N` is an event line of the grammar and gives no
+   event; with the device by value a caller would have had to read that line itself.
+3. *When.* Without a recorder a host's timer of the stream's own; under one the recorder's, at the same tick
+   and in the same class. A timer is armed only where the stream has room for something: at the entry, as one
+   comes in and leaves a rest, and as the frontend takes some. So a rest comes in at ticks the guest decides.
+   The recorder armed one for a rest at the host's next poll, which is right for a live source and would have
+   made a tool's session another run with a recorder than without; for a stream a tool entered into it does as
+   the stream's own timer.
+4. *What waits as a log begins or ends.* A recorder that begins takes it over, at its tick: the log's first
+   entry. One that ends gives it back, and it comes in, in no log, as a slot's change does. A stop
+   (`uam_recorder_stop_input`) drops it. A recorder that does not watch the stream does not begin while
+   something waits, and a replay does not begin.
+5. *Refused beside 26.7's two lines:* a recorder that does not watch the stream (nothing would log it), one
+   that takes no more input, a replay that follows its log (the monitor ends it first), a world not sealed, a
+   stream no device took, an event of no kind. The monitor reads a line before it ends a replay, so a wrong
+   one leaves the replay alone.
+6. *Chosen: a machine asleep.* With a console nothing can be typed into, a guest that sleeps with nothing
+   armed ends its run as a deadlock, before a tool's first `event`. While the host loop serves an owner's
+   descriptor (the monitor's) and a device took a tool's stream that no replay enters into, it waits instead.
+   No monitor, or no such stream: the deadlock as before.
+7. *A poll does nothing to a tool's stream,* and a script's is still on no host loop: a poll hands queued
+   events to a frontend that has room, at a moment the host picks.
+8. *The monitor's answer* is `tick: later` where the tick is not known: a machine asleep in a world, woken
+   first, or a full queue. An entry made while harts in rounds stand apart (a run cut inside a round) may join
+   one asked for before and answer with its tick, which the hart furthest on has passed already; that is where
+   the log has it. In a world `event /STREAM` acts in the machine that took the stream; `--input tool` is that
+   word, a file of the name is `./tool`.
+9. *A snapshot taken under a recorder* holds the log's place, so its digest is not the one of the same session
+   without: the tests compare events, ticks and instructions there, and digests between a recording and its
+   replays.
+10. *Tests.* `test_input`: the lines, a session with a recorder, without and replayed, the order within a
+   tick, a poll, snapshots, refusals, what waits as a log begins, a replay taken over. `test_record`: a tool
+   entering at random polls and between runs, bursts above the queue among them, on every clock, shape and
+   backend, on streams nobody reads, cut anywhere, stopped inside a round, across snapshots, a machine asleep
+   entered into at every poll; worlds replayed on threads too. `record-tools`, `world-monitor` and `monitor`:
+   the command end to end.
+11. *Gates.* `meson test` 1253 and the one expected failure (the new checks stand in tests there were); three
+   rounds of `--suite cut` 969 and of `fuzz` 165, ten of `world` 90, `kept` 180, `places` 80 and `calls` 50,
+   `threads-long` 23, `test_record 1500`; four loaded rounds (forty times, twelve at once) of the recorder's,
+   the input's and the monitor's tests, 320 each; every row `44fa9b1` has identical in results and in code;
+   the skills' tests 217; the unit, monitor and calls suites and the five tests of the runner, the recorder
+   and a world's monitor under the address and undefined-behaviour sanitizers (they found one read past an
+   array in the new test, corrected), `test_input` and a hundred rounds of `test_record`, its replays on
+   threads among them, under the thread sanitizer. Twenty-one faults planted one at a time (an entry made at
+   now, in another order class, by a guest's timer or past the recorder's gate, a refusal dropped, a rest left
+   for a poll, a parser that takes a wait or an event too many, and others) were each caught; two (the order
+   class, a runner that passes a tool's entries by) only after a test was added for them; one plant that
+   changed nothing a run can show was replaced by another.
+12. *The bar.* Load 1.5 to 2, one core, medians of ten runs, the best of three fresh copies: an event a tool
+   enters under a recorder 28.3 ns over a plain run (28.0 to 28.6; the bar 30), of which 16.6 are the entry
+   without a recorder; replayed 6.6. The streams there were, one source of `recbench` on both libraries:
+   record 0.997, replay 1.004 of `44fa9b1`. Executions a second over the build before, eight runs in turn:
+   havoc 0.999, input-to-state 0.991, trim 0.999. `tools/xbench.sh --os`, the best of three rounds each: 0.999
+   in the mean over 25 guests, 0.971 to 1.014 a guest.
