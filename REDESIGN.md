@@ -1865,7 +1865,7 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
     piece, a handler that answers one call, is step 16's.
 16. **Calls answered, device address translation, fuzzing by hart, input from tools**: four
     generic additions with no home above, independent of each other and of steps 12 to 15.
-    Specified in section 26 (2026-12-29), stages S0 to S10; five decisions await the owner
+    Specified in section 26 (2026-12-29), stages S0 to S10; its five decisions are taken
     (26.13).
 
 New ISAs (3.2) are separate pieces of work that can start now that step 3 is done.
@@ -13925,8 +13925,8 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0 has landed (26.16); nothing else is built. Five decisions await the owner
-(26.13); the text below is written as recommended there.
+library (26.1). S0 has landed (26.16); nothing else is built. The owner has taken the five
+decisions (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
 system call, a software interrupt, a breakpoint, a conditional trap); it is **answered** when a
@@ -14427,28 +14427,36 @@ time), `spu.md` ("Not modelled" and the paragraph on verdicts), `fuzzing.md`, `f
   through a log only; the documents say "stop, then act".
 - **`on` at a busy pc** costs a hook an arrival for the whole script.
 
-### 26.13 Decisions needed
+### 26.13 Decisions, as taken
 
-1. **A call handler that consults the host.** (a) It declares itself; recording, replay and
-   fuzzing refuse the machine. (b) Its answers are written to the log. (b) replays such a run,
-   but needs log format 5 and a record of everything the handler changed, and does not help
-   fuzzing. *Recommended: (a);* backends already bring the world in repeatably.
-2. **Who ships as a translator.** (a) The port and a test table; a board writes the rest. (b) Also a
-   hart's view, at a privilege the board names. (b) costs stage S4 and a promise about every
-   ISA's `translate`, and serves each board whose device shares a processor's tables.
-   *Recommended: (b).*
-3. **Coverage and crash identity on a machine of several ISAs, by default.** (a) By ISA. (b) Shared,
-   as today, groups when asked for. (c) By hart. (a) moves the buckets of such machines once; (b)
-   lets two programs hide each other's coverage until someone knows to ask; (c) finds the same path
-   once per hart. A machine of one ISA does not change under (a) or (b), and does under (c).
-   *Recommended: (a).*
-4. **What a frame is.** (a) A period the board declares. (b) What the presenter shows. (c) A device
-   that counts a line or a register. (b) makes input depend on whether anyone watches, which breaks
-   replay between the two; (c) adds state and a brick to every board that wants to say "frame".
-   *Recommended: (a),* with `on ...,count=` for frames a guest makes itself.
-5. **A tool's event on a scripted stream while recording.** (a) Refused. (b) Recorded beside the
-   script. (b) lets a person take over from a script in one recorded session, and needs the
-   recorder to tell two writers of one stream apart and a log that says so. *Recommended: (a).*
+The owner took all five on 2026-12-29, each as recommended: 1(a), 2(b), 3(a), 4(a), 5(a).
+
+1. **A call handler that consults the host.** *Taken: (a).* It declares itself (`uses_host`), and
+   record, replay and fuzzing refuse the machine; its answers are not logged, and the log stays at
+   format 4. Backends already bring the world in repeatably.
+   - Not taken: (b) its answers written to the log. It needs log format 5 and a record of everything
+     the handler changed, and does not help fuzzing.
+2. **Who ships as a translator.** *Taken: (b).* Beside the port and the test table, a hart's own view,
+   at a privilege the board names. It serves each board whose device shares a processor's tables.
+   Cost: stage S4, which stays in the plan, and a promise about every ISA's `translate`.
+   - Not taken: (a) the port and the test table alone, a board writing the rest.
+3. **Coverage and crash identity on a machine of several ISAs, by default.** *Taken: (a).* By ISA;
+   shared and by hart on request (`--cov-by`). The buckets of such machines move once; a machine of
+   one ISA does not change.
+   - Not taken: (b) shared by default. Two programs hide each other's coverage until someone knows
+     to ask.
+   - Not taken: (c) by hart by default. It finds the same path once per hart, and changes machines of
+     one ISA.
+4. **What a frame is,** for the waits of input. *Taken: (a).* A period the board declares;
+   `on ...,count=` serves the frames a guest makes itself.
+   - Not taken: (b) what the presenter shows. Input would depend on whether anyone watches, which
+     breaks replay between the two.
+   - Not taken: (c) a device that counts a line or a register. It adds state and a brick to every
+     board that wants to say "frame".
+5. **A tool's event on a scripted stream while recording.** *Taken: (a).* Refused.
+   - Not taken: (b) recorded beside the script, so that a person can take over from a script in one
+     recorded session. The recorder would have to tell two writers of one stream apart, and the log
+     to say so. Deferred in 26.14.
 
 **Settled without a ruling,** by the priorities:
 

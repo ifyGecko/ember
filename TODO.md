@@ -335,7 +335,7 @@ reopens each.
 
 Step 16 is specified and not begun (section 26): a handler that answers a guest's call, address
 translation for devices, fuzz verdicts and coverage by hart, input events from the monitor and
-from programs with waits. Five decisions await the owner (26.13). Its stage S0 is a defect: **a
+from programs with waits. Its five decisions are taken (26.13). Its stage S0 is a defect: **a
 fault loop on a hart other than the fuzz target is reported, and saved, at the target's pc**
 (26.1). *(seen)*
 
