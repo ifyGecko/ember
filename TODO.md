@@ -333,11 +333,11 @@ step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22
 10 in 23.18, step 11 in 25.18, with 23.17 and 25.17 for what is deferred and the rule that
 reopens each.
 
-Step 16 is specified and not begun (section 26): a handler that answers a guest's call, address
-translation for devices, fuzz verdicts and coverage by hart, input events from the monitor and
-from programs with waits. Its five decisions are taken (26.13). Its stage S0 is a defect: **a
-fault loop on a hart other than the fuzz target is reported, and saved, at the target's pc**
-(26.1). *(seen)*
+Step 16 is under way (section 26). Landed (26.16): S0, a run's verdict names the hart that ended
+it, and S1, a handler that answers a guest's call where the call is a trap. Left, stages S2 to
+S10 of 26.11: the calls that are no trap, address translation for devices, fuzz verdicts and
+coverage by hart, input events from the monitor and from programs with waits, and the guides.
+Its five decisions are taken (26.13).
 
 Step 15, high-level emulation (section 24), begins with a study.
 

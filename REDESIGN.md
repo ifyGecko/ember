@@ -13925,7 +13925,7 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0 has landed (26.16); nothing else is built. The owner has taken the five
+library (26.1). S0 and S1 have landed (26.16); nothing else is built. The owner has taken the five
 decisions (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
@@ -14021,7 +14021,8 @@ typedef struct uam_call {
     uam_call_class cls;
     uint64_t number;       /* the instruction's immediate, vector or level; 0: it has none */
     uint64_t pc, next;     /* the instruction; where the hart goes on (a handler may set it) */
-    bool     next_known;   /* false: in a branch delay slot; answering requires setting next */
+    bool     next_known;   /* false: in a branch delay slot; answering requires setting next,
+                              which is UAM_CALL_NO_NEXT */
     uint32_t cycles;       /* 0; the handler's charge, at most the config's max_cycles */
 } uam_call;
 
@@ -14034,6 +14035,8 @@ typedef struct uam_calls_config {
     void       *ctx;
     uint32_t    max_cycles;   /* the most a call may charge on a cycle clock */
     bool        uses_host;    /* it consults the host outside backends: nondeterministic */
+    void      (*save)(void *ctx, uam_state_writer *w);      /* the handler's own state, under */
+    void      (*restore)(void *ctx, uam_state_reader *r);   /* uam_instrument_save_as; both or none */
 } uam_calls_config;
 
 uam_instrument *uam_calls_create(uam_machine *m, const char *name, uam_brick *target,
@@ -14044,11 +14047,13 @@ uint64_t        uam_calls_answered(const uam_instrument *i);
 - **Where.** `deliver` asks the hart's `calls` instruments first, in the order placed, before the
   exception's trace, its observers and its count. The first that answers ends it. Nothing is asked
   for a fault, nor on a hart without one: a NULL test on the path of an exception.
-- **Two ISA ops,** both optional. `call_of(cpu, exception, call)` says whether a trap is a call and
+- **Two ISA ops,** both optional. `call_of(cpu, exception, call, rest)` says whether a trap is a call and
   fills the record in: the exception does not hold the instruction's length, and x86 has the return
-  address in its value. `call_answered(cpu, call)` leaves the hart as after the instruction where
-  the pc is not all of it (ARM's IT state). Then the core does what it does after a pc hook that
-  moved the pc (`regs_written`, `pc_moved`).
+  address in its value. `call_answered(cpu, call, rest)` leaves the hart as after the instruction where
+  the pc is not all of it (ARM's IT state, Xtensa's loop end); `rest` is a word the first hands the
+  second. It is asked where the hart goes on at the instruction's own next. Where the handler set
+  another, the core does what it does after a pc hook that moved the pc (`pc_moved`, the return
+  guard's frames). `regs_written` is called in both.
 - **What the handler may do:** read and write registers and memory as a pc hook may, drive devices
   and lines, arm timers, ask for a stop (`uam_machine_stop`, seen at the next boundary). It may
   not restore, take a snapshot or run the machine. **A handler that declines has changed
@@ -14061,8 +14066,9 @@ uint64_t        uam_calls_answered(const uam_instrument *i);
   hart's translations; a hart without one lifts the bytes it lifts now. The SPU's stop keeps its
   port.
 - **Time.** An answered call costs its own instruction, count and static cycles, and no vector's.
-  On a cycle clock the handler may charge more through `cycles`, taken as a steal (23, T5) and
-  foreseen by the limit rule from `max_cycles`. The instruction clock counts instructions only.
+  On a cycle clock the handler may charge more through `cycles`, taken as a steal (23, T5) at the
+  boundary behind the call, which knows the charge itself: the limit rule has nothing to foresee,
+  and `max_cycles` is what the handler is held to. The instruction clock counts instructions only.
   Under bus timing the vector's accesses do not happen, and the handler's are a tool's: no stall.
 - **State.** The handler's own goes into snapshots through `uam_instrument_save_as`, as a rule
   set's counts do. A snapshot is never taken inside a call, so every cut lies before or behind one.
@@ -14274,7 +14280,7 @@ The lines are what the stages print, or a stage says here why not.
 
 | What | When | Line |
 |---|---|---|
-| `calls` on a hart whose ISA has no call instruction | the call | `calls sys0: hart0 (avr8): its ISA has no call instruction` |
+| `calls` on a hart whose ISA has no call instruction | the call | `calls sys0: hart0 (avr): its ISA has no call instruction` |
 | answered in a delay slot, `next` not set | the run stops with an error | `calls sys0: hart0 pc 0x80001004: a call in a delay slot was answered without saying where to go on` |
 | a charge above the declared one | the run stops with an error | `calls sys0: hart0 pc 0x...: the handler charged 900 cycles, max_cycles is 200` |
 | `uses_host` with record, replay, fuzzing | before the run (exit 2) | the fit check's existing line for a nondeterministic brick, naming `main/sys0 (calls-host)` |
@@ -14351,7 +14357,7 @@ order of the two swapped every round, load below 1 at the start, all but the fuz
   after a warm-up of 30000 instructions; the time over the loops `s0` counted. The hook sets `a0`
   and the pc behind the `ecall`; the observer stops the run at the trap and the program sets the
   same two and runs on; the vector is `csrr t0,mepc; addi t0,t0,4; csrw mepc,t0; mret`. A scratch
-  program: S1's `calls` rows take its place.
+  program: since S1 `regbench --runs 3 --filter calls` has these rows and the answered call's.
 - *Transfers:* `regbench --runs 3 --filter spu-mfc` (S0 added the rows, so that S3 has them for the
   build before it): a proxy command at delay 0, completed inside the call.
 - *Fuzzing:* `python3 tests/fuzz/throughput.py uam-run rv32-ref fuzztarget.elf`. Its cost is the
@@ -14366,7 +14372,8 @@ order of the two swapped every round, load below 1 at the start, all but the fuz
   the interpreter and the JIT, `next` checked against the declined run's return address; ARM in an
   IT block, compressed and 16-bit forms, delay slots, x86's prefixes and single-step flag; two
   instruments in order; an observer's stop, then the same call offered again; a charge on a cycle
-  clock against the limit rule at every cut; bus timing on the 6502 and the Z80.
+  clock against the limit rule at every cut; bus timing on the 6502 and the Z80 (S2: no ISA of S1's
+  is bus-timed).
 - **`rv32-test -o calls=1`** with a firmware of its own that prints and counts through calls: rows in
   `cut-`, `ahead-`, `cutu-`, `aheadu-`; new identity rows; `restore-repeat-calls` with a handler
   that keeps state; record and replay rounds in `test_record`; a dtester world `calls`.
@@ -14484,8 +14491,6 @@ The owner took all five on 2026-12-29, each as recommended: 1(a), 2(b), 3(a), 4(
 
 ### 26.15 Open
 
-- The return from an answered call was designed from the lifters' code, not tried. S1's first test is
-  one call per ISA. *(read)*
 - What the memory flow controller's cost is with the port joined is an estimate; nothing was built.
 - No machine of two ISAs was fuzzed for this study. That their pcs share buckets follows from the
   hash. *(read)*
@@ -14498,6 +14503,11 @@ The owner took all five on 2026-12-29, each as recommended: 1(a), 2(b), 3(a), 4(
 - When a hart's exception is the crash and another hart hit a guard that faults, `classify` may add
   that guard's text to the verdict. *(read)*
 - Why the plain guest loop measures 1.0 to 1.7 % faster after S0 is not known (26.16, 6).
+- *For the owner:* the trace of calls is not in `--trace all` (26.16, S1, 7), and an answered call loses
+  the hart's reservation (S1, 5). Both can be turned round in a line. *(read)*
+- clang refuses three lines written before this step, which gcc takes: one in
+  `tests/firmware-spu/spuasm.c` (a variable it cannot see set) and two in `tools/gfx-view/render.c`
+  (arithmetic on a null pointer). *(seen)*
 
 ### 26.16 As landed
 
@@ -14536,3 +14546,68 @@ bench rows, and this section's commit).
    within 1.5 % either way in every build and stage, with no direction; the plain loop the cost is
    scaled by 1.0 to 1.7 % faster in S0's build each time. An execution does a few loads and compares
    more. The later stages should hold the bar by executions a second.
+
+**S1** (2026-12-29, ABI 106; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
+
+1. *What is built.* `uam/calls.h` (`src/machine/calls.c` places it, `src/exec/call.c` asks it), the ops
+   `call_of` and `call_answered`, and `--trace call`. The header's table has each ISA's instructions:
+
+   | ISA | Offered | What completing it leaves beside the pc |
+   |---|---|---|
+   | RISC-V | `ecall`; `ebreak`, `c.ebreak` | nothing |
+   | MIPS, MIPS16e, microMIPS | `syscall`; `break`; `teq` to `tnei`. The number is read back from the instruction | nothing; in a delay slot the next is not known |
+   | PowerPC 32 and 64, classic and Book E | `sc` with its level; `tw`, `twi`, `td`, `tdi` | nothing |
+   | ARM, Thumb | `svc`; `bkpt` | the IT state, one instruction on |
+   | x86 | `int n`; `int3`, `int1`; `into` | nothing: a shadow in front of it has ended |
+   | AVR32 | `scall`; `breakpoint` | nothing |
+   | Xtensa | `syscall`; `break`, `break.n` | the loop count, where the instruction ends the loop |
+
+   `sdbbp` on MIPS is a reserved instruction here and so no call. A breakpoint the hart's state masks
+   (AVR32's SR.DM, Xtensa at or above the debug level) is none either.
+2. *Where it differs from the text above it,* which is corrected: the ops hand each other a word
+   (`rest`); `call_answered` is asked only at the instruction's own next, `pc_moved` where the handler
+   set another; a next that is not known is `UAM_CALL_NO_NEXT`; the configuration has the handler's
+   `save` and `restore`, without which `uam_instrument_save_as` had nothing to save.
+3. *The charge* is a steal at the boundary behind the call. That boundary knows it, so the limit rule
+   does not look at `max_cycles`; a charge that would end past the time limit holds the hart there,
+   as any steal does, and a timer due inside it fires at that boundary. The bound is enforced on the
+   instruction clock too, which ignores the charge, so that a board finds the mistake on either.
+   With eight steals waiting there is no room for one more: the run stops with an error.
+4. *Refusals* beyond 26.7's: a snapshot, and a run, asked for inside a handler; a restore inside one
+   stops the run with an error; one of `save` and `restore` alone; for every hart, a machine in which
+   none has calls. A recorder and a replayer refuse a nondeterministic altering instrument when they
+   are placed and when they begin, and the fit check for fuzzing looks at altering instruments, all
+   with the line the check has: `main/sys0 (calls-host) is nondeterministic, and determinism is
+   needed`. `uam-run`'s own line under it spoke of live input alone and no longer does.
+5. *An answered call loses a reservation* the hart held, as the vector's return would.
+6. *Not looked at:* an x86 gate's privilege, no gate being used. ember raises no single-step trap on
+   x86 for any instruction, so none is owed behind an answered `int n`; the flag stays as it is.
+7. *`--trace call`* is not in `all`, as a boot that calls often would drown the rest, and names the hart as
+   the other traces do, all but the first.
+8. *Tests.* `test_calls`; `rv32-test -o calls=1` with `callstest.c` on both backends, `calls-run` (`uam-run`,
+   gdb and the monitor end to end), its row in the snapshot table with the `cut-`, `ahead-`, `cutu-` and
+   `aheadu-` rows; `restore-repeat-calls`; a second hart that calls in `test_record`'s rounds; the
+   tester's world `calls`, short and long; `regbench`'s `calls` rows. The row has no `cycles-` test: the
+   handler charges, which one clock counts and the other does not. *Found by `ahead-rv32-calls`:* the
+   test board's device was stateless and had a line, whose level stayed as the run ahead had left it.
+   A handler that drives a line saves the line's level with its state.
+9. *Gates.* `meson test` 1237 and the one expected failure (ten new); a round of `--suite cut` 319 (957 in
+   three), of `world` 9 (90 in ten), of `kept` 18 (180 in ten), `threads-long` 22, `fuzz` 51,
+   `test_record 1000` twice; every row `1f0c3eb` has identical in results and in code; the skills' tests
+   217; the unit, fuzz and cut suites under the address and undefined-behaviour sanitizers, the
+   tester's threads under the thread sanitizer. Eight faults planted one at a time (asked behind the
+   observers, a next one instruction out, the IT state left, an answered call counted, the
+   instrument in no snapshot's list, a replay that does not run the handler, the delay slot's refusal and the
+   bound on the charge dropped) were each caught, all of them by `test_calls`.
+10. *The call bar,* load 0.4 to 0.6 at the start, medians of ten runs in turn with `1f0c3eb`, ns a loop:
+
+    | | Answered | pc hook | Ratio (bar 1.10) | Guest's vector, over the build before (bar 1.02) |
+    |---|---|---|---|---|
+    | Interpreter | 45.0 | 44.8 | 1.003 | 87.4 / 87.1, 1.003 |
+    | JIT | 28.1 | 27.0 | 1.041 | 38.6 / 38.4, 1.005 |
+
+    The first form was at 1.16 on the JIT: it copied the call's record twice, just written field by field.
+    One instrument on a hart is compiled apart from several. Fuzzing, twelve runs, executions a second
+    over the build before: havoc 0.9995, input-to-state 1.0004, trim 0.9996. `tools/xbench.sh --os`, the
+    best of three rounds each: 1.0004 in the mean over 25 guests, 0.983 to 1.024 a guest, which is the
+    spread of one build against itself; `--world`: 0 misses.
