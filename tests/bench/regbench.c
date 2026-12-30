@@ -43,6 +43,10 @@
  * (`own, straight`). Then the floppy controller over it: a sector's whole command, its bytes
  * through the DMA controller or through the FIFO.
  *
+ * Then the SPU's memory flow controller (uam/dev/spu_mfc.h; REDESIGN 26.9's bar): a get and a put of
+ * 16, 128, 4096 and 16384 bytes between the local store and main storage, both RAM, given as a
+ * proxy command and, at delay 0, completed inside the call.
+ *
  * Each measure is a batch whose size is chosen once (doubled until a batch takes 20 ms),
  * then timed --runs times; the best run is printed in nanoseconds per operation, and the
  * spread (worst minus best, in percent of the best) beside it. One line per measure,
@@ -68,6 +72,7 @@
 #include "uam/isa/mcs51.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
+#include "uam/isa/spu.h"
 #include "uam/isa/x86.h"
 #include "uam/isa/xtensa.h"
 #include "uam/dev/acpi_pm.h"
@@ -91,6 +96,7 @@
 #include "uam/dev/i8259.h"
 #include "uam/dev/pic32_intc.h"
 #include "uam/dev/plic.h"
+#include "uam/dev/spu_mfc.h"
 #include "uam/dev/uart16550.h"
 #include "uam/dev/vga.h"
 #include "uam/dev/virtio_net.h"
@@ -1315,6 +1321,52 @@ static void floppy(void)
     bm_free(&b);
 }
 
+/* ---- the memory flow controller ------------------------------------------------------------ */
+
+typedef struct mfcb {
+    uam_device         *mfc;
+    uam_spu_mfc_command cmd;
+} mfcb;
+
+static uint64_t mfc_n(void *ctx, uint64_t n)
+{
+    const mfcb *x = ctx;
+    const uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++)
+        uam_spu_mfc_proxy(x->mfc, &x->cmd);
+    const uint64_t took = ns_now() - t;
+    if (uam_spu_mfc_proxy_tags(x->mfc) || uam_spu_mfc_fault_of(x->mfc).error != UAM_SPU_MFC_OK)
+        fail("a transfer that did not complete");
+    return took;
+}
+
+static void spu_mfc(void)
+{
+    static const struct { const char *name; uint16_t opcode; } ops[] = { { "get", 0x40 }, { "put", 0x20 } };
+    static const uint32_t sizes[] = { 16, 128, 4096, 16384 };
+    bm b;
+    bm_new(&b, &uam_isa_spu);
+    uam_space *ls = uam_machine_space(b.m), *mem = uam_space_new(b.m, "memory");
+    if (!mem || uam_space_map_ram(ls, "ls", 0, 0x40000) != UAM_OK
+        || uam_space_map_ram(mem, "ram", 0, 0x40000) != UAM_OK)
+        fail("the controller's memories");
+    const uam_spu_mfc_config cfg = { .local = ls, .main = mem };
+    uam_device *mfc = uam_spu_mfc_create(b.m, "mfc", &cfg);
+    if (!mfc || uam_port_join_named(b.m, "hart0:mfc", "mfc:mfc") != UAM_OK
+        || uam_port_join_named(b.m, "mfc:events", "hart0:events") != UAM_OK)
+        fail("a memory flow controller");
+    bm_seal(&b);
+    for (unsigned o = 0; o < NB(ops); o++)
+        for (unsigned k = 0; k < NB(sizes); k++) {
+            char label[120];
+            snprintf(label, sizeof(label), "spu-mfc\ttransfer\t%u bytes\t%s\tproxy",
+                     (unsigned)sizes[k], ops[o].name);
+            measure(label, mfc_n, &(mfcb){ .mfc = mfc, .cmd = { .opcode = ops[o].opcode, .tag = 1,
+                    .size = sizes[k], .lsa = 0x10000, .ea = 0x20000 } });
+        }
+    bm_free(&b);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -1376,6 +1428,7 @@ int main(int argc, char **argv)
     for (unsigned own = 0; own < 3; own++)
         media_base(own);
     floppy();
+    spu_mfc();
     mini_uart(0);
     mini_uart(2);
     return 0;
