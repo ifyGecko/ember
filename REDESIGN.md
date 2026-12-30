@@ -13925,8 +13925,8 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). Nothing is built. Five decisions await the owner (26.13); the text below is
-written as recommended there.
+library (26.1). S0 has landed (26.16); nothing else is built. Five decisions await the owner
+(26.13); the text below is written as recommended there.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
 system call, a software interrupt, a breakpoint, a conditional trap); it is **answered** when a
@@ -13985,7 +13985,7 @@ gate fails only above 1.5 times the record, so it cannot hold this step's bar by
   vector unmapped: verdict `crash-fault`, pc `0x80000004`, which is where the first hart happened
   to be; the second stood at 0. The status is the crash's identity, so one bug can be saved under
   many pcs, and two bugs under one. By reading, the same holds for `UAM_STOP_DEBUG` and any stop
-  that reaches `classify`'s last case. S0.
+  that reaches `classify`'s last case. S0: fixed, 26.16.
 
 ### 26.2 The model
 
@@ -14298,9 +14298,21 @@ ISA; its frame period and what a key means to its guest.
 ### 26.9 What must not move, and the bars
 
 **The standing gates** are 25.11's, at every stage, against the commit it started from. The branch of
-20.18 was merged after section 25's counts were taken, so S0 writes down at `8ba6155` the number of
-tests, the lines `tools/identity.sh base 3cb9d5c` accounts for and the count of the skills' tests;
-the later stages hold to those.
+20.18 was merged after section 25's counts were taken, so S0 took them again, at `752b04a` (which
+differs from `8ba6155` in this file alone); the later stages hold to these:
+
+| Count | At `752b04a` | After S0 |
+|---|---|---|
+| `meson test -C build` | 1226 Ok, 1 expected failure | 1227 and 1 (`stop-hart` is new) |
+| `--suite fuzz` | 50 | 50 |
+| `--suite world`, a round (`--repeat 10`) | 9 (90) | the same |
+| `--suite cut`, a round (`--repeat 3`) | 315 (945) | the same |
+| `--suite kept`, a round (`--repeat 10`) | 18 (180) | the same |
+| `--suite threads-long` | 21 | the same |
+| the skills' tests | 217 | 217 |
+| `tools/identity.sh base 3cb9d5c`: changed lines, files, those of them not `-unit` | 6132, 142, 112 | not counted again: S0 is identical to `752b04a` |
+
+Of the 6132 lines 6104 are rows `3cb9d5c` did not have; the other 28 are state digests.
 
 **Unused costs nothing:** one NULL test in `deliver`; one in the controller's `main_copy`; nothing in
 a block, an access or a restore.
@@ -14317,6 +14329,36 @@ a block, an access or a restore.
   mixed machine an execution with groups within 1.02 of `--cov-by shared`.
 - *Input:* a tool's entry under a recorder within `recbench`'s bar (30 ns an entry). A script with
   no new step: the snapshot bytes of today.
+
+**The bars' figures before the step,** at `752b04a` on 2026-12-29: an x86-64 host of 12 CPUs, release build,
+load 1.0 to 1.1 (the measurement itself), medians of ten runs, each run in turn with one of S0's build:
+
+| Bar | Figure | Median (least to most) |
+|---|---|---|
+| Calls, interpreter, ns a loop | pc hook / observer's stop / guest's vector | 45.0 (44.3-50.0) / 52.0 (51.1-60.6) / 90.2 (88.9-95.9) |
+| Calls, JIT, ns a loop | the same | 26.9 (26.2-27.9) / 33.9 (33.3-35.3) / 38.5 (38.1-39.7) |
+| Transfer, get, ns | 16 / 128 / 4096 / 16384 bytes | 40.3 / 40.3 / 97.8 / 380 (377-418) |
+| Transfer, put, ns | the same | 41.1 / 41.3 / 99.4 / 449 (445-476) |
+| Fuzzing, cost, instructions | havoc / input-to-state / trim | 7059 / 8344 / 10464 |
+| Fuzzing, executions a second | the same | 177878 / 149670 / 119596 |
+| Recorder, ns an entry over plain | record / replay | 22.7 (22.4-23.8) / 8.6 (8.6-10.6) |
+
+How, so that a stage can repeat it: copies of both builds' programs side by side in one directory, the
+order of the two swapped every round, load below 1 at the start, all but the fuzz figure on one core
+(`taskset -c 4`).
+
+- *Calls:* one RV32 hart, RAM only, `addi s0,s0,1; ecall; j` back to the first, some 2^22 loops
+  after a warm-up of 30000 instructions; the time over the loops `s0` counted. The hook sets `a0`
+  and the pc behind the `ecall`; the observer stops the run at the trap and the program sets the
+  same two and runs on; the vector is `csrr t0,mepc; addi t0,t0,4; csrw mepc,t0; mret`. A scratch
+  program: S1's `calls` rows take its place.
+- *Transfers:* `regbench --runs 3 --filter spu-mfc` (S0 added the rows, so that S3 has them for the
+  build before it): a proxy command at delay 0, completed inside the call.
+- *Fuzzing:* `python3 tests/fuzz/throughput.py uam-run rv32-ref fuzztarget.elf`. Its cost is the
+  time of an execution multiplied by the speed of a plain guest loop measured in the same run, so a
+  build whose plain loop is faster shows a higher cost for the same time: compare the executions a
+  second too (26.16, 6). On one core input-to-state is some 45 % faster than the row above.
+- *Recorder:* `recbench --runs 3`.
 
 ### 26.10 Tests
 
@@ -14439,3 +14481,50 @@ time), `spu.md` ("Not modelled" and the paragraph on verdicts), `fuzzing.md`, `f
 - What the memory flow controller's cost is with the port joined is an estimate; nothing was built.
 - No machine of two ISAs was fuzzed for this study. That their pcs share buckets follows from the
   hash. *(read)*
+- A debugger and the monitor name the wrong hart as the harness did. The gdb stub's stop reply for a
+  debug trap names the thread last resumed, and a fault loop's names none; the monitor's stop event
+  gives the pc of the hart selected. `uam_machine_ended_by` is what both need. *(read)*
+- In a world whose machines nothing joins, the target can use up its budget before a peer that
+  would have stopped earlier has its turn: a timeout, not `crash-peer`, unless the iteration's time
+  is bounded too. *(seen)*
+- When a hart's exception is the crash and another hart hit a guard that faults, `classify` may add
+  that guard's text to the verdict. *(read)*
+- Why the plain guest loop measures 1.0 to 1.7 % faster after S0 is not known (26.16, 6).
+
+### 26.16 As landed
+
+**S0** (2026-12-29, ABI 105 unchanged; commits `5b306be` the frames, `cbab32f` the hart, `ff59748` the
+bench rows, and this section's commit).
+
+1. *Who ended a run.* The run keeps the hart in whose turn it ended; `uam_machine_ended_by(m)`
+   gives it, NULL where the stop is of no one hart: a bound on instructions or time, a deadlock, a
+   storm of timers, a reset. A new call and no public struct, so no ABI version. It is in no
+   snapshot. A stop asked for by a timer or a signal is of the hart in whose turn it came.
+2. *The harness* takes the pc of that hart after the boot, after every iteration, in the check for
+   uninitialized reads and for another machine's stop. On `752b04a`, two harts, the second ending
+   the run, both backends and both clocks:
+
+   | Stop | Before |
+   |---|---|
+   | fault loop, debug trap, refused access, another tool's pc hook, exception or interrupt observer, another machine's fault loop | wrong pc, and so wrong identity |
+   | a device's exit | wrong pc; the identity is the exit status, and was right |
+   | guard, crash pc, crashing exception, crashing interrupt, timeout, deadlock | right |
+   | return guard | right, but behind 4 |
+
+   `test_fuzz` has a case for each.
+3. *The closing line* of `uam-run` had the same fault. It gives the hart's pc and, where that is not
+   the first hart, ends with its name: `... after 517 instructions (hart1)`. Exit statuses are as
+   they were, and so is every line of a machine of one hart. `hook-split-check.sh`, which read the
+   line to its end on a second hart, takes the name now. Test: `stop-hart`.
+4. *Found on the way:* a snapshot taken with the return guard on and no frame yet on a hart could
+   not be restored ("state ends early"). The reader was wrong; the bytes are the same.
+5. *Gates.* The counts of 26.9; identical to `752b04a` in results and in code; `test_record 1000`
+   without a failure; the unit and fuzz suites under the address and undefined-behaviour sanitizers;
+   with the fix taken out of the harness, 162 of `test_fuzz`'s checks fail, some in every case the
+   table calls wrong.
+6. *The fuzz bar* is met in time and not in the script's cost. Ten runs in turn gave costs of 1.015,
+   1.038 and 1.009 of the build before (havoc, input-to-state, trim). Both commits built again with
+   functions aligned to 64 and to 128 bytes, twenty runs each on one core: executions a second
+   within 1.5 % either way in every build and stage, with no direction; the plain loop the cost is
+   scaled by 1.0 to 1.7 % faster in S0's build each time. An execution does a few loads and compares
+   more. The later stages should hold the bar by executions a second.
