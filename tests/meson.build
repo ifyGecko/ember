@@ -382,6 +382,11 @@ test('media', executable('test_media', 'unit/test_media.c', 'boards/disk.c', dep
 test('calls', executable('test_calls', 'unit/test_calls.c', dependencies: core_dep),
   suite: ['unit', 'calls'], kwargs: std)
 
+# A device's addresses translated (unit/test_dma_map.c, uam/dma_map.h): the helper against a model,
+# and the table of the test boards (boards/iomap.c).
+test('dma_map', executable('test_dma_map', 'unit/test_dma_map.c', 'boards/iomap.c', dependencies: core_dep),
+  suite: ['unit', 'map'], kwargs: std)
+
 # The floppy controller's disks (unit/test_fdc.c, uam/dev/fdc.h on uam/media.h): what declaring
 # refuses, changes at rest and under a transfer, snapshots, the bytes a drive with one saves.
 test('fdc', executable('test_fdc', 'unit/test_fdc.c', dependencies: core_dep),
