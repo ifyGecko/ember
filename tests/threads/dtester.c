@@ -151,6 +151,9 @@
  *             device's line (a cross wire to the next machine) and charge up to 12 cycles: one
  *             hart of unit cost with steals beside, three harts in rounds, and one on the
  *             instruction clock
+ *   maps      three SPUs whose memory flow controllers find their addresses through a table of
+ *             pages (boards/iomap.c) that the device's ticks change while commands wait:
+ *             transfers and atomic commands miss, stand and go on
  *   wakes     one busy machine sending every 1.5 us to six asleep, nothing else busy: a
  *             machine woken must be counted in the run before it can count itself out
  * The test boards' worlds need their images (--image-a pairtest-a.elf, --image-b
@@ -188,12 +191,15 @@
 #include <unistd.h>
 
 #include "queued.h"   /* the -queued build: crossing queues (tests/unit/queued.h) */
+#include "spu_asm.h"
 #include "uam/calls.h"
 #include "uam/clock.h"
+#include "uam/dev/spu_mfc.h"
 #include "uam/device.h"
 #include "uam/hart.h"
 #include "uam/isa/m6502.h"
 #include "uam/isa/riscv.h"
+#include "uam/isa/spu.h"
 #include "uam/isa/z80.h"
 #include "uam/link.h"
 #include "uam/machine.h"
@@ -206,6 +212,7 @@
 
 #include "../boards/busram.h"
 #include "../boards/card.h"
+#include "../boards/iomap.h"
 #include "../boards/test_boards.h"
 
 #define DT_MACHINES 16
@@ -274,13 +281,14 @@ static uint32_t rv_j(int off)
 #define WORD   0x8000u     /* the guest's word */
 #define FOLD   0x8100u     /* what arrived, folded by the device */
 #define WINDOW 0x20000000u
+#define PAGES  0x10000u    /* what the maps world's guests give as addresses in main storage */
 
 #define BRAM   0x4000u     /* the bus-timed machines' memory device (boards/busram.c), ... */
 #define BRAM_N 0x100u      /* ... its bytes: 0x10 on the guest's own, */
 #define B_DMA  0x4020u     /* a write steals its value's cycles, */
 #define B_LINE 0x4021u     /* the interrupt line, lowered by a write of 0 */
 
-typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_CALLS, G_FOLD6502, G_MIX, G_BUS6502, G_BUSZ80 } guest;
+typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_CALLS, G_FOLD6502, G_MIX, G_BUS6502, G_BUSZ80, G_MAPS } guest;
 
 static void put_bytes(uam_machine *m, uint64_t at, const uint8_t *c, size_t n)
 {
@@ -300,7 +308,7 @@ static void start_6502(uam_machine *m)
 
 static void put_guest(uam_machine *m, guest g)
 {
-    uint32_t p[10];
+    uint32_t p[32];
     size_t n = 0;
     switch (g) {
     case G_BUSY:     /* addi t0,t0,1; addi t1,t1,3; xor t2,t0,t1; bne t0,x0,loop */
@@ -361,6 +369,23 @@ static void put_guest(uam_machine *m, guest g)
         p[n++] = rv_s(T1, S1, 0);
         p[n++] = rv_j(-32);
         break;
+    case G_MAPS: {   /* il t,1; loop: a line of page 0 to WORD's (get); the line of page 1
+                      * read with a reservation, its first word added to and put back if it
+                      * is still held; the result to WORD + 16; br loop */
+        enum { LSA = 16, EAL = 18, SIZE, TAG, CMD, ATOMIC = 27, LINE = 0x9000, R = 3, V = 8, N = 9 };
+        const uint32_t c[] = {
+            spu_ila(R, 1), spu_wrch(R, TAG), spu_ila(N, 0x1234), spu_ila(R, 128), spu_wrch(R, SIZE),
+            /* loop: */
+            spu_ila(R, WORD), spu_wrch(R, LSA), spu_ila(R, PAGES), spu_wrch(R, EAL), spu_ila(R, 0x40), spu_wrch(R, CMD),
+            spu_ila(R, LINE), spu_wrch(R, LSA), spu_ila(R, PAGES + 0x1080), spu_wrch(R, EAL), spu_ila(R, 0xD0),
+            spu_wrch(R, CMD), spu_rdch(V, ATOMIC), spu_lqa(V, LINE / 4), spu_a(V, V, N), spu_stqa(V, LINE / 4),
+            spu_ila(R, 0xB4), spu_wrch(R, CMD), spu_rdch(V, ATOMIC), spu_a(N, N, V), spu_stqa(N, (WORD + 16) / 4),
+            spu_br(-21),
+        };
+        for (; n < sizeof(c) / 4; n++)   /* instructions are big-endian */
+            p[n] = (c[n] & 0xFF) << 24 | (c[n] & 0xFF00) << 8 | (c[n] >> 8 & 0xFF00) | c[n] >> 24;
+        break;
+    }
     case G_FOLD6502: {   /* loop: clc; lda FOLD; adc WORD; sta WORD; inc WORD+1; jmp loop */
         static const uint8_t c[] = { 0x18, 0xAD, FOLD & 0xFF, FOLD >> 8, 0x6D, WORD & 0xFF,
                                      WORD >> 8, 0x8D, WORD & 0xFF, WORD >> 8, 0xEE,
@@ -716,6 +741,7 @@ typedef struct dtdev {
                                      * hart of its machine, the next one each time */
     uam_slot      *slot;            /* each third tick changes what is in it (NULL: none) */
     uint32_t       called;          /* its handler's state (the calls world) */
+    uam_device    *mfc, *iomap;     /* what its ticks give commands, and change (maps) */
     uint32_t       fold;
     uint64_t       events, order;   /* the event order: a count and a hash */
 } dtdev;
@@ -729,6 +755,36 @@ static void take(dtdev *d, uint64_t from, uint64_t seq, uint64_t value)
     uam_space_write(d->space, FOLD, 4, 0, d->fold);
     probe_note(d->m);
     tc_event(d->m, d->events, d->order, from, value);
+}
+
+/* The maps world's tick, from its number and what stands: a page of the table taken out, put
+ * elsewhere or made read only; an error that stands (told of at the tick or inside a hart's
+ * instruction: the fold takes it) mended and gone on from, or now and then its command
+ * dropped; and FOLD's line put out through the table by a proxy command. */
+static void dt_error(void *ctx, uint64_t arg)
+{
+    dtdev *d = ctx;
+    const uam_spu_mfc_fault f = uam_spu_mfc_fault_of(d->mfc);
+    d->fold = (d->fold * 0x9E3779B1u) ^ (uint32_t)(arg + f.addr + f.write + 8 * f.code + uam_clock_now(d->clock));
+    uam_space_write(d->space, FOLD, 4, 0, d->fold);
+}
+static const uam_port_notify_ops dt_error_ops = { dt_error };
+
+static void dt_remap(dtdev *d)
+{
+    const uint64_t k = uam_clock_now(d->clock) / d->period;
+    const uam_spu_mfc_fault f = uam_spu_mfc_fault_of(d->mfc);
+    if (f.error) {
+        if (f.error != UAM_SPU_MFC_NO_TRANSLATION)
+            die("an error of the controller that is no miss");
+        test_iomap_set(d->iomap, f.addr, 0x1000 + (k % 5 << 12), f.write ? TEST_IOMAP_WRITE : TEST_IOMAP_READ);
+        uam_spu_mfc_restart(d->mfc, k % 7 == 0);
+    } else if (k % 3 == 0) {
+        test_iomap_set(d->iomap, PAGES + (k / 3 % 2 << 12), 0x1000 + (k * 5 % 6 << 12),
+                       k * 7 % 4 == 2 ? TEST_IOMAP_WRITE : (unsigned)(k * 7 % 4));
+    }
+    uam_spu_mfc_proxy(d->mfc, &(uam_spu_mfc_command){ .opcode = 0x20, .tag = (uint32_t)(k % 32), .size = 128,
+                                                      .lsa = FOLD & ~127u, .ea = PAGES + (k % 2 << 12) });
 }
 
 static void dt_tick(void *ctx)
@@ -763,6 +819,8 @@ static void dt_tick(void *ctx)
             uam_slot_request(d->slot, want ? uam_slot_occupant_at(d->slot, want - 1) : NULL,
                              uam_clock_now(d->clock) + k * 11 % 97);
     }
+    if (d->mfc)
+        dt_remap(d);
     uint64_t next = d->period;
     if (d->burst && ++d->nsent % d->burst == 0)   /* the last of a burst: silent for `gap` */
         next = d->gap;
@@ -1738,6 +1796,49 @@ static void calls_ready(dt_world *dw)
         put_guest(uam_world_machine(dw->w, i), G_CALLS);
 }
 
+/*
+ * maps: SPUs whose memory flow controllers find their addresses through a table of pages
+ * (uam/dma_map.h, boards/iomap.c) that the device's ticks change while commands wait for their
+ * time: transfers and atomic commands miss, stand and go on. What moves is what arrived (the
+ * fold) and what the guests count, so a command done under another table shows.
+ */
+static void maps_machine(dt_world *dw, uint64_t hz, uint64_t period, uint32_t delay)
+{
+    uam_machine *m = dt_machine_isa(dw, &uam_isa_spu, 1, hz);
+    dtdev *d = dt_device(dw, m, period);
+    dt_lines(d);
+    d->wire = true;
+    d->port = dt_port(d, "mp", "mp", 2000000);
+    uam_space *mem = uam_space_new(m, "memory");
+    const uam_spu_mfc_config c = { .local = d->space, .main = mem, .local_size = 1u << 16, .delay = delay, .queue = 3 };
+    d->iomap = test_iomap_create(m, "iomap");
+    d->mfc = uam_spu_mfc_create(m, "mfc", &c);
+    uam_port_offer_notify(&d->dev.brick, "error", &dt_error_ops, d);
+    if (!mem || !d->iomap || !d->mfc || uam_space_map_ram(mem, "main", 0, 1u << 16) != UAM_OK
+        || uam_port_join_named(m, "hart0:mfc", "mfc:mfc") != UAM_OK
+        || uam_port_join_named(m, "mfc:events", "hart0:events") != UAM_OK
+        || uam_port_join_named(m, "mfc:error", "dev:error") != UAM_OK
+        || uam_port_join_named(m, "mfc:map", "iomap:dma-map") != UAM_OK)
+        die("cannot place a memory flow controller");
+}
+static void maps_build(dt_world *dw)
+{
+    maps_machine(dw, 1000000000u, 1100, 300);
+    maps_machine(dw, 300000000u, 410, 1);
+    maps_machine(dw, 700000000u, 530, 0);
+    for (unsigned i = 0; i < 3; i++) {
+        char out[16], in[16];
+        snprintf(out, sizeof(out), "m%u/dev:out", i);
+        snprintf(in, sizeof(in), "m%u/dev:in0", (i + 1) % 3);
+        dt_cross(dw, out, in, 1500000);
+    }
+}
+static void maps_ready(dt_world *dw)
+{
+    for (unsigned i = 0; i < dw->n; i++)
+        put_guest(uam_world_machine(dw->w, i), G_MAPS);
+}
+
 static const dt_spec worlds[] = {
     { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event, 0, 0,
       NULL, 0, false },
@@ -1780,6 +1881,8 @@ static const dt_spec worlds[] = {
     { "slots", slots_build, slots_ready, 600000000, 0x452821E638D01377u, NULL, 0, 1100000, NULL,
       0, false },
     { "calls", calls_build, calls_ready, 1500000000u, 0x13198A2E03707344u, NULL, 0, 0, NULL, 0,
+      false },
+    { "maps", maps_build, maps_ready, 600000000, 0xA4093822299F31D0u, NULL, 0, 1300000, NULL, 0,
       false },
     { "wakes", wakes_build, parks_ready, 600000000, 0x9B05688C2B3E6C1Fu, wakes_event, 0, 0,
       NULL, 0, false },
