@@ -18,6 +18,8 @@
  *   "proxy"   needs notify (may stay open): a proxy command completed. The argument is its tag
  *   "start"   needs notify (may stay open): a proxy command with the start modifier
  *             completed, and the SPU is to run
+ *   "map"     needs dma-map (uam/dma_map.h; may stay open): who translates effective
+ *             addresses. The stream is 0: both queues are one master
  *
  * Commands. Get and put with every modifier (lists, fence, barrier, result, start), sndsig,
  * getllar, putllc, putlluc, putqlluc, sdcrt, sdcrtst, sdcrz, sdcrst, sdcrf, barrier,
@@ -29,14 +31,24 @@
  * element with its stall bit, and goes on `delay` ticks after the acknowledge; its elements
  * are read when they are reached.
  *
- * Main storage. An effective address is an address of `main`, all 64 bits of it: nothing
- * translates. RAM and ROM are read and RAM is written as by any DMA (space.h): code
+ * Main storage. With "map" open an effective address is an address of `main`, all 64 bits of
+ * it: nothing translates. RAM and ROM are read and RAM is written as by any DMA (space.h): code
  * translated from what is written is discarded, and a hart that holds a load-reserved there
  * loses it (uam_space_break_reservations). A transfer of 1, 2, 4 or 8 bytes also reaches a
  * device: one access of that size, big-endian. A larger one that meets a device or nothing
  * is an error.
  *
- * The reservation is of the 128-byte line getllar read, by its address in `main`. It is
+ * Translation. With "map" joined the controller asks there where an effective address lies:
+ * for a whole transfer, an element of a list, a line, or the blocks sdcrz touches, when that
+ * piece is done and before any byte of it moves. It keeps no answer: a mapping changed
+ * between a command and its completion counts as it is then. A 128-byte line lies in one
+ * answer and in place, as in a page of 128 bytes or more. A miss is the error
+ * UAM_SPU_MFC_NO_TRANSLATION: nothing of the piece was moved, and when the map is mended
+ * uam_spu_mfc_restart goes on with it (not without mending it from inside the "error" notice,
+ * which would come again for ever). The storage control commands but sdcrz ask nothing.
+ *
+ * The reservation is of the 128-byte line getllar read, by its address in `main`: with "map"
+ * joined by where the line lay, and a putllc asks again and fails when it lies elsewhere. It is
  * lost, with the LR event, when a hart stores to the line or another device's DMA writes it
  * (another MFC's included). The MFC's own transfers do not lose it, nor does what writes the
  * line at another address (an alias, a space the memory is shared with). The page of the
@@ -84,6 +96,7 @@ typedef enum uam_spu_mfc_error {
     UAM_SPU_MFC_BAD_LSA,       /* the local store address for the size, or a list's address */
     UAM_SPU_MFC_BAD_EA,        /* the effective address's low 4 bits are not the local one's */
     UAM_SPU_MFC_NO_STORAGE,    /* nothing at the effective address that takes the transfer */
+    UAM_SPU_MFC_NO_TRANSLATION,   /* a miss at the port end "map" */
 } uam_spu_mfc_error;
 
 /* A command. For a list, ea's high half and, once it is under way, where it has got to:
@@ -102,6 +115,10 @@ typedef struct uam_spu_mfc_fault {
     uam_spu_mfc_error   error;     /* UAM_SPU_MFC_OK: none, and the rest is zeros */
     bool                proxy;     /* the queue the command is in */
     uam_spu_mfc_command command;
+    /* of UAM_SPU_MFC_NO_TRANSLATION, else zeros */
+    uint64_t            addr;      /* the effective address that missed */
+    bool                write;     /* the command would have written there */
+    uint32_t            code;      /* the answerer's (0: its answer divided a line) */
 } uam_spu_mfc_fault;
 
 /* The controller, placed in m; NULL with an error line (also for a config that is not one). */

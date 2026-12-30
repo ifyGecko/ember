@@ -19,6 +19,16 @@
  *   - a RISC-V hart's lr/sc against a proxy command that completes between them
  *   - code: the SPU's and the other hart's, written by a get and a put
  *   - snapshots cut at every instruction and tick of a program, into the other backend
+ *
+ * All of it once more with the port end "map" joined to one that answers with the address
+ * itself, a page at a time. Then, through a table of pages (tests/boards/iomap.c):
+ *
+ *   - misses at the first, a middle and the last page of a transfer, in a list, on each atomic
+ *     command and on sdcrz: where, that nothing moved, what they hold up, and the ways on
+ *   - a reservation held where the line lies: aliases, stores there, a page moved in between
+ *   - a mapping changed between a command and its completion, which counts as it is then
+ *   - a line in two answers, and an answer that breaks the port's contract
+ *   - snapshots while the error stands
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,9 +38,12 @@
 #include "test_machine.h"
 #include "uam/clock.h"
 #include "uam/dev/spu_mfc.h"
+#include "uam/dma_map.h"
 #include "uam/isa/riscv.h"
 #include "uam/isa/spu.h"
 #include "uam/snapshot.h"
+
+#include "../boards/iomap.h"
 
 static int n_checks, n_failed;
 
@@ -63,6 +76,7 @@ enum { PUT = 0x20, GET = 0x40, B = 1, F = 2, L = 4, S = 8, R = 0x10, SNDSIG = 0x
        PUTLLUC = 0xB0, PUTQLLUC = 0xB8, BARRIER = 0xC0, EIEIO = 0xC8, SYNC = 0xCC, SDCRZ = 0x89 };
 
 static bool jit;   /* the backend under test */
+static enum { MAP_OPEN, MAP_SAME, MAP_TABLE } map;   /* what "map" is joined to */
 
 /* ---- a device in main storage, and the notices --------------------------------------------- */
 
@@ -76,7 +90,7 @@ typedef struct regs {
     uam_device *purge;             /* a write at 0x88 purges this one */
 } regs;
 
-static struct { unsigned error, proxy, start; uint64_t last_error, tags, last_start; uam_device *restart; } told;
+static struct { unsigned error, proxy, start; uint64_t last_error, tags, last_start; uam_device *restart, *mend; } told;
 
 static uam_status regs_read(uam_device *d, uint64_t off, unsigned size, uint64_t *v)
 {
@@ -108,15 +122,31 @@ static const uam_device_ops regs_ops = {
 
 static void on_error(void *ctx, uint64_t arg)
 {
-    (void)ctx;
     told.error++;
     told.last_error = arg;
     if (told.restart)
         uam_spu_mfc_restart(told.restart, true);
+    if (told.mend) {   /* the page that missed, at the frame of its own number, and on */
+        const uam_spu_mfc_fault f = uam_spu_mfc_fault_of((uam_device *)ctx);
+        test_iomap_set(told.mend, f.addr, f.addr & 0xF000, f.write ? TEST_IOMAP_WRITE : TEST_IOMAP_READ);
+        uam_spu_mfc_restart((uam_device *)ctx, false);
+    }
 }
 static void on_proxy(void *ctx, uint64_t arg) { (void)ctx; told.proxy++; told.tags = told.tags << 8 | arg; }
 static void on_start(void *ctx, uint64_t arg) { (void)ctx; told.start++; told.last_start = arg; }
 static const uam_port_notify_ops told_ops[3] = { { on_error }, { on_proxy }, { on_start } };
+
+/* An address is its own translation, in pages of self.page bytes. */
+static struct { uint32_t page, asks, bad; } self;
+static bool map_same(void *ctx, const uam_dma_ask *ask, uam_dma_answer *out)
+{
+    (void)ctx;
+    self.asks++;
+    const uint32_t room = self.page - (uint32_t)(ask->addr & (self.page - 1));
+    *out = (uam_dma_answer){ .paddr = ask->addr, .len = self.asks == self.bad ? 0 : ask->len < room ? ask->len : room };
+    return true;
+}
+static const uam_port_dma_map_ops map_same_ops = { map_same };
 
 /* ---- machines --------------------------------------------------------------------------------- */
 
@@ -125,6 +155,7 @@ typedef struct rig {
     uam_space   *main;
     uam_device  *mfc;
     regs        *r;
+    uam_device  *iomap;
 } rig;
 
 static uam_hart *spu(const rig *t) { return uam_machine_hart(t->m, 0); }
@@ -154,7 +185,7 @@ static rig rig_on(bool on_jit, const uam_spu_mfc_config *cfg, bool riscv)
     if (!(t.mfc = uam_spu_mfc_create(t.m, "mfc", &c)))
         exit(1);
     uam_brick *n = tm_receiver(t.m, "told", NULL, NULL, 0);
-    uam_port_offer_notify(n, "error", &told_ops[0], NULL);
+    uam_port_offer_notify(n, "error", &told_ops[0], t.mfc);
     uam_port_offer_notify(n, "proxy", &told_ops[1], NULL);
     uam_port_offer_notify(n, "start", &told_ops[2], NULL);
     CHECK(uam_port_join_named(t.m, "hart0:mfc", "mfc:mfc") == UAM_OK
@@ -162,6 +193,11 @@ static rig rig_on(bool on_jit, const uam_spu_mfc_config *cfg, bool riscv)
           && uam_port_join_named(t.m, "mfc:error", "told:error") == UAM_OK
           && uam_port_join_named(t.m, "mfc:proxy", "told:proxy") == UAM_OK
           && uam_port_join_named(t.m, "mfc:start", "told:start") == UAM_OK, "join");
+    uam_port_offer_dma_map(n, "same", &map_same_ops, NULL);
+    CHECK((t.iomap = test_iomap_create(t.m, "iomap")) != NULL, "the table");
+    if (map != MAP_OPEN)
+        CHECK(uam_port_join_named(t.m, "mfc:map", map == MAP_SAME ? "told:same" : "iomap:dma-map") == UAM_OK, "join");
+    self.page = 0x1000, self.asks = self.bad = 0;
     if (riscv) {
         uam_hart *h = uam_machine_add_hart(t.m, "hart1", &uam_isa_rv32);
         CHECK(h && uam_hart_set_space(h, t.main) == UAM_OK, "the other hart");
@@ -1004,6 +1040,361 @@ static void test_snapshots(void)
     tm_free(o.m);
 }
 
+/* ---- translated addresses ------------------------------------------------------------------------------------------- */
+
+#define VA UINT64_C(0x7F0000040000)   /* page i of it at frame FRAME(i) */
+#define FRAME(i) (0x4000u + ((i) * 3 % 8 << 12))
+
+static void page_in(const rig *t, unsigned i, unsigned how)
+{
+    CHECK(test_iomap_set(t->iomap, VA + 0x1000 * i, FRAME(i), how), "a page");
+}
+static uint64_t lies(uint64_t ea) { return FRAME((ea - VA) >> 12) + (ea & 0xFFF); }
+/* [ea, ea + n), through its pages, is the pattern of `seed` */
+static bool there(const rig *t, uint64_t ea, uint32_t n, unsigned seed_)
+{
+    bool all = true;
+    for (uint32_t i = 0; i < n; i++)
+        all &= byte(t->main, lies(ea + i)) == pat(seed_, i);
+    return all;
+}
+static void put_there(const rig *t, uint64_t ea, uint32_t n, unsigned seed_)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t b = pat(seed_, i);
+        uam_space_load_bytes(t->main, lies(ea + i), &b, 1);
+    }
+}
+/* The error is a miss there, told of n times by now. */
+static void missed(const rig *t, uint64_t ea, bool write, uint32_t code, unsigned n, const char *what)
+{
+    const uam_spu_mfc_fault f = fault(t);
+    CHECK(f.error == UAM_SPU_MFC_NO_TRANSLATION && told.error == n && told.last_error == UAM_SPU_MFC_NO_TRANSLATION,
+          "%s: %s, %u times", what, uam_spu_mfc_error_name(f.error), told.error);
+    CHECK(f.addr == ea && f.write == write && f.code == code, "%s: a %s of 0x%llx, code %u", what,
+          f.write ? "write" : "read", (unsigned long long)f.addr, f.code);
+}
+
+static void test_misses(void)
+{
+    /* 16 KiB from the middle of a page: five pages */
+    static const unsigned holes[] = { 0, 2, 4 };
+    for (unsigned c = 0; c < 24; c++) {
+        const bool put = c & 1, proxy = c & 2, drop = c & 4;
+        const unsigned hole = holes[c / 8];
+        const uint64_t ea = VA + 0x800;
+        rig t = rig_new(NULL);
+        put_there(&t, ea, 0x4000, 1);
+        fill(ls(&t), 0x8000, 0x4000, 2);
+        for (unsigned i = 0; i < 5; i++)
+            if (i != hole)
+                page_in(&t, i, put ? TEST_IOMAP_WRITE : TEST_IOMAP_READ);
+        const uam_spu_mfc_command q = { .opcode = put ? PUT : GET, .tag = 3, .size = 0x4000, .lsa = 0x8000, .ea = ea };
+        if (proxy)
+            CHECK(uam_spu_mfc_proxy(t.mfc, &q), "room");
+        else
+            cmd(&t, q.opcode, 3, 0x8000, ea, 0x4000);
+        const uint64_t at = hole ? VA + 0x1000 * hole : ea;
+        missed(&t, at, put, TEST_IOMAP_NONE, 1, "a transfer");
+        CHECK(fault(&t).proxy == proxy && fault(&t).command.ea == ea && fault(&t).command.size == 0x4000, "the command");
+        CHECK(there(&t, ea, 0x4000, 1) && holds(ls(&t), 0x8000, 0x4000, 2), "nothing moved");
+        cmd(&t, GET, 4, 0x2000, VA + 0x1000 * (hole ? 0 : 1), 16);
+        EQ(tags(&t, 0x10), 0, "the next waits");
+        uam_spu_mfc_restart(t.mfc, false);
+        missed(&t, at, put, TEST_IOMAP_NONE, 2, "again");
+        if (!drop)
+            page_in(&t, hole, put ? TEST_IOMAP_WRITE : TEST_IOMAP_READ);
+        uam_spu_mfc_restart(t.mfc, drop);
+        const uam_spu_mfc_fault f = fault(&t);
+        CHECK(!f.error && !f.addr && !f.write && !f.code && told.error == 2, "and on");
+        CHECK(tags(&t, 0x18) == 0x18 && !uam_spu_mfc_proxy_tags(t.mfc) && told.proxy == proxy, "both done");
+        CHECK(there(&t, ea, 0x4000, put && !drop ? 2 : 1) && holds(ls(&t), 0x8000, 0x4000, put || drop ? 2 : 1), "moved");
+        tm_free(t.m);
+    }
+}
+
+/* Small ones, a device, what asks nothing, sdcrz, and an error's other ends. */
+static void test_map_small(void)
+{
+    rig t = rig_new(NULL);
+    page_in(&t, 0, TEST_IOMAP_READ);
+    CHECK(test_iomap_set(t.iomap, VA + 0x9000, REGS, TEST_IOMAP_WRITE), "the device's page");
+    put_there(&t, VA + 0x40, 16, 3);
+    cmd(&t, GET, 0, 0x1000, VA + 0x40, 16);
+    CHECK(holds(ls(&t), 0x1000, 16, 3), "read");
+    cmd(&t, PUT, 0, 0x1004, VA + 0x44, 4);
+    missed(&t, VA + 0x44, true, TEST_IOMAP_READ_ONLY, 1, "read only");
+    page_in(&t, 0, TEST_IOMAP_WRITE);
+    uam_spu_mfc_restart(t.mfc, false);
+    EQ(fault(&t).error, UAM_SPU_MFC_OK, "written");
+    ls_word(&t, 0x2004, 0xCAFEF00D);
+    cmd(&t, SNDSIG, 1, 0x2004, VA + 0x9014, 4);
+    CHECK(t.r->n == 1 && t.r->off == 0x14 && t.r->val == 0xCAFEF00D && t.r->write && t.r->size == 4, "a device");
+    cmd(&t, GET, 1, 0x2010, VA + 0x9010, 16);
+    EQ(fault(&t).error, UAM_SPU_MFC_NO_STORAGE, "translated, but too much for it");
+    CHECK(!fault(&t).addr && !fault(&t).code, "which is no miss");
+    uam_spu_mfc_restart(t.mfc, true);
+    /* the checks of Table 7-6 come first; nothing is asked for what moves nothing */
+    cmd(&t, GET, 1, 0x1000, VA + 0x5004, 16);
+    EQ(fault(&t).error, UAM_SPU_MFC_BAD_EA, "the alignment");
+    uam_spu_mfc_restart(t.mfc, true);
+    told.error = 0;
+    static const uint8_t none[] = { GET, PUT, SDCRZ, 0x80, 0x81, 0x8D, 0x8F, BARRIER, EIEIO, SYNC };
+    for (unsigned i = 0; i < sizeof(none); i++)
+        cmd(&t, none[i], 1, 0x1000, VA + 0x5000, 0);
+    cmd(&t, 0x80, 1, 0, VA + 0x5000, 128);
+    EQ(told.error, 0, "nothing missed");
+
+    /* sdcrz, the second of whose blocks is in another page */
+    put_there(&t, VA + 0xF80, 0x100, 4);
+    cmd(&t, SDCRZ, 1, 0, VA + 0xFFF, 2);
+    missed(&t, VA + 0x1000, true, TEST_IOMAP_NONE, 1, "sdcrz");
+    CHECK(there(&t, VA + 0xF80, 0x100, 4), "neither block");
+    page_in(&t, 1, TEST_IOMAP_WRITE);
+    uam_spu_mfc_restart(t.mfc, false);
+    bool zeros = true;
+    for (uint32_t i = 0; i < 0x100; i++)
+        zeros &= byte(t.main, lies(VA + 0xF80 + i)) == 0;
+    CHECK(zeros && !fault(&t).error, "both");
+
+    /* mended inside the notice; a purge; a reset */
+    told.mend = t.iomap;
+    told.error = 0;
+    fill(t.main, 0x4FF0, 0x20, 5);
+    cmd(&t, GET, 2, 0x5000, UINT64_C(0x900004FF0), 0x20);
+    CHECK(told.error == 2 && holds(ls(&t), 0x5000, 0x20, 5) && tags(&t, 4) == 4, "two pages, each mended when told");
+    told.mend = NULL;
+    cmd(&t, GET, 2, 0x5000, VA + 0x7000, 0x20);
+    CHECK(fault(&t).error == UAM_SPU_MFC_NO_TRANSLATION, "a miss");
+    uam_spu_mfc_purge(t.mfc);
+    CHECK(!fault(&t).error && !fault(&t).addr && tags(&t, 4) == 4, "purged");
+    cmd(&t, GET, 2, 0x5000, VA + 0x7000, 0x20);
+    CHECK(uam_machine_reset(t.m, CODE) == UAM_OK && !fault(&t).error && cnt(&t, CMD) == 16, "reset");
+    tm_free(t.m);
+}
+
+static void test_map_lists(void)
+{
+    rig t = rig_new(NULL);
+    CHECK(test_iomap_set(t.iomap, VA + 0x9000, REGS, TEST_IOMAP_WRITE), "the device's page");
+    page_in(&t, 0, TEST_IOMAP_WRITE);
+    fill(ls(&t), 0x4000, 0x100, 2);
+    put_there(&t, VA + 0xFF0, 0x20, 1);
+    element(&t, 0x3000, 4, (uint32_t)VA + 0x9000);
+    element(&t, 0x3008, 0x20, (uint32_t)VA + 0xFF0);
+    element(&t, 0x3010, 4, (uint32_t)VA + 0x9008);
+    cmd(&t, PUT | L, 5, 0x4000, (VA & ~UINT64_C(0xFFFFFFFF)) | 0x3000, 24);
+    missed(&t, VA + 0x1000, true, TEST_IOMAP_NONE, 1, "the second element");
+    const uam_spu_mfc_fault f = fault(&t);
+    CHECK(f.command.list == 0x3008 && f.command.size == 16 && f.command.lsa == 0x4010, "its place");
+    CHECK(t.r->n == 1 && t.r->off == 0 && there(&t, VA + 0xFF0, 0x20, 1), "the first is done, of the second nothing");
+    uam_spu_mfc_restart(t.mfc, false);
+    CHECK(t.r->n == 1 && told.error == 2, "not repeated");
+    page_in(&t, 1, TEST_IOMAP_WRITE);
+    uam_spu_mfc_restart(t.mfc, false);
+    CHECK(!fault(&t).error && tags(&t, 32) == 32 && t.r->n == 2 && t.r->off == 8, "each element once");
+    for (uint32_t i = 0; i < 0x20; i++)
+        CHECK(byte(t.main, lies(VA + 0xFF0 + i)) == pat(2, 0x10 + i), "byte 0x%x", i);
+    tm_free(t.m);
+}
+
+static void test_map_atomics(void)
+{
+    rig t = rig_new(NULL);
+    const uint64_t line = VA + 0x2100;
+    put_there(&t, line, 0x80, 1);
+    wr(&t, 1, UAM_SPU_EVENT_LR);
+    cmd(&t, PUTLLC, 0, 0x4000, line, 0);
+    CHECK(rd(&t, ATOMIC) == 1 && !told.error, "no reservation: nothing is asked");
+    cmd(&t, GETLLAR, 0, 0x4000, line + 9, 0);
+    missed(&t, line, false, TEST_IOMAP_NONE, 1, "getllar");
+    EQ(cnt(&t, ATOMIC), 0, "not done");
+    page_in(&t, 2, TEST_IOMAP_READ);
+    uam_spu_mfc_restart(t.mfc, false);
+    CHECK(rd(&t, ATOMIC) == 4 && holds(ls(&t), 0x4000, 0x80, 1), "now");
+    fill(ls(&t), 0x4000, 0x80, 2);
+    cmd(&t, PUTLLC, 0, 0x4000, line, 0);
+    missed(&t, line, true, TEST_IOMAP_READ_ONLY, 2, "putllc");
+    CHECK(there(&t, line, 0x80, 1) && !cnt(&t, 0), "nothing written, nothing lost");
+    page_in(&t, 2, TEST_IOMAP_WRITE);
+    uam_spu_mfc_restart(t.mfc, false);
+    CHECK(rd(&t, ATOMIC) == 0 && there(&t, line, 0x80, 2), "the reservation outlived the error");
+    static const uint8_t puts[] = { PUTLLUC, PUTQLLUC };
+    for (unsigned i = 0; i < 2; i++) {
+        put_there(&t, VA + 0x3000 + 0x1000 * i, 0x80, 3);
+        cmd(&t, puts[i], 6, 0x4000, VA + 0x3000 + 0x1000 * i, 0);
+        missed(&t, VA + 0x3000 + 0x1000 * i, true, TEST_IOMAP_NONE, 3 + i, "a put");
+        CHECK(there(&t, VA + 0x3000 + 0x1000 * i, 0x80, 3), "nothing written");
+        page_in(&t, 3 + i, TEST_IOMAP_WRITE);
+        uam_spu_mfc_restart(t.mfc, false);
+        CHECK(there(&t, VA + 0x3000 + 0x1000 * i, 0x80, 2) && !fault(&t).error, "now");
+        if (!i)
+            EQ(rd(&t, ATOMIC), 2, "putlluc");
+    }
+
+    /* the reservation is of the line where it lies */
+    const uint64_t alias = UINT64_C(0x5000), other = VA + 0x5100;
+    CHECK(test_iomap_set(t.iomap, alias, FRAME(2), TEST_IOMAP_WRITE), "a second address of it");
+    page_in(&t, 5, TEST_IOMAP_WRITE);
+    for (unsigned how = 0; how < 8; how++) {
+        unsigned fails = 0;
+        bool lost = false;
+        uint64_t to = line;
+        put_there(&t, line, 0x80, 1);
+        put_there(&t, other, 0x80, 1);
+        fill(ls(&t), 0x4000, 0x80, 7);
+        wr(&t, 2, UINT32_MAX);
+        cmd(&t, GETLLAR, 0, 0x4800, line, 0);
+        rd(&t, ATOMIC);
+        switch (how) {
+        case 0: break;
+        case 1: to = alias + 0x100; break;
+        case 2: lost = true, fails = 1; uam_space_write(t.main, lies(line) + 4, 4, UAM_ACC_LE, 1); break;
+        case 3: lost = true, fails = 1; uam_space_dma_write(t.main, &t.r->dev, lies(line), (uint8_t[1]){ 0 }, 1); break;
+        case 4: uam_space_write(t.main, line & 0xFFFF, 4, UAM_ACC_LE, 1); break;   /* its number, elsewhere */
+        case 5: fails = 1; test_iomap_set(t.iomap, line, FRAME(5), TEST_IOMAP_WRITE); break;   /* moved */
+        case 6:                                                     /* and back */
+            test_iomap_set(t.iomap, line, FRAME(5), TEST_IOMAP_WRITE);
+            page_in(&t, 2, TEST_IOMAP_WRITE);
+            break;
+        default: fails = 1; to = other; break;
+        }
+        CHECK(cnt(&t, 0) == lost, "case %u: the event", how);
+        if (lost)
+            EQ(rd(&t, 0), UAM_SPU_EVENT_LR, "is LR");
+        cmd(&t, PUTLLC, 0, 0x4000, to, 0);
+        EQ(rd(&t, ATOMIC), fails, "putllc");
+        CHECK(holds(t.main, lies(line), 0x80, 7) == !fails, "case %u: the line", how);
+        CHECK(there(&t, other, 0x80, 1), "case %u: the other line", how);
+        CHECK(!fault(&t).error, "case %u: no error", how);
+        page_in(&t, 2, TEST_IOMAP_WRITE);
+    }
+    /* lost while a putllc stands refused: it fails, and asks nothing more */
+    cmd(&t, GETLLAR, 0, 0x4800, line, 0);
+    rd(&t, ATOMIC);
+    page_in(&t, 2, TEST_IOMAP_OUT);
+    cmd(&t, PUTLLC, 0, 0x4000, line, 0);
+    CHECK(fault(&t).error == UAM_SPU_MFC_NO_TRANSLATION && !cnt(&t, ATOMIC), "refused");
+    uam_space_write(t.main, lies(line), 4, UAM_ACC_LE, 1);
+    uam_spu_mfc_restart(t.mfc, false);
+    CHECK(!fault(&t).error && rd(&t, ATOMIC) == 1, "failed");
+    tm_free(t.m);
+}
+
+/* A mapping counts as it is when the command is done. */
+static void test_map_late(void)
+{
+    const uam_spu_mfc_config slow = { .delay = 40 };
+    rig t = rig_new(&slow);
+    fill(t.main, 0x8000, 16, 1);
+    fill(t.main, 0x9000, 16, 2);
+    test_iomap_set(t.iomap, VA, 0x8000, TEST_IOMAP_READ);
+    cmd(&t, GET, 0, 0x4000, VA, 16);
+    wait_ticks(&t, 20);
+    test_iomap_set(t.iomap, VA, 0x9000, TEST_IOMAP_READ);
+    wait_ticks(&t, 21);
+    CHECK(holds(ls(&t), 0x4000, 16, 2), "the later one");
+    cmd(&t, GET, 0, 0x4000, VA, 16);
+    cmd(&t, GET, 1, 0x5000, VA + 0x3000, 16);     /* not there when it is given */
+    wait_ticks(&t, 20);
+    CHECK(!told.error, "nothing is asked before");
+    test_iomap_set(t.iomap, VA, 0, TEST_IOMAP_OUT);
+    test_iomap_set(t.iomap, VA + 0x3000, 0x9000, TEST_IOMAP_READ);
+    wait_ticks(&t, 30);
+    missed(&t, VA, false, TEST_IOMAP_NONE, 1, "taken out meanwhile");
+    test_iomap_set(t.iomap, VA, 0x8000, TEST_IOMAP_READ);
+    uam_spu_mfc_restart(t.mfc, false);
+    CHECK(holds(ls(&t), 0x4000, 16, 1) && holds(ls(&t), 0x5000, 16, 2) && !fault(&t).error, "both");
+    tm_free(t.m);
+}
+
+/* A line lies in one answer; an answer of nothing stops the run. */
+static void test_map_answers(void)
+{
+    rig t = rig_new(NULL);
+    self.page = 64;
+    fill(t.main, 0x1000, 0x200, 1);
+    cmd(&t, GET, 0, 0x4010, 0x1030, 16);
+    CHECK(!fault(&t).error && byte(ls(&t), 0x4010) == pat(1, 0x30), "less than a line");
+    static const struct { uint8_t op; uint32_t ea, size, at; } c[] = {
+        { GET, 0x1000, 0x80, 0x1040 }, { PUT, 0x1030, 0x20, 0x1040 }, { GETLLAR, 0x1000, 0, 0x1040 },
+        { PUTLLUC, 0x1080, 0, 0x10C0 }, { PUTQLLUC, 0x1080, 0, 0x10C0 }, { SDCRZ, 0x1101, 1, 0x1140 },
+    };
+    for (unsigned i = 0; i < 6; i++) {
+        const uint32_t ea = c[i].ea;
+        cmd(&t, c[i].op, 0, 0x4000 + (ea & 15), ea, c[i].size);
+        missed(&t, c[i].at, c[i].op != GET && c[i].op != GETLLAR, 0, i + 1, "a line divided");
+        uam_spu_mfc_restart(t.mfc, true);
+    }
+    CHECK(holds(t.main, 0x1000, 0x200, 1), "nothing written");
+    self.page = 128;
+    cmd(&t, GET, 0, 0x4000, 0x1000, 0x200);
+    CHECK(holds(ls(&t), 0x4000, 0x200, 1) && !fault(&t).error, "pages of a line");
+    /* an answer of no bytes */
+    fprintf(stderr, "test_spu_mfc: a refused answer follows\n");
+    self.bad = self.asks + 1;
+    ls_word(&t, CODE, spu_ila(3, 0x1000)), ls_word(&t, CODE + 4, spu_wrch(3, EAL)), ls_word(&t, CODE + 8, spu_ila(3, 16));
+    ls_word(&t, CODE + 12, spu_wrch(3, SIZE)), ls_word(&t, CODE + 16, spu_ila(3, GET)), ls_word(&t, CODE + 20, spu_wrch(3, CMD));
+    ls_word(&t, CODE + 24, spu_br(0));
+    uam_hart_set_pc(spu(&t), CODE);
+    EQ(uam_machine_run(t.m, 100), UAM_STOP_ERROR, "the run stops");
+    EQ(uam_hart_pc(spu(&t)), CODE + 24, "behind the command");
+    EQ(fault(&t).error, UAM_SPU_MFC_NO_TRANSLATION, "which stands refused");
+    uam_spu_mfc_restart(t.mfc, false);
+    CHECK(!fault(&t).error && holds(ls(&t), 0, 16, 1), "and can be done");
+    tm_free(t.m);
+}
+
+static void test_map_snapshots(void)
+{
+    static const uam_spu_mfc_config slow = { .delay = 9 };
+    rig t = rig_on(jit, &slow, false), o = rig_on(!jit, &slow, false);
+    page_in(&t, 0, TEST_IOMAP_WRITE);
+    put_there(&t, VA + 0xFC0, 0x80, 3);
+    fill(ls(&t), 0x4000, 0x200, 4);
+    element(&t, 0x3000, 0x10, (uint32_t)VA + 0x100);
+    element(&t, 0x3008, 0x80, (uint32_t)VA + 0xFC0);
+    cmd(&t, PUT | L, 5, 0x4000, (VA & ~UINT64_C(0xFFFFFFFF)) | 0x3000, 16);
+    cmd(&t, GET, 6, 0x5000, VA + 0xFC0, 0x80);
+    const uint64_t before = digest(t.m);
+    uam_snapshot *early = NULL, *s = NULL;
+    CHECK(uam_snapshot_take(t.m, &early) == UAM_OK, "take");
+    wait_ticks(&t, 20);
+    missed(&t, VA + 0x1000, true, TEST_IOMAP_NONE, 1, "a list");
+    CHECK(uam_snapshot_take(t.m, &s) == UAM_OK, "take");
+    const uint64_t standing = digest(t.m);
+    uint64_t end[2];
+    for (unsigned k = 0; k < 2; k++) {
+        const rig *x = k ? &o : &t;
+        if (k) {
+            /* the machine it goes into stands at a miss of its own */
+            cmd(&o, GET, 1, 0x100, 0x12340, 16);
+            wait_ticks(&o, 20);
+            CHECK(uam_snapshot_restore(o.m, s) == UAM_OK, "restore");
+            told.error = 1;
+            missed(&o, VA + 0x1000, true, TEST_IOMAP_NONE, 1, "restored");
+            CHECK(fault(&o).command.list == 0x3008, "its place");
+            EQ(digest(o.m), standing, "and taken again the same");
+        }
+        page_in(x, 1, TEST_IOMAP_WRITE);
+        uam_spu_mfc_restart(x->mfc, false);
+        CHECK(!fault(x).error && tags(x, 0x60) == 0x60, "both done");
+        for (uint32_t i = 0; i < 0x80; i++)
+            CHECK(byte(x->main, lies(VA + 0xFC0 + i)) == pat(4, 0x10 + i) && byte(ls(x), 0x5000 + i) == pat(4, 0x10 + i),
+                  "byte 0x%x", i);
+        end[k] = digest(x->m);
+    }
+    EQ(end[1], end[0], "the same end");
+    /* into one that stands at a miss, a state with none */
+    CHECK(uam_snapshot_restore(t.m, s) == UAM_OK && uam_snapshot_restore(t.m, early) == UAM_OK, "back");
+    CHECK(!fault(&t).error && !fault(&t).addr, "no error");
+    EQ(digest(t.m), before, "as it was");
+    uam_snapshot_free(s);
+    uam_snapshot_free(early);
+    tm_free(t.m);
+    tm_free(o.m);
+}
+
 static void test_refusals(void)
 {
     fprintf(stderr, "test_spu_mfc: five refusals follow\n");
@@ -1022,8 +1413,9 @@ static void test_refusals(void)
 
 int main(void)
 {
-    for (unsigned b = 0; b < 2; b++) {
-        jit = b;
+    for (unsigned b = 0; b < 4; b++) {
+        jit = b & 1;
+        map = b & 2 ? MAP_SAME : MAP_OPEN;
         test_opcodes();
         test_transfers();
         test_errors();
@@ -1037,7 +1429,22 @@ int main(void)
         test_code();
         test_snapshots();
         test_refusals();
-        printf("test_spu_mfc: %s done, %d checks, %d failed\n", b ? "jit" : "interpreter", n_checks, n_failed);
+        CHECK(map == MAP_SAME || !self.asks, "nobody is asked");
+        printf("test_spu_mfc: %s%s done, %d checks, %d failed\n", jit ? "jit" : "interpreter", map ? ", joined" : "",
+               n_checks, n_failed);
+    }
+    for (unsigned b = 0; b < 2; b++) {
+        jit = b;
+        map = MAP_TABLE;
+        test_misses();
+        test_map_small();
+        test_map_lists();
+        test_map_atomics();
+        test_map_late();
+        test_map_snapshots();
+        map = MAP_SAME;
+        test_map_answers();
+        printf("test_spu_mfc: %s, translated, done, %d checks, %d failed\n", jit ? "jit" : "interpreter", n_checks, n_failed);
     }
     return n_failed != 0;
 }

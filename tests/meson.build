@@ -206,7 +206,7 @@ uam_test_run = executable('uam-test-run',
   'boards/uam-test-run.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
   'boards/m6502_test.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c',
   'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
-  'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c',
+  'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/iomap.c', 'boards/ppc64_spu_test.c',
   dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
@@ -241,7 +241,7 @@ endforeach
 # single precision against exact arithmetic, unit/spu_fp_model.h; the estimates over every
 # operand, which takes some ten seconds: build/tests/test_spu_fp --all
 foreach n : ['spu_decode', 'spu', 'spu_fp', 'spu_chan', 'spu_mfc']
-  exe = executable('test_' + n, 'unit/test_' + n + '.c',
+  exe = executable('test_' + n, ['unit/test_' + n + '.c'] + (n == 'spu_mfc' ? ['boards/iomap.c'] : []),
     include_directories: include_directories('../isa/spu'), dependencies: core_dep)
   test(n, exe, suite: 'unit', kwargs: std)
   if n == 'spu'   # its V ops as calls, and on the least a host has
@@ -1629,7 +1629,19 @@ if have_spu
     runs += [['spu', 'mfcsmp-q' + q, uam_test_run, ['-b', 'spu-mfc-test', '--quantum', q] + mfc_late + mfc_four,
       fw_spu['mfcsmp.elf'], both]]
   endforeach
+  # The same controller, its addresses translated by a table of pages the guest mends as it
+  # misses (-o map=1, boards/iomap.c, uam/dma_map.h).
+  mfc_map = ['-o', 'map=1']
+  runs += [
+    ['spu', 'maptest', uam_test_run, ['-b', 'spu-mfc-test', '--stats'] + mfc_map, fw_spu['maptest.elf'], both],
+    ['spu', 'maptest-late', uam_test_run, ['-b', 'spu-mfc-test', '--stats', '-o', 'queue=2'] + mfc_map + mfc_late,
+     fw_spu['maptest.elf'], both],
+  ]
+  test('restore-repeat-map', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run, fw_spu['maptest.elf'],
+    'sym:work', '-b', 'spu-mfc-test'] + mfc_map + mfc_late + ['--fuzz-input', 'mem:0x3ff00,max=4'],
+    suite: ['fuzz', 'map'], kwargs: std)
   snapshots += [
+    ['spu-maptest', uam_test_run, 'spu-mfc-test', fw_spu['maptest.elf'], ['1500', '5000', '9001', '--'] + mfc_map + mfc_late],
     ['spu-mfctest', uam_test_run, 'spu-mfc-test', fw_spu['mfctest.elf'], ['1500', '3170', '3290', '3400', '--'] + mfc_late],
     ['spu-mfcsmp', uam_test_run, 'spu-mfc-test', fw_spu['mfcsmp.elf'],
      ['2000', '20001', '40000', '--'] + mfc_four + mfc_late + ['--quantum', '97']],
@@ -2010,7 +2022,7 @@ custom_target('identity-list', output: 'identity.list',
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
 test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
   'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
-  'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c',
+  'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/iomap.c', 'boards/ppc64_spu_test.c',
   dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
 # digest, on every backend and host. A change that moves the rounds' interleaving moves it
@@ -2298,7 +2310,7 @@ endforeach
 # as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c). Not
 # where calls are answered: the handler charges cycles, which the instruction clock does not
 # count (uam/calls.h).
-test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c',
+test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c', 'boards/iomap.c', 'boards/ppc64_spu_test.c',
   'boards/heap_hooks.c', 'boards/tone.c',
   'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
   dependencies: core_dep)

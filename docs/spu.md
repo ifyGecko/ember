@@ -96,8 +96,17 @@ It has every command of the CBEA's chapter 7 and the channels of 9.1 to 9.4 and 
 command completes inside the `wrch` that gives it, or with `.delay` that many ticks later, at
 one tick, in the order given where the CBEA lets it. `getllar`, `putllc` and `putlluc` always
 complete inside the `wrch`: other harts run before it or after it, which makes them atomic.
-`tests/boards/spu_mfc_test.c` is a board with it, `tests/firmware-spu/mfctest.s` and
-`mfcsmp.s` its programs.
+`tests/boards/spu_mfc_test.c` is a board with it, `tests/firmware-spu/mfctest.s`, `mfcsmp.s`
+and `maptest.s` its programs.
+
+**Translation.** An effective address is an address of main storage unless the port end `map`
+is joined. Then the controller asks whoever offers `dma-map` (`uam/dma_map.h`: a board's device,
+in one function) where each piece of a command lies, when it is done and before a byte of it
+moves; a mapping changed before then counts. A 128-byte line lies in one page. A miss is an
+error as below, `UAM_SPU_MFC_NO_TRANSLATION`, with the address, whether it was a write and the
+answerer's code in `uam_spu_mfc_fault_of`: nothing of that piece has moved, a list keeps its
+place, and `uam_spu_mfc_restart` goes on once the map is mended. `spu-mfc-test -o map=1` is an
+example: a table of pages (`tests/boards/iomap.c`) that `maptest.s` mends from its interrupt.
 
 **Errors.** A command that Table 7-6 refuses stops both queues, and calls the port end
 `error`; `uam_spu_mfc_fault_of` has the command, `uam_spu_mfc_restart` tries it again or drops
@@ -105,7 +114,9 @@ it. With nobody at `error` a warning is logged and the SPU waits for its tag for
 ends a run as a deadlock (exit 125).
 
 **Reservations.** A `getllar` reservation is lost when a hart stores to the line or another
-device's DMA writes it, and raises the event. A main processor's load-reserved is broken by a
+device's DMA writes it, and raises the event. With `map` joined it is of the line where it lies
+in main storage: a store there through any address loses it, and a `putllc` whose address lies
+elsewhere by then fails. A main processor's load-reserved is broken by a
 put (`uam_space_break_reservations`, `uam/space.h`, which any device that writes memory from a
 timer may call).
 
@@ -195,8 +206,8 @@ processor, every interrupt, stop, restart and single steps. What to know for suc
 
 ## Not modelled
 
-Address translation for the MFC (an effective address is an address of its main storage), the
-registers of CBEA 8 and of its privileged chapters, transfers that overtake each other or take
+The CBEA's own translation for the MFC, segments and page tables (what it has is a port end that
+asks, above), the registers of CBEA 8 and of its privileged chapters, transfers that overtake each other or take
 time by their size, class identifiers, isolation (CBEA 11), instruction timing and the
 pipelines, hints for branches and `sync` as more than no operation (the hart is in order and
 coherent with itself).

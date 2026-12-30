@@ -14,8 +14,10 @@
 
 #include "uam/clock.h"
 #include "uam/dev/spu_mfc.h"
+#include "uam/dma_map.h"
 
-enum { MAX_TRANSFER = 0x4000, LINE = UAM_SPU_MFC_LINE };
+enum { MAX_TRANSFER = 0x4000, LINE = UAM_SPU_MFC_LINE,
+       PIECES = MAX_TRANSFER / LINE + 1 };   /* the most a transfer has: every line its own */
 
 /* channels */
 enum { CH_MSSYNC = 9, CH_RD_TAG_MASK = 12, CH_LSA = 16, CH_EAH, CH_EAL, CH_SIZE, CH_TAG, CH_CMD,
@@ -54,6 +56,7 @@ typedef struct spu_mfc {
     uam_timer           timer;
     uam_spu_port_events_ref events;
     uam_port_notify_ref on_error, on_proxy, on_start;
+    uam_port_dma_map_ref map;
 
     /* the parameter channels: a command takes them */
     uint32_t lsa, eah, eal, size, tag;
@@ -64,8 +67,9 @@ typedef struct spu_mfc {
     mfc_entry q[2 * UAM_SPU_MFC_QUEUE_MAX];
     unsigned  n, n_spu;                  /* commands in q; of them the SPU's */
     uam_spu_mfc_error error;
+    uam_dma_miss miss;                   /* where, while error is UAM_SPU_MFC_NO_TRANSLATION */
 
-    bool     held;                       /* a reservation, of the line at `line` */
+    bool     held;                       /* a reservation, of the line at `line` (of `main`) */
     uint64_t line;
 
     /* not state */
@@ -231,36 +235,62 @@ static uam_spu_mfc_error local_copy(spu_mfc *k, bool store, uint32_t lsa, uint32
     return UAM_SPU_MFC_OK;
 }
 
-/* One access to the device at ea, if one is there. */
-static uam_status device_access(spu_mfc *k, bool store, uint64_t ea, uint32_t n)
+/* One access to the device at a, if one is there. */
+static uam_status device_access(spu_mfc *k, bool store, uint64_t a, uint32_t n)
 {
     uint64_t v = 0;
     if (store) {
         for (uint32_t i = 0; i < n; i++)
             v = v << 8 | k->buf[i];
-        return uam_space_write(k->cfg.main, ea, n, UAM_ACC_BE, v);
+        return uam_space_write(k->cfg.main, a, n, UAM_ACC_BE, v);
     }
-    const uam_status st = uam_space_read(k->cfg.main, ea, n, UAM_ACC_BE, &v);
+    const uam_status st = uam_space_read(k->cfg.main, a, n, UAM_ACC_BE, &v);
     for (uint32_t i = 0; st == UAM_OK && i < n; i++)
         k->buf[i] = (uint8_t)(v >> 8 * (n - 1 - i));
     return st;
 }
 
-/* buf from or to main storage. */
-static uam_spu_mfc_error main_copy(spu_mfc *k, bool store, uint64_t ea, uint32_t n)
+/* p, in buf, from or to main storage at a, an address of it. */
+static inline uam_spu_mfc_error storage_copy(spu_mfc *k, bool store, uint64_t a, uint8_t *p, uint32_t n)
 {
-    const uam_region *r = n <= 8 ? uam_space_find(k->cfg.main, ea) : NULL;
+    const uam_region *r = n <= 8 ? uam_space_find(k->cfg.main, a) : NULL;
     const uam_region_kind at = r ? uam_region_info_of(r).kind : UAM_REGION_MMIO;
     uam_status st = UAM_ERR_FAULT;
     if (n > 8 || at != UAM_REGION_MMIO) {
-        st = store ? uam_space_dma_write(k->cfg.main, &k->dev, ea, k->buf, n)
-                   : uam_space_dma_read(k->cfg.main, &k->dev, ea, k->buf, n);
+        st = store ? uam_space_dma_write(k->cfg.main, &k->dev, a, p, n)
+                   : uam_space_dma_read(k->cfg.main, &k->dev, a, p, n);
         if (store)
-            uam_space_break_reservations(k->cfg.main, ea, n);
+            uam_space_break_reservations(k->cfg.main, a, n);
     }
     if (st != UAM_OK && n <= 8 && at != UAM_REGION_RAM && at != UAM_REGION_ROM)
-        st = device_access(k, store, ea, n);
+        st = device_access(k, store, a, n);
     return st == UAM_OK ? UAM_SPU_MFC_OK : UAM_SPU_MFC_NO_STORAGE;
+}
+
+/* Where [ea, ea + n) lies: all of it, before a byte of it moves. A line is in one piece. */
+static uam_spu_mfc_error translate(spu_mfc *k, bool store, uint64_t ea, uint32_t n, uam_dma_piece *p,
+                                   unsigned max, unsigned *np)
+{
+    const uam_dma_ask ask = { .addr = ea, .len = n, .write = store };
+    return uam_dma_translate(&k->map, &k->dev, &ask, LINE, p, max, np, &k->miss) == UAM_OK
+               ? UAM_SPU_MFC_OK : UAM_SPU_MFC_NO_TRANSLATION;
+}
+
+static __attribute__((noinline)) uam_spu_mfc_error mapped_copy(spu_mfc *k, bool store, uint64_t ea, uint32_t n)
+{
+    uam_dma_piece p[PIECES];
+    unsigned np;
+    uam_spu_mfc_error e = translate(k, store, ea, n, p, PIECES, &np);
+    uint8_t *b = k->buf;
+    for (unsigned i = 0; !e && i < np; b += p[i++].len)
+        e = storage_copy(k, store, p[i].paddr, b, p[i].len);
+    return e;
+}
+
+/* buf from or to effective addresses. */
+static uam_spu_mfc_error main_copy(spu_mfc *k, bool store, uint64_t ea, uint32_t n)
+{
+    return uam_port_joined(&k->map.ref) ? mapped_copy(k, store, ea, n) : storage_copy(k, store, ea, k->buf, n);
 }
 
 static uam_spu_mfc_error check_size(uint32_t n)
@@ -290,20 +320,38 @@ static uam_spu_mfc_error transfer(spu_mfc *k, bool put, uint32_t lsa, uint64_t e
 }
 
 /* The 128-byte line of the atomic commands; the addresses' low 7 bits do not count. */
-static uam_spu_mfc_error line_put(spu_mfc *k, const uam_spu_mfc_command *c)
+static uam_spu_mfc_error line_at(spu_mfc *k, bool store, uint64_t ea, uint64_t *line)
 {
-    const uam_spu_mfc_error e = local_copy(k, false, c->lsa & ~(LINE - 1u), LINE);
-    return e ? e : main_copy(k, true, c->ea & ~(uint64_t)(LINE - 1), LINE);
+    *line = ea & ~(uint64_t)(LINE - 1);
+    if (!uam_port_joined(&k->map.ref))
+        return UAM_SPU_MFC_OK;
+    uam_dma_piece p = { .paddr = 0 };
+    unsigned np;
+    const uam_spu_mfc_error e = translate(k, store, *line, LINE, &p, 1, &np);
+    *line = p.paddr;
+    return e;
+}
+
+static uam_spu_mfc_error line_get(spu_mfc *k, uint64_t line, uint32_t lsa)
+{
+    const uam_spu_mfc_error e = storage_copy(k, false, line, k->buf, LINE);
+    return e ? e : local_copy(k, true, lsa & ~(LINE - 1u), LINE);
+}
+
+static uam_spu_mfc_error line_put(spu_mfc *k, uint64_t line, uint32_t lsa)
+{
+    const uam_spu_mfc_error e = local_copy(k, false, lsa & ~(LINE - 1u), LINE);
+    return e ? e : storage_copy(k, true, line, k->buf, LINE);
 }
 
 static uam_spu_mfc_error atomic(spu_mfc *k, const uam_spu_mfc_command *c)
 {
-    const uint64_t line = c->ea & ~(uint64_t)(LINE - 1);
+    uint64_t line;
     uint32_t status = 0;
     uam_spu_mfc_error e = UAM_SPU_MFC_OK;
     switch (c->opcode) {
     case OP_GETLLAR:
-        if ((e = main_copy(k, false, line, LINE)) || (e = local_copy(k, true, c->lsa & ~(LINE - 1u), LINE)))
+        if ((e = line_at(k, false, c->ea, &line)) || (e = line_get(k, line, c->lsa)))
             return e;
         k->held = true;
         k->line = line;
@@ -311,14 +359,17 @@ static uam_spu_mfc_error atomic(spu_mfc *k, const uam_spu_mfc_command *c)
         status = ATOMIC_GETLLAR;
         break;
     case OP_PUTLLC:
+        /* The reservation is the storage's: where the line lies now is what is compared. */
+        if (k->held && (e = line_at(k, true, c->ea, &line)))
+            return e;
         if (!k->held || k->line != line)
             status = ATOMIC_PUTLLC_FAILED;
-        else if ((e = line_put(k, c)))
+        else if ((e = line_put(k, line, c->lsa)))
             return e;
         k->held = false;
         break;
     default:
-        if ((e = line_put(k, c)))
+        if ((e = line_at(k, true, c->ea, &line)) || (e = line_put(k, line, c->lsa)))
             return e;
         status = ATOMIC_PUTLLUC;
         break;
@@ -403,7 +454,11 @@ static uam_spu_mfc_error execute(spu_mfc *k, mfc_entry *e)
     case K_SIGNAL:
         return e->c.size == 4 ? transfer(k, true, e->c.lsa, e->c.ea, 4) : UAM_SPU_MFC_BAD_SIZE;
     case K_ZERO: return zero(k, &e->c);
-    case K_PUTQ: return line_put(k, &e->c);
+    case K_PUTQ: {
+        uint64_t line;
+        const uam_spu_mfc_error err = line_at(k, true, e->c.ea, &line);
+        return err ? err : line_put(k, line, e->c.lsa);
+    }
     default:     return UAM_SPU_MFC_OK;
     }
 }
@@ -447,6 +502,12 @@ static void complete(spu_mfc *k, unsigned i)
         uam_port_call_notify(&k->on_proxy, e.c.tag);
 }
 
+static void miss_text(const spu_mfc *k, char *t, size_t n)
+{
+    snprintf(t, n, " (%s at 0x%" PRIx64 ", code %" PRIu32 ")", k->miss.write ? "write" : "read", k->miss.addr,
+             k->miss.fault);
+}
+
 static void refuse(spu_mfc *k, mfc_entry *e, uam_spu_mfc_error err)
 {
     k->error = err;
@@ -455,9 +516,12 @@ static void refuse(spu_mfc *k, mfc_entry *e, uam_spu_mfc_error err)
         uam_port_call_notify(&k->on_error, err);
         return;
     }
+    char at[80] = "";
+    if (err == UAM_SPU_MFC_NO_TRANSLATION)
+        miss_text(k, at, sizeof(at));
     uam_log(UAM_LOG_WARN, "spu-mfc", "%s: command 0x%x (tag %" PRIu32 ", size 0x%" PRIx32 ", local 0x%" PRIx32
-            ", effective 0x%" PRIx64 ") refused: %s; the queues stand still", uam_brick_name(&k->dev.brick),
-            e->c.opcode, e->c.tag, e->c.size, e->c.lsa, e->c.ea, uam_spu_mfc_error_name(err));
+            ", effective 0x%" PRIx64 ") refused: %s%s; the queues stand still", uam_brick_name(&k->dev.brick),
+            e->c.opcode, e->c.tag, e->c.size, e->c.lsa, e->c.ea, uam_spu_mfc_error_name(err), at);
 }
 
 static void run(spu_mfc *k)
@@ -617,7 +681,13 @@ uam_spu_mfc_fault uam_spu_mfc_fault_of(const uam_device *dev)
     const unsigned i = k->error ? refused_at(k) : k->n;
     if (i == k->n)
         return (uam_spu_mfc_fault){ 0 };
-    return (uam_spu_mfc_fault){ .error = k->error, .proxy = k->q[i].proxy, .command = k->q[i].c };
+    uam_spu_mfc_fault f = { .error = k->error, .proxy = k->q[i].proxy, .command = k->q[i].c };
+    if (k->error == UAM_SPU_MFC_NO_TRANSLATION) {
+        f.addr = k->miss.addr;
+        f.write = k->miss.write;
+        f.code = k->miss.fault;
+    }
+    return f;
 }
 
 void uam_spu_mfc_restart(uam_device *dev, bool drop)
@@ -666,7 +736,8 @@ void uam_spu_mfc_break_reservation(uam_device *dev)
 const char *uam_spu_mfc_error_name(uam_spu_mfc_error e)
 {
     static const char *const names[] = { "none", "opcode", "tag", "size", "local store address",
-                                         "effective address alignment", "no storage there" };
+                                         "effective address alignment", "no storage there",
+                                         "no translation" };
     return (unsigned)e < UAM_ARRAY_LEN(names) ? names[e] : "?";
 }
 
@@ -720,6 +791,11 @@ static void mfc_save(uam_brick *b, uam_state_writer *w)
         uam_state_put_u8(w, (uint8_t)(e->proxy | e->stalled << 1 | e->refused << 2));
     }
     uam_state_put_timer(w, &k->timer);
+    if (k->error == UAM_SPU_MFC_NO_TRANSLATION) {   /* no other record has them */
+        uam_state_put_u64(w, k->miss.addr);
+        uam_state_put_bool(w, k->miss.write);
+        uam_state_put_u32(w, k->miss.fault);
+    }
 }
 
 static void mfc_restore(uam_brick *b, uam_state_reader *r)
@@ -729,7 +805,7 @@ static void mfc_restore(uam_brick *b, uam_state_reader *r)
     for (unsigned i = 0; i < UAM_ARRAY_LEN(v); i++)
         v[i] = uam_state_get_u32(r);
     const uint64_t line = uam_state_get_u64(r);
-    if (v[14] > UAM_ARRAY_LEN(k->q) || v[11] > TAGS_ALL || v[12] > UAM_SPU_MFC_NO_STORAGE || (line & (LINE - 1)))
+    if (v[14] > UAM_ARRAY_LEN(k->q) || v[11] > TAGS_ALL || v[12] > UAM_SPU_MFC_NO_TRANSLATION || (line & (LINE - 1)))
         uam_state_fail(r, "not a memory flow controller's state");
     if (!uam_state_ok(r))
         return;
@@ -759,6 +835,11 @@ static void mfc_restore(uam_brick *b, uam_state_reader *r)
     if (k->n_spu > k->cfg.queue || proxies(k) > k->cfg.proxy_queue)
         uam_state_fail(r, "%u and %u commands queued, more than there is room for", k->n_spu, proxies(k));
     uam_state_get_timer(r, &k->timer);
+    if (k->error == UAM_SPU_MFC_NO_TRANSLATION) {
+        k->miss.addr = uam_state_get_u64(r);
+        k->miss.write = uam_state_get_bool(r);
+        k->miss.fault = uam_state_get_u32(r);
+    }
     if (k->held)
         watch(k);
 }
@@ -766,7 +847,7 @@ static void mfc_restore(uam_brick *b, uam_state_reader *r)
 static void mfc_describe(uam_brick *b, void (*line)(void *ctx, const char *text), void *ctx)
 {
     const spu_mfc *k = of_brick(b);
-    char t[160];
+    char t[240];
     snprintf(t, sizeof(t), "queued: %u of %u, proxy %u of %u; tag mask 0x%08" PRIx32 ", stalled lists 0x%08" PRIx32,
              k->n_spu, k->cfg.queue, proxies(k), k->cfg.proxy_queue, k->tag_mask, k->stall_stat);
     line(ctx, t);
@@ -779,8 +860,11 @@ static void mfc_describe(uam_brick *b, void (*line)(void *ctx, const char *text)
         snprintf(t, sizeof(t), "%scommand 0x%02x tag %" PRIu32 " size 0x%" PRIx32 " local 0x%" PRIx32
                  " effective 0x%" PRIx64 " due %" PRIu64 "%s%s", e->proxy ? "proxy " : "", e->c.opcode, e->c.tag,
                  e->c.size, e->c.lsa, e->c.ea, e->due, e->stalled ? " stalled" : "", e->refused ? " refused: " : "");
-        if (e->refused)
+        if (e->refused) {
             strncat(t, uam_spu_mfc_error_name(k->error), sizeof(t) - strlen(t) - 1);
+            if (k->error == UAM_SPU_MFC_NO_TRANSLATION)
+                miss_text(k, t + strlen(t), sizeof(t) - strlen(t));
+        }
         line(ctx, t);
     }
 }
@@ -829,5 +913,6 @@ uam_device *uam_spu_mfc_create(uam_machine *m, const char *name, const uam_spu_m
     uam_port_need_notify(b, "error", &k->on_error, 0);
     uam_port_need_notify(b, "proxy", &k->on_proxy, 0);
     uam_port_need_notify(b, "start", &k->on_start, 0);
+    uam_port_need_dma_map(b, "map", &k->map, 0);
     return &k->dev;
 }
