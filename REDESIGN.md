@@ -14611,3 +14611,14 @@ bench rows, and this section's commit).
     over the build before: havoc 0.9995, input-to-state 1.0004, trim 0.9996. `tools/xbench.sh --os`, the
     best of three rounds each: 1.0004 in the mean over 25 guests, 0.983 to 1.024 a guest, which is the
     spread of one build against itself; `--world`: 0 misses.
+11. *Found by the rows with calls, older than them, fixed* (`07dd6e1`, no ABI or format change): a
+    recording of several harts in rounds whose replay ended elsewhere, now and then, when the host was
+    loaded. The recorder armed its entry timer at a poll for whatever it kept, also when the stream had no
+    room. That timer fired, entered nothing and wrote nothing, but an armed timer ends the turn of every
+    hart in rounds (19.9), so the recording had a turn's end the replay could not know of. Whether a poll
+    fell while the ring was full was the host's timing. A poll now arms the timer only when the stream
+    has room, and every timer that fires writes an entry. The call, its charge and the handler had no
+    part in it: the caller read the machine's time and the bytes in memory often enough to show the
+    turns. The tree before S1 (`1f0c3eb`) fails the same way with no call at all: `test_record`, "streams
+    that stay full", two harts that add up the time and take no input, on unit cost and the cost
+    table, both backends, needs no load and failed on every run before the change.
