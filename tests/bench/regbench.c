@@ -47,6 +47,12 @@
  * 16, 128, 4096 and 16384 bytes between the local store and main storage, both RAM, given as a
  * proxy command and, at delay 0, completed inside the call.
  *
+ * Then a guest's calls (uam/calls.h; the same bar): one RV32 hart in RAM looping over
+ * `addi s0,s0,1; ecall; j`, by the interpreter and by the JIT, a whole loop timed, with the call
+ * served by an instrument that answers it (`answered`), by a pc hook at the ecall (`pc hook`), by an
+ * exception observer that stops the run for this program to serve it (`observer`) - each sets a0
+ * and goes on behind the call - and by the guest's own vector (`vector`).
+ *
  * Each measure is a batch whose size is chosen once (doubled until a batch takes 20 ms),
  * then timed --runs times; the best run is printed in nanoseconds per operation, and the
  * spread (worst minus best, in percent of the best) beside it. One line per measure,
@@ -67,6 +73,7 @@
 #include "uam/host.h"
 #include "uam/machine_core.h"
 #include "uam/bus.h"
+#include "uam/calls.h"
 #include "uam/sched.h"
 #include "uam/isa/avr32.h"
 #include "uam/isa/mcs51.h"
@@ -1367,6 +1374,111 @@ static void spu_mfc(void)
     bm_free(&b);
 }
 
+/* ---- calls -------------------------------------------------------------------------- */
+
+#define CALL_AT 0x1004u
+
+enum { SERVE_ANSWERED, SERVE_HOOK, SERVE_OBSERVER, SERVE_VECTOR, SERVE_WAYS };
+
+typedef struct callb {
+    bm       b;
+    unsigned how;
+} callb;
+
+static inline void call_serve(uam_cpu *cpu)
+{
+    uam_cpu_reg_write(cpu, 4 * 10, 32, 7);
+}
+
+static uam_call_verdict call_answer(void *ctx, uam_hart *h, uam_call *c)
+{
+    (void)ctx;
+    (void)c;
+    call_serve(uam_hart_cpu(h));
+    return UAM_CALL_ANSWERED;
+}
+
+static uam_hook_action call_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    (void)ctx;
+    call_serve(cpu);
+    uam_cpu_set_pc(cpu, pc + 4);
+    return UAM_HOOK_CONTINUE;
+}
+
+static uam_hook_action call_stop(void *ctx, uam_cpu *cpu, const uam_exception *exc)
+{
+    (void)ctx;
+    (void)cpu;
+    (void)exc;
+    return UAM_HOOK_STOP;
+}
+
+/* At least n loops: the time of one (as measure divides by n), over those s0 counted. */
+static uint64_t call_n(void *ctx, uint64_t n)
+{
+    callb *x = ctx;
+    uam_cpu *cpu = uam_hart_cpu(uam_machine_hart(x->b.m, 0));
+    const uint32_t s0 = 4 * 8;
+    const uint64_t each = x->how == SERVE_HOOK ? 2 : x->how == SERVE_VECTOR ? 7 : 3;
+    const uint32_t first = (uint32_t)uam_cpu_reg_read(cpu, s0, 32);
+    const uint64_t t = ns_now();
+    if (x->how == SERVE_OBSERVER) {
+        for (uint64_t i = 0; i < n; i++) {
+            if (uam_machine_run(x->b.m, 1u << 20) != UAM_STOP_EXC_HOOK)
+                fail("a run that did not stop at its call");
+            call_serve(cpu);
+            uam_cpu_set_pc(cpu, CALL_AT + 4);
+        }
+    } else if (uam_machine_run(x->b.m, n * each) != UAM_STOP_INSN_LIMIT) {
+        fail("a run of calls that ended");
+    }
+    const uint64_t took = ns_now() - t;
+    const uint32_t loops = (uint32_t)uam_cpu_reg_read(cpu, s0, 32) - first;
+    return loops ? (uint64_t)((double)took * (double)n / loops) : took;
+}
+
+static void calls(void)
+{
+    static const char *const ways[] = { "answered", "pc hook", "observer", "vector" };
+    /* 0xFF8: lui t0,2; csrw mtvec,t0; 0x1000: addi s0,s0,1; ecall; j 0x1000.
+     * 0x2000: csrr t0,mepc; addi t0,t0,4; csrw mepc,t0; mret */
+    static const uint32_t loop[] = { 0x000022B7, 0x30529073, 0x00140413, 0x00000073, 0xFF9FF06F },
+                          vector[] = { 0x341022F3, 0x00428293, 0x34129073, 0x30200073 };
+    for (unsigned jit = 0; jit < 2; jit++)
+        for (unsigned how = 0; how < SERVE_WAYS; how++) {
+            char label[120];
+            snprintf(label, sizeof(label), "calls\tecall\tloop\t%s\t%s", ways[how],
+                     jit ? "jit" : "interp");
+            if (filter && !strstr(label, filter))
+                continue;
+            callb x = { .how = how };
+            bm_new(&x.b, &uam_isa_rv32);
+            uam_machine *m = x.b.m;
+            uam_hart *h = uam_machine_hart(m, 0);
+            if (uam_space_map_ram(uam_machine_space(m), "ram", 0, 0x10000) != UAM_OK)
+                fail("ram");
+            uam_machine_set_reset_pc(m, 0xFF8);
+            if (how == SERVE_ANSWERED
+                && !uam_calls_create(m, "calls0", NULL, &(uam_calls_config){ .fn = call_answer }))
+                fail("the instrument");
+            bm_seal(&x.b);
+            if (how == SERVE_HOOK && uam_hart_add_pc_hook(h, CALL_AT, call_hook, NULL) != UAM_OK)
+                fail("a hook");
+            if (how == SERVE_OBSERVER)
+                uam_hart_add_exc_hook(h, call_stop, NULL);
+            for (unsigned i = 0; i < NB(loop); i++)
+                bus_wr(&x.b, 0xFF8 + 4 * i, 4, UAM_ACC_LE, loop[i]);
+            for (unsigned i = 0; i < NB(vector); i++)
+                bus_wr(&x.b, 0x2000 + 4 * i, 4, UAM_ACC_LE, vector[i]);
+            if ((jit && !uam_machine_set_jit(m, true)) || uam_machine_reset(m, 0xFF8) != UAM_OK)
+                fail("a hart that calls");
+            call_n(&x, 10000);   /* warm */
+            measure(label, call_n, &x);
+            bm_free(&x.b);
+        }
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -1429,6 +1541,7 @@ int main(int argc, char **argv)
         media_base(own);
     floppy();
     spu_mfc();
+    calls();
     mini_uart(0);
     mini_uart(2);
     return 0;
