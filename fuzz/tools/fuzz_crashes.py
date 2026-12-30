@@ -5,7 +5,8 @@ fuzz_brain.py, not run.
 
 What is SAVED and what is MINIMIZED are decided apart:
 
-  - a crash's identity is (reason, status), as ember reports it (fuzz/formats.h). Every
+  - a crash's identity is (reason, status, group), as ember reports it (fuzz/formats.h; the
+    group is 0 but on a machine whose harts have several ISAs). Every
     identity is written to crashes/ as found. Nothing here ever drops one, and nothing
     here judges two crashes to be the same bug: no such judgement is reliable.
   - minimizing costs runs (up to 200 a crash), and one bug often faults at many
@@ -46,7 +47,7 @@ def read_info(path, whole=False):
     return out
 
 
-Saved = collections.namedtuple("Saved", "worker reason status minimized")
+Saved = collections.namedtuple("Saved", "worker reason status minimized group", defaults=(0,))
 
 
 def saved_crashes(dirs, cache=None):
@@ -73,7 +74,7 @@ def saved_crashes(dirs, cache=None):
                 info = read_info(e.path)
                 try:
                     saved = Saved(worker, int(info["reason"]), int(info["status"]),
-                                  info.get("minimized") == "yes")
+                                  info.get("minimized") == "yes", int(info.get("group", 0)))
                 except (KeyError, ValueError):
                     saved = None         # not a finding's note, or one being written
                 if cache is not None:
@@ -118,18 +119,18 @@ class Triage:
     def __len__(self):
         return len(self.queue)
 
-    def held_by(self, reason, status, others):
+    def held_by(self, reason, status, others, group=0):
         """The worker that holds this identity minimized (None: nobody)."""
         for o in others:
-            if o.minimized and (o.reason, o.status) == (reason, status):
+            if o.minimized and (o.reason, o.status, o.group) == (reason, status, group):
                 return o.worker
         return None
 
-    def decide(self, reason, status, others=(), nested=False):
+    def decide(self, reason, status, others=(), nested=False, group=0):
         """For an identity seen for the first time in this session: (NOW | LATER | PEER,
         why). `others`: the crashes on disk, this worker's and its peers' (saved_crashes).
         `nested`: found while another crash is being minimized, so it cannot be NOW."""
-        who = self.held_by(reason, status, others)
+        who = self.held_by(reason, status, others, group)
         if who is not None:
             return PEER, "%s holds it minimized" % who
         if nested:
@@ -137,7 +138,7 @@ class Triage:
         if self.started or any(o.minimized for o in others):
             return LATER, "it waits its turn to be minimized"
         for o in others:
-            if (o.reason, o.status) == (reason, status) and o.worker < self.me:
+            if (o.reason, o.status, o.group) == (reason, status, group) and o.worker < self.me:
                 # Saved there moments ago and most likely being minimized: look again later.
                 return LATER, "%s saved it first" % o.worker
         self.started = True

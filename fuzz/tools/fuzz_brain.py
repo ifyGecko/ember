@@ -38,7 +38,8 @@ The brain
     (HELLO bits 13 and 12) is refused: rebuild it;
   - saves each crash as the **full input plus a .info sidecar** (reason name,
     status, size, hex) so it can be replayed (`uam-run --fuzz-replay`), and
-    **deduplicates** by (reason, status): every distinct one is kept. HANG and TIMEOUT
+    **deduplicates** by (reason, status) and, on a machine whose harts have several ISAs, the
+    crashing hart's group: every distinct one is kept (the .info names the hart). HANG and TIMEOUT
     verdicts go to
     <out>/hangs: every distinct hang input is kept (up to --max-hangs). REJECTED
     (the input route refused the input) is not a bug: it is only counted. A
@@ -91,6 +92,7 @@ Exit status: 0 after a clean session (--iters reached, a signal, or ember's
 BYE), 1 on a protocol error, a timeout or a lost connection.
 """
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -119,11 +121,13 @@ MUTATOR, MUTATOR_INFO, CORPUS, HAVOC, FIND, HAVOC_DONE = 10, 11, 12, 13, 14, 15
 JUDGE, PROGRESS, STAGE, STAGE_RESULT = 16, 17, 18, 19
 UNINIT = 20                              # ember -> brain: a run that depended on memory nothing wrote
 PROBE_INPUT = 21                         # an INPUT judged without adding to ember's record
+WHO = 22                                 # ember -> brain: the hart that crashed, before the CRASH or FIND
 UNINIT_HDR_LEN, UNINIT_TOUCH_LEN = 31, 16
 UNINIT_KINDS = ((1, "verdict"), (2, "detail"), (4, "insns"), (8, "path"), (16, "output"))
 UNINIT_VERDICTS = ("ok", "fault", "oracle", "hang", "timeout", "rejected", "guard")
 FIND_HDR_LEN, JUDGE_LEN = 53, 25
 OPT_JUDGE = 1 << 2                       # OPTIONS: a JUDGE frame before each INPUT's reply
+OPT_WHO = 1 << 3                         # OPTIONS: a WHO frame before a crash (several harts)
 HAVOC_EDGES = 1 << 0                     # HAVOC flags: HAVOC_DONE lists executions per bucket
 HAVOC_STATUS = {1: "no accepted MUTATOR", 2: "no such corpus entry", 3: "a bad batch size",
                 4: "compare logging is off"}
@@ -166,6 +170,36 @@ def fmt_status(reason, status):
     if reason in HEX_STATUS:
         return "0x%x" % status
     return "%d" % status
+
+
+# The hart a crash is of, from ember's WHO frame. None where there was none: a machine of one
+# hart, or a verdict that is of no one hart.
+Who = collections.namedtuple("Who", "group hart isa")
+
+
+def group_of(who):
+    """The third part of a crash's identity: the group its hart is in (0 without a WHO)."""
+    return who.group if who else 0
+
+
+def fmt_who(who):
+    return " hart=%s (%s)" % (who.hart, who.isa) if who else ""
+
+
+def parse_who(payload):
+    """A WHO frame's payload: (id, Who)."""
+    try:
+        (ident, group, _index, n) = struct.unpack(">QBBB", payload[:11])
+        isa_at = 11 + n
+        k = payload[isa_at]
+        name, isa = payload[11:isa_at], payload[isa_at + 1:isa_at + 1 + k]
+    except (struct.error, IndexError):
+        raise ProtocolError("WHO is cut short (%d bytes)" % len(payload)) from None
+    if len(name) != n or len(isa) != k:
+        raise ProtocolError("WHO's lengths do not add up (%d bytes)" % len(payload))
+    # one line each in a .info note
+    text = [s.decode("utf-8", "replace").replace("\n", " ") for s in (name, isa)]
+    return ident, Who(group, *text)
 
 
 def scheme_str(flags):
@@ -287,7 +321,7 @@ def main():
                          "first, which is minimized at once (default 2; 0: they stay as "
                          "found)")
     ap.add_argument("--crashes-per-sig", type=int, default=4,
-                    help="save at most N crashes with one (reason, status): the first, "
+                    help="save at most N crashes with one (reason, status, group): the first, "
                          "minimized, then those that hit a bucket no earlier crash with it had "
                          "hit (default 4)")
     ap.add_argument("--iter-insns", default=None,
@@ -452,7 +486,7 @@ def main():
     # does not know OPTIONS ignores it and keeps sending COVERAGE; both are handled.
     # Compare logging only from an ember that announced it.
     cmplog_on = bool(args.cmplog and flags & HELLO_CMP)
-    opt_flags = OPT_SPARSE | OPT_JUDGE | (OPT_CMP_LOG if cmplog_on else 0)
+    opt_flags = OPT_SPARSE | OPT_JUDGE | OPT_WHO | (OPT_CMP_LOG if cmplog_on else 0)
 
     def send_options(iter_insns=0):
         """Each OPTIONS replaces the last; iter_insns 0 leaves ember's budget as it is."""
@@ -513,8 +547,8 @@ def main():
         log("%d saved crashes from an earlier session wait to be minimized" % len(triage))
     cmplog_done = set()    # queue entry ids already through the input-to-state stage
     init_edges = [None]    # edges in ember's INIT map (boot), once it arrived
-    crash_sigs = {}        # (reason, status) -> count; the dedup key
-    saved_per_sig = {}     # (reason, status) -> crashes saved (--crashes-per-sig)
+    crash_sigs = {}        # (reason, status, group) -> count; the dedup key
+    saved_per_sig = {}     # (reason, status, group) -> crashes saved (--crashes-per-sig)
     hang_sigs = {}         # same, for HANG / TIMEOUT
     hang_inputs = set()    # sha1 of every hang input already saved
     next_id = [1]          # protocol input ids
@@ -690,14 +724,18 @@ def main():
     def batch(ftype, body, first, span, e):
         """One batch (HAVOC or STAGE) to its HAVOC_DONE; its inputs' ids are first ..
         first + span - 1. Returns (finds, a stage's STAGE_RESULT payload or None, runs):
-        the FINDs as (reason, status, insns, new_buckets, new_classes, path, data, hits).
+        the FINDs as (reason, status, insns, new_buckets, new_classes, path, data, hits, who).
         The totals are accounted here, except for `mutated`."""
         nonlocal execs, crashes, hangs, rejected
         send_frame(conn, ftype, body)
         finds = []
         result = None
+        who_id, who = None, None          # the last WHO: of the FIND right behind it
         while True:
             ftype, payload = next_frame()
+            if ftype == WHO:
+                who_id, who = parse_who(payload)
+                continue
             if ftype == FIND:
                 try:
                     (fid, reason, status, insns, ops, nb, nc, path,
@@ -713,7 +751,8 @@ def main():
                     raise ProtocolError("FIND id=%d is not in the batch %d..%d"
                                         % (fid, first, first + span - 1))
                 hits = list(struct.iter_unpack(">IB", payload[p + 4:]))
-                finds.append((reason, status, insns, nb, nc, path.to_bytes(8, "big"), data, hits))
+                finds.append((reason, status, insns, nb, nc, path.to_bytes(8, "big"), data, hits,
+                              who if who_id == fid else None))
                 continue
             if ftype == PROGRESS:         # the batch is alive: the reply timeout starts anew
                 if len(payload) < PROGRESS_LEN:
@@ -801,9 +840,9 @@ def main():
         how many entries it added."""
         nonlocal new_cov
         kept = 0
-        for reason, status, insns, nb, nc, path, data, hits in finds:
+        for reason, status, insns, nb, nc, path, data, hits, who in finds:
             if reason:
-                save_crash(data, reason, status, counted=True, novel=True, fresh=nb)
+                save_crash(data, reason, status, counted=True, novel=True, fresh=nb, who=who)
                 continue
             edges[0] += nb                # ember judged it: its record is the only one
             c = add_entry(data, hits, insns, path, nb, parent=e, op=op)
@@ -817,13 +856,14 @@ def main():
 
     def probe(data, record=True):
         """Send one input and return ember's verdict, with no accounting:
-        ('crash', reason, status) | ('iter', hits, insns) | ('other', None, None).
+        ('crash', reason, status, who) | ('iter', hits, insns) | ('other', None, None).
         hits: (index, count) pairs, ascending; insns 0 when ember sent a whole map.
         record=False: a PROBE_INPUT, judged by ember without adding to its record (an
         input that is not kept as it is: what it ran stays new to the runs after it)."""
         ident = next_id[0]
         next_id[0] += 1
         last_judge[0] = None
+        who_id, who = None, None
         send_frame(conn, INPUT if record else PROBE_INPUT,
                    struct.pack(">QI", ident, len(data)) + data)
         while True:
@@ -842,6 +882,9 @@ def main():
                     raise ProtocolError("JUDGE for id=%d while input id=%d is running"
                                         % (jid, ident))
                 last_judge[0] = (nb, nc, path.to_bytes(8, "big"), bool(novel))
+                continue
+            if ftype == WHO:
+                who_id, who = parse_who(payload)
                 continue
             insns = 0
             if ftype == CRASH:
@@ -892,15 +935,16 @@ def main():
                 raise ProtocolError("input id=%d was answered without a JUDGE frame "
                                     "(OPTIONS asked for one)" % ident)
             if ftype == CRASH:
-                return ("crash", reason, status)
+                return ("crash", reason, status, who if who_id == ident else None)
             if kind != KIND_ITER:      # only per-input (ITER) coverage is scored
                 return ("other", None, None)
             return ("iter", hits, insns)
 
-    def minimize(data, reason, status):
+    def minimize(data, reason, status, who=None):
         """Bounded block dropping: shrink `data` while it still fails with the
-        same (reason, status) -- for FAULT / GUARD / ORACLE the status (a pc or
+        same (reason, status, group) -- for FAULT / GUARD / ORACLE the status (a pc or
         a detail code) is the bug's identity. A readable tmin, not an optimal one.
+        Returns the input and who crashed with it: maybe another hart of the group.
         Its runs are runs like any other: each one counts in execs (and in minimize_execs,
         which tells them apart), and the status is written while it works. The totals of
         crashes and hangs stay what fuzzing found: a probe that fails the same way again is
@@ -908,15 +952,16 @@ def main():
 
         The cuts go as PROBE_INPUTs: ember judges them without adding them to its record,
         so a cut that is thrown away does not make what it ran look old to later crashes.
-        A cut that crashes elsewhere is a find like any other: a new (reason, status), or
+        A cut that crashes elsewhere is a find like any other: a new identity, or
         a known one reached through buckets no crash of it had hit (ember's novel_crash),
         goes to save_crash, and once saved it runs again as an INPUT to be recorded. So
         does the result."""
         nonlocal execs, minimize_execs
         if not args.minimize or len(data) <= 1:
-            return data
+            return data, who
         if reason in HANG_REASONS and not args.minimize_timeouts:
-            return data                   # each probe would cost a timeout
+            return data, who              # each probe would cost a timeout
+        same = (reason, status, group_of(who))
         best = data
         chunk = max(1, len(best) // 2)
         budget = 200                      # cap re-sends so minimize stays cheap
@@ -938,8 +983,8 @@ def main():
                     execs += 1
                     minimize_execs += 1
                     maybe_status()
-                if r == ("crash", reason, status):
-                    best = cand           # the drop kept the crash
+                if r and r[0] == "crash" and (r[1], r[2], group_of(r[3])) == same:
+                    best, who = cand, r[3]   # the drop kept the crash
                     continue
                 if r and r[0] == "crash" and r[1] not in HANG_REASONS and r[1] != REJECTED:
                     # Another bug on the way, or another way into a known one: keep it as
@@ -947,17 +992,18 @@ def main():
                     # (A known one past --crashes-per-sig is left alone: a cut is not a
                     # crash fuzzing found, so it is neither saved nor counted.)
                     nb, _, _, novel = last_judge[0]
-                    sig = (r[1], r[2])
+                    sig = (r[1], r[2], group_of(r[3]))
                     if ((sig not in crash_sigs
                          or novel and saved_per_sig.get(sig, 0) < args.crashes_per_sig)
-                            and save_crash(cand, r[1], r[2], novel=novel, nested=True, fresh=nb)):
+                            and save_crash(cand, r[1], r[2], novel=novel, nested=True, fresh=nb,
+                                           who=r[3])):
                         record(cand)
                 i += chunk
             chunk //= 2
         stage[0] = was
         if best is not data and reason not in HANG_REASONS:
             record(best)                  # kept: ember's record takes what it ran
-        return best
+        return best, who
 
     def record(data):
         """Run a kept input again as an INPUT, so that ember's record holds what it ran
@@ -967,16 +1013,20 @@ def main():
         execs += 1
         minimize_execs += 1
 
-    def finding_name(prefix, data, reason, status):
-        return "%s_r%d_s%d_%s" % (prefix, reason, status, hashlib.sha1(data).hexdigest()[:12])
+    def finding_name(prefix, data, reason, status, who=None):
+        g = group_of(who)
+        return "%s_r%d_s%d%s_%s" % (prefix, reason, status, "_g%d" % g if g else "",
+                                    hashlib.sha1(data).hexdigest()[:12])
 
-    def write_finding(where, prefix, data, reason, status, minimized="no", origin=None):
+    def write_finding(where, prefix, data, reason, status, minimized="no", origin=None, who=None):
         """Write one finding plus its .info sidecar; return the file name. minimized: yes |
         no (kept as found) | later (in the queue) | peer (another worker holds it minimized).
+        who: the hart that crashed, on a machine of several.
         origin, when set, is the imported input that produced this finding: it is recorded
         in the sidecar (src_peer, src_id, src_orig) so a crash from a helper's input names
         the input that found it."""
-        fname = finding_name(prefix, data, reason, status)
+        fname = finding_name(prefix, data, reason, status, who)
+        g = group_of(who)
         if read_info(os.path.join(where, fname + ".info")).get("minimized") == "yes":
             minimized = "yes"             # this very input, minimized before: it stays so
         with open(os.path.join(where, fname), "wb") as f:
@@ -987,8 +1037,10 @@ def main():
             if reason in HEX_STATUS:
                 f.write("status_hex=%s\n" % fmt_status(reason, status))
             f.write("minimized=%s\n" % minimized)
-            f.write("len=%d\nsig=r%d/s%d\nhex=%s\n"
-                    % (len(data), reason, status, data.hex()))
+            if who:
+                f.write("group=%d\nhart=%s\nisa=%s\n" % who)
+            f.write("len=%d\nsig=r%d/s%d%s\nhex=%s\n"
+                    % (len(data), reason, status, "/g%d" % g if g else "", data.hex()))
             if origin:
                 f.write("src_peer=%s\nsrc_id=%d\n" % (origin["peer"], origin["id"]))
                 if origin.get("orig"):
@@ -1027,34 +1079,37 @@ def main():
         info = read_info(os.path.join(crash_dir, fname + ".info"), whole=True)
         origin = ({"peer": info["src_peer"], "id": int(info.get("src_id", -1)),
                    "orig": info.get("src_orig")} if info.get("src_peer") else None)
-        who = triage.held_by(reason, status, on_disk())
-        if who == name:
+        who = (Who(int(info["group"]), info.get("hart", "?"), info.get("isa", "?"))
+               if info.get("group", "").isdigit() else None)
+        holder = triage.held_by(reason, status, on_disk(), group_of(who))
+        if holder == name:
             # Found again after a restart and minimized then: this copy stays as found,
             # and no longer waits (it would be queued again at every start).
-            write_finding(crash_dir, "crash", data, reason, status, "no", origin=origin)
+            write_finding(crash_dir, "crash", data, reason, status, "no", origin=origin, who=who)
             return
-        if who is not None:
-            write_finding(crash_dir, "crash", data, reason, status, "peer", origin=origin)
-            log("CRASH %s status=%s stays as found: %s holds it minimized (%s)"
-                % (rname, st, who, fname))
+        if holder is not None:
+            write_finding(crash_dir, "crash", data, reason, status, "peer", origin=origin, who=who)
+            log("CRASH %s status=%s%s stays as found: %s holds it minimized (%s)"
+                % (rname, st, fmt_who(who), holder, fname))
             return
         before = minimize_execs
-        small = minimize(data, reason, status)
+        small, who = minimize(data, reason, status, who)
         deferred_execs += minimize_execs - before
         if small != data:
             drop_finding(crash_dir, fname)
-        new = write_finding(crash_dir, "crash", small, reason, status, "yes", origin=origin)
-        log("CRASH %s status=%s minimized later, len=%d -> %d (saved %s; %d left for later)"
-            % (rname, st, len(data), len(small), new, len(triage)))
+        new = write_finding(crash_dir, "crash", small, reason, status, "yes", origin=origin, who=who)
+        log("CRASH %s status=%s%s minimized later, len=%d -> %d (saved %s; %d left for later)"
+            % (rname, st, fmt_who(who), len(data), len(small), new, len(triage)))
 
     last_finding_file = [None]   # the file name save_crash last wrote (for the import log)
 
     def save_crash(data, reason, status, counted=False, novel=False, nested=False, fresh=0,
-                   origin=None):
+                   origin=None, who=None):
         """counted: a HAVOC batch's totals already counted it. novel: ember judged that the
-        crash has a new (reason, status) or hit a bucket no earlier crash with its (reason,
-        status) hit. nested: met while minimizing another crash. fresh: how many buckets it
-        hit that no earlier crash of any (reason, status) had (ember's count). origin: the
+        crash has a new identity, (reason, status, group), or hit a bucket no earlier crash
+        with its identity hit. nested: met while minimizing another crash. fresh: how many
+        buckets it hit that no earlier crash of any identity had (ember's count). who: the hart
+        that crashed, on a machine of several. origin: the
         imported input that produced it, recorded in the sidecar. Returns whether it was
         saved."""
         nonlocal crashes, hangs, rejected
@@ -1069,10 +1124,10 @@ def main():
         else:
             crashes += 0 if counted else 1
             nth, sigs, where, label, ev = crashes, crash_sigs, crash_dir, "CRASH", "crash"
-        sig = (reason, status)
+        sig = (reason, status, group_of(who))
         n = sigs.get(sig, 0) + 1
         sigs[sig] = n
-        rname, st = reason_name(reason), fmt_status(reason, status)
+        rname, st = reason_name(reason), fmt_status(reason, status) + fmt_who(who)
         if is_hang:
             # (reason, status) says little about a hang (TIMEOUT's status is
             # 0), so keep every distinct input, up to a cap.
@@ -1094,22 +1149,24 @@ def main():
         prefix = "hang" if is_hang else "crash"
         # Save the input as found first: minimizing re-sends it, and a BYE, a
         # timeout or a dropped connection there must not lose the finding.
-        was_there = os.path.exists(os.path.join(where, finding_name(prefix, data, reason, status)))
-        fname = write_finding(where, prefix, data, reason, status, origin=origin)
+        was_there = os.path.exists(os.path.join(where, finding_name(prefix, data, reason, status,
+                                                                   who)))
+        fname = write_finding(where, prefix, data, reason, status, origin=origin, who=who)
         note = ""
         if is_hang:
-            small = minimize(data, reason, status)
+            small, who = minimize(data, reason, status, who)
             if small != data:
                 drop_finding(where, fname)
-                fname = write_finding(where, prefix, small, reason, status, "yes", origin=origin)
+                fname = write_finding(where, prefix, small, reason, status, "yes", origin=origin,
+                                      who=who)
                 data = small
         elif variant or not args.minimize:
             pass   # a variant stays as found: minimizing it would lead back to the first one
         else:
             # Every (reason, status) is saved; which one is minimized now is another matter.
             others = on_disk()
-            when, why = triage.decide(reason, status, others, nested)
-            if when == PEER and triage.held_by(reason, status, others) == name:
+            when, why = triage.decide(reason, status, others, nested, group_of(who))
+            if when == PEER and triage.held_by(reason, status, others, group_of(who)) == name:
                 # An earlier session here saved and minimized this (reason, status): it is
                 # on disk already, and another copy as found would add nothing.
                 if not was_there:         # only the copy just written: never an older file
@@ -1118,13 +1175,15 @@ def main():
                     % (label, nth, rname, st))
                 return False
             if when == NOW:
-                small = minimize(data, reason, status)
+                small, who = minimize(data, reason, status, who)
                 if small != data:
                     drop_finding(where, fname)
                     data = small
-                fname = write_finding(where, prefix, data, reason, status, "yes", origin=origin)
+                fname = write_finding(where, prefix, data, reason, status, "yes", origin=origin,
+                                      who=who)
             else:
-                fname = write_finding(where, prefix, data, reason, status, when, origin=origin)
+                fname = write_finding(where, prefix, data, reason, status, when, origin=origin,
+                                      who=who)
                 if when == LATER:
                     triage.defer(fname, data, reason, status, fresh)
                 note = ", as found: " + why
@@ -1144,7 +1203,7 @@ def main():
         execs += 1
         nb, nc, path, novel = last_judge[0]
         if r[0] == "crash":
-            save_crash(data, r[1], r[2], novel=novel, fresh=nb, origin=origin)
+            save_crash(data, r[1], r[2], novel=novel, fresh=nb, origin=origin, who=r[3])
             return r
         if r[0] != "iter":
             return r

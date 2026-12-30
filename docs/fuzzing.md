@@ -609,6 +609,14 @@ names `.info`, so the brain's `crashes/` or `hangs/` directory replays its input
 and not their `.info` sidecars (`uam_fuzz_replay_create_ex` in a program). `--cov-out FILE` writes the last input's map. `tests/fuzz/fuzztarget.h`
 is a small target with planted bugs used by `meson test -C build --suite fuzz`.
 
+On a machine of several harts a crash's line ends with the hart that crashed and its ISA, and a
+hang's or a timeout's, which are no one hart's, with every hart's pc:
+
+```
+replay: in/1: crash-fault pc=0xf0 (trap cause 0x2 tval 0x0) insns=4863 buckets=24 hart=spu0 (spu)
+replay: in/3: timeout insns=200000 buckets=23 harts=hart0@0x32dc,spu0@0xd4,spu1@0x88
+```
+
 For triage, the traces work in replay too (`-t mmio,exc`, `--trace-file`): the boot's traces
 come first and end with `trace: the boot to the begin pc ends` and its summaries, then each
 input's begin with `trace: input ID` and end with its own summaries. `--history N` prints, for
@@ -916,6 +924,9 @@ and runs until stopped (`--iters N` caps the mutated executions). Its campaign l
   `reason_name=`, `status=`, `status_hex=` (the pc, for fault, guard and oracle),
   `minimized=` (`yes`; `no`: kept as found; `later`:
   waiting its turn; `peer`: another worker holds it minimized), `len=`, `sig=`, `hex=`, and
+  — on a machine of several harts — `group=`, `hart=` and `isa=` (whose crash it is; harts of
+  one ISA are a group, the fuzz target's 0, and one crash in two groups is two: `_g<group>`
+  follows the status in the name of one above 0), and
   — when the crash came from an imported input — `src_peer=`, `src_id=` and `src_orig=` (the
   peer, its queue id and its `orig:` label), so a crash a helper's input found names it
   ("LLM-assisted fuzzing" below).
@@ -945,6 +956,9 @@ without being recorded: a cut that is thrown away hides nothing either. A cut th
 elsewhere is a find like any other: a new `(reason, status)`, or a known one reached a new
 way while it has saves left, is saved as found and sent again as an INPUT, so that ember
 records it.
+
+On a machine whose harts have several ISAs the crashing hart's group is a third part of
+`(reason, status)` wherever these pages name it: a pc means something in one ISA's code alone.
 
 **Which crash is minimized, and when.** What is saved and what is minimized are decided
 apart (`fuzz/tools/fuzz_crashes.py`). Every `(reason, status)` is saved, always, and the

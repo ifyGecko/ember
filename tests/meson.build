@@ -844,6 +844,7 @@ test('fuzz_dict-selftest', python, args: [files('../fuzz/tools/fuzz_dict.py'), '
 test('status_tui-selftest', python, args: [files('../fuzz/tools/status_tui.py'), '--selftest'],
   suite: 'unit', kwargs: std)
 test('brain_unit', python, args: files('fuzz/brain_unit.py'), suite: 'unit', kwargs: std)
+test('brain-who', python, args: files('fuzz/brain-who.py'), suite: 'fuzz', kwargs: std)
 test('frontier_unit', python, args: files('fuzz/frontier_unit.py'), suite: 'unit', kwargs: std)
 
 # ---------------------------------------------------------------------------------------
@@ -922,6 +923,10 @@ if have_rv
   fuzzes += [['rv32', 'rv32-ref', [rv['fuzztarget']], {}, []]]
   # --fuzz-uninit on the planted read of RAM nothing writes (uninit-check.sh): the last
   # argument is the physical address the target reads.
+  # A crash's hart on the wire and in what the brain keeps (fuzz/who-check.py): on one hart, none.
+  test('who-rv32', python,
+    args: [files('fuzz/who-check.py'), uam_run, 'rv32-ref', rv['fuzztarget'], 'one'],
+    suite: 'fuzz', kwargs: std)
   test('uninit-rv32', sh, args: [uninit_check, uam_run, 'rv32-ref', rv['fuzztarget'], '0x80100000'],
     suite: 'fuzz', kwargs: std)
   foreach k : ['formats', 'gen', 'brain', 'fuzz-net', 'parallel', 'uninit-net', 'llm']
@@ -1816,6 +1821,10 @@ if have_joined
   test('fuzz-check-joined', sh,
     args: [files('fuzz/fuzz-check.sh'), uam_test_run, 'ppc64-spu-test', fw_joined['fuzztarget']],
     env: no_traps + {'FUZZ_CHECK_ARGS': '-o spus=2 -o delay=40 --fuzz-crash-exc trap', 'FUZZ_CHECK_FAULT': 'trap'},
+    suite: ['fuzz', 'joined'], kwargs: std)
+  test('who-joined', python,
+    args: [files('fuzz/who-check.py'), uam_test_run, 'ppc64-spu-test', fw_joined['fuzztarget'], 'spu',
+      '-o', 'spus=2', '-o', 'delay=40', '--fuzz-crash-exc', 'trap'],
     suite: ['fuzz', 'joined'], kwargs: std)
   test('joined-tools', python,
     args: [files('runner/joined-check.py'), uam_test_run, uam_mon, fw_joined['jobs'], fw_joined['mailbox'],

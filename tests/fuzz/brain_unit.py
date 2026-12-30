@@ -298,6 +298,11 @@ def test_crash_triage():
           "a peer of a lower name saved it first: later")
     check(t.decide(G, 0x2010, [S("w2", G, 0x2010, False), S("w1", G, 0x2010, False)])[0] == fc.NOW,
           "a peer of a higher name saved it as found, and this worker's own copy: now")
+    # the group is the identity's third part (0 where it is not said)
+    check(t.decide(F, 0x1010, [S("main", F, 0x1010, True, 1)])[0] == fc.LATER
+          and t.decide(F, 0x1010, [S("main", F, 0x1010, True, 1)], group=1)[0] == fc.PEER
+          and t.held_by(F, 0x1010, [S("main", F, 0x1010, True)], 1) is None,
+          "a peer's crash of another group is another crash")
     check(t.held_by(F, 0x2010, [S("main", F, 0x2010, False)]) is None
           and t.held_by(F, 0x2010, [S("main", F, 0x2010, True)]) == "main", "held_by")
     with tempfile.TemporaryDirectory() as d:
@@ -331,6 +336,11 @@ def test_crash_triage():
         check(fc.read_info(note).get("src_peer") is None
               and fc.read_info(note, whole=True).get("src_peer") == "helper",
               "the keys after a long input's hex are read with whole=True")
+        with open(note, "w") as f:
+            f.write("reason=1\nstatus=4128\nminimized=yes\ngroup=2\nhart=x3\nisa=y\nhex=00\n")
+        check(S("main", 1, 4128, True, 2) in fc.saved_crashes(dirs, {}), "a saved crash's group")
+        with open(note, "w") as f:
+            f.write("reason=1\nstatus=4128\nminimized=later\n")
         check(fc.waiting(os.path.join(d, "main", "crashes")) == [("crash_r1_s4128_bb", b"", 1, 4128)]
               and fc.waiting(os.path.join(d, "gone")) == [],
               "the crashes an earlier session left for later")
