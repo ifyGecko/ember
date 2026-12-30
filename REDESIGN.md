@@ -1861,7 +1861,12 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
 15. **High-level emulation (HLE)** beside low-level emulation (LLE) (section 24): the
     service brick, the user-mode hart, thread contexts made at run time, and the rules that keep a service
     repeatable. Asked for by the owner on 2026-12-26; a study stage first. Independent of
-    steps 12 to 14, though its user-mode hart shares step 12's host-mapped spaces.
+    steps 12 to 14, though its user-mode hart shares step 12's host-mapped spaces. Its first
+    piece, a handler that answers one call, is step 16's.
+16. **Calls answered, device address translation, fuzzing by hart, input from tools**: four
+    generic additions with no home above, independent of each other and of steps 12 to 15.
+    Specified in section 26 (2026-12-29), stages S0 to S10; five decisions await the owner
+    (26.13).
 
 New ISAs (3.2) are separate pieces of work that can start now that step 3 is done.
 
@@ -12581,7 +12586,9 @@ one device by HLE and model the rest, brick by brick.
    board names) to a host handler instead of raising the exception into the guest. The
    handler declares what it may do, as helpers do today (touch memory, fault, switch
    thread, pass time), so the limit rule, the JITs and bus timing can foresee it. Small per
-   ISA; one generic contract.
+   ISA; one generic contract. *(One call answered at once by one function is step 16's, 26.3:
+   the instrument, the ISAs' part and what such a call costs. Left here: the brick built on it,
+   and a call that blocks or switches threads.)*
 2. **The user-mode hart.** A hart profile with no privileged side: a flat address space,
    no translation walk, system registers refused. Overlaps step 12's host-mapped spaces,
    and can land before them on the ordinary data TLB.
@@ -12625,11 +12632,12 @@ a choice per brick is what makes that acceptable.
 
 ### 24.6 For the study stage to settle
 
-- The handler's contract: which effects it declares, and how a call that blocks (a wait,
-  a sleep) yields the hart without the handler holding host state across a snapshot.
+- The handler's contract beyond 26.3's: how a call that blocks (a wait, a sleep) yields the hart
+  without the handler holding host state across a snapshot.
 - Thread contexts against harts: how many contexts run at once, who schedules, and what
   the world's runners and the determinism tester see.
-- Whether a service call costs time on a cycle clock, and who says how much.
+- What a service call costs on a cycle clock when it blocks; one that does not is 26.3's (its
+  instruction, and what the handler charges within a declared bound).
 - How a service's objects are named in the tools.
 - Where the user-mode hart meets step 12, and which lands first.
 
@@ -13907,3 +13915,527 @@ headers' comments, `d8c2e6b` the guide, `85fdb05` the skills, and this section's
    skills 217, 13 of them new; identity against `e5f1af3`: the generated code (252 files) and the
    base set (404 files) identical. No code of the library changed.
 
+## 26. Step 16: calls answered, device address translation, fuzzing by hart, input from tools
+
+Four additions that had no home in the sections above: a handler that answers a guest's call
+instruction and lets the hart go on; a port through which a device has its addresses
+translated; fuzz verdicts and coverage that tell unlike harts apart; input events entered by a
+tool or a program, and waits a script or a program can name. None needs another. Each is an
+opt-in brick or call for any board, and none leans on a machine.
+
+Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
+4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
+library (26.1). Nothing is built. Five decisions await the owner (26.13); the text below is
+written as recommended there.
+
+Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
+system call, a software interrupt, a breakpoint, a conditional trap); it is **answered** when a
+handler did its work and the hart continues behind it, **declined** when the guest's own vector is
+taken; a **miss** is an address nothing translates; a **group** is the harts whose pcs mean the
+same thing to a fuzzer; an **event** is `uam/input.h`'s; a **frame** is 26.6's.
+
+### 26.1 What step 16 covers, and what the study found
+
+**In the step:** the four pieces, their tools, tests, documents and skills.
+
+**Not in the step:** the rest of section 24 (26.3 says where the line is); an address space per
+device (5.3); a fuzz input that reaches several harts; a live window or game controller, which
+stays a program's (23.16 decision 10).
+
+**What exists that the step stands on** (read in the code unless marked):
+
+| Piece | Where | What it gives or lacks |
+|---|---|---|
+| Synchronous exceptions | `deliver` in `src/exec/run.c`, called by `run_loop.inc` for every trap and fault | one point for the interpreter and both JITs. Observers run first; then the exception is counted and the ISA's `take_exception` runs. An observer can watch or stop, never resume |
+| The exception's record | `uam_exception`, `uam/isa.h` | kind, pc, parent pc, cause, value; not where the hart would go on |
+| pc hooks | `uam_hook_create`, `uam/hart.h` | altering, named in snapshots and logs; bound to addresses, not to instructions |
+| Calls that are no trap | the lifters | x86's SYSCALL is a helper and an exit; the 6502's BRK and the Z80's RST are lifted inline. AVR8, the 8051 and 8-bit PIC have no call instruction. The SPU's stop has its port, `stopped` |
+| The memory flow controller | `main_copy` in `devices/spu_mfc.c` | the one place an effective address reaches main storage; a refusal stops both queues, tells the `error` port, and `uam_spu_mfc_restart` tries again |
+| Translation | `uam_isa.translate` | per hart, at the hart's current privilege (`cpu->priv`); it changes no state |
+| Fuzz verdicts | `classify` in `fuzz/harness.c` | the hart that ended an iteration is known (`hit_cpu`) and not reported |
+| Coverage | `src/machine/coverage.c`, `uam_cov_block_hash` | a history per hart, one map, keyed by the pc alone; so are compare sites (`uam_cmp_site`) |
+| Crash identity | `fuzz/campaign.c`, `fuzz/tools/fuzz_brain.py` | (reason, status), the status being a pc |
+| Input streams | `uam/input.h`, `src/host/input_script.c` | events, a queue, a scripted source. uam-run opens `/input` only for `--input FILE` |
+| Input under a recorder | `keep`, `rec_fire` in `src/machine/record.c` | whole events enter a tick later in the INPUT class. A scripted stream is named in the log and cannot be watched |
+| Outside changes | `uam_change_outside`, `src/machine/change.c` | the model for a tool's input: now + 1, INPUT class, with a recorder or without; refused on threads |
+| Presenters | `uam_vga_presenter_create` | passive timers, placed only with `--video`, a period the board names |
+
+**Measured** (one x86-64 host, release build, a loop of three instructions one of which is the call
+on RV32; ns a loop):
+
+| How the call is served today | Interpreter | JIT |
+|---|---|---|
+| a pc hook at the call that sets a register and the pc | 43.9 | 27.0 |
+| an exception observer stops the run, the program sets the registers and runs on | 50.7 | 35.0 |
+| the guest's own vector, four instructions | 88.6 | 39.4 |
+
+A transfer by the memory flow controller, given and completed at delay 0: 40.4 ns for 16 or 128
+bytes, 99.7 ns for 4 KiB, 392 ns for 16 KiB.
+
+`fuzz-throughput`, three runs: all passed. The last run's costs were 7126, 8496 and 10642
+instructions an execution (havoc, input-to-state, trim) against 7031, 8276 and 10189 recorded. Its
+gate fails only above 1.5 times the record, so it cannot hold this step's bar by itself (26.9).
+
+**Defect found.**
+
+- **A fault loop on another hart is reported at the wrong pc.** *(seen)* The harness takes the
+  verdict's pc from `hit_cpu`, which starts as the fuzz target and moves only when a boundary, a
+  crash pc, an exception, an interrupt or a guard names a hart. `UAM_STOP_FAULT_LOOP` names none.
+  Probe: two RV32 harts, crash exceptions off, the second jumps to unmapped memory with its
+  vector unmapped: verdict `crash-fault`, pc `0x80000004`, which is where the first hart happened
+  to be; the second stood at 0. The status is the crash's identity, so one bug can be saved under
+  many pcs, and two bugs under one. By reading, the same holds for `UAM_STOP_DEBUG` and any stop
+  that reaches `classify`'s last case. S0.
+
+### 26.2 The model
+
+- **A call is offered where every exception already passes,** before anyone sees an exception. An
+  answered call was no exception; a declined one goes on exactly as today.
+- **A handler is part of the machine:** an altering instrument, named in snapshots and logs. A
+  replay runs it again; nothing of it is logged.
+- **Translation is a question a device asks through a port.** Who answers is the board's. A
+  device with the port open does what it did.
+- **All of a piece is translated before any byte of it moves,** so a miss has done nothing and
+  trying again repeats nothing.
+- **A pc belongs to a group.** On a machine of one group no byte changes: map, identity, wire.
+- **Input from a tool enters as input from outside does:** a tick after it was asked for, in the
+  INPUT class, whether or not a recorder is there. So a program that acts while the machine
+  stands still makes the same run every time, with no log at all.
+- **One grammar for events and one for waits,** in the script, the monitor and the C calls.
+- **Formats stay:** snapshot 6, record log 4, fuzz protocol 2. New state is an optional record or a
+  field written only when there is something to say.
+
+### 26.3 Calls answered
+
+*Brick: an instrument of type `calls`, on one hart or on every hart that has call instructions.*
+
+```c
+/* uam/calls.h */
+typedef enum uam_call_class {
+    UAM_CALL_SYSTEM = 1u << 0,   /* sc, syscall, ecall, svc, int n ... */
+    UAM_CALL_BREAK  = 1u << 1,   /* breakpoint instructions the ISA delivers to the guest */
+    UAM_CALL_TRAP   = 1u << 2,   /* conditional traps whose condition held */
+} uam_call_class;
+
+typedef struct uam_call {
+    uam_call_class cls;
+    uint64_t number;       /* the instruction's immediate, vector or level; 0: it has none */
+    uint64_t pc, next;     /* the instruction; where the hart goes on (a handler may set it) */
+    bool     next_known;   /* false: in a branch delay slot; answering requires setting next */
+    uint32_t cycles;       /* 0; the handler's charge, at most the config's max_cycles */
+} uam_call;
+
+typedef enum uam_call_verdict { UAM_CALL_DECLINED, UAM_CALL_ANSWERED } uam_call_verdict;
+typedef uam_call_verdict (*uam_call_fn)(void *ctx, uam_hart *h, uam_call *c);
+
+typedef struct uam_calls_config {
+    unsigned    classes;      /* which are offered; 0: SYSTEM */
+    uam_call_fn fn;
+    void       *ctx;
+    uint32_t    max_cycles;   /* the most a call may charge on a cycle clock */
+    bool        uses_host;    /* it consults the host outside backends: nondeterministic */
+} uam_calls_config;
+
+uam_instrument *uam_calls_create(uam_machine *m, const char *name, uam_brick *target,
+                                 const uam_calls_config *cfg);
+uint64_t        uam_calls_answered(const uam_instrument *i);
+```
+
+- **Where.** `deliver` asks the hart's `calls` instruments first, in the order placed, before the
+  exception's trace, its observers and its count. The first that answers ends it. Nothing is asked
+  for a fault, nor on a hart without one: a NULL test on the path of an exception.
+- **Two ISA ops,** both optional. `call_of(cpu, exception, call)` says whether a trap is a call and
+  fills the record in: the exception does not hold the instruction's length, and x86 has the return
+  address in its value. `call_answered(cpu, call)` leaves the hart as after the instruction where
+  the pc is not all of it (ARM's IT state). Then the core does what it does after a pc hook that
+  moved the pc (`regs_written`, `pc_moved`).
+- **What the handler may do:** read and write registers and memory as a pc hook may, drive devices
+  and lines, arm timers, ask for a stop (`uam_machine_stop`, seen at the next boundary). It may
+  not restore, take a snapshot or run the machine. **A handler that declines has changed
+  nothing:** a stop placed by an observer re-executes the instruction and offers the call again.
+- **Delay slots.** The branch's target is gone when the trap is delivered, so `next_known` is
+  false. Answering without setting `next` stops the run with a line (26.7).
+- **Calls that are no trap** (x86's SYSCALL, the 6502's BRK, the Z80's RST): with an instrument on
+  the hart, the lifter puts a helper in front that offers the call, and leaves the block if it was
+  answered. Declined, the instruction runs as ever. Placing or removing an instrument discards the
+  hart's translations; a hart without one lifts the bytes it lifts now. The SPU's stop keeps its
+  port.
+- **Time.** An answered call costs its own instruction, count and static cycles, and no vector's.
+  On a cycle clock the handler may charge more through `cycles`, taken as a steal (23, T5) and
+  foreseen by the limit rule from `max_cycles`. The instruction clock counts instructions only.
+  Under bus timing the vector's accesses do not happen, and the handler's are a tool's: no stall.
+- **State.** The handler's own goes into snapshots through `uam_instrument_save_as`, as a rule
+  set's counts do. A snapshot is never taken inside a call, so every cut lies before or behind one.
+- **Repeatability.** Record and replay see nothing new: the handler runs again. It keeps the rule
+  if it sees time only through the machine's clock and the world only through backends. One that
+  does not says `uses_host`; its type is then `calls-host`, nondeterministic (decision 1). uam-run
+  refuses to fuzz such a machine by the check it has (`UAM_NEED_DETERMINISTIC`); the recorder and
+  the replayer do not ask today and learn to, for altering instruments only. A snapshot is taken
+  as of any machine; what the handler keeps on the host it notes unrestorable.
+- **Threads.** The handler runs on its machine's thread. A `ctx` shared by two machines is a race
+  the board made; the header says one per machine.
+- **Tools.** A step over an answered call lands behind it, in gdb and the monitor alike. An
+  answered call is in no exception count, history or `--trace exc`; `--trace call` (opt-in) prints
+  hart, class, number, pc and verdict. A fuzz run's `trap` class sees declined calls only.
+
+**The line to section 24.** Here: one call, answered at once by one function. There: the service
+brick built on it, a call that blocks and gives up its hart, thread contexts, the user-mode
+hart, a service's objects in the tools. Nothing here holds a hart between two instructions.
+
+**Rejected.** *A pc hook at the vector:* it needs the vector's address, runs after the privilege
+change, and the guest may move it. *A verdict for exception observers:* they only watch, are in no
+brick list, and a snapshot would load into a machine that answers differently. *An offer before
+every call instruction:* it splits blocks at conditional traps that do not fire. *Lifting a call
+as a helper on every ISA:* the traps already leave the block.
+
+### 26.4 Device address translation
+
+*A port type any device may need, and its first user.*
+
+```c
+/* uam/dma_map.h */
+typedef struct uam_dma_ask {
+    uint64_t addr;       /* as the device was given it */
+    uint32_t len;        /* bytes wanted from there */
+    uint32_t stream;     /* which of the device's masters asks; the device's own numbering */
+    bool     write;
+} uam_dma_ask;
+
+typedef struct uam_dma_answer {
+    uint64_t paddr;      /* in the space the device moves data in */
+    uint32_t len;        /* bytes that hold from there, 1 to the ask's */
+    uint32_t fault;      /* on a miss: the answerer's own code */
+} uam_dma_answer;
+
+typedef struct uam_port_dma_map_ops {
+    bool (*map)(void *ctx, const uam_dma_ask *ask, uam_dma_answer *out);   /* false: a miss */
+} uam_port_dma_map_ops;
+extern const uam_port_type uam_port_dma_map;   /* "dma-map"; an offer takes many needs */
+
+/* Ask for all of [addr, addr + len), then move it: a miss moves nothing. */
+uam_status uam_dma_move(const uam_port_dma_map_ref *map, uam_space *s, uam_device *dev,
+                        const uam_dma_ask *what, void *buf, uam_dma_miss *miss);
+```
+
+- **The contract of `map`:** a pure question. It changes no state the guest can see and arms
+  nothing, so asking twice is asking once. It sets no referenced or changed bits (26.14).
+- **Who offers.** Ember ships two. *A hart's view:* `uam_hart_offer_dma_map(h, "dma-map", priv)`
+  answers as the hart's `translate` would for a load or a store **at the privilege the board
+  names**, not at the one the hart happens to run at when a transfer completes (decision 2). *A
+  table device* in `tests/boards`, its pages set by the guest through registers, for the tests and
+  as an example. Any other table is the board's to write: one function.
+- **No translation is kept in a device.** It asks at each piece, when the piece moves. So a mapping
+  changed between a command and its completion counts as of the completion's tick, on every route,
+  and there is nothing to invalidate, save or restore.
+
+**The memory flow controller** gets an optional need, `map`. Open, every byte is as today.
+
+- `main_copy` splits its range by the answers. The range is a whole transfer (at most 16 KiB), one
+  list element, one line, or the blocks a zeroing command touches. An answer that ends inside a
+  128-byte line is refused as a miss: a line must lie in one page.
+- **A miss** is a new error, `UAM_SPU_MFC_NO_TRANSLATION`, appended to the enum. It stops both
+  queues and tells the `error` port as every refusal does; `uam_spu_mfc_fault` gains the address
+  that missed, whether it was a write, and the answerer's code. The board raises its interrupt from
+  that notice; the guest mends the map; the board calls `uam_spu_mfc_restart`, which exists.
+- **Lists** keep their place by element, as for every refusal today: the elements before are done
+  and are not repeated.
+- **Atomic lines.** The reservation is held on the translated line, so stores by any hart lose it
+  as now. A conditional put asks again, and compares the translated line. One without a
+  reservation fails without asking, as today. A line remapped in between compares unequal, and
+  the put fails, which the guest must expect anyway.
+- **State.** The three new fields are written to the device's record only while that error stands.
+  Format 6; a record without the error is the one written today. The check of the error's range on
+  restore grows by one.
+
+**Why a port and not the controller's own hook,** or an address space per device: a hook would be
+written again for the next device; a space that translates (5.3) must answer every access of every
+kind with regions, watches and code tracking, which no user needs yet. A PCI function or a disk
+controller takes the port later with one optional need and `uam_dma_move`; none does in this step.
+
+### 26.5 Fuzzing on machines of mixed harts
+
+- **Groups.** `--cov-by isa|hart|shared` (`uam_fuzz_config.group_by`). By ISA, harts of one ISA are
+  a group, numbered from 0 in the order the harts were placed, the fuzz target's group first. By
+  hart, each is one: for harts of one ISA that run different programs in stores of their own.
+  Shared is today's. Default: by ISA (decision 3). A machine of one ISA has one group.
+- **Coverage.** The pc is mixed with a constant of its group before it is hashed; group 0's is
+  nothing. It is done when a block is translated, so a block costs what it cost. The same constant
+  goes into site lists, boundary markers and compare sites. One map, one size, one history shape.
+  What `last_pc`, block resumes and interrupt contexts compare stays the real pc.
+- **The verdict** gains `hart` (NULL when no one hart ended it) and `group`. On a machine of several
+  harts the replay line ends with them:
+
+  ```
+  replay: in/7: crash-fault pc=0x1a40 (...) hart=hart2 (spu)
+  replay: in/9: hang (deadlock) harts=hart0@0x80001230,hart1@0x1a40
+  ```
+
+  A hang or a timeout has no culprit, so every hart's pc is listed. On one hart every line is as
+  now.
+- **Crash identity** is (reason, status, group), in the campaign engine and in the brain. The
+  group and not the hart: two harts of one group crashing at one pc are one bug.
+- **On the wire.** Version 2 stays. A new frame, **WHO** (type 22, ember to brain: u64 id, u8 group,
+  u8 hart index, the hart's name, its ISA's name), comes before the CRASH, or the FIND of a crash,
+  it belongs to, only if the brain set OPTIONS bit 3 and only on a machine of several harts. Unknown
+  frames are ignored already. The brain writes `hart=`, `isa=` and `group=` into the `.info`, adds
+  `_gN` to a file name for a group above 0, and minimizes to the same triple.
+- **Exactness.** Groups are configuration, in no snapshot, as coverage is. Parallel workers must
+  agree on `--cov-by`; a shared boot snapshot's fingerprint covers the command line, so it covers this.
+
+**Rejected.** *A map per group:* every reader, the region format and the wire would learn a second
+map. *The top bits of the bucket as the group:* reports by group come free, but every group gets a
+fixed share however little it runs. *The hart in the upper bits of the status:* a status is 64 bits
+of pc.
+
+### 26.6 Input from tools and programs, and waits
+
+**The stream.** `--input tool` opens `/input` as a source with no script (type `input-tool`,
+`uam_input_tool_open`): what enters it is what a tool enters. It is not live by itself: placed and
+unused, it changes nothing and nothing refuses it.
+
+```c
+/* n events as one entry, a tick from now, after everything else of that tick; *tick: when. */
+uam_status uam_input_enter(uam_input *in, const uam_input_event *ev, size_t n, uint64_t *tick);
+/* One event line of the script's grammar ("press enter", "axis 0 -120"). */
+uam_status uam_input_parse(const char *line, uint8_t device, uam_input_event *ev, size_t max,
+                           size_t *n, char *why, size_t nwhy);
+```
+
+- **When.** At the taking machine's time plus one, `UAM_TIMER_ORDER_INPUT`, from a host timer: the
+  path `uam_change_outside` takes, a machine asleep in a world woken as there. Under a recorder the
+  events go to the recorder's keeping, which has the same tick and class, and are written as the
+  stream's ordinary entries (tag 1): log format 4 as it is. Entries asked for in one tick enter in
+  the order asked. What the queue has no room for enters as the frontend takes some.
+- **Not yet entered** is in no snapshot and a restore drops it, as a change asked for is (25.8).
+- **A replay** ends as diverged before the entry is made (`uam_record_tool_input`), as for a slot.
+- **Threads:** refused, as live input is.
+- **A scripted stream** takes a tool's events too, but not while recording: its entries are not in
+  the log, only its name. Refused with a line that names `--input tool`.
+
+**The monitor.** `event [/STREAM] "LINE"...`: each argument one event line, all of them one entry;
+the answer holds the tick. Alone it lists the input streams. Allowed on a running machine. The name
+is new because `input` already hands bytes to a board's named inputs.
+
+**What a frame is** (decision 4). A period the board declares, before sealing:
+
+```c
+/* Frame k of m begins at `first` + k * `period` ticks of m's root clock. */
+uam_status uam_machine_set_frames(uam_machine *m, uint64_t first, uint64_t period);
+bool       uam_machine_frame_at(const uam_machine *m, uint64_t k, uint64_t *tick);
+```
+
+It is arithmetic: no brick, no timer, no state, and the board gives its presenter the same number.
+It cannot be the presenter's own event. A presenter exists only with `--video`, and its passive
+timer may not touch the guest; input that depended on it would make a run with a window another
+run. Frames a guest makes itself, by writing a flip register, are counted with `on ...,count=N`.
+
+**The waits,** new steps of the script:
+
+| Step | Passes |
+|---|---|
+| `frame N` | at the tick frame N begins; at once if past |
+| `wait N frames` | at the N-th frame to begin after the step is reached |
+| `on WHERE[,hart=][,space=][,if COND][,count=N]` | a tick after the rule's place was reached the N-th time (1 unless given) since the step was reached |
+| `poll TIME COND` | at the first of now + TIME, now + 2 TIME, ... at which COND is not zero |
+
+- `on` is the rules engine's WHERE and condition (`uam/rules.h`) with no action. `poll` is for what
+  no access shows, such as memory a device writes. `poll` takes `hart=NAME` before COND, as a rule
+  does.
+- The rules of every `on` step stand from the script's release to its end, and count only while
+  their step is the current one. So what is translated does not depend on where the script is.
+- `on` completes through the script's own timer, not inside the hook. The script's timers stay
+  ordinary ones, of the guest's run. The place in the record `backend/NAME` gains the count left;
+  a script without the new steps writes the record it writes now.
+
+**The same waits for a program:**
+
+```c
+/* Run until `wait` ("frame 120", "at 2 s", "on pc=main_loop,count=3", "poll 1000 [x]==1")
+ * passes, or limit ticks have gone by (0: none). */
+uam_stop_reason uam_machine_run_until(uam_machine *m, const char *wait, uint64_t limit, char *why,
+                                      size_t n);
+```
+
+The monitor's `until` takes the same words beside its PC form. Both are for a world of one machine,
+as `until` is today. A program in any language thus
+writes `until frame 120`, `event "press enter"`, `until frame 180` over the socket, or the C calls,
+and gets one run every time. It is not the run of a script with those lines: a script's entry
+enters in the tick its wait passed, a tool's the tick after.
+
+**A fuzz route.** `--fuzz-input events:/STREAM[,every=TICKS]` on a tool stream. The input is records
+of 8 bytes, the stream's encoding, made valid instead of refused: kind 1 + (byte mod 4), a key's or
+a button's value mod 2. Record k enters k * `every` ticks after the begin, through one ordinary
+timer the restore takes back; without `every`, all at the begin. More than fit the queue then:
+verdict rejected. The monitor's `event` is refused during a campaign.
+
+### 26.7 Refusals
+
+The lines are what the stages print, or a stage says here why not.
+
+| What | When | Line |
+|---|---|---|
+| `calls` on a hart whose ISA has no call instruction | the call | `calls sys0: hart0 (avr8): its ISA has no call instruction` |
+| answered in a delay slot, `next` not set | the run stops with an error | `calls sys0: hart0 pc 0x80001004: a call in a delay slot was answered without saying where to go on` |
+| a charge above the declared one | the run stops with an error | `calls sys0: hart0 pc 0x...: the handler charged 900 cycles, max_cycles is 200` |
+| `uses_host` with record, replay, fuzzing | before the run (exit 2) | the fit check's existing line for a nondeterministic brick, naming `main/sys0 (calls-host)` |
+| a hart's view of an ISA with no translation | the call | `hart0 (avr8): offers no dma-map: its ISA translates no address` |
+| an answer of length 0, or above the ask's | the run stops with an error | `mfc0:map: main/iomap0 answered 0 bytes at 0x...` |
+| `--cov-by` with `--cov-range ...,hart=` | before the run (exit 2) | `--cov-by: coverage is on hart1 alone (--cov-range ...,hart=)` |
+| `event` or `uam_input_enter` on a running threaded world | the call | `/input: input from a tool on threads is refused, as live input is (the turn runner takes it)` |
+| the same on a scripted stream while recording | the call | `/input: a script feeds it, which the log names and does not record; record with --input tool` |
+| `frame` or `frames` where the board declares none | before the run (exit 2) | `keys.txt:3: frame: machine main declares no frames (uam_machine_set_frames)` |
+| an action in `on` | parsing | `keys.txt:4: on: a wait takes no action (set)` |
+| `events:` on a scripted stream | before the run (exit 2) | `--fuzz-input events:/input: a script feeds it; open it with --input tool` |
+
+### 26.8 What is ember's and what is the board's
+
+Ember's: the instrument and the ISAs' classification; the port type, the helper, a hart's view and
+the controller's need; groups, WHO, the brain's side; the tool stream, the waits, the route. The
+board's or the program's: what a call means and what it answers; who translates, at which
+privilege, and which interrupt a miss raises; which harts are worth telling apart beyond their
+ISA; its frame period and what a key means to its guest.
+
+### 26.9 What must not move, and the bars
+
+**The standing gates** are 25.11's, at every stage, against the commit it started from. The branch of
+20.18 was merged after section 25's counts were taken, so S0 writes down at `8ba6155` the number of
+tests, the lines `tools/identity.sh base 3cb9d5c` accounts for and the count of the skills' tests;
+the later stages hold to those.
+
+**Unused costs nothing:** one NULL test in `deliver`; one in the controller's `main_copy`; nothing in
+a block, an access or a restore.
+
+**The step's own bars,** each an A/B of two builds run in turn, ten runs, the medians:
+
+- *Calls:* the loop of 26.1 with an answered call within 1.10 of the pc hook's time measured the
+  same day (27.0 ns on the JIT, 43.9 ns on the interpreter in the study); the guest's own vector
+  with no instrument placed within 1.02 of the build before.
+- *Translation:* port open, a transfer within 1.02 of the build before at 16, 128, 4096 and 16384
+  bytes; port joined to an answer of one page, at most 15 ns a transfer more, and 10 ns for each
+  further page. New rows of `regbench`.
+- *Fuzzing:* the three costs of `tests/fuzz/throughput.py` within 1.02 of the build before. On a
+  mixed machine an execution with groups within 1.02 of `--cov-by shared`.
+- *Input:* a tool's entry under a recorder within `recbench`'s bar (30 ns an entry). A script with
+  no new step: the snapshot bytes of today.
+
+### 26.10 Tests
+
+- **`test_calls`** (unit): for every ISA with calls, each instruction form answered and declined, on
+  the interpreter and the JIT, `next` checked against the declined run's return address; ARM in an
+  IT block, compressed and 16-bit forms, delay slots, x86's prefixes and single-step flag; two
+  instruments in order; an observer's stop, then the same call offered again; a charge on a cycle
+  clock against the limit rule at every cut; bus timing on the 6502 and the Z80.
+- **`rv32-test -o calls=1`** with a firmware of its own that prints and counts through calls: rows in
+  `cut-`, `ahead-`, `cutu-`, `aheadu-`; new identity rows; `restore-repeat-calls` with a handler
+  that keeps state; record and replay rounds in `test_record`; a dtester world `calls`.
+- **`test_dma_map`** (unit): the helper over holes, one-byte answers, bad answers. **`test_spu_mfc`**
+  again with the port joined to an identity map, every old case unchanged; then misses at the
+  first, a middle and the last page of a transfer, in a list, on each atomic command, with a delay
+  and the map changed before it ends; restart and drop; a snapshot while the error stands.
+  `spu-mfc-test -o map=1` with a guest that mends its map from the interrupt, with cut and
+  restore-repeat rows and a dtester world.
+- **`test_fuzz`:** S0's probe; two ISAs crashing at one pc are two identities and set different
+  buckets; two harts of one ISA are one; `--cov-by` each way; a one-hart machine's map, lines and
+  wire bytes equal to those before (`cov_golden.txt` unmoved). The brain against a mixed board, and
+  a brain that does not know WHO.
+- **`test_input`:** every event line entered by a tool, with and without a recorder, digests equal;
+  the refusals; each new step, cut everywhere and restored mid-wait; `frame` with and without
+  `--video`, digests equal. `test_record`: tool events at random polls, recorded and replayed.
+  `monitor-check.py`: `event`, `until frame`. The route: one input run twice gives one digest.
+
+### 26.11 Stages
+
+Each is sized for one agent, lands on main and is pushed before the next, passes 26.9's gates, and
+takes one ABI version or none, numbered in the order landed. No format changes in any.
+
+| Stage | What it changes | Own gate | Needs | ABI |
+|---|---|---|---|---|
+| **S0** Defect, baseline | the run says which hart ended it; `classify` uses it; the figures of 26.9 written down | the probe of 26.1 as a test, failing first | | none, or 106 |
+| **S1** Calls that trap | `uam/calls.h`, the two ISA ops, RISC-V, MIPS, PowerPC, ARM, x86's software interrupts, AVR32, Xtensa; `--trace call` | `test_calls`; the `calls` rows; the call bar | S0 | next |
+| **S2** Calls that do not | x86's SYSCALL, the 6502's BRK, the Z80's RST | their part of `test_calls`; identity of code | S1 | next |
+| **S3** The translation port | `uam/dma_map.h`, the helper, the controller's need, the table device, `spu-mfc-test -o map=1` | `test_dma_map`, `test_spu_mfc`; the transfer bar | S0 | next |
+| **S4** A hart's view | `uam_hart_offer_dma_map`; each ISA's `translate` checked to depend on the privilege it is given | the view against the hart's own accesses, page by page | S3 | next |
+| **S5** The verdict's hart | `hart` and `group` in the result, the replay lines, identity, WHO, the brain | `test_fuzz`; one-hart bytes equal; the fuzz bar | S0 | next |
+| **S6** Coverage by group | `--cov-by`, the hash, markers, site lists, compare sites, the tools that turn a bucket into a pc | `test_fuzz`; the fuzz bar | S5 | next |
+| **S7** Events from tools | the tool stream, `uam_input_enter`, `uam_input_parse`, the monitor's `event` | `test_input`, `test_record`, `monitor-check.py` | S0 | next |
+| **S8** Waits | frames, `frame`, `frames`, `on`, `poll`; `uam_machine_run_until`, the monitor's `until` | `test_input`; the cut rows of a script | S7 | next |
+| **S9** The fuzz route | `events:` | the route's digest; the fuzz suite | S7 | next |
+| **S10** Documents, skills | below | review; the skills' tests | all | none |
+
+S1, S3, S5 and S7 start four lines that do not touch each other. If something must wait, S2, S4
+and S9 can.
+
+**S10:** `docs/architecture.md` (calls, the port), `uam-isa.md` (the two ops), `clock.md` (a call's
+time), `spu.md` ("Not modelled" and the paragraph on verdicts), `fuzzing.md`, `fuzz-formats.md`,
+`monitor.md`, `record.md`; the build, fuzz and triage skills; this section and section 24 made true.
+
+### 26.12 Risks
+
+- **A handler that declines after changing something** diverges only where an observer stops at the
+  call. A debug build can compare the registers around a decline; memory it cannot.
+- **x86's single step over an answered interrupt.** Which trap follows is not worked out here; S1
+  settles it from the manual and writes it down.
+- **`translate` at another privilege.** That each ISA's reads the level only from `cpu->priv` was
+  not checked. An ISA where it does not is refused by name in S4 rather than answered wrongly.
+- **A tool that inverts the block hash** (from a bucket to a pc) goes wrong for groups above 0. The
+  tools under `fuzz/tools` were not all read for this; S6 lists them first.
+- **Old corpora of a mixed machine** keep their inputs, but their coverage is counted anew: by ISA,
+  the buckets of every group but the first move.
+- **A tool that acts on a running machine** is input at a moment the host chose. It is repeatable
+  through a log only; the documents say "stop, then act".
+- **`on` at a busy pc** costs a hook an arrival for the whole script.
+
+### 26.13 Decisions needed
+
+1. **A call handler that consults the host.** (a) It declares itself; recording, replay and
+   fuzzing refuse the machine. (b) Its answers are written to the log. (b) replays such a run,
+   but needs log format 5 and a record of everything the handler changed, and does not help
+   fuzzing. *Recommended: (a);* backends already bring the world in repeatably.
+2. **Who ships as a translator.** (a) The port and a test table; a board writes the rest. (b) Also a
+   hart's view, at a privilege the board names. (b) costs stage S4 and a promise about every
+   ISA's `translate`, and serves each board whose device shares a processor's tables.
+   *Recommended: (b).*
+3. **Coverage and crash identity on a machine of several ISAs, by default.** (a) By ISA. (b) Shared,
+   as today, groups when asked for. (c) By hart. (a) moves the buckets of such machines once; (b)
+   lets two programs hide each other's coverage until someone knows to ask; (c) finds the same path
+   once per hart. A machine of one ISA does not change under (a) or (b), and does under (c).
+   *Recommended: (a).*
+4. **What a frame is.** (a) A period the board declares. (b) What the presenter shows. (c) A device
+   that counts a line or a register. (b) makes input depend on whether anyone watches, which breaks
+   replay between the two; (c) adds state and a brick to every board that wants to say "frame".
+   *Recommended: (a),* with `on ...,count=` for frames a guest makes itself.
+5. **A tool's event on a scripted stream while recording.** (a) Refused. (b) Recorded beside the
+   script. (b) lets a person take over from a script in one recorded session, and needs the
+   recorder to tell two writers of one stream apart and a log that says so. *Recommended: (a).*
+
+**Settled without a ruling,** by the priorities:
+
+- An answered call is no exception: no count, no history line, no observer.
+- A call costs its instruction; more only if the handler says so, within a bound declared first.
+- Breakpoints and conditional traps are offered only to an instrument that asks for them.
+- A device keeps no translation. A miss is an error of the command, not a silent retry.
+- Harts of one group crashing at one pc are one crash. A hang names every hart, not a culprit.
+- The protocol stays at version 2; WHO is asked for by an option bit.
+- The monitor's command is `event`; `input` keeps its meaning.
+- A tool's input enters at now + 1 without a recorder too.
+
+### 26.14 Deferred, with the rule that reopens each
+
+- **A call that blocks, and everything else of section 24:** its own study.
+- **Referenced and changed bits set by a device's access:** when a guest's paging depends on them. The
+  port then gains a second question asked once the data has moved.
+- **The port on other DMA devices:** when a board has one behind a translator.
+- **A device that waits at a miss and goes on by itself:** when a device's documents say so.
+- **Reports of coverage by group:** when a campaign must be steered by one group's.
+- **Crash classes, inputs or budgets per hart:** when a target needs them.
+- **A script and a tool on one recorded stream** (decision 5(b)).
+- **Fuzz inputs that hold waits:** when `every=` proves too coarse.
+- **A frame period that changes with a video mode:** when a guest's does and `on` does not serve.
+
+### 26.15 Open
+
+- The return from an answered call was designed from the lifters' code, not tried. S1's first test is
+  one call per ISA. *(read)*
+- What the memory flow controller's cost is with the port joined is an estimate; nothing was built.
+- No machine of two ISAs was fuzzed for this study. That their pcs share buckets follows from the
+  hash. *(read)*

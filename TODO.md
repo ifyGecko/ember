@@ -299,12 +299,13 @@ slowest thing about it (`jit-perf.md`). gdb needs a client that takes the stub's
 description; there is no SPU compiler among the tools.
 
 **The memory flow controller.** No translation: an effective address is an address of the space the
-board gives it. Nothing of CBEA 8 and the privileged chapters, which are a board's. Transfers do not
-overtake each other and take no time by size. Class identifiers are ignored.
+board gives it (`REDESIGN.md` 26.4 specifies a port for it). Nothing of CBEA 8 and the privileged
+chapters, which are a board's. Transfers do not overtake each other and take no time by size. Class
+identifiers are ignored.
 
 **`ppc64-spu-test`** is a test board, no reference: its map of local stores and problem-state
 registers is its own. pcs of harts of two ISAs share the coverage map and a fuzz verdict does not
-name the hart. With `--quantum 1` no reservation survives a turn.
+name the hart (`REDESIGN.md` 26.5). With `--quantum 1` no reservation survives a turn.
 
 **The 3D library.** Triangles only; no 3D textures, vertex-stage textures, depth-compare textures,
 anisotropy, logic operations, or targets of binary16, one or two components; one set of blend
@@ -332,7 +333,13 @@ step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22
 10 in 23.18, step 11 in 25.18, with 23.17 and 25.17 for what is deferred and the rule that
 reopens each.
 
-No step is under way. Step 15, high-level emulation (section 24), begins with a study.
+Step 16 is specified and not begun (section 26): a handler that answers a guest's call, address
+translation for devices, fuzz verdicts and coverage by hart, input events from the monitor and
+from programs with waits. Five decisions await the owner (26.13). Its stage S0 is a defect: **a
+fault loop on a hart other than the fuzz target is reported, and saved, at the target's pc**
+(26.1). *(seen)*
+
+Step 15, high-level emulation (section 24), begins with a study.
 
 Deferred by the owner: steps 12, 13 and 14 until a real need; a hold per
 interrupt line and the 6502's and Z80's chip-exact items until a board depends on one; a
