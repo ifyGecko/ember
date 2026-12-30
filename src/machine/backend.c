@@ -246,7 +246,7 @@ void uam_backend_close(uam_backend *b)
     case UAM_BACKEND_BLOCKDEV: break;
     case UAM_BACKEND_VIDEO:    break;
     case UAM_BACKEND_AUDIO:    break;
-    case UAM_BACKEND_INPUT:    break;
+    case UAM_BACKEND_INPUT:    uam_input_tool_gone_((uam_input *)(void *)b); break;
     case UAM_BACKEND_GFX:      break;
     }
     if (b->brick.type->destroy)

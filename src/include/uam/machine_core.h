@@ -608,6 +608,9 @@ struct uam_machine {
      * order made; NULL: none. Last, likewise. */
     struct uam_change *changes;
     struct uam_drive  *drives;      /* its drives (media.h, media.c), in the order made */
+    /* The input streams its devices took that a tool enters into (input_tool.c): those of type
+     * "input-tool", others from the first entry on; NULL: none. Last, likewise. */
+    struct uam_input_tool *tools;
 };
 
 /* Slots (slot.c). Sealing: once every join is carried out, the initial occupants' regions
@@ -620,9 +623,12 @@ void       uam_machine_slots_free(uam_machine *m);
 /* Changes of a slot or a drive from outside (change.c). uam_machine_changes_wait_: whether one
  * waits for the world's runner to wake the machine (uam_world_machine_parked_: it waits, and
  * others may have run past it); the runner then brings its clock up and calls
- * uam_machine_changes_woken_, which arms them. */
+ * uam_machine_changes_woken_, which arms them. What a tool entered into an input stream of the
+ * machine (input_tool.c) is among them: uam_machine_tools_wait_, _woken_. */
 bool uam_machine_changes_wait_(const uam_machine *m);
 void uam_machine_changes_woken_(uam_machine *m);
+bool uam_machine_tools_wait_(const uam_machine *m);
+void uam_machine_tools_woken_(uam_machine *m);
 bool uam_world_machine_parked_(const uam_machine *m);
 /* Whether b, a brick of a machine that has slots, is an occupant out of its slot: no reset
  * reaches it. */
@@ -743,6 +749,24 @@ size_t     uam_netdev_enter_(uam_netdev *nd, uint64_t time, const void *frame, s
 struct uam_input;
 size_t     uam_input_enter_(struct uam_input *in, uint64_t time, const void *data, size_t len);
 size_t     uam_input_valid_(const void *data, size_t len);
+/* What a tool entered into an input stream (input_tool.c). _taken_: a device took the stream;
+ * _gone_: let go of it, or the stream closes (what waits is dropped, the keeping freed);
+ * uam_input_forget_: what waits is dropped (a restore, a recorder's stop). _room_ (in->tool
+ * set): the frontend took some: what waits is armed where there is room for it now. _kept_:
+ * what waits outside a recorder's keeping, its bytes, its tick (UINT64_MAX: not armed) and
+ * whether it waits for the machine to be woken; 0: nothing. _back_:
+ * a recorder's end gives back what it kept, before what waits here (false: out of memory).
+ * _feeds_: a stream of type
+ * "input-tool" a device took and no replay enters into: a machine asleep may be woken through
+ * it (hostloop.c). */
+void       uam_input_tool_taken_(struct uam_input *in);
+void       uam_input_tool_gone_(struct uam_input *in);
+void       uam_input_forget_(struct uam_input *in);
+void       uam_input_tool_room_(struct uam_input *in);
+size_t     uam_input_tool_kept_(const struct uam_input *in, const uint8_t **data, uint64_t *due,
+                                bool *waits);
+bool       uam_input_tool_back_(struct uam_input *in, const void *data, size_t len, uint64_t due);
+bool       uam_input_tool_feeds_(const struct uam_input *in);
 void       uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, size_t len);
 /* A recorder's or a replayer's hold on a stream (record.c, record.h; uam_backend.gate).
  * Under a recorder, input a source passes (uam_stream_input) is kept, not entered: the
@@ -762,6 +786,8 @@ size_t     uam_gate_input_(uam_backend *b, uint64_t time, const void *data, size
 /* The host loop polls a gated stream (uam_chardev_poll, uam_netdev_poll): a recorder keeping
  * input arms its timer again for it. */
 void       uam_gate_poll_(uam_backend *b);
+/* The tick at which what a recorder keeps of a gated stream enters; UINT64_MAX: not armed. */
+uint64_t   uam_gate_due_(const uam_backend *b);
 /* Whether a stream's source may be read now: no gate, or a recorder keeping nothing. */
 static inline bool uam_gate_reads_(const uam_backend *b)
 {
@@ -780,7 +806,9 @@ static inline bool uam_gate_reads_(const uam_backend *b)
  * uam_record_before_restore_ (after every check passed) and uam_record_after_restore_.
  * uam_record_change_: a change from outside of the slot or drive c entered at tick `time` (item
  * k; 0: out): a recorder's entry. uam_record_no_input_: why machine m takes no such change now (a
- * replay follows its log there, a recorder stopped its input), in why[n]; false: it does. */
+ * replay follows its log there, a recorder stopped its input), in why[n]; false: it does.
+ * uam_record_no_tool_: the same of what a tool enters into the input stream b, which a recorder
+ * must watch, too: a scripted one is named in the log and not recorded. */
 void        uam_world_records_free(uam_world *w);
 bool        uam_record_replays_(const uam_backend *b);
 bool        uam_record_takes_(const uam_world *w, const uam_machine *m);
@@ -794,6 +822,7 @@ void        uam_record_after_restore_(uam_world *w);
 struct uam_change;
 void        uam_record_change_(struct uam_change *c, uint64_t time, uint32_t k);
 bool        uam_record_no_input_(const uam_machine *m, char *why, size_t n);
+bool        uam_record_no_tool_(const uam_backend *b, char *why, size_t n);
 /* World time (world.h): tick `now` of a clock of `hz` in world units (`unit` a second),
  * rounding down; a world time in the clock's ticks, rounding up (UINT64_MAX for
  * UAM_LINK_NEVER). per_tick: world units a tick where that is whole, else 0. As a link node

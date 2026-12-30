@@ -43,6 +43,19 @@
  * returns their bytes (an event of no kind, or the bytes of part of one, ends what it
  * takes). The observers (uam_stream_add_observer) are told the bytes of the events queued.
  *
+ * From a tool. A tool or a program enters events with uam_input_enter: ONE ENTRY, which comes in
+ * a tick after the time the taking machine's clock shows, after everything else of that tick
+ * (UAM_TIMER_ORDER_INPUT, clock.h), as a change of a slot from outside does (slot.h), with a
+ * recorder or without one. So a program that acts while the machine stands still makes the
+ * same run every time, and a recording of a session holds what was entered as the stream's
+ * entries. Entries asked for in one tick come in together, in the order asked; what the queue
+ * has no room for comes in as the frontend takes some, a tick after it did. What has not come in
+ * is in no snapshot, and a restore drops it. A machine asleep in a world of several is woken for
+ * it, and it comes in the tick after the time it is woken at. Any input stream takes a tool's
+ * entries; one opened with uam_input_tool_open has no other source. That stream is not live:
+ * placed and unused it changes nothing. A tool that acts on a RUNNING machine acts at a moment
+ * the host chose, which only a log repeats: stop, then act.
+ *
  * Queued events. Events the frontend cannot take yet wait in the stream's queue
  * (UAM_INPUT_QUEUE events) and are handed over when it calls uam_input_accept_input; a
  * frontend's can_receive says how many it takes now. Like a chardev's ring, the queue is the
@@ -50,9 +63,10 @@
  * in it or a source mid-way (backend.h, "Queued input"); a held stream (uam_input_hold)
  * hands nothing over and saves nothing that is not yet the machine's.
  *
- * Sources. ember ships one: the SCRIPTED INPUT FILE (uam_input_script_open, below):
- * deterministic, named in a recorder's log by its spec and digest instead of recorded, and
- * taken wherever a console's script: is (fuzzing, the threaded runner, snapshots). A live
+ * Sources. ember ships two: a stream nothing but a tool feeds (uam_input_tool_open, "From a
+ * tool", above), and the SCRIPTED INPUT FILE (uam_input_script_open, below): deterministic,
+ * named in a recorder's log by its spec and digest instead of recorded, and taken wherever a
+ * console's script: is (fuzzing, the threaded runner, snapshots). A live
  * source is a host window's or a game controller's, and lives outside the library (REDESIGN
  * 23.16, decision 10): a program writes it as a backend type of its own (uam_input_new with
  * its ops, flagged UAM_BRICK_NONDETERMINISTIC or with a `live` op), whose poll reads the
@@ -177,7 +191,8 @@ size_t uam_input_decode(const void *data, size_t len, uam_input_event *out, size
 
 /* ---- the stream ---- */
 
-typedef struct uam_input uam_input;
+typedef struct uam_input      uam_input;
+typedef struct uam_input_tool uam_input_tool;
 
 typedef struct uam_input_ops {
     uam_backend_ops backend;   /* .brick.type = "input-script", .brick.destroy, .live, ... */
@@ -206,6 +221,8 @@ struct uam_input {
     unsigned        q_head, q_len;
     bool            held;     /* uam_input_hold: queue, hand nothing over, begin nothing */
     bool            placed;   /* a restore applied the source's place (snapshot.c's) */
+    /* what a tool entered and has not come in (input_tool.c's); NULL: no tool's stream */
+    uam_input_tool *tool;
 };
 
 /* For a backend implementation: `size` bytes (at least sizeof(uam_input)), zeroed, beginning
@@ -242,6 +259,30 @@ size_t uam_input_room(const uam_input *in);
 void   uam_input_hold(uam_input *in, bool hold);
 int    uam_input_fd(uam_input *in);
 void   uam_input_poll(uam_input *in);
+
+/* ---- a tool's side ---- */
+/* A stream with no source of its own (type "input-tool"): what enters it is what a tool or a
+ * program enters. A recorder watches it as a live one. NULL, with the reason logged: the name. */
+uam_input *uam_input_tool_open(uam_world *w, const char *name);
+/* n events (each of a kind) as one entry, a tick from now ("From a tool", above). *tick (may be
+ * NULL): the tick at which it comes in; UINT64_MAX when that is not known yet: the machine sleeps
+ * in a world, or what is before it fills the queue. Refused, nothing entered and the reason
+ * logged: UAM_ERR_INVALID, no events, one of no kind, the world not sealed, a stream no device
+ * took; UAM_ERR_ILLEGAL, a world on the threaded runner, a replay that follows its log
+ * (uam_record_tool_input ends it first: a tool's part), a recorder that has stopped its input or
+ * does not watch the stream, among them a scripted one, which the log names and does not record. */
+uam_status uam_input_enter(uam_input *in, const uam_input_event *ev, size_t n, uint64_t *tick);
+/* Whether uam_input_enter would refuse any entry now, and the line it would log, in why[n]. */
+bool       uam_input_refuses(const uam_input *in, char *why, size_t n);
+/* The events entered (under a recorder, whatever the source) that have not come in; *tick (may
+ * be NULL; written when there are any): when the next of them do, UINT64_MAX as above. */
+size_t     uam_input_asked(const uam_input *in, uint64_t *tick);
+/* One event line of the script's grammar (below: "press enter", "axis 0 -120") as events, *n of
+ * them in ev[max]. *device (NULL: 0) is the device they are for; a "device N" line sets it and
+ * has no events. A line of another kind (the script's waits among them) or a wrong one, or more
+ * events than max: UAM_ERR_INVALID, *n 0, *device as it was, what is wrong in why[nwhy]. */
+uam_status uam_input_parse(const char *line, uint8_t *device, uam_input_event *ev, size_t max,
+                           size_t *n, char *why, size_t nwhy);
 
 /* ---- the scripted input file ---- */
 

@@ -1143,8 +1143,10 @@ static void streams_empty(uam_machine *m)
 {
     for (uam_brick *b = m->world->own; b; b = b->next) {
         uam_backend *be = machine_stream(m, b);
-        if (be && be->cls == UAM_BACKEND_INPUT)
+        if (be && be->cls == UAM_BACKEND_INPUT) {
             ((uam_input *)(void *)be)->placed = false;
+            uam_input_forget_((uam_input *)(void *)be);   /* entered in the run that is undone */
+        }
         if (!be || stream_held(be))
             continue;
         if (be->cls == UAM_BACKEND_CHARDEV) {

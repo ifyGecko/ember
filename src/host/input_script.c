@@ -283,13 +283,16 @@ static const uam_input_ops script_ops = {
 /* ---- parsing ----------------------------------------------------------------------------- */
 
 typedef struct parse {
-    const char *origin;
+    const char *origin;     /* NULL: one line of no script (uam_input_parse): no "FILE:LINE: " */
     char       *why;
     size_t      nwhy;
     step       *steps;
     size_t      n, cap;
     bool        in_entry;   /* the last step is an entry event lines still add to */
     uint8_t     device;
+    /* uam_input_parse: events go here instead, at most max */
+    uam_input_event *out;
+    size_t      n_out, max;
 } parse;
 
 static bool refuse(parse *p, size_t line, const char *fmt, ...)
@@ -299,7 +302,10 @@ static bool refuse(parse *p, size_t line, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(what, sizeof(what), fmt, ap);
     va_end(ap);
-    snprintf(p->why, p->nwhy, "%s:%zu: %s", p->origin, line, what);
+    if (p->origin)
+        snprintf(p->why, p->nwhy, "%s:%zu: %s", p->origin, line, what);
+    else
+        snprintf(p->why, p->nwhy, "%s", what);
     return false;
 }
 
@@ -322,6 +328,12 @@ static step *new_step(parse *p, step_kind kind, size_t line)
 
 static bool add_event(parse *p, size_t line, uint8_t kind, uint16_t code, int32_t value)
 {
+    if (!p->origin) {
+        if (p->n_out == p->max)
+            return refuse(p, line, "more than %zu events", p->max);
+        p->out[p->n_out++] = (uam_input_event){ p->device, kind, code, value };
+        return true;
+    }
     step *st = p->in_entry ? &p->steps[p->n - 1] : new_step(p, STEP_ENTRY, line);
     if (!st)
         return refuse(p, line, "out of memory");
@@ -486,28 +498,15 @@ static bool type_text(parse *p, size_t line, const char *text)
     return ok;
 }
 
-static bool parse_line(void *ctx, size_t line, char *text)
+#define EVENT_WORDS "down, up, press, type, button, click, move, wheel, axis or device"
+
+/* An event line, or a device line: its events added. *is: whether the line is one of these
+ * (false: nothing done, and false returned). */
+static bool event_line(parse *p, size_t line, const char *text, bool *is)
 {
-    parse *p = ctx;
     const char *a;
     int64_t x, y;
-    if ((a = script_word(text, "expect"))) {
-        step *st = new_step(p, STEP_EXPECT, line);
-        if (!st || !(st->data = malloc(strlen(a) + 1)))
-            return refuse(p, line, "out of memory");
-        p->in_entry = false;
-        st->len = script_unescape(a, st->data);
-        if (st->len && !(st->fail = script_match_table(st->data, st->len)))
-            return refuse(p, line, "out of memory");
-        return true;
-    }
-    if ((a = script_word(text, "wait")) || (a = script_word(text, "at"))) {
-        step *st = new_step(p, text[0] == 'w' ? STEP_WAIT : STEP_AT, line);
-        if (!st)
-            return refuse(p, line, "out of memory");
-        p->in_entry = false;
-        return parse_time(p, line, a, st);
-    }
+    *is = true;
     if ((a = script_word(text, "down")))
         return key_list(p, line, a, true, false);
     if ((a = script_word(text, "up")))
@@ -556,8 +555,61 @@ static bool parse_line(void *ctx, size_t line, char *text)
         p->device = (uint8_t)x;
         return true;
     }
-    return refuse(p, line, "expected expect, wait, at, down, up, press, type, button, click, "
-                  "move, wheel, axis or device, then a space and its text");
+    *is = false;
+    return false;
+}
+
+static bool parse_line(void *ctx, size_t line, char *text)
+{
+    parse *p = ctx;
+    const char *a;
+    if ((a = script_word(text, "expect"))) {
+        step *st = new_step(p, STEP_EXPECT, line);
+        if (!st || !(st->data = malloc(strlen(a) + 1)))
+            return refuse(p, line, "out of memory");
+        p->in_entry = false;
+        st->len = script_unescape(a, st->data);
+        if (st->len && !(st->fail = script_match_table(st->data, st->len)))
+            return refuse(p, line, "out of memory");
+        return true;
+    }
+    if ((a = script_word(text, "wait")) || (a = script_word(text, "at"))) {
+        step *st = new_step(p, text[0] == 'w' ? STEP_WAIT : STEP_AT, line);
+        if (!st)
+            return refuse(p, line, "out of memory");
+        p->in_entry = false;
+        return parse_time(p, line, a, st);
+    }
+    bool is;
+    const bool ok = event_line(p, line, text, &is);
+    if (is)
+        return ok;
+    return refuse(p, line, "expected expect, wait, at, " EVENT_WORDS ", then a space and "
+                  "its text");
+}
+
+uam_status uam_input_parse(const char *line, uint8_t *device, uam_input_event *ev, size_t max,
+                           size_t *n, char *why, size_t nwhy)
+{
+    char dummy[8];
+    if (n)
+        *n = 0;
+    if (!line || (!ev && max))
+        return UAM_ERR_INVALID;
+    parse p = { .why = why && nwhy ? why : dummy, .nwhy = why && nwhy ? nwhy : sizeof(dummy),
+                .device = device ? *device : 0, .out = ev, .max = max };
+    p.why[0] = 0;
+    bool is;
+    const bool ok = event_line(&p, 0, line, &is);
+    if (!is)
+        refuse(&p, 0, "expected " EVENT_WORDS ", then a space and its text, not '%.60s'", line);
+    if (!ok)
+        return UAM_ERR_INVALID;
+    if (device)
+        *device = p.device;
+    if (n)
+        *n = p.n_out;
+    return UAM_OK;
 }
 
 /* FNV-1a over the steps: their count, and each one's kind and contents. */

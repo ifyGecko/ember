@@ -67,15 +67,17 @@ uam_key uam_key_from_name(const char *name)
 size_t uam_input_encode(const uam_input_event *ev, size_t n, uint8_t *out)
 {
     for (size_t i = 0; i < n; i++, out += UAM_INPUT_EVENT_SIZE) {
-        const uint32_t v = (uint32_t)ev[i].value;
-        out[0] = ev[i].device;
-        out[1] = ev[i].kind;
-        out[2] = (uint8_t)ev[i].code;
-        out[3] = (uint8_t)(ev[i].code >> 8);
-        out[4] = (uint8_t)v;
-        out[5] = (uint8_t)(v >> 8);
-        out[6] = (uint8_t)(v >> 16);
-        out[7] = (uint8_t)(v >> 24);
+        /* (one word, which the compiler stores whole: it is copied whole next) */
+        const uint64_t v = ev[i].device | (uint64_t)ev[i].kind << 8 | (uint64_t)ev[i].code << 16
+                         | (uint64_t)(uint32_t)ev[i].value << 32;
+        out[0] = (uint8_t)v;
+        out[1] = (uint8_t)(v >> 8);
+        out[2] = (uint8_t)(v >> 16);
+        out[3] = (uint8_t)(v >> 24);
+        out[4] = (uint8_t)(v >> 32);
+        out[5] = (uint8_t)(v >> 40);
+        out[6] = (uint8_t)(v >> 48);
+        out[7] = (uint8_t)(v >> 56);
     }
     return n * UAM_INPUT_EVENT_SIZE;
 }
@@ -155,8 +157,12 @@ void uam_input_set_frontend(uam_input *in, size_t (*can_receive)(void *ctx),
     in->fe_ctx = ctx;
     /* A device sets its frontend in its seal op: it takes the stream. */
     in->backend.taker = receive ? uam_backend_sealing(&in->backend) : NULL;
-    if (receive)
+    if (receive) {
+        uam_input_tool_taken_(in);
         source_runs(in);
+    } else if (in->tool) {
+        uam_input_tool_gone_(in);
+    }
     deliver(in);
 }
 
@@ -166,6 +172,8 @@ void uam_input_accept_input(uam_input *in)
         return;
     source_runs(in);
     deliver(in);
+    if (in->tool)
+        uam_input_tool_room_(in);
 }
 
 size_t uam_input_enter_(uam_input *in, uint64_t time, const void *data, size_t len)
@@ -228,7 +236,9 @@ int uam_input_fd(uam_input *in)
 
 void uam_input_poll(uam_input *in)
 {
-    if (!in)
+    /* (a stream only a tool feeds has nothing to read: a poll, which the host times, does
+     * nothing to it) */
+    if (!in || (in->tool && !in->ops->poll))
         return;
     if (in->backend.gate)
         uam_gate_poll_(&in->backend);

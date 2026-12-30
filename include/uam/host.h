@@ -214,7 +214,9 @@ uam_status uam_host_add_chardev(uam_host *h, uam_chardev *cd);
 uam_status uam_host_add_netdev(uam_host *h, uam_netdev *nd);
 /* An input stream (input.h) polled as a chardev is (its descriptor, if it has one, waited
  * on; uam_input_poll between blocks): a live source a program writes (input.h, "Sources").
- * The scripted input file needs no host loop. */
+ * The scripted input file needs no host loop. A stream only a tool feeds (uam_input_tool_open) is
+ * never read, but a machine asleep is waited for through it while an owner's descriptor
+ * (uam_host_add_fd: the tool's) is served. */
 uam_status uam_host_add_input(uam_host *h, uam_input *in);
 /* Service a link node's connection to its hub: messages are taken as they
  * arrive and, where the hub keeps time, the machine waits for its grants here

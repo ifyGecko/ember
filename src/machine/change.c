@@ -153,7 +153,7 @@ bool uam_machine_changes_wait_(const uam_machine *m)
     for (const uam_change *c = m->changes; c; c = c->next)
         if (c->in_waits)
             return true;
-    return false;
+    return uam_machine_tools_wait_(m);
 }
 
 void uam_machine_changes_woken_(uam_machine *m)
@@ -161,6 +161,7 @@ void uam_machine_changes_woken_(uam_machine *m)
     for (uam_change *c = m->changes; c; c = c->next)
         if (c->in_waits)
             in_arm(c);
+    uam_machine_tools_woken_(m);
 }
 
 /* ---- the record ------------------------------------------------------------------------------ */

@@ -28,6 +28,12 @@
  * names the scripted input file in its log by its spec and digest; a replay with another
  * script is refused. Refusals: a watch of no script, of a begun one, of a console opened
  * after the stream; UAM_NEED_DETERMINISTIC takes the script and refuses the live source.
+ *
+ * Events from tools: an event line parsed alone gives the script's events; a session entered
+ * from outside gives the same events at the same ticks with a recorder, without one and
+ * replayed, the replay's state the recording's; what waits is in no snapshot and a restore drops it; a stream not
+ * entered into changes nothing; every refusal. (Entered at any poll, on harts in rounds and
+ * machines asleep: test_record.)
  */
 #include <errno.h>
 #include <stdio.h>
@@ -1012,6 +1018,387 @@ static void test_stream(void)
     rig_free(&g);
 }
 
+/* ---- events from tools (REDESIGN 26.6) ----------------------------------------------------- */
+
+static void parse_no(const char *line, size_t max, const char *want)
+{
+    uam_input_event ev[8];
+    size_t n = 7;
+    uint8_t dev = 3;
+    char why[300] = "";
+    CHECK(uam_input_parse(line, &dev, ev, max, &n, why, sizeof(why)) == UAM_ERR_INVALID && !n
+          && dev == 3 && strstr(why, want), "'%s': \"%s\", want \"%s\"", line, why, want);
+}
+
+static void test_parse(void)
+{
+    where = "event lines";
+    /* every event line of every_form, one after the other: the script's events */
+    char text[sizeof(every_form)];
+    memcpy(text, every_form, sizeof(text));
+    uint8_t dev = 0;
+    unsigned at = 0;
+    for (char *p = text, *nl; (nl = strchr(p, '\n')); p = nl + 1) {
+        *nl = 0;
+        if (nl > p && nl[-1] == '\r')
+            nl[-1] = 0;
+        uam_input_event ev[32];
+        size_t n;
+        char why[300];
+        const uam_status st = uam_input_parse(p, &dev, ev, 32, &n, why, sizeof(why));
+        if (!*p || *p == '#' || !strncmp(p, "wait", 4) || !strncmp(p, "at ", 3)
+            || !strncmp(p, "expect", 6)) {
+            CHECK(st == UAM_ERR_INVALID && strstr(why, "expected down"), "'%s': %s", p, why);
+            continue;
+        }
+        CHECK(st == UAM_OK, "'%s': %s", p, why);
+        for (size_t i = 0; i < n && at < EVERY_N; i++, at++)
+            CHECK(!memcmp(&ev[i], &every_want[at].ev, sizeof(ev[i])), "'%s': event %zu", p, i);
+    }
+    CHECK(at == EVERY_N && dev == 2, "%u events, device %u", at, dev);
+    parse_no("press nokey", 8, "nokey");
+    parse_no("press", 8, "no key named");
+    parse_no("down", 8, "no key named");
+    parse_no("button 0", 8, "button");
+    parse_no("button 0 held", 8, "button");
+    parse_no("move 3", 8, "move");
+    parse_no("move 3 4 5", 8, "move");
+    parse_no("axis 70000 1", 8, "axis");
+    parse_no("device 256", 8, "device");
+    parse_no("wheel 1x", 8, "wheel");
+    parse_no("press a b c", 4, "more than 4");
+    parse_no("", 8, "expected down");
+    uam_input_event one[2];
+    size_t n;
+    CHECK(uam_input_parse("press a", NULL, one, 2, &n, NULL, 0) == UAM_OK && n == 2
+          && one[0].device == 0, "no device, no reason asked for");
+}
+
+/* What a tool enters at given ticks into machine m: one event, two entries of one tick, more
+ * than the queue holds. */
+static void tool_session(uam_input *in, uam_machine *m, keyrec *k)
+{
+    static uam_input_event many[UAM_INPUT_QUEUE + 60];
+    for (unsigned i = 0; i < UAM_INPUT_QUEUE + 60; i++)
+        many[i] = (uam_input_event){ 1, UAM_INPUT_AXIS, (uint16_t)i, (int32_t)i };
+    const uam_input_event a = { 0, UAM_INPUT_KEY, UAM_KEY_A, 1 };
+    uint64_t t = 0;
+    run_until(m, 1000);
+    CHECK(uam_input_enter(in, &a, 1, &t) == UAM_OK && t == 1001, "one: at %llu", ULL(t));
+    CHECK(uam_input_asked(in, &t) == 1 && t == 1001 && !k->n_log, "asked for, not in");
+    run_until(m, 1001);
+    CHECK(!k->n_log, "nothing at the tick it was entered in");
+    run_until(m, 2000);
+    CHECK(k->n_log == 1 && k->log[0].time == 1001 && !uam_input_asked(in, NULL), "in at %llu",
+          ULL(k->log[0].time));
+    CHECK(uam_input_enter(in, &a, 1, NULL) == UAM_OK && uam_input_enter(in, many, 2, &t) == UAM_OK
+          && t == 2001, "two in one tick: at %llu", ULL(t));
+    run_until(m, 3000);
+    CHECK(k->n_log == 4 && k->log[1].time == 2001 && k->log[3].time == 2001
+          && k->log[1].ev.kind == UAM_INPUT_KEY && k->log[3].ev.code == 1, "both, in order");
+    CHECK(uam_input_enter(in, many, UAM_INPUT_QUEUE + 60, &t) == UAM_OK && t == 3001, "a burst");
+    CHECK(uam_input_enter(in, &a, 1, &t) == UAM_OK && t == UINT64_MAX, "behind it: not known yet");
+    run_until(m, 3010);
+    CHECK(uam_input_asked(in, NULL) == (k->limited ? 61 - (k->count - 4) : 0),
+          "the queue full, the rest waiting: %zu", uam_input_asked(in, NULL));
+    run_until(m, 20000);
+    CHECK(k->count == UAM_INPUT_QUEUE + 65 && !uam_input_asked(in, NULL), "all of it: %llu",
+          ULL(k->count));
+}
+
+/* The session without a recorder and with one: the same events at the same ticks, the same
+ * state; the log replayed gives it again. */
+static void test_tool_session(bool limited, bool jit)
+{
+    char wbuf[80], log[128];
+    snprintf(wbuf, sizeof(wbuf), "a tool's session, %s, %s", limited ? "a slow device" : "a fast one",
+             jit ? "JIT" : "interpreter");
+    where = wbuf;
+    snprintf(log, sizeof(log), "%s/tool.log", logdir);
+    uint64_t hash[3] = { 0 }, state[3] = { 0 }, insns[3] = { 0 }, entries = 0;
+    for (unsigned run = 0; run < 3; run++) {
+        uam_world *w = uam_world_new();
+        uam_input *in = uam_input_tool_open(w, "input");
+        keyrec *k = NULL;
+        uam_machine *m = spin_machine(w, "main", in, NULL, limited, jit, 0, &k);
+        uam_recorder *rec = run == 1 ? uam_world_add_recorder(w, "rec", log) : NULL;
+        uam_replayer *rep = run == 2 ? uam_world_add_replayer(w, "rep", log) : NULL;
+        char why[300] = "";
+        CHECK(in && m && uam_world_seal(w) == UAM_OK, "sealed");
+        CHECK(!uam_backend_live(&in->backend), "not live");
+        CHECK(!rec || (uam_recorder_watch_all(rec) == 1
+                       && uam_recorder_begin(rec, UAM_RECORD_POWER_ON) == UAM_OK), "recording");
+        CHECK(run < 2 || (rep && uam_replayer_begin(rep, UAM_RECORD_POWER_ON, why, sizeof(why))
+                                 == UAM_OK), "replaying: %s", why);
+        if (run < 2) {
+            tool_session(in, m, k);
+        } else {
+            run_until(m, 100);
+            CHECK(uam_input_refuses(in, why, sizeof(why)) && strstr(why, "follows its log"),
+                  "refused while it follows its log: %s", why);
+            CHECK(uam_input_enter(in, &every_want[0].ev, 1, NULL) == UAM_ERR_ILLEGAL, "so is one");
+            run_until(m, 20000);
+        }
+        if (rec) {
+            entries = uam_recorder_entries(rec);
+            CHECK(uam_recorder_end(rec) == UAM_OK, "end");
+        }
+        if (rep) {
+            uam_replay_result res;
+            uam_replayer_result(rep, &res);
+            CHECK(res.agree && res.entered == entries, "agrees: %s", res.why);
+        }
+        hash[run] = k->hash;
+        state[run] = digest_of_machine(m);
+        insns[run] = uam_hart_icount(uam_machine_hart(m, 0));
+        uam_world_free(w);
+    }
+    /* (a snapshot under a recorder holds the log's place, so the states are the logs' only) */
+    CHECK(hash[0] == hash[1] && insns[0] == insns[1], "a recorder changes nothing");
+    CHECK(hash[1] == hash[2] && state[1] == state[2] && insns[1] == insns[2],
+          "the replay is the run");
+}
+
+/* A stream placed and not entered into: the run of the machine without one, in a snapshot no
+ * more than any stream is. */
+static void test_tool_unused(void)
+{
+    where = "a tool's stream unused";
+    uint64_t d[2] = { 0 };
+    for (unsigned with = 0; with < 2; with++) {
+        uam_world *w = uam_world_new();
+        uam_input *in = with ? uam_input_tool_open(w, "input") : NULL;
+        keyrec *k;
+        uam_machine *m = spin_machine(w, "main", in, NULL, true, true, 0, &k);
+        CHECK(m && uam_world_seal(w) == UAM_OK, "sealed");
+        CHECK(uam_world_require(w, UAM_NEED_DETERMINISTIC, "test") == UAM_OK, "deterministic");
+        run_until(m, 50000);
+        d[with] = digest_of_machine(m);
+        uam_world_free(w);
+    }
+    CHECK(d[0] == d[1], "the same digest");
+}
+
+/* The entry comes in after everything else of its tick, what was armed after it was entered
+ * among it. */
+typedef struct look {
+    keyrec  *k;
+    uint64_t seen, at;
+} look;
+
+static void look_fire(void *ctx)
+{
+    look *l = ctx;
+    l->seen = l->k->count;
+    l->at = uam_clock_now(keyrec_clock(l->k));
+}
+
+static void test_tool_order(void)
+{
+    where = "a tool's entry within its tick";
+    uam_world *w = uam_world_new();
+    uam_input *in = uam_input_tool_open(w, "input");
+    look l = { .seen = 9 };
+    uam_machine *m = spin_machine(w, "main", in, NULL, false, false, 0, &l.k);
+    CHECK(m && uam_world_seal(w) == UAM_OK, "sealed");
+    run_until(m, 1000);
+    uint64_t t = 0;
+    CHECK(uam_input_enter(in, &every_want[0].ev, 1, &t) == UAM_OK && t == 1001, "entered");
+    uam_timer other;
+    uam_timer_init(&other, look_fire, &l);
+    uam_clock_arm(uam_machine_clock(m), &other, t);
+    run_until(m, 1010);
+    CHECK(l.at == 1001 && !l.seen && l.k->count == 1 && l.k->log[0].time == 1001,
+          "a timer of the tick comes first (%llu seen at %llu)", ULL(l.seen), ULL(l.at));
+    uam_world_free(w);
+}
+
+/* A poll, which the host times, does nothing to the stream: a frontend that has room and does
+ * not say so is handed nothing by one. */
+static void test_tool_polled(void)
+{
+    where = "a tool's stream polled";
+    const uam_input_event a[2] = { { 0, UAM_INPUT_KEY, UAM_KEY_A, 1 },
+                                   { 0, UAM_INPUT_KEY, UAM_KEY_A, 0 } };
+    uam_world *w = uam_world_new();
+    uam_input *in = uam_input_tool_open(w, "input");
+    keyrec *k;
+    uam_machine *m = spin_machine(w, "main", in, NULL, true, false, 0, &k);
+    CHECK(m && uam_world_seal(w) == UAM_OK, "sealed");
+    k->budget = 1;
+    CHECK(uam_input_enter(in, a, 2, NULL) == UAM_OK, "entered");
+    run_until(m, 10);
+    CHECK(k->count == 1 && !uam_input_asked(in, NULL), "one taken, one queued");
+    k->budget = 4;
+    uam_input_poll(in);
+    CHECK(k->count == 1, "a poll hands nothing over");
+    uam_input_accept_input(in);
+    CHECK(k->count == 2, "its room said, it is");
+    uam_world_free(w);
+}
+
+/* What waits is in no snapshot, and a restore drops it. */
+static void test_tool_snapshots(void)
+{
+    where = "a tool's entry and snapshots";
+    const uam_input_event a = { 0, UAM_INPUT_KEY, UAM_KEY_A, 1 };
+    uam_world *w = uam_world_new();
+    uam_input *in = uam_input_tool_open(w, "input");
+    keyrec *k;
+    uam_machine *m = spin_machine(w, "main", in, NULL, false, false, 0, &k);
+    CHECK(m && uam_world_seal(w) == UAM_OK, "sealed");
+    run_until(m, 1000);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "taken");
+    const uint64_t d = digest_of_machine(m);
+    CHECK(uam_input_enter(in, &a, 1, NULL) == UAM_OK && digest_of_machine(m) == d,
+          "in no snapshot");
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK && !uam_input_asked(in, NULL), "dropped");
+    run_until(m, 2000);
+    CHECK(!k->count, "and it does not come");
+    CHECK(uam_input_enter(in, &a, 1, NULL) == UAM_OK, "one after");
+    run_until(m, 3000);
+    CHECK(k->count == 1 && k->log[0].time == 2001, "comes in");
+    uam_snapshot_free(s);
+    uam_world_free(w);
+}
+
+static void enter_no(uam_input *in, uam_status want, const char *text)
+{
+    char why[320] = "";
+    CHECK(uam_input_refuses(in, why, sizeof(why)) && strstr(why, text), "\"%s\", want \"%s\"", why,
+          text);
+    CHECK(uam_input_enter(in, &every_want[0].ev, 1, NULL) == want && !uam_input_asked(in, NULL),
+          "nothing entered");
+}
+
+static void test_tool_refusals(void)
+{
+    where = "a tool's entry refused";
+    const uam_input_event a = { 0, UAM_INPUT_KEY, UAM_KEY_A, 1 }, none = { 0, 0, 0, 0 };
+    char log[128], why[300] = "";
+    snprintf(log, sizeof(log), "%s/no.log", logdir);
+    uam_world *w = uam_world_new();
+    uam_input *in = uam_input_tool_open(w, "input"), *idle = uam_input_tool_open(w, "idle");
+    keyrec *k;
+    uam_machine *m = spin_machine(w, "main", in, NULL, false, false, 0, &k);
+    enter_no(in, UAM_ERR_INVALID, "before the world is sealed");
+    uam_recorder *rec = uam_world_add_recorder(w, "rec", log);
+    CHECK(m && uam_world_seal(w) == UAM_OK, "sealed");
+    enter_no(idle, UAM_ERR_INVALID, "no device");
+    CHECK(uam_input_enter(in, &a, 0, NULL) == UAM_ERR_INVALID
+          && uam_input_enter(NULL, &a, 1, NULL) == UAM_ERR_INVALID
+          && uam_input_enter(in, NULL, 1, NULL) == UAM_ERR_INVALID
+          && uam_input_enter(in, (uam_input_event[]){ a, none }, 2, NULL) == UAM_ERR_INVALID
+          && !uam_input_asked(in, NULL), "no events, no stream, one of no kind");
+    /* one waiting as a recorder that does not take the stream begins */
+    CHECK(uam_input_enter(in, &a, 1, NULL) == UAM_OK, "entered");
+    CHECK(uam_recorder_begin(rec, UAM_RECORD_POWER_ON) == UAM_ERR_INVALID, "begin refused");
+    run_until(m, 10);
+    CHECK(k->count == 1 && uam_recorder_begin(rec, UAM_RECORD_POWER_ON) == UAM_OK, "once it is in");
+    enter_no(in, UAM_ERR_ILLEGAL, "does not watch the stream");
+    CHECK(uam_recorder_end(rec) == UAM_OK, "end");
+    CHECK(uam_input_enter(in, &a, 1, NULL) == UAM_OK, "taken after the end");
+    uam_world_free(w);
+
+    where = "a tool's entry on a scripted stream";
+    for (unsigned recorded = 0; recorded < 2; recorded++) {
+        w = uam_world_new();
+        rec = recorded ? uam_world_add_recorder(w, "rec", log) : NULL;
+        m = script_machine(w, "wait 500\npress b\nwait 5000\npress c\n", false, false, &in, &k);
+        if (!m) {
+            uam_world_free(w);
+            return;
+        }
+        if (rec) {
+            CHECK(uam_recorder_script_spec(rec, &in->backend, "t.txt") == UAM_OK, "spec");
+            CHECK(uam_recorder_begin(rec, UAM_RECORD_POWER_ON) == UAM_OK, "begin");
+            enter_no(in, UAM_ERR_ILLEGAL, "a script feeds it, which the log names and does not "
+                     "record; record with --input tool");
+        } else {
+            run_until(m, 1000);
+            CHECK(uam_input_enter(in, &a, 1, NULL) == UAM_OK, "beside the script");
+            run_until(m, 10000);
+            CHECK(k->n_log == 5 && k->log[2].time == 1001 && k->log[2].ev.code == UAM_KEY_A
+                  && k->log[3].time == 5500, "between its events: %u", k->n_log);
+        }
+        uam_world_free(w);
+    }
+
+    where = "a tool's entry on threads";
+    w = uam_world_new();
+    uam_input *two[2];
+    keyrec *k2[2];
+    for (unsigned i = 0; i < 2; i++) {
+        two[i] = uam_input_tool_open(w, i ? "i1" : "i0");
+        CHECK(spin_machine(w, i ? "b" : "a", two[i], NULL, false, false, 0, &k2[i]), "machine");
+    }
+    CHECK(uam_world_add_threaded_runner(w, "threads", &(uam_threaded_runner_config){ .threads = 2 }),
+          "the runner");
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+    enter_no(two[1], UAM_ERR_ILLEGAL, "input from a tool on threads is refused, as live input is "
+             "(the turn runner takes it)");
+    uam_world_free(w);
+
+    /* Asked for before a recording begins: its first entry, at its tick. Before a replay: refused. */
+    where = "a tool's entry before a log begins";
+    uint64_t d = 0;
+    for (unsigned rp = 0; rp < 3; rp++) {
+        w = uam_world_new();
+        in = uam_input_tool_open(w, "input");
+        m = spin_machine(w, "main", in, NULL, false, false, 0, &k);
+        rec = rp ? NULL : uam_world_add_recorder(w, "rec", log);
+        uam_replayer *rep = rp ? uam_world_add_replayer(w, "rep", log) : NULL;
+        CHECK(m && uam_world_seal(w) == UAM_OK, "sealed");
+        if (rp != 1)
+            CHECK(uam_input_enter(in, &a, 1, NULL) == UAM_OK, "entered");
+        if (rec) {
+            uint64_t t = 0;
+            CHECK(uam_recorder_watch_all(rec) == 1
+                  && uam_recorder_begin(rec, UAM_RECORD_POWER_ON) == UAM_OK, "begin");
+            CHECK(uam_input_asked(in, &t) == 1 && t == 1, "still to come, at %llu", ULL(t));
+            run_until(m, 100);
+            CHECK(uam_recorder_entries(rec) == 1 && k->count == 1 && k->log[0].time == 1, "in");
+            d = digest_of_machine(m);
+            CHECK(uam_recorder_end(rec) == UAM_OK, "end");
+        } else {
+            const uam_status st = uam_replayer_begin(rep, UAM_RECORD_POWER_ON, why, sizeof(why));
+            if (rp == 2) {
+                CHECK(st == UAM_ERR_INVALID && strstr(why, "before the replay has not come in"),
+                      "refused: %s", why);
+            } else {
+                CHECK(st == UAM_OK, "begin: %s", why);
+                run_until(m, 100);
+                CHECK(digest_of_machine(m) == d, "the replay is the run");
+            }
+        }
+        uam_world_free(w);
+    }
+}
+
+/* A replay ends as a tool acts (uam_record_tool_input); the entry then enters. */
+static void test_tool_takes_over(void)
+{
+    where = "a tool takes over a replay";
+    char log[128], why[300] = "";
+    snprintf(log, sizeof(log), "%s/tool.log", logdir);
+    uam_world *w = uam_world_new();
+    uam_input *in = uam_input_tool_open(w, "input");
+    keyrec *k;
+    uam_machine *m = spin_machine(w, "main", in, NULL, false, true, 0, &k);
+    uam_replayer *rep = uam_world_add_replayer(w, "rep", log);
+    CHECK(m && rep && uam_world_seal(w) == UAM_OK
+          && uam_replayer_begin(rep, UAM_RECORD_POWER_ON, why, sizeof(why)) == UAM_OK, "begin %s", why);
+    run_until(m, 1500);
+    CHECK(k->count == 1, "the log's first");
+    uam_record_tool_input(w, "a test", "an entry");
+    uint64_t t = 0;
+    CHECK(uam_input_enter(in, &every_want[0].ev, 1, &t) == UAM_OK && t == 1501, "taken, at %llu", ULL(t));
+    run_until(m, 10000);
+    CHECK(k->count == 2, "the tool's, none of the log's after: %llu", ULL(k->count));
+    uam_world_free(w);
+}
+
 int main(int argc, char **argv)
 {
     uam_board_register(&test_board_rv32);
@@ -1033,6 +1420,16 @@ int main(int argc, char **argv)
     test_record_script();
     test_record_live(1);
     test_record_live(2);
+    test_parse();
+    test_tool_unused();
+    test_tool_order();
+    test_tool_polled();
+    test_tool_snapshots();
+    test_tool_refusals();
+    test_tool_session(true, false);
+    test_tool_session(true, true);
+    test_tool_session(false, true);
+    test_tool_takes_over();   /* (that session's log) */
     if (argc > 1)
         test_i8042(argv[1]);
     else

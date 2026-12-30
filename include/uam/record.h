@@ -29,8 +29,9 @@
  * request, a hook, uam-run's --plug) is no entry: the replay's run makes it again. Every slot
  * of the world is taken, with no call to watch it. So is every drive (media.h): a change of its
  * medium from outside (uam_media_change) is an entry, one the run asks for (uam_media_request,
- * uam-run's --medium) is not. What a guest reads from a store is in no entry: the replay's
- * world has the same image (the store list, below).
+ * uam-run's --medium) is not. What a tool enters into an input stream it watches (input.h, "From
+ * a tool") is the stream's entry, at the same tick as without a recorder. What a guest reads
+ * from a store is in no entry: the replay's world has the same image (the store list, below).
  *
  * So is a link node on a hub outside the process (link.h; REDESIGN 25.7), taken as a whole: what
  * the hub sends any of its ports. A message goes into the node's queue, saved state, as it comes,
@@ -195,9 +196,9 @@
  * `mmio-rule`) is refused while recording, naming the recorder, and ends a replay as
  * "diverged": the replayer enters nothing more, and its streams take host input again from
  * then on. uam_record_tool_write is the check a tool makes. A change of a slot or a drive (the
- * monitor's `slot` and `medium`) is input, which a log holds: it is taken while recording, and
- * ends a replay as a write does before it is made (uam_record_tool_input). A restore is the
- * place's (above).
+ * monitor's `slot` and `medium`), or events into an input stream (its `event`), is input, which
+ * a log holds: it is taken while recording, and ends a replay as a write does before it is made
+ * (uam_record_tool_input). A restore is the place's (above).
  *
  * Stopping a recording from outside (a signal): uam_recorder_stop_input lets go of what is
  * kept, reads no more input (the tick an entry was to come at stays one where the turns of
@@ -348,9 +349,9 @@ void          uam_replayer_result(uam_replayer *p, uam_replay_result *out);
  * the reason in why[n] naming the recorder. Free without a recorder or replayer. */
 bool          uam_record_tool_write(uam_world *w, const char *tool, const char *what, char *why,
                                     size_t n);
-/* A tool is about to give w's machines input a log can hold (`what`: "slot", "medium"): a
- * recorder takes it; a replay ends as diverged, as for a write, and the call that gives it goes ahead. Free
- * without either. */
+/* A tool is about to give w's machines input a log can hold (`what`: "slot", "medium", "event"):
+ * a recorder takes it; a replay ends as diverged, as for a write, and the call that gives it
+ * goes ahead. Free without either. */
 void          uam_record_tool_input(uam_world *w, const char *tool, const char *what);
 
 #endif /* UAM_RECORD_H */

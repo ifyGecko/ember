@@ -684,9 +684,9 @@ static void changes_after(uam_turn *t)
  * the machine furthest on, as if it had waited until then, so that what it does in answer
  * reaches every machine no sooner than where it stands (the others ran on grants that took
  * it to be asleep). Its input is then read in its own run. A change of a slot or a drive
- * asked for from outside meanwhile (change.h) enters the tick after, wherever the machine
- * stands then. A machine a timer woke, where host input is recorded, skips the same way, up
- * to the timer. */
+ * asked for from outside meanwhile (change.h), and what a tool entered into an input stream
+ * (input.h), enter the tick after, wherever the machine stands then. A machine a timer woke,
+ * where host input is recorded, skips the same way, up to the timer. */
 static bool wake(uam_world *w, uam_runner *r)
 {
     bool any = false;
@@ -699,10 +699,11 @@ static bool wake(uam_world *w, uam_runner *r)
         uam_clock *c = uam_machine_clock(t->m);
         const bool handed = node && uam_link_node_received(node) != t->seen;
         const bool woken = handed || uam_clock_next(c) != UINT64_MAX;
-        /* Its input is recorded or replayed, or the host may change its slots or drives: when
-         * what comes from outside enters matters to the others (below). */
+        /* Its input is recorded or replayed, or the host may change its slots or drives, or
+         * a tool enter input: when what comes from outside enters matters to the others
+         * (below). */
         const bool kept = (__builtin_expect(w->rec != NULL, 0) && uam_record_takes_(w, t->m))
-                          || (t->m->changes && t->m->run.host.poll);
+                          || ((t->m->changes || t->m->tools) && t->m->run.host.poll);
         if (handed || (woken && !kept)) {
             t->parked = false;
             changes_after(t);

@@ -913,6 +913,7 @@ static const char *log_release(void)
 
 struct rig;
 static void hand_tick(void *ctx);
+static void tool_tick(void *ctx);
 
 typedef struct rig {
     uam_world   *w;
@@ -928,6 +929,8 @@ typedef struct rig {
     live_cd     *cd[2];
     live_nd     *nd;
     live_in     *in;        /* opts.input: machine 0's input stream (NULL: none) */
+    uam_input   *tin[2];    /* opts.tool: each machine's, which a tool enters into */
+    gen          tg;
     uam_chardev *script;
     uam_host    *host;
     int          pipe[2];
@@ -946,6 +949,8 @@ typedef struct opts {
     const char *script;      /* the scripted stream's text (NULL: "abc") */
     bool        extra;       /* a further device: another brick list */
     bool        input;       /* a live input stream too, taken by the first machine's port */
+    bool        tool;        /* an input stream in each machine that a tool enters into, at the
+                              * host's polls and between runs (pester: at every poll, the last) */
     const char *disk;        /* a store "disk" of this image, taken by the port */
     unsigned    disk_flags;  /* UAM_BLK_* */
     bool        slot;        /* a slot in each machine */
@@ -1131,6 +1136,12 @@ static void machine_make(rig *g, unsigned i, const opts *o)
             p->in = &g->in->in;
         }
     }
+    if (o->tool) {
+        char hands[16];
+        snprintf(hands, sizeof(hands), "hands%u", i);
+        p->in = g->tin[i] = uam_input_tool_open(g->w, hands);
+        CHECK(p->in, "the tool's stream");
+    }
     CHECK(uam_space_map_device(sp, &p->dev, 0xD000, 0x10, NULL) == UAM_OK, "map the port");
     CHECK(uam_space_map_device(sp, &q->dev, 0xD010, 0x10, NULL) == UAM_OK, "map the sport");
     if (sleeper_m)
@@ -1175,7 +1186,7 @@ static bool rig_make(rig *g, const opts *o)
     g->nm = o->shape >= SHAPE_PAIR ? 2 : 1;
     if (o->shape == SHAPE_SLEEPER) {
         /* (with a slot it stays quiet: the machine then parks, and a change wakes it) */
-        CHECK(pipe(g->pipe) == 0 && (o->slot || o->drives || o->floppy || write(g->pipe[1], "x", 1) == 1),
+        CHECK(pipe(g->pipe) == 0 && (o->slot || o->drives || o->floppy || o->tool || write(g->pipe[1], "x", 1) == 1),
               "the sleeper's descriptor");
     }
     g->hub_pipe[0] = g->hub_pipe[1] = -1;
@@ -1241,6 +1252,13 @@ static bool rig_make(rig *g, const opts *o)
             gen_seed(&g->hg, 7);
             CHECK(uam_host_add_tick(g->host, hand_tick, g) >= 0, "the hand");
         }
+        for (unsigned i = 0; i < g->nm && g->tin[i]; i++)
+            CHECK(uam_host_add_input(g->host, g->tin[i]) == UAM_OK, "the tool's stream");
+        if (o->tool && !o->still && o->place == PLACE_RECORDER) {
+            g->pester = o->pester;
+            gen_seed(&g->tg, 9);
+            CHECK(uam_host_add_tick(g->host, tool_tick, g) >= 0, "the tool");
+        }
     }
     return true;
 }
@@ -1270,6 +1288,40 @@ static void hand_asks(rig *g)
         CHECK(change_of(g, i, rng_next(&g->hg.rng) & 1, k) == UAM_OK, "a change asked for");
     }
     g->hg.given++;
+}
+
+/* A tool's entry into the stream of machine i: a few events, or, the second time and now and
+ * then after, more than the queue holds. */
+static void tool_enters(rig *g, unsigned i)
+{
+    static uam_input_event ev[UAM_INPUT_QUEUE + 30];
+    const bool burst = ++g->tg.given == 2 || rng_next(&g->tg.rng) % 16 == 0;
+    const size_t n = burst ? UAM_INPUT_QUEUE + 30 : 1 + rng_next(&g->tg.rng) % 5;
+    for (size_t k = 0; k < n; k++) {
+        const uint64_t r = rng_next(&g->tg.rng);
+        ev[k] = (uam_input_event){ (uint8_t)(r & 1), (uint8_t)(1 + (r >> 1) % 4),
+                                   (uint16_t)(r >> 8), (int32_t)(r >> 32) };
+    }
+    uint64_t when = 0;
+    const uint64_t now = uam_clock_now(uam_machine_clock(g->m[i]));
+    const size_t was = uam_input_asked(g->tin[i], NULL);
+    CHECK(uam_input_enter(g->tin[i], ev, n, &when) == UAM_OK, "a tool's entry");
+    /* (sooner: with what was entered before, harts in rounds standing apart when a cut has them) */
+    CHECK(when == UINT64_MAX || when == now + 1 || (was && when <= now), "it comes in at %llu, entered at %llu",
+          ULL(when), ULL(now));
+    CHECK(uam_input_asked(g->tin[i], NULL) >= n, "and has not yet");
+}
+
+static void tool_tick(void *ctx)
+{
+    rig *g = ctx;
+    if (!g->tg.rng)
+        return;
+    if (g->pester)
+        tool_enters(g, g->nm - 1);
+    else if (gen_gives(&g->tg))
+        for (unsigned n = 1 + rng_next(&g->tg.rng) % 2; n; n--)
+            tool_enters(g, (unsigned)(rng_next(&g->tg.rng) % g->nm));
 }
 
 static void hand_tick(void *ctx)
@@ -1341,6 +1393,8 @@ static uint64_t run_to(rig *g, unsigned i)
 {
     if (g->hand && host_ns() >> 6 & 1)
         hand_asks(g);   /* between two runs */
+    if (g->tg.rng && host_ns() >> 6 & 1)
+        tool_enters(g, (unsigned)(rng_next(&g->tg.rng) % g->nm));
     if (g->cut) {
         const uint64_t from = i ? pause_at[i - 1] : 0, span = pause_at[i] - from;
         run_until(g, from + 1 + (host_ns() >> 4) % (span - 1));
@@ -1362,6 +1416,11 @@ static uint64_t run_to(rig *g, unsigned i)
               "pause %u: a change of %s's %s waits for nothing", i, uam_machine_name(m),
               k & 1 ? "drive" : "slot");
     }
+    for (unsigned k = 0; g->tin[0] && k < g->nm; k++)
+        CHECK(!uam_machine_tools_wait_(g->m[k])
+              || (uam_world_machine_parked_(g->m[k]) && g->m[k]->run.host_input),
+              "pause %u: what a tool entered into %s's stream waits for nothing", i,
+              uam_machine_name(g->m[k]));
     return digest_now(g->w);
 }
 
@@ -1373,7 +1432,7 @@ static void run_pauses(rig *g, uint64_t *d, unsigned from)
 
 static void begin_rec(rig *g, uam_record_start start)
 {
-    CHECK(uam_recorder_watch_all(g_rec) == g->nm + 1 + (g->in != NULL) + (g->hub.n != NULL),
+    CHECK(uam_recorder_watch_all(g_rec) == (g->tin[0] ? 2 : 1) * g->nm + 1 + (g->in != NULL) + (g->hub.n != NULL),
           "the live streams watched");
     CHECK(uam_recorder_script_spec(g_rec, &g->script->backend, "string:abc") == UAM_OK, "spec");
     CHECK(uam_recorder_begin(g_rec, start) == UAM_OK, "begin");
@@ -1398,7 +1457,15 @@ static uint64_t record_run(const opts *base, const char *log, uint64_t *d, unsig
         hand_asks(&g);   /* and one the recording's end leaves waiting */
         CHECK(g.hg.given >= 3, "the hand asked %u times", g.hg.given);
     }
+    size_t left = 0;
+    if (g.tg.rng) {
+        tool_enters(&g, 0);
+        left = uam_input_asked(g.tin[0], NULL);
+        CHECK(g.tg.given >= 3, "the tool entered %u times", g.tg.given);
+    }
     CHECK(uam_recorder_end(g_rec) == UAM_OK, "end");
+    if (g.tin[0])
+        CHECK(uam_input_asked(g.tin[0], NULL) == left, "what it entered stands after the end");
     *polls = rig_polls(&g);
     CHECK(g.cd[0]->g.given >= 2 && g.nd->g.given >= 2, "the sources gave (%u, %u times), the "
           "burst among them", g.cd[0]->g.given, g.nd->g.given);
@@ -1472,7 +1539,7 @@ static void set_where(char *buf, size_t n, const opts *o, const char *what)
              o->jit ? "jit" : "interpreter", shape_name[o->shape],
              o->slot ? ", slots" : "", o->drives ? ", drives" : o->floppy ? ", floppies" : "",
              o->link ? o->drops ? ", a hub that goes away" : link_name[o->link - 1] : "", o->timed ? ", its bus timed" : "",
-             o->input ? ", an input stream" : "", o->calls ? ", calls answered" : "", o->threads ? ", replayed on threads" : "",
+             o->input ? ", an input stream" : o->tool ? ", a tool's input" : "", o->calls ? ", calls answered" : "", o->threads ? ", replayed on threads" : "",
              o->cut ? ", cut anywhere" : "");
     where = buf;
 }
@@ -1707,7 +1774,8 @@ static void test_snapshots(const opts *base)
             CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "order %u: restored", order);
             begin_rec(&g, UAM_RECORD_RESTORED);
         } else if (order == 1) {
-            CHECK(uam_recorder_watch_all(g_rec) == g.nm + 1 + (g.in != NULL) + (g.hub.n != NULL), "watched");
+            CHECK(uam_recorder_watch_all(g_rec) == (g.tin[0] ? 2 : 1) * g.nm + 1 + (g.in != NULL)
+                  + (g.hub.n != NULL), "watched");
             CHECK(uam_recorder_script_spec(g_rec, &g.script->backend, "string:abc") == UAM_OK,
                   "spec");
             CHECK(uam_world_load_snapshot(g.w, snap2) == UAM_OK, "order %u: restored", order);
@@ -1772,7 +1840,19 @@ static void test_stopped(const opts *base)
     /* (stand for a signal: the host's stop lands where host timing has the run) */
     if (g.hand)
         hand_asks(&g);   /* dropped by the stop */
+    if (g.tg.rng)
+        tool_enters(&g, 0);
     CHECK(uam_recorder_stop_input(g_rec) == UAM_OK, "stop input");
+    if (g.tin[0]) {
+        g.tg.rng = 0;   /* (the tool stops with it) */
+        log_capture(UAM_LOG_ERROR);
+        const uam_status st = uam_input_enter(g.tin[0], &(uam_input_event){ 0, UAM_INPUT_KEY, 1, 1 },
+                                              1, NULL);
+        const char *said = log_release();
+        CHECK(st == UAM_ERR_ILLEGAL && strstr(said, "takes no more input"),
+              "refused after the stop: %s", said);
+        CHECK(!uam_input_asked(g.tin[0], NULL), "what waited was let go of");
+    }
     if (g.hand) {
         g.hand = false;
         log_capture(UAM_LOG_ERROR);
@@ -1874,6 +1954,17 @@ static void test_loop(unsigned rounds)
         { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_ONE, .calls = true },
         { .k = CLOCK_UNIT, .jit = false, .shape = SHAPE_PAIR, .calls = true },
         { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_PAIR, .calls = true },
+        /* what a tool enters into an input stream */
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_ONE, .tool = true },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_ONE, .tool = true, .timed = true },
+        { .k = CLOCK_INSN, .jit = true, .shape = SHAPE_HARTS, .tool = true },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_HARTS, .tool = true, .cut = true },
+        { .k = CLOCK_UNIT, .jit = false, .shape = SHAPE_HARTS, .tool = true, .cut = true },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_HARTS, .tool = true, .full = true },
+        { .k = CLOCK_CYCLE, .jit = false, .shape = SHAPE_PAIR, .tool = true, .slot = true },
+        { .k = CLOCK_CYCLE, .jit = true, .shape = SHAPE_SLEEPER, .tool = true },
+        { .k = CLOCK_INSN, .jit = false, .shape = SHAPE_SLEEPER, .tool = true, .slot = true },
+        { .k = CLOCK_UNIT, .jit = true, .shape = SHAPE_SLEEPER, .tool = true, .pester = true },
     };
     const uint64_t t0 = host_ns();
     const int failed0 = n_failed;
@@ -1893,11 +1984,12 @@ static void test_loop(unsigned rounds)
 /* Input asked for and let go of by a stop while harts in rounds stand between the turn it ended
  * and the tick it was to enter at: the replay's harts take the same turns. The run is paused by
  * its instructions, 1 to 39 of them past the asking, so that some pause is there; `slot`: a
- * change from outside, else bytes a poll read. */
-static void test_stopped_in_turn(clock_kind k, bool jit, bool slot)
+ * change from outside, `tool`: what a tool entered, else bytes a poll read. */
+static void test_stopped_in_turn(clock_kind k, bool jit, bool slot, bool tool)
 {
     char buf[200], log[128], why[300];
-    opts o = { .k = k, .jit = jit, .shape = SHAPE_HARTS, .full = true, .slot = slot, .still = true };
+    opts o = { .k = k, .jit = jit, .shape = SHAPE_HARTS, .full = true, .slot = slot, .still = true,
+               .tool = tool };
     set_where(buf, sizeof(buf), &o, "stopped inside a round");
     path_of(log, sizeof(log), "h.log");
     o.log = log;
@@ -1911,12 +2003,16 @@ static void test_stopped_in_turn(clock_kind k, bool jit, bool slot)
         run_until(&g, 1000);   /* (before the host's first poll) */
         if (slot)
             CHECK(uam_slot_change(g.slot[0], uam_slot_occupant_at(g.slot[0], 0)) == UAM_OK, "asked");
+        else if (tool)
+            CHECK(uam_input_enter(g.tin[0], &(uam_input_event){ 0, UAM_INPUT_KEY, UAM_KEY_A, 1 }, 1,
+                                  NULL) == UAM_OK, "entered");
         else
             for (unsigned i = 0; i < 2; i++)   /* (the second gives, if not the first) */
                 uam_chardev_poll(&g.cd[0]->cd);
         uam_machine_set_max_time(g.m[0], 0);
         uam_machine_run(g.m[0], n);
-        waited += slot ? uam_slot_asked(g.slot[0], NULL, NULL) : !uam_recorder_entries(g_rec);
+        waited += slot ? uam_slot_asked(g.slot[0], NULL, NULL) : tool ? uam_input_asked(g.tin[0], NULL)
+                : !uam_recorder_entries(g_rec);
         CHECK(uam_recorder_stop_input(g_rec) == UAM_OK, "stop input");
         run_until(&g, 20000);
         const uint64_t d = digest_now(g.w), entries = uam_recorder_entries(g_rec);
@@ -2982,6 +3078,13 @@ int main(int argc, char **argv)
                 dr.floppy = true;
                 set_where(buf, sizeof(buf), &dr, "disks from outside");
                 round_trip(&dr, 2, false);
+                opts tl = o;
+                tl.tool = true;
+                set_where(buf, sizeof(buf), &tl, "a tool's input");
+                round_trip(&tl, 2, true);
+                tl.full = true;
+                set_where(buf, sizeof(buf), &tl, "a tool's input, taken by nobody");
+                round_trip(&tl, 2, false);
                 s.timed = true;
                 if (k == CLOCK_CYCLE && shape == SHAPE_ONE) {
                     set_where(buf, sizeof(buf), &s, "changes from outside");
@@ -3026,6 +3129,10 @@ int main(int argc, char **argv)
         f.floppy = true;
         test_snapshots(&f);
         test_stopped(&f);
+        opts tl = o;
+        tl.tool = true;
+        test_snapshots(&tl);
+        test_stopped(&tl);
         opts c = o;
         c.calls = true;
         test_snapshots(&c);
@@ -3063,7 +3170,10 @@ int main(int argc, char **argv)
         }
     for (int k = CLOCK_UNIT; k <= CLOCK_CYCLE; k++)
         for (int v = 0; v < 4; v++)
-            test_stopped_in_turn((clock_kind)k, v & 1, v >> 1);
+            test_stopped_in_turn((clock_kind)k, v & 1, v >> 1, false);
+    for (int k = CLOCK_UNIT; k <= CLOCK_CYCLE; k++)
+        for (int jit = 0; jit < 2; jit++)
+            test_stopped_in_turn((clock_kind)k, jit, false, true);
     test_node_refusals();
     test_refusals();
     test_kept();

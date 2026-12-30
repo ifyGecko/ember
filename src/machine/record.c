@@ -720,7 +720,10 @@ uam_status uam_recorder_watch_node(uam_recorder *r, uam_link_node *n)
     return add_node(r, m, n) ? UAM_OK : UAM_ERR_NOMEM;
 }
 
-static bool keep(rec_stream *s, const void *data, size_t len)
+/* Input kept until its timer fires. (Inline in the gate, which every recorded input goes through:
+ * a call here costs an entry 1 ns.) */
+static inline __attribute__((always_inline)) bool keep(rec_stream *s, const void *data,
+                                                       size_t len)
 {
     const bool frame = s->b->cls == UAM_BACKEND_NETDEV;
     const size_t need = s->len + len + (frame ? 4 : 0);
@@ -780,6 +783,14 @@ static void arm_if_room(rec_stream *s)
         arm_next_tick(s);
 }
 
+/* Something is left of what s kept. What a tool entered goes on at once, not at a poll: the
+ * ticks are those of the run without a recorder (input_tool.c). Out of the way of rec_fire. */
+static __attribute__((noinline)) void rest_goes_on(rec_stream *s)
+{
+    if (s->b->cls == UAM_BACKEND_INPUT && ((const uam_input *)(const void *)s->b)->tool)
+        arm_if_room(s);
+}
+
 /* The stream's timer: enter what it has room for, each entry written. */
 static void rec_fire(void *ctx)
 {
@@ -798,6 +809,8 @@ static void rec_fire(void *ctx)
         put_entry(r, TAG_ENTRY, &s->src, t, s->buf, got);
         drop_front(s, got);
         s->gate.kept = s->len;
+        if (__builtin_expect(s->len != 0, 0))
+            rest_goes_on(s);
         return;
     }
     while (s->gate.kept && room_of(s)) {
@@ -1060,6 +1073,46 @@ static void put_header(uam_recorder *r, uam_record_start start, bool have, uint6
     }
 }
 
+/* What a tool entered into stream s before the log began is the log's, at the tick it was to
+ * come in at. What waits for its machine to be woken comes through the gate then. */
+static __attribute__((noinline)) void take_kept(rec_stream *s)
+{
+    uam_input *in = (uam_input *)(void *)s->b;
+    const uint8_t *data;
+    uint64_t due;
+    bool waits;
+    const size_t n = uam_input_tool_kept_(in, &data, &due, &waits);
+    if (!n || waits)
+        return;
+    if (!keep(s, data, n)) {
+        uam_log(UAM_LOG_ERROR, "record", "recorder /%s: out of memory keeping input of /%s",
+                s->r->head.brick.name, s->b->brick.name);
+        s->r->no_log = true;
+        return;
+    }
+    uam_input_forget_(in);
+    if (due == UINT64_MAX)
+        return;   /* no room for it yet */
+    s->due = due;
+    uam_clock_arm(uam_machine_clock(s->src.m), &s->t, due);
+}
+
+/* An input stream with something a tool entered that r does not take: no log would hold it. */
+static const uam_backend *lost_input(const uam_recorder *r)
+{
+    for (uam_brick *b = r->head.w->own; b; b = b->next) {
+        const uam_input *in = uam_brick_input(b);
+        const uint8_t *data;
+        uint64_t due;
+        bool waits, had = !in || !uam_input_tool_kept_(in, &data, &due, &waits);
+        for (uint32_t i = 0; i < r->n && !had; i++)
+            had = r->s[i]->b == &in->backend;
+        if (!had)
+            return &in->backend;
+    }
+    return NULL;
+}
+
 /* Open the current log and write its header (the world's digest now), the streams taken. */
 static uam_status rec_open(uam_recorder *r, uam_record_start start)
 {
@@ -1105,6 +1158,8 @@ static uam_status rec_open(uam_recorder *r, uam_record_start start)
     for (uint32_t i = 0; i < r->n; i++) {
         r->s[i]->gate.replay = r->no_input;
         r->s[i]->b->gate = &r->s[i]->gate;
+        if (r->s[i]->b->cls == UAM_BACKEND_INPUT)
+            take_kept(r->s[i]);
     }
     /* What a node's ports have not heard yet, a restore before this log or the hub's loss under
      * the last one, is this log's to enter. */
@@ -1146,6 +1201,12 @@ uam_status uam_recorder_begin(uam_recorder *r, uam_record_start start)
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: %s", nm, why);
         return UAM_ERR_INVALID;
     }
+    const uam_backend *lost = lost_input(r);
+    if (lost) {
+        uam_log(UAM_LOG_ERROR, "record", "recorder /%s: /%s: what a tool entered has not come in, "
+                "and the recorder does not take the stream", nm, lost->brick.name);
+        return UAM_ERR_INVALID;
+    }
     unsigned more = 0;
     if (!take_nodes(r, &more) || !take_changes(r)) {
         uam_log(UAM_LOG_ERROR, "record", "recorder /%s: out of memory", nm);
@@ -1157,7 +1218,8 @@ uam_status uam_recorder_begin(uam_recorder *r, uam_record_start start)
     return st;
 }
 
-/* Let go of every watched stream: gates off, timers cancelled, kept input dropped. */
+/* Let go of every watched stream: gates off, timers cancelled, kept input dropped (what a tool
+ * entered given back first: tools_back). */
 static void rec_release(uam_recorder *r)
 {
     for (uint32_t i = 0; i < r->n; i++) {
@@ -1179,6 +1241,17 @@ static void rec_release(uam_recorder *r)
         uam_clock_cancel(uam_machine_clock(r->src[i]->m), &r->src[i]->rest);
         r->src[i]->rest_at = 0;
     }
+}
+
+/* As a log closes, what tools entered and the log does not have is theirs again, at the same
+ * ticks: a change of a slot asked for stands after a recording's end, too. */
+static void tools_back(rec_stream *s)
+{
+    uam_input *in = s->b->cls == UAM_BACKEND_INPUT ? (uam_input *)(void *)s->b : NULL;
+    if (in && in->tool && s->len
+        && !uam_input_tool_back_(in, s->buf, s->len, s->t.armed ? s->due : UINT64_MAX))
+        uam_log(UAM_LOG_ERROR, "record", "recorder /%s: out of memory: what a tool entered into "
+                "/%s is lost", s->r->head.brick.name, s->b->brick.name);
 }
 
 /* Source k's entry armed and not entered: its time (a stream's what is kept, a slot's or
@@ -1252,6 +1325,8 @@ static uam_status rec_close(uam_recorder *r)
             if (r->src[j]->m == r->src[k]->m && pend[j] == pend[k])
                 pend[k] = UINT64_MAX;
     }
+    for (uint32_t i = 0; i < r->n; i++)
+        tools_back(r->s[i]);
     rec_release(r);
     uint64_t *each = calloc(w->n ? w->n : 1, sizeof(*each)), all = 0;
     const bool have = each && world_digest(w, &all, each);
@@ -1368,6 +1443,8 @@ uam_status uam_recorder_stop_input(uam_recorder *r)
         s->len = 0;
         s->gate.kept = 0;
         s->gate.replay = true;   /* as a replay's gate past its last entry: no room, no fd */
+        if (s->b->cls == UAM_BACKEND_INPUT)
+            uam_input_forget_((uam_input *)(void *)s->b);
     }
     for (uint32_t i = 0; i < r->n_nd; i++) {
         rec_node *s = r->nd[i];
@@ -1434,6 +1511,15 @@ void uam_gate_poll_(uam_backend *b)
         return;
     rec_stream *s = (rec_stream *)(void *)g;
     arm_if_room(s);   /* what an earlier entry had no room for */
+}
+
+uint64_t uam_gate_due_(const uam_backend *b)
+{
+    const struct uam_stream_gate *g = b->gate;
+    if (g->replay)
+        return UINT64_MAX;
+    const rec_stream *s = (const rec_stream *)(const void *)g;
+    return s->t.armed ? s->due : UINT64_MAX;
 }
 
 /* ---- the replayer ------------------------------------------------------------------- */
@@ -2736,6 +2822,14 @@ uam_status uam_replayer_begin(uam_replayer *p, uam_record_start start, char *why
     }
     if (!why[0] && p->format >= 4)
         same_changes(p, w, why, n);
+    for (uam_brick *b = w->own; !why[0] && b; b = b->next) {
+        const uam_input *in = uam_brick_input(b);
+        const uint8_t *data;
+        uint64_t due;
+        bool waits;
+        if (in && uam_input_tool_kept_(in, &data, &due, &waits))
+            snprintf(why, n, "/%s: what a tool entered before the replay has not come in", b->name);
+    }
     if (!why[0])
         same_nodes(p, w, why, n);
     for (uint32_t i = 0; !why[0] && i < p->nscripts; i++) {
@@ -3345,7 +3439,28 @@ bool uam_record_no_input_(const uam_machine *m, char *why, size_t n)
     const uam_replayer *p = (const uam_replayer *)(const void *)rb;
     if (p->rm[machine_index(m->world, m)].diverged)
         return false;
-    snprintf(why, n, "the replay /%s follows its log, whose changes it makes", rb->brick.name);
+    snprintf(why, n, "the replay /%s follows its log, whose input it enters", rb->brick.name);
+    return true;
+}
+
+bool uam_record_no_tool_(const uam_backend *b, char *why, size_t n)
+{
+    const struct uam_record_brick *rb = b->world->rec;
+    char what[200];
+    if (!rb->begun || rb->ended)
+        return false;
+    if (uam_record_no_input_(b->taker->machine, what, sizeof(what))) {
+        snprintf(why, n, "input from a tool is refused: %s", what);
+        return true;
+    }
+    if (rb->replay || b->gate)
+        return false;
+    if (((const uam_backend_ops *)(const void *)b->brick.type)->digest)
+        snprintf(why, n, "a script feeds it, which the log names and does not record; record "
+                 "with --input tool");
+    else
+        snprintf(why, n, "input from a tool is refused: the recorder /%s does not watch the "
+                 "stream", rb->brick.name);
     return true;
 }
 

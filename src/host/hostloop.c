@@ -238,6 +238,17 @@ static bool has_fds(uam_host *h)
     return false;
 }
 
+/* Whether anything can still wake a machine that waits with nothing armed: a source with a
+ * descriptor, or, where the loop serves an owner's descriptor (a monitor's client), an input
+ * stream such a tool enters into (input.h, uam_input_tool_open). */
+static bool input_may_come(uam_host *h)
+{
+    for (unsigned i = 0; h->n_fds && i < h->n_ins; i++)
+        if (uam_input_tool_feeds_(h->ins[i]))
+            return true;
+    return has_fds(h);
+}
+
 /* The run of the machine whose device took backend b (NULL: none took it). */
 static uam_run *source_run(const uam_backend *b)
 {
@@ -396,7 +407,7 @@ static bool seat_has_input(const uam_host *h, const host_seat *seat)
 static bool world_wait(void *ctx)
 {
     uam_host *h = ctx;
-    if (!has_fds(h))
+    if (!input_may_come(h))
         return false;
     host_poll(h, -1, NULL);
     return true;
@@ -534,7 +545,7 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
             *skip = ticks;           /* deterministic: idle time costs nothing */
             return true;
         }
-        if (!has_fds(h))
+        if (!input_may_come(h))
             return false;            /* nothing can ever wake the hart */
         uam_host_poll(h, -1);        /* wait for host input */
         *skip = 0;
@@ -543,7 +554,7 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
 
     pacing_start(h, seat);
     uint64_t now_v = uam_clock_now(seat->clock);
-    if (ticks == UINT64_MAX && !has_fds(h))
+    if (ticks == UINT64_MAX && !input_may_come(h))
         return false;
     int timeout = ticks == UINT64_MAX ? 1000 : ms_until(due_ns(h, now_v + ticks));
     uam_host_poll(h, timeout);
