@@ -94,8 +94,8 @@ with nothing to run spins about 50 us, then sleeps until a machine it depends on
   a boundary by the time limit (a steal that would end past it, `docs/clock.md` "Bus
   timing") stays held on threads on every cycle clock, unit cost included. The tester runs
   held steals (`steals`, `steals-held`), steals on harts in rounds (`steal-harts`),
-  bus-timed machines (`bus`) and machines that change what is in their slots (`slots`) on
-  threads.
+  bus-timed machines (`bus`), machines that change what is in their slots (`slots`) and
+  machines whose guests' calls are answered (`calls`) on threads.
 - **A run ended by a machine's stop under `UAM_WORLD_END_FIRST`** (what `uam-run` uses: the
   first machine to stop in world time ends the run): the stop that ends the run is the turn
   runner's, and the stopped machine and every machine at or behind its world time are the

@@ -78,6 +78,14 @@
  * drive "disk0.a" (uam/media.h) has two media in host memory, "red" (in at power-on) and
  * "blue". The firmware is tests/firmware/disktest.c; uam-run --medium disk0.a=blue@TICK
  * changes the medium too.
+ * -o calls=1 answers some of hart0's calls (the instrument "calls0", uam/calls.h; the numbers
+ * and their work are this board's own): ecall with a7 = 0x100, print a0's character on the
+ * UART; 0x101, fold a0 into a sum kept from call to call and return it; 0x102, the machine's
+ * time; 0x103, raise PLIC source 28 a0 ticks on; 0x104, lower it; and ebreak, how many there
+ * were. Others are declined. On a cycle clock a call takes up to 60 cycles. The device
+ * "callsrv" has the line and the timer; the instrument keeps the state (state/calls0).
+ * calls=host: the same, declared to consult the host (its type is calls-host). The
+ * firmware is tests/firmware/callstest.c.
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
@@ -105,6 +113,7 @@
 #include <string.h>
 
 #include "uam/boards.h"
+#include "uam/calls.h"
 #include "uam/dev/ahci.h"
 #include "uam/dev/apic.h"
 #include "uam/dev/clint.h"
@@ -932,6 +941,107 @@ static uam_status disk_add(uam_machine *m, const uam_board_config *cfg, const ch
     return uam_wire_named(m, "disk0:irq", "plic:in27");
 }
 
+/* -o PREFIXcalls=1: calls answered (uam/calls.h). */
+typedef struct callsrv {
+    uam_device dev;
+    uam_clock *clock;
+    uam_timer  timer;
+    uam_signal irq;
+    uint32_t   sum, breaks;
+} callsrv;
+
+static void callsrv_fire(void *ctx) { uam_signal_set(&((callsrv *)ctx)->irq, 1); }
+static void callsrv_seal(uam_brick *b)
+{
+    callsrv *s = UAM_CONTAINER_OF(uam_device_of(b), callsrv, dev);
+    s->clock = uam_device_clock(&s->dev);
+}
+static void callsrv_reset(uam_brick *b, uam_reset_kind kind)
+{
+    (void)kind;
+    callsrv *s = UAM_CONTAINER_OF(uam_device_of(b), callsrv, dev);
+    uam_clock_cancel(s->clock, &s->timer);
+    uam_signal_set(&s->irq, 0);
+    s->sum = s->breaks = 0;
+}
+static void callsrv_destroy(uam_brick *b)
+{
+    callsrv *s = UAM_CONTAINER_OF(uam_device_of(b), callsrv, dev);
+    if (s->clock)
+        uam_clock_cancel(s->clock, &s->timer);
+}
+/* (stateless: what it holds is saved with the instrument, calls_save) */
+static const uam_device_ops callsrv_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-calls", .flags = UAM_BRICK_STATELESS,
+               .seal = callsrv_seal, .reset = callsrv_reset, .destroy = callsrv_destroy },
+};
+
+static void calls_save(void *ctx, uam_state_writer *w)
+{
+    const callsrv *s = ctx;
+    uam_state_put_u32(w, s->sum);
+    uam_state_put_u32(w, s->breaks);
+    uam_state_put_timer(w, &s->timer);
+    uam_state_put_signal(w, &s->irq);
+}
+static void calls_restore(void *ctx, uam_state_reader *r)
+{
+    callsrv *s = ctx;
+    s->sum = uam_state_get_u32(r);
+    s->breaks = uam_state_get_u32(r);
+    uam_state_get_timer(r, &s->timer);
+    uam_state_get_signal(r, &s->irq);
+}
+
+static uam_call_verdict calls_answer(void *ctx, uam_hart *h, uam_call *c)
+{
+    callsrv *s = ctx;
+    uam_space *space = uam_machine_space(uam_hart_brick(h)->machine);
+    uint64_t a7, a0;
+    uam_hart_reg_read(h, "a0", &a0);
+    if (c->cls == UAM_CALL_BREAK) {
+        uam_hart_reg_write(h, "a0", ++s->breaks);
+        return UAM_CALL_ANSWERED;
+    }
+    uam_hart_reg_read(h, "a7", &a7);
+    switch (a7) {
+    case 0x100: uam_space_write(space, 0x10000000, 1, UAM_ACC_LE, a0 & 0xFF); break;
+    case 0x101: a0 = s->sum = s->sum * 31u + (uint32_t)a0; break;
+    case 0x102: a0 = (uint32_t)uam_clock_now(s->clock); break;
+    case 0x103: uam_clock_arm(s->clock, &s->timer, uam_clock_now(s->clock) + a0); break;
+    case 0x104: uam_signal_set(&s->irq, 0); break;
+    default:    return UAM_CALL_DECLINED;
+    }
+    uam_hart_reg_write(h, "a0", a0);
+    c->cycles = (uint32_t)(a0 % 61);
+    return UAM_CALL_ANSWERED;
+}
+
+static uam_status calls_add(uam_machine *m, const uam_board_config *cfg, const char *prefix,
+                            const char *board)
+{
+    char key[UAM_NAME_MAX + 16];
+    snprintf(key, sizeof(key), "%scalls", prefix);
+    const char *v = uam_board_config_option(cfg, key);
+    const bool host = v && !strcmp(v, "host");
+    bool on = host;
+    uam_status st = host ? UAM_OK : asked(cfg, prefix, "calls", board, &on);
+    if (!on)
+        return st;
+    callsrv *s = uam_device_new(m, "callsrv", sizeof(*s), &callsrv_ops);
+    if (!s)
+        return UAM_ERR_INVALID;
+    uam_timer_init(&s->timer, callsrv_fire, s);
+    uam_line_out(&s->dev.brick, "irq", &s->irq);
+    if ((st = uam_wire_named(m, "callsrv:irq", "plic:in28")) != UAM_OK)
+        return st;
+    uam_instrument *i = uam_calls_create(m, "calls0", uam_hart_brick(uam_machine_hart(m, 0)),
+        &(uam_calls_config){ .classes = UAM_CALL_SYSTEM | UAM_CALL_BREAK, .fn = calls_answer,
+                             .ctx = s, .max_cycles = 60, .uses_host = host, .save = calls_save,
+                             .restore = calls_restore });
+    return i ? uam_instrument_save_as(i, "calls0") : UAM_ERR_INVALID;
+}
+
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
@@ -991,7 +1101,8 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
         || (st = window_add(m, cfg)) != UAM_OK || (st = slot_add(m, cfg, "", "rv32-test")) != UAM_OK
         || (st = i2c_add(m, cfg, "", "rv32-test")) != UAM_OK
         || (st = spi_add(m, cfg, "", "rv32-test")) != UAM_OK
-        || (st = disk_add(m, cfg, "", "rv32-test")) != UAM_OK)
+        || (st = disk_add(m, cfg, "", "rv32-test")) != UAM_OK
+        || (st = calls_add(m, cfg, "", "rv32-test")) != UAM_OK)
         return st;
     return test_heap_hooks_install(m, cfg);
 }
@@ -1007,7 +1118,8 @@ const uam_board test_board_rv32 = {
                    "-o window=1 two windows a register places, and with -o slot=1 a slot "
                    "\"slot0\" for the cards card and card2, and with -o i2c=1 an I2C bus "
                    "\"i2c0\", with -o spi=1 an SPI bus \"spi0\", each with memories and a slot "
-                   "at a position, and with -o disk=1 a disk \"disk0\" of two media (tests only)",
+                   "at a position, and with -o disk=1 a disk \"disk0\" of two media, and "
+                   "with -o calls=1 calls answered (tests only)",
     .build = rv32_test_build,
 };
 

@@ -25,7 +25,8 @@
 #   i2c           an I2C bus with a slot at one of its positions (uam/i2c.h)
 #   spi           an SPI bus likewise (uam/spi.h)
 #   disk          the media base (uam/media.h): a disk whose medium is changed
-#   calls         a guest's calls answered by an instrument (uam/calls.h): every ISA's
+#   calls         a guest's calls answered by an instrument (uam/calls.h): every ISA's, and
+#                 rv32-test -o calls=1 end to end
 #   kept          harts whose caches are kept: x86 with PAE paging, four MIPS processors with
 #                 a TLB each, through snapshots, restores and fuzz iterations
 #   example       the out-of-tree example board (examples/external-board)
@@ -710,7 +711,7 @@ test('tester-takeback-harts', dtester, args: ['check', '--world', 'takeback-hart
 foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles',
              'cycle-costs', 'held', 'held-harts', 'takeback', 'takeback-harts', 'stops',
              'parks', 'mates', 'wakes', 'steals', 'steals-held', 'steal-harts', 'bus',
-             'slots']
+             'slots', 'calls']
   test('tester-long-' + w, dtester,
     args: ['threaded', '200', '--long', '--draws', '--world', w] + dtester_images,
     suite: 'threads-long', timeout: 600, is_parallel: false, workdir: src_root)
@@ -1967,6 +1968,9 @@ if have_rv
   # ... and one driving a disk whose medium it changes (-o disk=1, uam/media.h).
   snapshots += [['rv32-disk', uam_test_run, 'rv32-test', rv['disktest'],
                  ['1', '3000', '3300', '20000', '90000', '--', '-o', 'disk=1']]]
+  # ... and one whose calls an instrument answers (-o calls=1, uam/calls.h).
+  snapshots += [['rv32-calls', uam_test_run, 'rv32-test', rv['callstest'],
+                 ['1', '300', '301', '9000', '20000', '--', '-o', 'calls=1']]]
 endif
 
 # A run split by --save-snapshot / --load-snapshot must equal the uninterrupted run, on the
@@ -2171,6 +2175,21 @@ if have_rv
   test('spi-run', sh, args: [files('runner/spi-run.sh'), uam_test_run, rv['spitest']],
     suite: ['spi', 'runner'], kwargs: std)
 endif
+# Calls an instrument answers (rv32-test -o calls=1, tests/firmware/callstest.c, uam/calls.h): the
+# guest's own run is a row of the snapshot table above. Here the run on each backend, fuzz
+# iterations restored with the handler's state, and uam-run end to end (runner/calls-run.py).
+if have_rv
+  calls = ['-b', 'rv32-test', '-o', 'calls=1']
+  foreach mode : ['interp', 'jit']
+    test('rv32-calls-' + mode, uam_test_run, args: calls + (mode == 'jit' ? ['--jit'] : [])
+      + [rv['callstest']], suite: 'calls', kwargs: std)
+  endforeach
+  test('restore-repeat-calls', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
+    rv['callstest'], 'sym:work'] + calls + ['--fuzz-input', 'mem:0x80f00000,max=4'],
+    suite: ['fuzz', 'calls'], kwargs: std)
+  test('calls-run', python, args: [files('runner/calls-run.py'), uam_test_run, uam_mon,
+    rv['callstest']], suite: ['calls', 'runner'], kwargs: std)
+endif
 # A disk whose medium is changed (rv32-test -o disk=1, tests/firmware/disktest.c, uam/media.h), by
 # its guest between requests and while some wait: its own run is a row of the snapshot table
 # above. Here the run on each backend, alone and with --medium changes beside the guest's, those
@@ -2271,7 +2290,9 @@ foreach r : kept_rows
 endforeach
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
-# as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).
+# as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c). Not
+# where calls are answered: the handler charges cycles, which the instruction clock does not
+# count (uam/calls.h).
 test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c', 'boards/ppc64_spu_test.c',
   'boards/heap_hooks.c', 'boards/tone.c',
   'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
@@ -2290,7 +2311,8 @@ foreach s : snapshots
   foreach a : extra
     smp = smp or a.startswith('cpus=') or a.startswith('spus=')
   endforeach
-  if not s[0].startswith('example-') and not smp and not ('clock=cycle' in extra)
+  if not s[0].startswith('example-') and not smp \
+      and not ('clock=cycle' in extra) and not ('calls=1' in extra)
     test('cycles-' + s[0], test_unit_cost, args: [s[0], s[2], s[3]] + extra, suite: 'cycles',
       kwargs: std)
   endif

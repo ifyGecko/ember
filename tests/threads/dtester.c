@@ -146,6 +146,11 @@
  *             reaches its own device and what the slot's `present` says the other machine
  *             (a cross wire), and the guest works in the card's memory, or in the RAM under
  *             it while the slot is empty
+ *   calls     three machines whose guests call and whose handlers (uam/calls.h) fold what
+ *             arrived and the time into a state of their own, now and then change the
+ *             device's line (a cross wire to the next machine) and charge up to 12 cycles: one
+ *             hart of unit cost with steals beside, three harts in rounds, and one on the
+ *             instruction clock
  *   wakes     one busy machine sending every 1.5 us to six asleep, nothing else busy: a
  *             machine woken must be counted in the run before it can count itself out
  * The test boards' worlds need their images (--image-a pairtest-a.elf, --image-b
@@ -183,6 +188,7 @@
 #include <unistd.h>
 
 #include "queued.h"   /* the -queued build: crossing queues (tests/unit/queued.h) */
+#include "uam/calls.h"
 #include "uam/clock.h"
 #include "uam/device.h"
 #include "uam/hart.h"
@@ -235,7 +241,7 @@ static const char *img_a, *img_b, *img_mips, *argv0 = "dtester";
 
 /* ---- guests ------------------------------------------------------------------------------ */
 
-enum { X0 = 0, T0 = 5, T1 = 6, S1 = 9, S2 = 18, S3 = 19 };
+enum { X0 = 0, T0 = 5, T1 = 6, S1 = 9, A0 = 10, S2 = 18, S3 = 19 };
 
 static uint32_t rv_i(unsigned op, unsigned f3, unsigned rd, unsigned rs1, int imm)
 {
@@ -274,7 +280,7 @@ static uint32_t rv_j(int off)
 #define B_DMA  0x4020u     /* a write steals its value's cycles, */
 #define B_LINE 0x4021u     /* the interrupt line, lowered by a write of 0 */
 
-typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_FOLD6502, G_MIX, G_BUS6502, G_BUSZ80 } guest;
+typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_CALLS, G_FOLD6502, G_MIX, G_BUS6502, G_BUSZ80 } guest;
 
 static void put_bytes(uam_machine *m, uint64_t at, const uint8_t *c, size_t n)
 {
@@ -328,6 +334,16 @@ static void put_guest(uam_machine *m, guest g)
         p[n++] = rv_add(S2, S2, T0);
         p[n++] = rv_s(S2, S3, 0);
         p[n++] = rv_j(-28);
+        break;
+    case G_CALLS:    /* lui s1,WORD; loop: lw a0,FOLD; ecall; add s2,s2,a0; addi t0,t0,1;
+                      * sw s2,WORD; j loop */
+        p[n++] = rv_lui(S1, WORD);
+        p[n++] = rv_i(0x03, 2, A0, S1, FOLD - WORD);
+        p[n++] = 0x00000073u;
+        p[n++] = rv_add(S2, S2, A0);
+        p[n++] = rv_i(0x13, 0, T0, T0, 1);
+        p[n++] = rv_s(S2, S1, 0);
+        p[n++] = rv_j(-20);
         break;
     case G_MIX:      /* lui s1,WORD; loop: lw t1,WORD; slli t2,t1,1; add t1,t1,t2; lw t2,FOLD;
                       * add t1,t1,t2; addi t0,t0,1; add t1,t1,t0; sw t1,WORD; j loop: the
@@ -699,6 +715,7 @@ typedef struct dtdev {
     uint64_t       steal_max;       /* each tick steals 1 to this many cycles (0: none) from a
                                      * hart of its machine, the next one each time */
     uam_slot      *slot;            /* each third tick changes what is in it (NULL: none) */
+    uint32_t       called;          /* its handler's state (the calls world) */
     uint32_t       fold;
     uint64_t       events, order;   /* the event order: a count and a hash */
 } dtdev;
@@ -1674,6 +1691,53 @@ static void slots_ready(dt_world *dw)
         put_guest(uam_world_machine(dw->w, i), G_WINDOW);
 }
 
+/* calls: handlers that keep a state, change lines and charge (uam/calls.h). */
+static uam_call_verdict dt_call(void *ctx, uam_hart *h, uam_call *c)
+{
+    dtdev *d = ctx;
+    uint64_t v;
+    uam_hart_reg_read(h, "a0", &v);
+    d->called = (d->called * 0x9E3779B1u) ^ (uint32_t)(v + uam_clock_now(uam_machine_clock(d->m)));
+    if (!(d->called & 63))
+        uam_signal_set(&d->out, !d->out.level);
+    uam_hart_reg_write(h, "a0", d->called);
+    c->cycles = d->called >> 8 & 15;
+    if (c->cycles > 12)
+        c->cycles = 0;
+    return UAM_CALL_ANSWERED;
+}
+static void dt_call_save(void *ctx, uam_state_writer *w) { uam_state_put_u32(w, ((dtdev *)ctx)->called); }
+static void dt_call_restore(void *ctx, uam_state_reader *r) { ((dtdev *)ctx)->called = uam_state_get_u32(r); }
+static void dt_calls(dtdev *d)
+{
+    uam_instrument *i = uam_calls_create(d->m, "calls0", NULL, &(uam_calls_config){
+        .fn = dt_call, .ctx = d, .max_cycles = 12, .save = dt_call_save, .restore = dt_call_restore });
+    if (!i || uam_instrument_save_as(i, "calls0") != UAM_OK)
+        die("cannot place the calls");
+}
+static void calls_build(dt_world *dw)
+{
+    dtdev *d0 = steals_machine(dw, 1, 10000000u, 97, 20);
+    d0->port = dt_port(d0, "ca", "ca", 9000000);
+    dt_calls(d0);
+    dtdev *d1 = steals_machine(dw, 3, 7000000u, 161, 9);
+    uam_machine_set_quantum(d1->m, 50);
+    d1->port = dt_port(d1, "ca", "ca", 9000000);
+    dt_calls(d1);
+    dtdev *d2 = dt_device(dw, dt_machine(dw, 100000000u), 1300);
+    dt_lines(d2);
+    d2->port = dt_port(d2, "ca", "ca", 9000000);
+    dt_calls(d2);
+    dt_cross(dw, "m0/dev:out", "m1/dev:in0", 9000000);
+    dt_cross(dw, "m1/dev:out", "m2/dev:in0", 9000000);
+    dt_cross(dw, "m2/dev:out", "m0/dev:in0", 9000000);
+}
+static void calls_ready(dt_world *dw)
+{
+    for (unsigned i = 0; i < dw->n; i++)
+        put_guest(uam_world_machine(dw->w, i), G_CALLS);
+}
+
 static const dt_spec worlds[] = {
     { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event, 0, 0,
       NULL, 0, false },
@@ -1715,6 +1779,8 @@ static const dt_spec worlds[] = {
       false },
     { "slots", slots_build, slots_ready, 600000000, 0x452821E638D01377u, NULL, 0, 1100000, NULL,
       0, false },
+    { "calls", calls_build, calls_ready, 1500000000u, 0x13198A2E03707344u, NULL, 0, 0, NULL, 0,
+      false },
     { "wakes", wakes_build, parks_ready, 600000000, 0x9B05688C2B3E6C1Fu, wakes_event, 0, 0,
       NULL, 0, false },
 };
