@@ -14611,14 +14611,20 @@ bench rows, and this section's commit).
     over the build before: havoc 0.9995, input-to-state 1.0004, trim 0.9996. `tools/xbench.sh --os`, the
     best of three rounds each: 1.0004 in the mean over 25 guests, 0.983 to 1.024 a guest, which is the
     spread of one build against itself; `--world`: 0 misses.
-11. *Found by the rows with calls, older than them, fixed* (`07dd6e1`, no ABI or format change): a
-    recording of several harts in rounds whose replay ended elsewhere, now and then, when the host was
-    loaded. The recorder armed its entry timer at a poll for whatever it kept, also when the stream had no
-    room. That timer fired, entered nothing and wrote nothing, but an armed timer ends the turn of every
-    hart in rounds (19.9), so the recording had a turn's end the replay could not know of. Whether a poll
-    fell while the ring was full was the host's timing. A poll now arms the timer only when the stream
-    has room, and every timer that fires writes an entry. The call, its charge and the handler had no
-    part in it: the caller read the machine's time and the bytes in memory often enough to show the
-    turns. The tree before S1 (`1f0c3eb`) fails the same way with no call at all: `test_record`, "streams
-    that stay full", two harts that add up the time and take no input, on unit cost and the cost
-    table, both backends, needs no load and failed on every run before the change.
+11. *Found by the rows with calls, older than them, fixed* (`07dd6e1` and `53c95fe`, no ABI or format
+    change): recordings of several harts in rounds whose replay ended elsewhere, now and then, when the
+    host was loaded. An armed timer ends the turn of every hart in rounds (19.9), so a timer of the
+    recorder's that enters nothing is a turn's end the replay cannot know of. There were two:
+    - *Input with no room.* A poll armed the entry timer for whatever was kept, also when the stream was
+      full; it fired and wrote nothing. Whether a poll fell while the ring was full was the host's timing.
+      A poll now arms it only when there is room, and every one that fires writes an entry.
+    - *A stop.* `uam_recorder_stop_input` (SIGINT under `--record`) cancelled a timer that some harts might
+      have ended their turns at already. What was to enter is still let go of; its tick stays, as a timer
+      that enters nothing and as a pending time in the closing record, which a replay arms. The same
+      for a node's line event and for a change of a slot or a drive.
+
+    The call, its charge and the handler had no part in either: the caller read the machine's time and
+    the bytes in memory often enough to show the turns. `1f0c3eb` fails both ways with no call at all.
+    `test_record` has both without host load, on unit cost and the cost table and both backends: "streams
+    that stay full" failed on every run, "stopped inside a round" at all of its 312 stops. Logs recorded
+    before this keep their fault: such a replay says that it does not agree.
