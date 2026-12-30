@@ -13925,7 +13925,7 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0, S1 and S3 have landed (26.16); nothing else is built. The owner has taken the five
+library (26.1). S0, S1, S3 and S5 have landed (26.16); nothing else is built. The owner has taken the five
 decisions (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
@@ -14181,18 +14181,20 @@ controller takes the port later with one optional need and `uam_dma_move`; none 
   harts the replay line ends with them:
 
   ```
-  replay: in/7: crash-fault pc=0x1a40 (...) hart=hart2 (spu)
-  replay: in/9: hang (deadlock) harts=hart0@0x80001230,hart1@0x1a40
+  replay: in/7: crash-fault pc=0x1a40 (...) insns=4863 buckets=24 hart=hart2 (spu)
+  replay: in/9: hang (deadlock) insns=5120 buckets=31 harts=hart0@0x80001230,hart1@0x1a40
   ```
 
-  A hang or a timeout has no culprit, so every hart's pc is listed. On one hart every line is as
-  now.
+  A hang or a timeout has no culprit, so every hart's pc is listed. The line of an input that ran
+  well, was refused, or ended by a reset or by another machine names none. On one hart every line is
+  as now.
 - **Crash identity** is (reason, status, group), in the campaign engine and in the brain. The
   group and not the hart: two harts of one group crashing at one pc are one bug.
 - **On the wire.** Version 2 stays. A new frame, **WHO** (type 22, ember to brain: u64 id, u8 group,
-  u8 hart index, the hart's name, its ISA's name), comes before the CRASH, or the FIND of a crash,
-  it belongs to, only if the brain set OPTIONS bit 3 and only on a machine of several harts. Unknown
-  frames are ignored already. The brain writes `hart=`, `isa=` and `group=` into the `.info`, adds
+  u8 hart index, the hart's name, its ISA's name; `docs/fuzz-formats.md`), comes right before the CRASH,
+  or the FIND of a crash, it belongs to, only if the brain set OPTIONS bit 3 and only on a machine of
+  several harts. The brain sets the bit always: nothing ember sends tells it how many harts there are.
+  Unknown frames are ignored already. The brain writes `hart=`, `isa=` and `group=` into the `.info`, adds
   `_gN` to a file name for a group above 0, and minimizes to the same triple.
 - **Exactness.** Groups are configuration, in no snapshot, as coverage is. Parallel workers must
   agree on `--cov-by`; a shared boot snapshot's fingerprint covers the command line, so it covers this.
@@ -14504,14 +14506,15 @@ The owner took all five on 2026-12-29, each as recommended: 1(a), 2(b), 3(a), 4(
 
 - No machine of two ISAs was fuzzed for this study. That their pcs share buckets follows from the
   hash. *(read)*
-- A debugger and the monitor name the wrong hart as the harness did. The gdb stub's stop reply for a
-  debug trap names the thread last resumed, and a fault loop's names none; the monitor's stop event
-  gives the pc of the hart selected. `uam_machine_ended_by` is what both need. *(read)*
+- *For the owner:* the brain sets OPTIONS bit 3 on every machine, so on one hart that one frame, brain to
+  ember, differs by a bit from the step's start; what ember sends there is the same bytes (26.16, S5, 4).
+  A HELLO flag on a machine of several harts would keep the frame and change what a brain without the bit
+  sees there. *(seen)*
+- WHO has 8 bits for the group. By ISA that is plenty; by hart (S6) a machine of more than 256 harts
+  would need S6 to refuse it or to say the rest in a later field. *(read)*
 - In a world whose machines nothing joins, the target can use up its budget before a peer that
   would have stopped earlier has its turn: a timeout, not `crash-peer`, unless the iteration's time
-  is bounded too. *(seen)*
-- When a hart's exception is the crash and another hart hit a guard that faults, `classify` may add
-  that guard's text to the verdict. *(read)*
+  is bounded too. *(seen)* S5 left it: it is about which machine has a turn, not about whose a verdict is.
 - Why the plain guest loop measures 1.0 to 1.7 % faster after S0 is not known (26.16, 6).
 - *For the owner:* the bar of 10 ns for each further page of a translated transfer is missed, at some 17
   (26.16, S3, 9); a transfer of four pages takes 1.15 of the time it takes untranslated. *(seen)*
@@ -14694,3 +14697,51 @@ bench rows, and this section's commit).
    trim 1.003. A first ten had 0.89 to 0.93 in every run: one copy of the program was slow and byte-identical copies
    of it were not, so a file is to be copied more than once before a figure of it is believed.
    `tools/xbench.sh --os`, the best of three rounds each: 1.003 in the mean over 25 guests, 0.982 to 1.022 a guest.
+
+**S5** (2026-12-30, ABI 108; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
+
+1. *What is built.* `hart` and `group` in `uam_fuzz_result`; `uam_fuzz_group` and `uam_fuzz_ngroups`; the
+   replay line's tail; the group in the campaign engine's identities; frame 22, WHO; the brain's side of
+   it. `docs/fuzz-formats.md` has the frame, `docs/fuzzing.md` the lines, names and notes.
+2. *The groups* are numbered in one function (`number_groups`, `fuzz/harness.c`), which S6 extends: the harts of the
+   fuzz target's ISA are 0, those of each other ISA the next, in the order placed. An ISA is what the hart was
+   made with, so a byte order or a model makes no group of its own. `uam_fuzz_config.group_by` is not
+   there yet: an option with one value says nothing, and S6 brings it with the others.
+3. *Whose a verdict is* is S0's hart. None, and group 0, for a hang, a timeout, a refused input, a reset and
+   another machine's stop. The tail stands at the end of the line, behind `buckets=`. The judging calls of the
+   campaign engine (`uam_fuzz_campaign_judge`, `_probe`, `_batch_judge`) take the group from their caller, as
+   they take the verdict and its detail.
+4. *One bit on one hart.* "The wire bytes of one hart as before" and "a brain without the bit sees what it saw"
+   leave the brain no way to learn that a machine has several harts, so it sets the bit always: its OPTIONS
+   frame reads `0xf` for `0x7`. What ember sends on one hart is the same bytes, asked or not.
+5. *The brain* takes a WHO for the frame with its id only. The hart in an `.info` is the one the saved input
+   crashes, which after minimizing may be another of its group. `group=`, `hart=` and `isa=` stand before the
+   input's bytes, where the other workers read; `sig=` ends in `/gN` where the name has `_gN`.
+6. *The items S0 left.* Each was seen wrong first.
+   - *gdb and the monitor, fixed.* With hart 1 of two in a fault loop the stub answered `T06` and showed hart
+     0's registers, and named thread 1 for another tool's hook that hart 1 reached; the monitor's `ended` and
+     `wait` gave hart 0's pc (it did not follow the selected hart, as 26.15 had it). The stub now says
+     `T06thread:2;` on a machine of several harts and stands on that thread; the monitor asks the run,
+     until a snapshot or a reset makes the state another. On one hart both say what they said.
+   - *A guard's text, fixed.* It is added only when the guard was the crashing hart's.
+   - *A timeout for `crash-peer`* among machines nothing joins stays open (26.15).
+7. *Tests.* `test_fuzz`: whose each kind of end is, groups of three ISAs, two harts at one crash pc (of one ISA
+   one identity, of two ISAs two), the guard's text; `test_world_fuzz`: the same whatever ran before. New:
+   `who-rv32` and `who-joined` (the wire against a scripted brain and sessions of the brain, a 64-bit PowerPC hart
+   beside SPUs), `brain-who` (the brain against a stand-in whose groups crash alike), `stop-tools` (gdb and
+   the monitor). The skills' three readers of replay lines expected nothing behind `buckets=`; they read
+   the tail now, and group and minimize by the ISA too.
+8. *Gates.* `meson test` 1253 and the one expected failure (4 new); three rounds of `--suite fuzz` 165 and of `cut` 969,
+   ten of `world` 90, `kept` 180 and `calls` 50, five of `spu` 220, `threads-long` 23, `test_record 1000`; three
+   loaded rounds (forty times, twelve at once) of the recorder's and the calls' tests, `test_fuzz` and the
+   stage's own, 400 each; every row `d7f1df1` has identical in results and in code; the skills' tests 217; the unit
+   and fuzz suites under the address and undefined-behaviour sanitizers. *One hart:* a campaign of 20000 runs with a
+   fixed seed on an RV32, a big-endian MIPS32, an ARM, a 64-bit PowerPC and an SPU board, `d7f1df1`'s runner and
+   brain against this stage's through a proxy that kept the bytes: what ember sent, every file under the output
+   directory and the replay lines are equal, and what the brain sent but for the one bit. *Two ISAs:* the old
+   brain against both runners on `ppc64-spu-test`: every byte equal, both ways. Seventeen faults planted one at a time
+   (the group left out of the identity or the result, the numbering begun at the first hart, a hart kept from the
+   iteration before, WHO unasked, missing or with its fields swapped, the brain minimizing or counting by the
+   pair, and others) were each caught; three only after a test was added for them.
+9. *The bar.* Load below 1.2 at the start, medians of twelve runs in turn with `d7f1df1`, a fresh copy of the program for
+   each, one core, executions a second over the build before: havoc 0.997, input-to-state 1.011, trim 1.000.
