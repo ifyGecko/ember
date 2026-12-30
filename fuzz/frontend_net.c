@@ -28,6 +28,10 @@
  * iteration's instruction count; a map too dense for that to be smaller still goes as
  * COVERAGE. HELLO's flags carry UAM_NET_HELLO_BIG_ENDIAN for a big-endian target.
  *
+ * On a machine of several harts a brain that sends OPTIONS with UAM_NET_OPT_WHO gets a WHO
+ * frame, the hart that crashed and its group, right before each CRASH or FIND of a crash that
+ * was one hart's.
+ *
  * The boot map goes out once, unsolicited, as COVERAGE id 0 kind INIT. A malformed INPUT
  * is answered with CRASH MALFORMED and nothing runs. A BYE from the brain ends the run;
  * ember sends BYE when it stops first (an error, an interrupt). EOF before a BYE is an
@@ -107,6 +111,7 @@ struct cf_net {
     uam_fuzz_campaign *camp;
     bool      mut_ok;      /* the last MUTATOR was accepted */
     bool      judge;       /* OPTIONS asked for a JUDGE frame before each INPUT's reply */
+    bool      who;         /* ... for a WHO frame before a crash, and there are several harts */
     bool      batch;       /* a HAVOC batch or a stage is running */
     uint8_t   stage;       /* the stage's kind (UAM_NET_STAGE_*); 0: a HAVOC batch */
     uint64_t  first_id, next_id;
@@ -598,12 +603,51 @@ static bool send_stage_result(cf_net *z)
     return send_frame(z, UAM_NET_STAGE_RESULT, (size_t)(p - (z->out + 5)));
 }
 
+/* The group of the hart that ended the last run (0: no one hart did), as judgements take it. */
+static unsigned run_group(const cf_net *z)
+{
+    const uam_fuzz_result *r = z->fuzz ? uam_fuzz_last_result(z->fuzz) : NULL;
+    return r ? r->group : 0;
+}
+
+static uint8_t *put_name(uint8_t *p, const char *s)
+{
+    size_t n = strlen(s);
+    if (n > UAM_NET_WHO_NAME_MAX)
+        n = UAM_NET_WHO_NAME_MAX;
+    *p++ = (uint8_t)n;
+    memcpy(p, s, n);
+    return p + n;
+}
+
+/* WHO, right before the CRASH or the FIND of a crash of input id: the hart that ended the run.
+ * Nothing (true) unless the brain asked, the machine has several harts and one of them did. */
+static bool send_who(cf_net *z, uint64_t id)
+{
+    const uam_fuzz_result *r = z->who ? uam_fuzz_last_result(z->fuzz) : NULL;
+    if (!r || !r->hart)
+        return true;
+    if (!reserve(&z->out, &z->out_cap, 5 + UAM_NET_WHO_FIXED_LEN + 2 * UAM_NET_WHO_NAME_MAX)) {
+        z->broken = true;
+        return false;
+    }
+    const unsigned ix = uam_hart_index(r->hart);
+    uint8_t *p = put64(z->out + 5, id);
+    *p++ = (uint8_t)r->group;
+    *p++ = (uint8_t)(ix < 255 ? ix : 255);
+    p = put_name(p, uam_brick_name(uam_hart_brick(r->hart)));
+    p = put_name(p, uam_hart_isa(r->hart)->name);
+    return send_frame(z, UAM_NET_WHO, (size_t)(p - (z->out + 5)));
+}
+
 /* A batch's input worth keeping, with the campaign's judgement of it. */
 static bool send_find(cf_net *z, uint64_t id, const uam_fuzz_judgement *j)
 {
     const uam_fuzz_batch *b = uam_fuzz_campaign_batch(z->camp);
     uint64_t status;
     const uint8_t reason = verdict_reason(j->verdict, j->detail, &status);
+    if (reason && !send_who(z, id))
+        return false;
     size_t n = 0, map_size;
     const uint32_t *hits = NULL;
     const uint8_t *map = uam_fuzz_map(z->fuzz, &map_size);
@@ -640,7 +684,7 @@ static bool send_find(cf_net *z, uint64_t id, const uam_fuzz_judgement *j)
 static bool havoc_report(cf_net *z, uint64_t id, uam_fuzz_verdict v, uint64_t detail)
 {
     uam_fuzz_judgement j;
-    if (uam_fuzz_campaign_batch_judge(z->camp, v, detail, &j) != UAM_OK) {
+    if (uam_fuzz_campaign_batch_judge(z->camp, v, detail, run_group(z), &j) != UAM_OK) {
         z->broken = true;
         return false;
     }
@@ -783,6 +827,7 @@ static int net_next_input(void *ctx, uint8_t **data, size_t *len, uint64_t *id)
                 const uint32_t o = get32(z->in);
                 z->sparse = o & UAM_NET_OPT_SPARSE;
                 z->judge = (o & UAM_NET_OPT_JUDGE) && z->camp;
+                z->who = (o & UAM_NET_OPT_WHO) && uam_machine_nharts(uam_fuzz_machine(z->fuzz)) > 1;
                 if (plen >= UAM_NET_OPTIONS_MIN_LEN + 8 && get64(z->in + 4))
                     uam_fuzz_set_iter_insns(z->fuzz, get64(z->in + 4));
                 unsigned modes = uam_fuzz_cmp_modes(z->fuzz) & ~UAM_FUZZ_CMP_LOG;
@@ -938,8 +983,8 @@ static uam_status net_report(void *ctx, uint64_t id, uam_fuzz_verdict v, uint64_
      * is not new to the batches either. A PROBE_INPUT's is judged and not recorded. */
     uam_fuzz_judgement j = { 0 };
     if (kind == UAM_FUZZ_KIND_ITER && z->camp
-        && (z->probe ? uam_fuzz_campaign_probe(z->camp, v, detail, &j)
-                     : uam_fuzz_campaign_judge(z->camp, v, detail, &j)) != UAM_OK) {
+        && (z->probe ? uam_fuzz_campaign_probe(z->camp, v, detail, run_group(z), &j)
+                     : uam_fuzz_campaign_judge(z->camp, v, detail, run_group(z), &j)) != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "fuzz-net", "out of memory judging a run");
         return UAM_ERR_NOMEM;
     }
@@ -962,7 +1007,7 @@ static uam_status net_report(void *ctx, uint64_t id, uam_fuzz_verdict v, uint64_
     } else {
         uint64_t status;
         const uint8_t reason = verdict_reason(v, detail, &status);
-        ok = send_crash(z, id, reason, status);
+        ok = send_who(z, id) && send_crash(z, id, reason, status);
     }
     return ok ? UAM_OK : UAM_ERR_INVALID;
 }

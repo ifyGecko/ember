@@ -221,7 +221,14 @@ _Static_assert(sizeof(struct uam_cov_slot) == 24, "slot header is 24 bytes");
  * runs differ and no earlier one differed the same way, ember sends an UNINIT frame (with
  * the input, so that it is saved whole) right before that input's usual reply or FIND. It
  * is opt-in on ember's command line and needs no negotiation: a brain that does not know
- * the frame ignores it, as every peer ignores unknown frame types. */
+ * the frame ignores it, as every peer ignores unknown frame types.
+ *
+ * Which hart: with UAM_NET_OPT_WHO an ember whose machine has several harts sends a WHO frame
+ * right before each CRASH, and each FIND of a crash, that one hart's doing ended: the hart and
+ * its group. Harts of one ISA are a group, the fuzz target's 0; a pc means something in one
+ * group's code alone, so the group is part of the crash's identity. No WHO: group 0, and no
+ * hart to name (a hang, a timeout, a refused input, another machine's stop, or a machine of one
+ * hart, which sends none ever). */
 
 #define UAM_FUZZ_NET_MAGIC     "UAMF"
 #define UAM_FUZZ_NET_VERSION   2u     /* 2: 64-bit crash status, PROBE_INPUT */
@@ -250,6 +257,8 @@ enum uam_fuzz_net_frame {
     UAM_NET_STAGE_RESULT = 19, /* ember -> brain: what the stage found, before its HAVOC_DONE */
     UAM_NET_UNINIT   = 20,  /* ember -> brain: an input whose run depended on memory nothing wrote */
     UAM_NET_PROBE_INPUT = 21, /* brain -> ember: an input judged without adding to the record */
+    UAM_NET_WHO      = 22,  /* ember -> brain: the hart that crashed, before the CRASH or FIND
+                             * (OPTIONS asked, a machine of several harts) */
 };
 
 /* HELLO flags beyond the UAM_COV_SCHEME* bits */
@@ -262,6 +271,7 @@ enum uam_fuzz_net_frame {
 #define UAM_NET_OPT_SPARSE        (1u << 0)   /* reply with SPARSE instead of COVERAGE */
 #define UAM_NET_OPT_CMP_LOG       (1u << 1)   /* instrument compares for CMP_INPUT (HELLO_CMP) */
 #define UAM_NET_OPT_JUDGE         (1u << 2)   /* a JUDGE frame before each INPUT's reply (HELLO_HAVOC) */
+#define UAM_NET_OPT_WHO           (1u << 3)   /* a WHO frame before a crash's CRASH or FIND */
 
 /* HELLO:    u16 version, u16 flags (UAM_COV_SCHEME* bits), u32 map_size,
  *           u16 arch_len (<= UAM_NET_ARCH_MAX), u8 arch[arch_len] (the ISA's name)
@@ -304,8 +314,8 @@ enum uam_fuzz_net_frame {
  * JUDGE:    u64 id, u32 new_buckets, u32 new_classes, u64 path (a run that ended normally:
  *           buckets and (bucket, class) pairs never seen before, the path's name; a crash:
  *           new_buckets is the buckets no earlier crash had hit, the others 0),
- *           u8 novel_crash (a crash with a new (reason, status), or one that hit a bucket no
- *           earlier crash with its (reason, status) hit)
+ *           u8 novel_crash (a crash with a new (reason, status, group), or one that hit a
+ *           bucket no earlier crash with its (reason, status, group) hit)
  * PROGRESS: u64 first_id (the batch), u32 execs (runs so far)
  * HAVOC_DONE: u64 first_id, u8 status (UAM_NET_HAVOC_*), u32 execs,
  *           u32 by_reason[7] (index 0: ended normally, else the CRASH reason), u32 finds,
@@ -329,6 +339,10 @@ enum uam_fuzz_net_frame {
  *           6 guard: uam_fuzz_verdict), u64 insns (the filled run's), u16 n_touch, then
  *           n_touch x (u64 pc, u64 paddr) (its first reads of pages nothing had written),
  *           u32 len, u8 data[len] (the input).
+ * WHO:      u64 id (of the CRASH or FIND that follows), u8 group, u8 hart (its index in the
+ *           machine; 255: 255 or more), u8 name_len, u8 name[name_len] (the hart's),
+ *           u8 isa_len, u8 isa[isa_len] (its ISA's name, as HELLO's arch); names are cut at
+ *           255 bytes, and more fields may follow, to be ignored
  *
  * A path is named by its set of (index, class) pairs, whatever order they were hit in:
  * mix(sum of mix((index << 8 | class) + 1)) in 64-bit arithmetic, with the coverage
@@ -352,6 +366,8 @@ enum uam_fuzz_net_frame {
 #define UAM_NET_UNINIT_HDR_LEN     31u   /* up to the touch list */
 #define UAM_NET_UNINIT_TOUCH_LEN   16u
 #define UAM_NET_PROGRESS_LEN       12u
+#define UAM_NET_WHO_FIXED_LEN      12u   /* without the two names */
+#define UAM_NET_WHO_NAME_MAX       255u
 #define UAM_NET_STAGE_LEN          21u
 #define UAM_NET_STAGE_RESULT_HDR_LEN 9u
 #define UAM_NET_STAGE_I2S_FIXED_LEN  14u   /* after the header, before the tokens */
@@ -388,7 +404,8 @@ enum uam_fuzz_net_stage {
 #define UAM_NET_CMP_SIGNED 0x4u   /* signed ordering */
 #define UAM_NET_CMP_IMM    0x8u   /* b is a constant */
 
-/* (reason, status) is a crash's identity for deduplication; status is 64 bits, all kept. */
+/* (reason, status, the group WHO gives or 0) is a crash's identity for deduplication; status is
+ * 64 bits, all kept. */
 enum uam_fuzz_net_reason {
     UAM_NET_FAULT     = 1,  /* a guest exception;        status = faulting pc */
     UAM_NET_GUARD     = 2,  /* a redzone or --guard hit; status = pc of the access */

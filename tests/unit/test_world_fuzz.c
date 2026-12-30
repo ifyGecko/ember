@@ -189,6 +189,11 @@ static void run_backend(bool jit, seen *all, bool digests)
         uam_fuzz_result res;
         CHECK(uam_fuzz_run_one(r.f, (const uint8_t *)p->data, p->len, &res) == UAM_OK,
               "%s: run %u", bk, k);
+        /* whose it is, whatever the iteration before was */
+        const bool of_one = res.verdict == UAM_FUZZ_CRASH_FAULT || res.verdict == UAM_FUZZ_CRASH_ORACLE;
+        CHECK(res.verdict == UAM_FUZZ_OK || res.hart == (of_one ? uam_fuzz_hart(r.f) : NULL),
+              "%s: input %u at exec %u: %s names %s", bk, k, it, uam_fuzz_verdict_str(res.verdict),
+              res.hart ? "a hart" : "no hart");
         size_t sz;
         const uint8_t *map = uam_fuzz_map(r.f, &sz);
         const seen s = { true, res.verdict, res.detail, res.insns, fnv(map, sz) };

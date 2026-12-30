@@ -183,6 +183,11 @@ typedef struct uam_fuzz_result {
     uint64_t         pc;          /* pc of the processor that ended it (uam_machine_ended_by);
                                    * no one hart did (a timeout, a hang): the harness's
                                    * hart's (uam_fuzz_hart) */
+    uam_hart        *hart;        /* the hart that ended it (uam_machine_ended_by); NULL: no one
+                                   * hart of the machine under test did (a timeout, a hang,
+                                   * a refused input, another machine's stop) */
+    unsigned         group;       /* that hart's group (uam_fuzz_group; hart NULL: 0). A crash's
+                                   * identity is (verdict, detail, group) */
     uint64_t         insns;       /* instructions the iteration retired (all processors) */
     bool             exc_valid;   /* a crashing exception: */
     uam_exception    exc;
@@ -372,6 +377,12 @@ void                   uam_fuzz_get_info(const uam_fuzz *f, uam_fuzz_info *info)
  * info.arch and info.isa are its ISA's; a mem: route writes through it by default and a
  * fuzz peer hears its byte order. */
 uam_hart              *uam_fuzz_hart(const uam_fuzz *f);
+/* Groups: the harts whose pcs mean the same thing. Harts of one ISA are a group, numbered from
+ * 0 in the order the harts were placed, uam_fuzz_hart's group first; a machine of one ISA has
+ * the one group 0. Two harts of a group crashing at one pc are one crash, harts of two groups
+ * two. h is of the machine under test (else 0). */
+unsigned               uam_fuzz_group(const uam_fuzz *f, const uam_hart *h);
+unsigned               uam_fuzz_ngroups(const uam_fuzz *f);
 
 /* Stop at the next instruction boundary and end uam_fuzz_run. Signal-safe. */
 void       uam_fuzz_abort(uam_fuzz *f);

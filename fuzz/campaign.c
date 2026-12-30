@@ -22,9 +22,10 @@ typedef struct bset {
     size_t    cap, used;
 } bset;
 
-/* A crash identity, (verdict, detail), and every bucket its crashes have hit. */
+/* A crash identity, (verdict, detail, group), and every bucket its crashes have hit. */
 typedef struct ident {
     uam_fuzz_verdict verdict;
+    unsigned         group;
     uint64_t         detail;
     bset             routes;
 } ident;
@@ -272,26 +273,28 @@ static int bset_add(bset *s, uint32_t ix)
     return 1;
 }
 
-static size_t ident_home(uam_fuzz_verdict v, uint64_t detail, size_t cap)
+static size_t ident_home(uam_fuzz_verdict v, uint64_t detail, unsigned group, size_t cap)
 {
-    return (size_t)mix64(detail ^ mix64((uint64_t)v + 1)) & (cap - 1);
+    return (size_t)mix64(detail ^ mix64(((uint64_t)group << 8 | (uint64_t)v) + 1)) & (cap - 1);
 }
 
 /* The identity's index in c->ids, or -1 when no crash has had it. */
-static long ident_find(const uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail)
+static long ident_find(const uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail,
+                       unsigned group)
 {
     if (!c->id_cap)
         return -1;
-    for (size_t k = ident_home(v, detail, c->id_cap); c->id_slot[k]; k = (k + 1) & (c->id_cap - 1)) {
+    for (size_t k = ident_home(v, detail, group, c->id_cap); c->id_slot[k];
+         k = (k + 1) & (c->id_cap - 1)) {
         const ident *d = &c->ids[c->id_slot[k] - 1];
-        if (d->verdict == v && d->detail == detail)
+        if (d->verdict == v && d->detail == detail && d->group == group)
             return (long)(c->id_slot[k] - 1);
     }
     return -1;
 }
 
 /* A new identity, with no buckets yet: its index, or -1 when out of memory. */
-static long ident_add(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail)
+static long ident_add(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail, unsigned group)
 {
     if (c->n_ids == c->cap_ids) {
         size_t cap = c->cap_ids ? 2 * c->cap_ids : 64;
@@ -307,7 +310,7 @@ static long ident_add(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail)
         if (!slot)
             return -1;
         for (size_t i = 0; i < c->n_ids; i++) {
-            size_t k = ident_home(c->ids[i].verdict, c->ids[i].detail, cap);
+            size_t k = ident_home(c->ids[i].verdict, c->ids[i].detail, c->ids[i].group, cap);
             while (slot[k])
                 k = (k + 1) & (cap - 1);
             slot[k] = (uint32_t)(i + 1);
@@ -316,10 +319,10 @@ static long ident_add(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail)
         c->id_slot = slot;
         c->id_cap = cap;
     }
-    size_t k = ident_home(v, detail, c->id_cap);
+    size_t k = ident_home(v, detail, group, c->id_cap);
     while (c->id_slot[k])
         k = (k + 1) & (c->id_cap - 1);
-    c->ids[c->n_ids] = (ident){ .verdict = v, .detail = detail };
+    c->ids[c->n_ids] = (ident){ .verdict = v, .detail = detail, .group = group };
     c->id_slot[k] = (uint32_t)(c->n_ids + 1);
     return (long)c->n_ids++;
 }
@@ -333,10 +336,10 @@ static bool is_crash(uam_fuzz_verdict v)
 /* Judge, and fold the run into the record unless `probe`; *hits (optional) gets the run's
  * bucket list for the caller's counting. */
 static uam_status judge(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail,
-                        uam_fuzz_judgement *j, const uint32_t **hits_out, size_t *n_out,
-                        bool probe)
+                        unsigned group, uam_fuzz_judgement *j, const uint32_t **hits_out,
+                        size_t *n_out, bool probe)
 {
-    *j = (uam_fuzz_judgement){ .verdict = v, .detail = detail };
+    *j = (uam_fuzz_judgement){ .verdict = v, .detail = detail, .group = group };
     if (hits_out)
         *hits_out = NULL;
     if (v != UAM_FUZZ_OK && !is_crash(v))
@@ -374,10 +377,10 @@ static uam_status judge(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detai
         /* novel: a new identity, or a bucket no earlier crash of this identity hit. Each
          * identity has buckets of its own, so that what a crash at one pc ran does not hide
          * a new way into another. */
-        long k = ident_find(c, v, detail);
+        long k = ident_find(c, v, detail, group);
         if (k < 0) {
             j->novel_crash = true;
-            if (!probe && (k = ident_add(c, v, detail)) < 0)
+            if (!probe && (k = ident_add(c, v, detail, group)) < 0)
                 return UAM_ERR_NOMEM;
         }
         if (k >= 0) {
@@ -405,15 +408,15 @@ static uam_status judge(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detai
 }
 
 uam_status uam_fuzz_campaign_judge(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail,
-                                   uam_fuzz_judgement *j)
+                                   unsigned group, uam_fuzz_judgement *j)
 {
-    return judge(c, v, detail, j, NULL, NULL, false);
+    return judge(c, v, detail, group, j, NULL, NULL, false);
 }
 
 uam_status uam_fuzz_campaign_probe(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail,
-                                   uam_fuzz_judgement *j)
+                                   unsigned group, uam_fuzz_judgement *j)
 {
-    return judge(c, v, detail, j, NULL, NULL, true);
+    return judge(c, v, detail, group, j, NULL, NULL, true);
 }
 
 /* ---- stages ---------------------------------------------------------------- */
@@ -638,11 +641,11 @@ bool uam_fuzz_campaign_batch_next(uam_fuzz_campaign *c, const uint8_t **data, si
 }
 
 uam_status uam_fuzz_campaign_batch_judge(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail,
-                                         uam_fuzz_judgement *j)
+                                         unsigned group, uam_fuzz_judgement *j)
 {
     const uint32_t *hits;
     size_t n = 0;
-    uam_status st = judge(c, v, detail, j, &hits, &n, false);
+    uam_status st = judge(c, v, detail, group, j, &hits, &n, false);
     if (st != UAM_OK)
         return st;
     uam_fuzz_batch *b = &c->b;

@@ -1450,7 +1450,7 @@ static void run_batch(uam_fuzz *f, uam_fuzz_campaign *c, uint32_t n, uint64_t se
         uam_fuzz_result r;
         uam_fuzz_judgement j;
         CHECK(uam_fuzz_run_one(f, d, len, &r) == UAM_OK, "batch run");
-        CHECK(uam_fuzz_campaign_batch_judge(c, r.verdict, r.detail, &j) == UAM_OK, "batch judge");
+        CHECK(uam_fuzz_campaign_batch_judge(c, r.verdict, r.detail, r.group, &j) == UAM_OK, "batch judge");
     }
     *reports = uam_fuzz_campaign_batch(c)->reports;
 }
@@ -1467,12 +1467,12 @@ static void test_campaign(const target *t, backend bk)
     /* Single runs: what is new once is not new twice; the path is the run's name. */
     uam_fuzz_judgement j1, j2;
     uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &r);
-    uam_fuzz_campaign_judge(c, r.verdict, r.detail, &j1);
+    uam_fuzz_campaign_judge(c, r.verdict, r.detail, 0, &j1);
     CHECK(r.verdict == UAM_FUZZ_OK && j1.new_buckets > 0 && j1.new_classes >= j1.new_buckets
           && uam_fuzz_campaign_edges(c) == j1.new_buckets, "%s %s: a first run is all new",
           t->name, bk_name[bk]);
     uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &r);
-    uam_fuzz_campaign_judge(c, r.verdict, r.detail, &j2);
+    uam_fuzz_campaign_judge(c, r.verdict, r.detail, 0, &j2);
     CHECK(j2.new_buckets == 0 && j2.new_classes == 0 && j2.path == j1.path,
           "%s %s: the same run again: nothing new, the same path", t->name, bk_name[bk]);
     /* the path's name from the sorted list equals the one from the unsorted record */
@@ -1484,19 +1484,19 @@ static void test_campaign(const target *t, backend bk)
         sum += uam_fuzz_path_term(hits[i], map[hits[i]]);
     CHECK(hits && uam_fuzz_path_end(sum) == j1.path, "%s: the path name is order-independent", t->name);
     uam_fuzz_run_one(f, (const uint8_t *)"B", 1, &r);
-    uam_fuzz_campaign_judge(c, r.verdict, r.detail, &j1);
+    uam_fuzz_campaign_judge(c, r.verdict, r.detail, 0, &j1);
     uam_fuzz_run_one(f, (const uint8_t *)"B", 1, &r);
-    uam_fuzz_campaign_judge(c, r.verdict, r.detail, &j2);
+    uam_fuzz_campaign_judge(c, r.verdict, r.detail, 0, &j2);
     CHECK(r.verdict == UAM_FUZZ_CRASH_FAULT && j1.novel_crash && !j2.novel_crash
           && j1.new_classes == 0, "%s %s: a crash is novel once", t->name, bk_name[bk]);
     CHECK(j1.new_buckets > 0 && j1.new_buckets <= n && j2.new_buckets == 0,
           "%s %s: a crash's new_buckets are the buckets no earlier crash hit (%u, then %u)",
           t->name, bk_name[bk], j1.new_buckets, j2.new_buckets);
     uam_fuzz_run_one(f, (const uint8_t *)"O", 1, &r);
-    uam_fuzz_campaign_judge(c, r.verdict, r.detail, &j1);
+    uam_fuzz_campaign_judge(c, r.verdict, r.detail, 0, &j1);
     CHECK(j1.novel_crash, "%s: another crash is novel", t->name);
     uam_fuzz_run_one(f, (const uint8_t *)"H", 1, &r);
-    uam_fuzz_campaign_judge(c, r.verdict, r.detail, &j1);
+    uam_fuzz_campaign_judge(c, r.verdict, r.detail, 0, &j1);
     CHECK(r.verdict == UAM_FUZZ_TIMEOUT && !j1.novel_crash && !j1.new_classes && !j1.new_buckets,
           "a timeout adds nothing");
 
@@ -1506,45 +1506,53 @@ static void test_campaign(const target *t, backend bk)
      * run above), none by a crash of this identity: a new way in, and novel. */
     const uint64_t id_a = UINT64_C(0x1234567800000010);
     uam_fuzz_run_one(f, (const uint8_t *)"B", 1, &r);
-    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a, &j1);
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a, 0, &j1);
     uam_fuzz_run_one(f, (const uint8_t *)"O", 1, &r);
-    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a, &j2);
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a, 0, &j2);
     CHECK(j1.novel_crash && j2.novel_crash && j2.new_buckets == 0,
           "%s %s: another identity's buckets do not hide a new way into this one (%d %d, %u)",
           t->name, bk_name[bk], j1.novel_crash, j2.novel_crash, j2.new_buckets);
     uam_fuzz_run_one(f, (const uint8_t *)"O", 1, &r);
-    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a, &j2);
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a, 0, &j2);
     CHECK(!j2.novel_crash, "%s: the same way in again is not novel", t->name);
     /* All 64 bits of the detail are the identity, and the verdict is apart from it: the
      * identities differ from id_a in the upper half, or in the verdict alone. */
-    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a & UINT32_MAX, &j1);
-    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_ORACLE, id_a, &j2);
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a & UINT32_MAX, 0, &j1);
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_ORACLE, id_a, 0, &j2);
     CHECK(j1.novel_crash && j2.novel_crash, "%s: 64-bit identities, apart by verdict", t->name);
     uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_GUARD,
-                            id_a ^ ((uint64_t)(UAM_FUZZ_CRASH_GUARD ^ UAM_FUZZ_CRASH_FAULT) << 56),
+                            id_a ^ ((uint64_t)(UAM_FUZZ_CRASH_GUARD ^ UAM_FUZZ_CRASH_FAULT) << 56), 0,
                             &j1);
     CHECK(j1.novel_crash, "%s: no identity aliases another through its top byte", t->name);
+    /* the group is the identity's third part: apart by it, one within it */
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a, 1, &j1);
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a, 1, &j2);
+    CHECK(j1.novel_crash && !j2.novel_crash && j1.group == 1,
+          "%s: the same fault in another group: novel, once", t->name);
+    uam_fuzz_campaign_probe(c, UAM_FUZZ_CRASH_FAULT, id_a, 2, &j1);
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_a, 0, &j2);
+    CHECK(j1.novel_crash && !j2.novel_crash, "%s: a third group; the first is known", t->name);
 
     /* A probe is judged as a run would be and changes nothing: the same crash judged next
      * is novel still, and so is the same probe again. */
     const uint64_t id_b = UINT64_C(0xfeedf00d00000020);
     uam_fuzz_run_one(f, (const uint8_t *)"B", 1, &r);
-    CHECK(uam_fuzz_campaign_probe(c, UAM_FUZZ_CRASH_FAULT, id_b, &j1) == UAM_OK
-          && uam_fuzz_campaign_probe(c, UAM_FUZZ_CRASH_FAULT, id_b, &j2) == UAM_OK, "probe");
+    CHECK(uam_fuzz_campaign_probe(c, UAM_FUZZ_CRASH_FAULT, id_b, 0, &j1) == UAM_OK
+          && uam_fuzz_campaign_probe(c, UAM_FUZZ_CRASH_FAULT, id_b, 0, &j2) == UAM_OK, "probe");
     CHECK(j1.novel_crash && j2.novel_crash && j1.new_buckets == j2.new_buckets,
           "%s %s: a probe records nothing", t->name, bk_name[bk]);
-    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_b, &j1);
-    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_b, &j2);
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_b, 0, &j1);
+    uam_fuzz_campaign_judge(c, UAM_FUZZ_CRASH_FAULT, id_b, 0, &j2);
     CHECK(j1.novel_crash && !j2.novel_crash, "%s: judged after the probe: novel once", t->name);
-    uam_fuzz_campaign_probe(c, UAM_FUZZ_CRASH_FAULT, id_b, &j1);
+    uam_fuzz_campaign_probe(c, UAM_FUZZ_CRASH_FAULT, id_b, 0, &j1);
     CHECK(!j1.novel_crash, "%s: a probe sees the record", t->name);
     {
         const uint64_t edges = uam_fuzz_campaign_edges(c);
         uam_fuzz_campaign *c2 = uam_fuzz_campaign_create(f);
         CHECK(c2 != NULL, "a second campaign");
         uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &r);
-        uam_fuzz_campaign_probe(c2, r.verdict, r.detail, &j1);
-        uam_fuzz_campaign_judge(c2, r.verdict, r.detail, &j2);
+        uam_fuzz_campaign_probe(c2, r.verdict, r.detail, 0, &j1);
+        uam_fuzz_campaign_judge(c2, r.verdict, r.detail, 0, &j2);
         CHECK(j1.new_buckets > 0 && j2.new_buckets == j1.new_buckets
               && j2.new_classes == j1.new_classes && j2.path == j1.path
               && uam_fuzz_campaign_edges(c2) == j2.new_buckets
@@ -1632,7 +1640,7 @@ static uint32_t run_stage(uam_fuzz *f, uam_fuzz_campaign *c, unsigned *crashes)
         uam_fuzz_result r;
         uam_fuzz_judgement j;
         CHECK(uam_fuzz_run_one(f, d, len, &r) == UAM_OK, "stage run");
-        CHECK(uam_fuzz_campaign_batch_judge(c, r.verdict, r.detail, &j) == UAM_OK, "stage judge");
+        CHECK(uam_fuzz_campaign_batch_judge(c, r.verdict, r.detail, r.group, &j) == UAM_OK, "stage judge");
         *crashes += j.report && j.novel_crash;
         runs++;
         if (runs > 100000)
@@ -1719,7 +1727,7 @@ static void test_stages(const target *t, backend bk)
           bk_name[bk], tr->len, runs);
     uam_fuzz_judgement j;
     uam_fuzz_run_one(f, tr->data, tr->len, &r);
-    uam_fuzz_campaign_judge(c, r.verdict, r.detail, &j);
+    uam_fuzz_campaign_judge(c, r.verdict, r.detail, 0, &j);
     CHECK(j.path == tr->path && r.insns == tr->insns, "%s: the trimmed entry runs on the entry's "
           "path, in the instructions said", t->name);
     CHECK(uam_fuzz_campaign_trim_begin(c, 2, 1, 0) == UAM_OK, "trim with one probe");
@@ -2198,6 +2206,9 @@ static void test_which_hart(backend bk, bool cycles)
                   on, c->what, uam_fuzz_verdict_str(r.verdict), uam_stop_reason_str(r.stop),
                   (unsigned long long)r.detail, uam_fuzz_verdict_str(c->verdict),
                   (unsigned long long)c->detail);
+            CHECK(r.hart == (c->pc == WH_H0 ? NULL : h1) && r.group == 0,
+                  "%s/%s: %s on hart 1: its hart %s, group %u", bk_name[bk], on, c->what,
+                  r.hart ? uam_brick_name(uam_hart_brick(r.hart)) : "none", r.group);
             CHECK(c->pc == WH_H0 ? r.pc >= WH_HART0 && r.pc < WH_HART0 + 0x18 : r.pc == c->pc,
                   "%s/%s: %s on hart 1: pc 0x%llx, expected 0x%llx", bk_name[bk], on, c->what,
                   (unsigned long long)r.pc, (unsigned long long)c->pc);
@@ -2235,7 +2246,7 @@ static void test_which_hart_debug(backend bk)
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK && r.pc == 0x102, "boot");
     CHECK(uam_fuzz_run_one(f, NULL, 0, &r) == UAM_OK, "run");
     CHECK(r.verdict == UAM_FUZZ_CRASH_ORACLE && r.stop == UAM_STOP_DEBUG && r.detail == 0x202
-          && r.pc == 0x202, "%s: a debug trap on hart 1: %s (%s), detail 0x%llx, pc 0x%llx",
+          && r.pc == 0x202 && r.hart == uam_machine_hart(m, 1), "%s: a debug trap on hart 1: %s (%s), detail 0x%llx, pc 0x%llx",
           bk_name[bk], uam_fuzz_verdict_str(r.verdict), uam_stop_reason_str(r.stop),
           (unsigned long long)r.detail, (unsigned long long)r.pc);
     uam_fuzz_destroy(f);
@@ -2277,7 +2288,7 @@ static void test_which_hart_peer(backend bk)
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "boot");
     CHECK(uam_fuzz_run_one(f, NULL, 0, &r) == UAM_OK, "run");
     CHECK(r.verdict == UAM_FUZZ_CRASH_PEER && r.peer == 1 && r.peer_stop == UAM_STOP_FAULT_LOOP
-          && r.peer_pc == WH_NOWHERE
+          && r.peer_pc == WH_NOWHERE && !r.hart && r.group == 0
           && r.detail == UAM_FUZZ_PEER_DETAIL(1, UAM_STOP_FAULT_LOOP, WH_NOWHERE),
           "%s: a peer's fault loop on its hart 1: %s (%s), pc 0x%llx, detail 0x%llx", bk_name[bk],
           uam_fuzz_verdict_str(r.verdict), uam_stop_reason_str(r.peer_stop),
@@ -2286,15 +2297,149 @@ static void test_which_hart_peer(backend bk)
     uam_world_free(w);
 }
 
+/* A FAULT guard hit on hart 0 (its fault no crash class: the guest's to handle) and then a
+ * crash on hart 1: the verdict is hart 1's, and says nothing of hart 0's guard. On one hart
+ * the guard stays with whatever crash follows. */
+static void test_guard_text(backend bk)
+{
+    for (int second = 0; second < 2; second++) {
+        uam_machine *m = tm_new(&uam_isa_rv32);
+        CHECK(m && (!second || uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_OK), "harts");
+        CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 16) == UAM_OK, "map ram");
+        /* hart 0: nop; the guarded load; its handler: a store tells hart 1, then a spin, or,
+         * alone, an ecall. hart 1 waits for the word, and makes the call. */
+        enum { T0 = 5, T1 = 6 };
+        WH_CODE(0x100, RV_LUI(T0, 0x1), WH_CSRW(0x305, T0), RV_LUI(T1, WH_BLOCK >> 12),
+                RV_LW(T1, 0, T1), rv_jal(0, 0));
+        WH_CODE(0x1000, RV_LUI(T0, 0x8), WH_SW(T0, 0x10, T0),
+                second ? rv_jal(0, 0) : 0x00000073u, rv_jal(0, 0));
+        WH_CODE(0x200, RV_LUI(T0, 0x8), RV_LW(T1, 0x10, T0), rv_b(0, T1, 0, -4), 0x00000073u,
+                rv_jal(0, 0));
+        if (second)
+            uam_hart_set_reset_pc(uam_machine_hart(m, 1), 0x200);
+        machine_ready(m, &(target){ .base = 0x100 }, bk);
+        const uam_guard_spec g = { .addr = WH_BLOCK, .len = 4, .dir = UAM_GUARD_RW,
+                                   .action = UAM_GUARD_FAULT };
+        char err[256] = "";
+        uam_instrument *set = uam_guard_set_create(m, "guards", NULL);
+        CHECK(set && uam_guard_add(set, &g, err, sizeof(err)) > 0, "guard: %s", err);
+        const uint64_t never = 0xFFF0;
+        uam_fuzz_config cfg = { .begin_pc = 0x108, .end_pcs = &never, .n_end_pcs = 1,
+                                .crash_exc = UAM_FUZZ_EXC_TRAP, .iter_insns = 5000,
+                                .boot_insns = 1000, .map_size = MAP_SIZE };
+        uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
+        CHECK(f, "create: %s", err);
+        uam_fuzz_add_route(f, "none", no_input, NULL);
+        uam_fuzz_select_route(f, "none", NULL, 0);
+        uam_fuzz_result r;
+        CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "boot");
+        CHECK(uam_fuzz_run_one(f, NULL, 0, &r) == UAM_OK, "run");
+        CHECK(r.verdict == UAM_FUZZ_CRASH_FAULT && r.hart == uam_machine_hart(m, (unsigned)second)
+              && r.pc == (second ? 0x20Cu : 0x1008u) && r.guard_valid == !second,
+              "%s: a guard on hart 0, a crash on hart %d: %s, pc 0x%llx, guard %d", bk_name[bk], second,
+              uam_fuzz_verdict_str(r.verdict), (unsigned long long)r.pc, r.guard_valid);
+        uam_fuzz_destroy(f);
+        tm_free(m);
+    }
+}
+
+/* The groups of a machine's harts: by ISA, the fuzz target's first, the others in the order
+ * of their first harts. */
+static void test_groups(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m && uam_machine_add_harts(m, &uam_isa_mips32, 2) == UAM_OK
+          && uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_OK
+          && uam_machine_add_harts(m, &uam_isa_avr, 1) == UAM_OK, "five harts");
+    CHECK(uam_avr_configure(uam_machine_hart(m, 4), &uam_avr_eplus_ref) == UAM_OK, "configure");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 16) == UAM_OK, "map ram");
+    machine_ready(m, &(target){ .base = 0x100 }, BK_INTERP);
+    static const unsigned want[2][5] = { { 0, 1, 1, 0, 2 }, { 1, 0, 0, 1, 2 } };
+    for (int of = 0; of < 2; of++) {
+        const uint64_t never = 0xFFF0;
+        uam_fuzz_config cfg = { .begin_pc = 0x100, .end_pcs = &never, .n_end_pcs = 1,
+                                .iter_insns = 100, .boot_insns = 1000, .map_size = MAP_SIZE,
+                                .hart = uam_machine_hart(m, of ? 2 : 0) };
+        char err[256] = "";
+        uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
+        CHECK(f, "create: %s", err);
+        CHECK(uam_fuzz_ngroups(f) == 3, "three ISAs: %u groups", uam_fuzz_ngroups(f));
+        for (unsigned i = 0; i < 5; i++)
+            CHECK(uam_fuzz_group(f, uam_machine_hart(m, i)) == want[of][i],
+                  "the target hart %d: hart %u in group %u, expected %u", of ? 2 : 0, i,
+                  uam_fuzz_group(f, uam_machine_hart(m, i)), want[of][i]);
+        uam_fuzz_destroy(f);
+    }
+    tm_free(m);
+}
+
+/* Two harts that reach one crash pc, as the input says which: of one ISA they are one group,
+ * and the crash one identity; of two ISAs it is two crashes. (No coverage: the identity alone
+ * makes a crash novel.) */
+static void test_one_pc(backend bk)
+{
+    enum { T0 = 5, T1 = 6, M0 = 8, M1 = 9, X = 0x300 };
+    for (int unlike = 0; unlike < 2; unlike++) {
+        uam_machine *m = tm_new(&uam_isa_rv32);
+        CHECK(m && uam_machine_add_harts(m, unlike ? &uam_isa_mips32 : &uam_isa_rv32, 1) == UAM_OK,
+              "harts");
+        uam_hart *h1 = uam_machine_hart(m, 1);
+        if (unlike)
+            CHECK(uam_hart_set_big_endian(h1, false) == UAM_OK, "little-endian");
+        CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 16) == UAM_OK, "map ram");
+        WH_CODE(0x100, RV_LUI(T1, 0x8), RV_LW(T0, 0, T1), rv_b(0, T0, 0, -4), WH_JR(T0));
+        if (unlike)   /* kuseg is physical memory from a reset on (ERL) */
+            WH_CODE(0x200, mi(0x0D, 0, M1, 0x8000), mi(0x23, M1, M0, 4), 0, mi(0x04, M0, 0, 0xFFFD), 0,
+                    (uint32_t)M0 << 21 | 8 /* jr */, 0);
+        else
+            WH_CODE(0x200, RV_LUI(T1, 0x8), RV_LW(T0, 4, T1), rv_b(0, T0, 0, -4), WH_JR(T0));
+        WH_CODE(X, 0x00000013u /* an instruction of either, nothing of consequence */, 0x00000013u);
+        uam_hart_set_reset_pc(h1, 0x200);
+        uam_machine_set_quantum(m, 100);
+        machine_ready(m, &(target){ .base = 0x100 }, bk);
+        const uint64_t never = 0xFFF0, crash = X;
+        uam_fuzz_config cfg = { .begin_pc = 0x104, .end_pcs = &never, .n_end_pcs = 1,
+                                .crash_pcs = &crash, .n_crash_pcs = 1, .iter_insns = 5000,
+                                .boot_insns = 1000, .map_size = MAP_SIZE };
+        char err[256] = "";
+        uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
+        CHECK(f, "create: %s", err);
+        uam_fuzz_result r;
+        CHECK(uam_fuzz_select_route(f, "mem:0x8000,max=8", err, sizeof(err)) == UAM_OK, "route: %s", err);
+        CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "boot");
+        uam_fuzz_campaign *c = uam_fuzz_campaign_create(f);
+        CHECK(c, "a campaign");
+        static const uint8_t in[2][8] = { { 0, 3 }, { 0, 0, 0, 0, 0, 3 } };   /* hart 0, hart 1 */
+        for (unsigned k = 0; k < 4; k++) {
+            uam_fuzz_judgement j;
+            CHECK(uam_fuzz_run_one(f, in[k & 1], 8, &r) == UAM_OK, "run");
+            CHECK(r.verdict == UAM_FUZZ_CRASH_ORACLE && r.detail == X && r.pc == X
+                  && r.hart == uam_machine_hart(m, k & 1) && r.group == (unlike ? k & 1 : 0u),
+                  "%s: hart %u at the crash pc: %s, pc 0x%llx, group %u", bk_name[bk], k & 1,
+                  uam_fuzz_verdict_str(r.verdict), (unsigned long long)r.pc, r.group);
+            uam_fuzz_campaign_judge(c, r.verdict, r.detail, r.group, &j);
+            CHECK(j.novel_crash == (k == 0 || (unlike && k == 1)) && j.group == r.group,
+                  "%s: %s ISAs, run %u: novel %d", bk_name[bk], unlike ? "two" : "one", k,
+                  j.novel_crash);
+        }
+        uam_fuzz_campaign_destroy(c);
+        uam_fuzz_destroy(f);
+        tm_free(m);
+    }
+}
+
 int main(void)
 {
     test_misc();
+    test_groups();
     test_nested();
     for (int bk = BK_INTERP; bk <= BK_JIT_NOCHAIN; bk++) {
         test_which_hart((backend)bk, false);
         test_which_hart((backend)bk, true);
         test_which_hart_debug((backend)bk);
         test_which_hart_peer((backend)bk);
+        test_guard_text((backend)bk);
+        test_one_pc((backend)bk);
     }
     const target ts[] = { rv_target(), mips_target(true), mips_target(false), arm_target(false),
                           arm_target(true), ppc_target(), ppc64_target() };

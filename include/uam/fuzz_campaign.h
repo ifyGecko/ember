@@ -9,7 +9,9 @@
  *   - paths: a 64-bit name for a run's set of (bucket, class) pairs, the same whatever
  *     order they were hit in: mix(sum of mix(index << 8 | class)), with the coverage
  *     formula's mix (docs/fuzz-formats.md);
- *   - crashes: (verdict, detail) is a crash's identity. A crash is novel when its identity
+ *   - crashes: (verdict, detail, group) is a crash's identity, the group being that of the
+ *     hart that crashed (uam_fuzz_group; 0 on a machine of one ISA): a pc names a place in
+ *     one group's code alone. A crash is novel when its identity
  *     is new or when it hit a bucket no earlier crash of that identity hit, so that two
  *     ways into one pc are told apart. Each identity keeps the buckets of its own crashes:
  *     what a crash at one pc ran does not hide a new way into another. Apart from that,
@@ -43,6 +45,7 @@ typedef struct uam_fuzz_campaign uam_fuzz_campaign;
 typedef struct uam_fuzz_judgement {
     uam_fuzz_verdict verdict;
     uint64_t         detail;
+    unsigned         group;
     /* a run that ended normally */
     uint32_t         new_buckets;   /* buckets never hit before (a crash: buckets no
                                      * earlier crash had hit) */
@@ -64,15 +67,16 @@ void               uam_fuzz_campaign_set_hang_cap(uam_fuzz_campaign *c, uint32_t
 uint64_t           uam_fuzz_campaign_edges(const uam_fuzz_campaign *c);
 
 /* Judge the run the harness just finished (not one of a batch) and fold it into the
- * record. UAM_ERR_NOMEM only. */
+ * record: its verdict, detail and group as the harness's result has them (a caller may give
+ * others; the buckets are the run's). UAM_ERR_NOMEM only. */
 uam_status uam_fuzz_campaign_judge(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail,
-                                   uam_fuzz_judgement *j);
+                                   unsigned group, uam_fuzz_judgement *j);
 /* Judge it the same way and leave the record as it was: for a run whose input will not be
  * kept as it is (a minimizer's cut), so that what it ran stays new to the runs after it.
  * Whoever keeps such an input after all runs it again through uam_fuzz_campaign_judge.
  * UAM_ERR_NOMEM only. */
 uam_status uam_fuzz_campaign_probe(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail,
-                                   uam_fuzz_judgement *j);
+                                   unsigned group, uam_fuzz_judgement *j);
 
 /* ---- batches ------------------------------------------------------------ */
 
@@ -103,7 +107,7 @@ uam_status uam_fuzz_campaign_batch_begin(uam_fuzz_campaign *c, uint32_t entry, u
 bool       uam_fuzz_campaign_batch_next(uam_fuzz_campaign *c, const uint8_t **data, size_t *len);
 /* Judge the run of that mutation; counts it in the batch. UAM_ERR_NOMEM only. */
 uam_status uam_fuzz_campaign_batch_judge(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail,
-                                         uam_fuzz_judgement *j);
+                                         unsigned group, uam_fuzz_judgement *j);
 /* The batch so far (or the last one). */
 const uam_fuzz_batch *uam_fuzz_campaign_batch(const uam_fuzz_campaign *c);
 /* Runs per path, and per bucket with UAM_FUZZ_BATCH_EDGES: arrays of the campaign's, valid

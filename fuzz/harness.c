@@ -6,6 +6,7 @@
  * named machine inputs and guards (redzones around the mem: route's buffer). No
  * device, ISA or fuzzer format is named here.
  */
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,6 +99,9 @@ struct uam_fuzz {
     uint64_t      *snap_last_pc;   /* each processor's cov last_pc when the snapshot was taken */
     unsigned       ncpus;
     uam_cpu       *hit_cpu;        /* the processor that ended the run (name_ender) */
+    uam_hart      *ender;          /* its hart; NULL: no one hart ended it */
+    unsigned      *group;          /* each hart's group, by index (number_groups) */
+    unsigned       n_groups;
     const char    *scheme;
     char           scheme_buf[32];
     bool           has_cov;
@@ -407,6 +411,31 @@ static void set_err(char *err, size_t n, const char *msg)
         snprintf(err, n, "%s", msg);
 }
 
+/* The groups (uam_fuzz_group), in the one place that numbers them: the harts of the fuzz
+ * target's ISA are group 0, those of each other ISA the next in the order placed. */
+static void number_groups(uam_fuzz *f)
+{
+    f->n_groups = 0;
+    for (unsigned i = 0; i < f->ncpus; i++)
+        f->group[i] = UINT_MAX;
+    for (unsigned k = 0; k <= f->ncpus; k++) {   /* the target, then every hart */
+        const uam_hart *of = k ? uam_machine_hart(f->m, k - 1) : uam_fuzz_hart(f);
+        if (f->group[uam_hart_index(of)] != UINT_MAX)
+            continue;
+        for (unsigned i = 0; i < f->ncpus; i++)
+            if (uam_hart_isa(uam_machine_hart(f->m, i)) == uam_hart_isa(of))
+                f->group[i] = f->n_groups;
+        f->n_groups++;
+    }
+}
+
+unsigned uam_fuzz_group(const uam_fuzz *f, const uam_hart *h)
+{
+    return h && uam_machine_hart(f->m, uam_hart_index(h)) == h ? f->group[uam_hart_index(h)] : 0;
+}
+
+unsigned uam_fuzz_ngroups(const uam_fuzz *f) { return f->n_groups; }
+
 uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err, size_t errlen)
 {
     if (err && errlen)
@@ -514,7 +543,8 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
     }
     f->ncpus = uam_machine_ncpus(m);
     f->snap_last_pc = malloc(sizeof(uint64_t) * f->ncpus);
-    if (!f->snap_last_pc) {
+    f->group = malloc(sizeof(*f->group) * f->ncpus);
+    if (!f->snap_last_pc || !f->group) {
         uam_fuzz_destroy(f);
         set_err(err, errlen, "out of memory");
         return NULL;
@@ -534,6 +564,8 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
             return NULL;
         }
     }
+
+    number_groups(f);
 
     /* Every processor's arrivals (the named hart's, where one is named), exceptions and
      * interrupts count. */
@@ -585,6 +617,7 @@ void uam_fuzz_destroy(uam_fuzz *f)
     uam_cmp_state_destroy(f->cmp);
     mem_disarm(&f->mem, m);
     free(f->snap_last_pc);
+    free(f->group);
     if (f->snap)
         uam_snapshot_forget(m, f->snap);
     uam_snapshot_free(f->snap);
@@ -1193,15 +1226,18 @@ static uam_stop_reason run_iter(uam_fuzz *f)
     return world_iter(f, f->cfg.iter_insns, until);
 }
 
-/* After a run: hit_cpu is the hart that ended it, whichever way it did. The harness's hooks
- * named it already where the stop was theirs; a fault loop, a debug trap, a refused access or
- * another tool's stop runs none of them. Where no one hart ended the run, or in a world m did
- * not stop (what m's last run says may be an earlier iteration's), hit_cpu stays. */
+/* After a run: hit_cpu and ender are the hart that ended it, whichever way it did. The
+ * harness's hooks named it already where the stop was theirs; a fault loop, a debug trap, a
+ * refused access or another tool's stop runs none of them. Where no one hart ended the run, or
+ * in a world m did not stop (what m's last run says may be an earlier iteration's), hit_cpu
+ * stays and ender is NULL. */
 static void name_ender(uam_fuzz *f)
 {
+    f->ender = NULL;
     if (f->w && uam_world_reason(f->w, f->ti) == UAM_STOP_NONE)
         return;
-    const uam_hart *h = uam_machine_ended_by(f->m);
+    uam_hart *h = uam_machine_ended_by(f->m);
+    f->ender = h;
     if (h)
         f->hit_cpu = uam_machine_cpu(f->m, uam_hart_index(h));
 }
@@ -1229,6 +1265,7 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
         if (f->boot_arrivals++ >= f->cfg.begin_skip) {
             f->at_begin = true;
             r->stop = UAM_STOP_HOOK;
+            r->hart = first;
         } else {
             uam_hart_skip_hooks_here(first);
         }
@@ -1239,7 +1276,9 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
                        : uam_machine_run(m, f->cfg.boot_insns);
         f->ph = PH_IDLE;
         name_ender(f);
+        r->hart = f->ender;
     }
+    r->group = uam_fuzz_group(f, r->hart);
     r->pc = f->hit_cpu->pc;
     r->insns = uam_machine_icount(m) - ic0;
     if (f->w && f->at_begin && !f->aborted) {
@@ -1311,6 +1350,8 @@ static void classify(uam_fuzz *f, uam_fuzz_result *r)
         /* another machine stopped first (world_iter): its verdict, naming it */
         uam_machine *pm = uam_world_machine(f->w, (unsigned)f->peer);
         r->verdict = UAM_FUZZ_CRASH_PEER;
+        r->hart = NULL;   /* no hart of m, which may have stopped too, later */
+        r->group = 0;
         r->peer = (unsigned)f->peer;
         r->peer_name = uam_machine_name(pm);
         r->peer_stop = uam_world_reason(f->w, r->peer);
@@ -1340,7 +1381,7 @@ static void classify(uam_fuzz *f, uam_fuzz_result *r)
         r->exc_valid = true;
         r->exc = f->exc;
         r->detail = f->exc.pc;
-        if (gh && gh->action == UAM_GUARD_FAULT) {
+        if (gh && gh->action == UAM_GUARD_FAULT && gh->cpu == f->hit_cpu->index) {
             r->guard_valid = true;
             r->guard = *gh;
         }
@@ -1660,6 +1701,8 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
     }
     name_ender(f);
     r->pc = f->hit_cpu->pc;   /* the processor that ended it (the harness's hart otherwise) */
+    r->hart = f->ender;
+    r->group = uam_fuzz_group(f, r->hart);
     r->insns = uam_machine_icount(m) - ic0;
     if (f->aborted)
         return UAM_ERR_INVALID;
