@@ -13925,7 +13925,7 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0 and S1 have landed (26.16); nothing else is built. The owner has taken the five
+library (26.1). S0, S1 and S3 have landed (26.16); nothing else is built. The owner has taken the five
 decisions (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
@@ -14118,9 +14118,17 @@ typedef struct uam_port_dma_map_ops {
 } uam_port_dma_map_ops;
 extern const uam_port_type uam_port_dma_map;   /* "dma-map"; an offer takes many needs */
 
+/* What missed (UAM_ERR_XLATE). */
+typedef struct uam_dma_miss { uint64_t addr; uint32_t fault; bool write; } uam_dma_miss;
+
 /* Ask for all of [addr, addr + len), then move it: a miss moves nothing. */
 uam_status uam_dma_move(const uam_port_dma_map_ref *map, uam_space *s, uam_device *dev,
                         const uam_dma_ask *what, void *buf, uam_dma_miss *miss);
+/* The asking alone, for a device that moves in its own way: the pieces, those that follow each
+ * other as one. Every `unit` bytes (a power of two) lie in one answer and in place. */
+uam_status uam_dma_translate(const uam_port_dma_map_ref *map, uam_device *dev,
+                             const uam_dma_ask *what, uint32_t unit, uam_dma_piece *p,
+                             unsigned max, unsigned *n, uam_dma_miss *miss);
 ```
 
 - **The contract of `map`:** a pure question. It changes no state the guest can see and arms
@@ -14138,7 +14146,8 @@ uam_status uam_dma_move(const uam_port_dma_map_ref *map, uam_space *s, uam_devic
 
 - `main_copy` splits its range by the answers. The range is a whole transfer (at most 16 KiB), one
   list element, one line, or the blocks a zeroing command touches. An answer that ends inside a
-  128-byte line is refused as a miss: a line must lie in one page.
+  128-byte line, or puts it out of its place, is refused as a miss with the code 0: a line must
+  lie in one page.
 - **A miss** is a new error, `UAM_SPU_MFC_NO_TRANSLATION`, appended to the enum. It stops both
   queues and tells the `error` port as every refusal does; `uam_spu_mfc_fault` gains the address
   that missed, whether it was a write, and the answerer's code. The board raises its interrupt from
@@ -14285,7 +14294,7 @@ The lines are what the stages print, or a stage says here why not.
 | a charge above the declared one | the run stops with an error | `calls sys0: hart0 pc 0x...: the handler charged 900 cycles, max_cycles is 200` |
 | `uses_host` with record, replay, fuzzing | before the run (exit 2) | the fit check's existing line for a nondeterministic brick, naming `main/sys0 (calls-host)` |
 | a hart's view of an ISA with no translation | the call | `hart0 (avr8): offers no dma-map: its ISA translates no address` |
-| an answer of length 0, or above the ask's | the run stops with an error | `mfc0:map: main/iomap0 answered 0 bytes at 0x...` |
+| an answer of length 0, or above the ask's | the run stops with an error, and nothing moves | `mfc0:map: main/iomap0 answered 0 bytes at 0x..., asked for 128` |
 | `--cov-by` with `--cov-range ...,hart=` | before the run (exit 2) | `--cov-by: coverage is on hart1 alone (--cov-range ...,hart=)` |
 | `event` or `uam_input_enter` on a running threaded world | the call | `/input: input from a tool on threads is refused, as live input is (the turn runner takes it)` |
 | the same on a scripted stream while recording | the call | `/input: a script feeds it, which the log names and does not record; record with --input tool` |
@@ -14377,12 +14386,13 @@ order of the two swapped every round, load below 1 at the start, all but the fuz
 - **`rv32-test -o calls=1`** with a firmware of its own that prints and counts through calls: rows in
   `cut-`, `ahead-`, `cutu-`, `aheadu-`; new identity rows; `restore-repeat-calls` with a handler
   that keeps state; record and replay rounds in `test_record`; a dtester world `calls`.
-- **`test_dma_map`** (unit): the helper over holes, one-byte answers, bad answers. **`test_spu_mfc`**
+- **`test_dma_map`** (unit): the helper over holes, one-byte answers, bad answers, the test boards'
+  table. **`test_spu_mfc`**
   again with the port joined to an identity map, every old case unchanged; then misses at the
   first, a middle and the last page of a transfer, in a list, on each atomic command, with a delay
   and the map changed before it ends; restart and drop; a snapshot while the error stands.
   `spu-mfc-test -o map=1` with a guest that mends its map from the interrupt, with cut and
-  restore-repeat rows and a dtester world.
+  restore-repeat rows and a dtester world, `maps`.
 - **`test_fuzz`:** S0's probe; two ISAs crashing at one pc are two identities and set different
   buckets; two harts of one ISA are one; `--cov-by` each way; a one-hart machine's map, lines and
   wire bytes equal to those before (`cov_golden.txt` unmoved). The brain against a mixed board, and
@@ -14414,7 +14424,8 @@ takes one ABI version or none, numbered in the order landed. No format changes i
 S1, S3, S5 and S7 start four lines that do not touch each other. If something must wait, S2, S4
 and S9 can.
 
-**S10:** `docs/architecture.md` (calls, the port), `uam-isa.md` (the two ops), `clock.md` (a call's
+**S10:** `docs/architecture.md` (calls, the port: its tables of headers and ports, the tests),
+`README.md` and `threads.md` (the test boards, the tester's worlds), `uam-isa.md` (the two ops), `clock.md` (a call's
 time), `spu.md` ("Not modelled" and the paragraph on verdicts), `fuzzing.md`, `fuzz-formats.md`,
 `monitor.md`, `record.md`; the build, fuzz and triage skills; this section and section 24 made true.
 
@@ -14491,7 +14502,6 @@ The owner took all five on 2026-12-29, each as recommended: 1(a), 2(b), 3(a), 4(
 
 ### 26.15 Open
 
-- What the memory flow controller's cost is with the port joined is an estimate; nothing was built.
 - No machine of two ISAs was fuzzed for this study. That their pcs share buckets follows from the
   hash. *(read)*
 - A debugger and the monitor name the wrong hart as the harness did. The gdb stub's stop reply for a
@@ -14503,6 +14513,8 @@ The owner took all five on 2026-12-29, each as recommended: 1(a), 2(b), 3(a), 4(
 - When a hart's exception is the crash and another hart hit a guard that faults, `classify` may add
   that guard's text to the verdict. *(read)*
 - Why the plain guest loop measures 1.0 to 1.7 % faster after S0 is not known (26.16, 6).
+- *For the owner:* the bar of 10 ns for each further page of a translated transfer is missed, at some 17
+  (26.16, S3, 9); a transfer of four pages takes 1.15 of the time it takes untranslated. *(seen)*
 - *For the owner:* the trace of calls is not in `--trace all` (26.16, S1, 7), and an answered call loses
   the hart's reservation (S1, 5). Both can be turned round in a line. *(read)*
 - clang refuses three lines written before this step, which gcc takes: one in
@@ -14628,3 +14640,57 @@ bench rows, and this section's commit).
     `test_record` has both without host load, on unit cost and the cost table and both backends: "streams
     that stay full" failed on every run, "stopped inside a round" at all of its 312 stops. Logs recorded
     before this keep their fault: such a replay says that it does not agree.
+
+**S3** (2026-12-30, ABI 107; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
+
+1. *What is built.* `uam/dma_map.h` (`src/machine/dma_map.c`): the port type, `uam_dma_move`, its miss
+   record, and the asking by itself, `uam_dma_translate`, which the controller shares with it. The
+   controller's need `map`; `test,iomap` (`tests/boards/iomap.c`), a table of 64 pages behind registers;
+   `spu-mfc-test -o map=1`.
+2. *The helper.* Answers that follow each other are one piece. A miss is `UAM_ERR_XLATE` with the record, a
+   broken answer `UAM_ERR_INVALID` with a line and a stop, an address translated to nothing
+   `UAM_ERR_FAULT`, in which case what lay before it has moved, as with any DMA. Joined, a write also ends
+   the reservations harts hold where it lands, as the controller's does; open, it is the plain call.
+3. *A unit in place.* The controller's rule for a line is a parameter of the asking: every `unit` bytes lie in one
+   answer, and the answer keeps the address's place in the unit. What breaks it is a miss with the code
+   0, at the address where the answer ended or began.
+4. *The controller.* The fault's new fields are `addr`, `write` and `code`. The stream is 0: both queues are one
+   master. A put without a reservation asks nothing; one that misses keeps its reservation, and if that is lost
+   while the error stands the restart fails the put without asking. `sdcrz` asks for its blocks; the
+   other storage control commands ask nothing. After a broken answer the command stands refused as after a miss.
+   A board that restarts inside the notice without having mended the map is told again for ever, as with
+   every other refusal.
+5. *The test board.* A stopped controller cannot carry its SPU's repair, so a device of the board, `keeper0`, gives
+   the SPU channels to the table and to the fault, and its interrupt by signal notification 2. `maptest.s`
+   works in 32 pages with room for 4, so that its transfers, lists and atomic commands keep missing.
+6. *Found on the way, older, fixed:* a stop asked for with `uam_machine_stop_at_fault` in a timer was taken after
+   the next block and not at the timer's tick (seen as 1000 instructions for 100). It is taken with the
+   other stops a timer asks for now (`run_loop.inc`). `test_dma_map` has it on both backends.
+7. *Tests.* As 26.10; 12 in the default run and the tester's `maps`, long, in its suite.
+8. *Gates.* `meson test` 1249 and the one expected failure (12 new); a round of `--suite cut` 323 (969 in three),
+   of `world` 9 (90 in ten), of `kept` 18 (180 in ten), of `calls` 5 (50 in ten), `gfx` 30 in three,
+   `threads-long` 23, `fuzz` 52, `test_record 1000`; three loaded rounds (forty times, twelve at once) of the
+   recorder's tests and of the stage's own; every row `0acf809` has identical in results and in code, `spu-maptest`
+   the one new row; the skills' tests 217. Snapshots of `spu-mfc-test` without the port, taken at six places on both
+   backends by both builds, are the same bytes. The unit suite and the stage's rows under the address and
+   undefined-behaviour sanitizers, the tester's `maps` under the thread sanitizer. Eighteen faults planted one at
+   a time (the answer's length ignored, a byte moved before a miss, an element repeated, a divided or misplaced line
+   taken, the reservation on the address given, the fields not saved or always saved, the timer's stop left
+   late, and others) were each caught by `test_dma_map` or `test_spu_mfc`.
+9. *The bars.* Load 0.9 at the start, medians of ten runs in turn with `0acf809`, ns a transfer:
+
+   | Bytes | Get: open / before | Put: open / before | Get, joined over open | Put, joined over open |
+   |---|---|---|---|---|
+   | 16 | 39.4 / 39.2, 1.004 | 40.6 / 40.4, 1.005 | +10.2 | +10.6 |
+   | 128 | 39.3 / 39.4, 0.996 | 40.6 / 40.7, 0.998 | +9.9 | +10.6 |
+   | 4096 | 96.1 / 97.1, 0.990 | 97.4 / 98.8, 0.986 | +10.2 | +10.3 |
+   | 16384 (four pages) | 391 / 390, 1.003 | 459 / 464, 0.989 | +59.8 | +61.9 |
+
+   Open and a first page are within their bars (1.02, 15 ns). **A further page is not:** some 17 ns for the
+   10 allowed. Tried apart: about 9 is the asking, each question waiting for the length of the answer before
+   it, and the rest a DMA call for each page where one call takes them all. Pages that lie one behind the other
+   are one piece and cost the 9 alone. All must be asked before any moves, so the questions cannot hide behind the
+   copying. Fuzzing, eight runs, executions a second over the build before: havoc 1.002, input-to-state 0.988,
+   trim 1.003. A first ten had 0.89 to 0.93 in every run: one copy of the program was slow and byte-identical copies
+   of it were not, so a file is to be copied more than once before a figure of it is believed.
+   `tools/xbench.sh --os`, the best of three rounds each: 1.003 in the mean over 25 guests, 0.982 to 1.022 a guest.

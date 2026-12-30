@@ -298,8 +298,8 @@ timing, no isolation, no special-purpose registers. Float is a helper call an in
 slowest thing about it (`jit-perf.md`). gdb needs a client that takes the stub's register
 description; there is no SPU compiler among the tools.
 
-**The memory flow controller.** No translation: an effective address is an address of the space the
-board gives it (`REDESIGN.md` 26.4 specifies a port for it). Nothing of CBEA 8 and the privileged
+**The memory flow controller.** Its addresses are translated by whoever a board joins to its port
+end `map`; there is no segment or page table of its own. Nothing of CBEA 8 and the privileged
 chapters, which are a board's. Transfers do not overtake each other and take no time by size. Class
 identifiers are ignored.
 
@@ -333,11 +333,12 @@ step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22
 10 in 23.18, step 11 in 25.18, with 23.17 and 25.17 for what is deferred and the rule that
 reopens each.
 
-Step 16 is under way (section 26). Landed (26.16): S0, a run's verdict names the hart that ended
-it, and S1, a handler that answers a guest's call where the call is a trap. Left, stages S2 to
-S10 of 26.11: the calls that are no trap, address translation for devices, fuzz verdicts and
-coverage by hart, input events from the monitor and from programs with waits, and the guides.
-Its five decisions are taken (26.13).
+Step 16 is under way (section 26). Landed (26.16): S0, a run's verdict names the hart that ended it,
+S1, a handler that answers a guest's call where the call is a trap, and S3, the port through which a
+device has its addresses translated, with the SPU's memory flow controller its first user. Left,
+stages S2 and S4 to S10 of 26.11: the calls that are no trap, a hart's own view as the answerer of
+that port, fuzz verdicts and coverage by hart, input events from the monitor and from programs with
+waits, and the guides. Its five decisions are taken (26.13).
 
 Step 15, high-level emulation (section 24), begins with a study.
 
