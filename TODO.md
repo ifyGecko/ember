@@ -47,7 +47,8 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
   refuses a snapshot that holds a `places` record ("holds state for 'places'"). *(read)*
 - **A replay of a log of format 1 with entries disagrees at its end** (exit 133), its entries
   all entered: format 2 made the streams' places part of the state, and the log's digests have
-  none. So since 2026-12-22; `docs/record.md` says it. *(seen)*
+  none. So since 2026-12-22; `docs/record.md` says it. Kept (the owner, 2026-12-29;
+  `REDESIGN.md` 25.16). *(seen)*
 - **Two board registrations at once from two threads race** (`uam_board_register` reads
   the count and stores without a lock); the registry is documented as written before
   any world is sealed. *(read)*
@@ -224,12 +225,12 @@ changes a run that places none of them.
   the same tick; a replay from it is right, a run resumed from it on a live exact hub is not.
   *(read)*
 - **Recording a message costs more than its bar:** its place's hash goes byte by byte, as log
-  format 4 has it. *(seen)*
+  format 4 has it. Accepted (the owner, 2026-12-29); a hash by words, which needs format 5, waits
+  until recording heavy message traffic is a real need (`REDESIGN.md` 25.17). *(seen)*
 - **A recording of a world ended by the monitor's `quit` has no bound,** so its replay may not end
   by itself. *(seen)*
 - **A change asked for as a recording ends,** of a machine asleep with nothing armed: the replay
   stops by its time limit, the recording as a deadlock; the digests agree. *(read)*
-- **A log of format 1 with entries disagrees at the end of its replay.** *(seen)*
 - **Not modelled,** each with the rule that reopens it (`REDESIGN.md` 25.17): several I2C
   controllers, clock stretching, lines driven bit by bit, PCI hot-plug, AHCI, NVMe and IDE on
   the media base, parts for the buses.

@@ -12645,7 +12645,7 @@ sections 21 to 23 do for steps 8 to 10. It was written on 2026-12-28 from the tr
 `6a2d6e7` (ABI 94, snapshot format 6, record log format 3) and a design study of it made by
 reading; one probe was run (25.1). It replaces 5.1's paragraphs on hot-plug and 6.2's rows on
 I2C and SPI wherever they differ (25.15). Its decisions (25.16) were taken by the owner on
-2026-12-28. The step is complete (2026-12-29): what is built, and where it differs from the
+2026-12-28 and 2026-12-29. The step is complete (2026-12-29): what is built, and where it differs from the
 model below, is in 25.19, stage by stage; 25.3 to 25.9 are corrected where a stage landed
 otherwise. The guide for a board's author is `docs/slots-buses-media.md`.
 
@@ -13332,6 +13332,23 @@ The owner took all five on 2026-12-28, each as recommended: 1(a), 2(b), 3(a), 4(
    guest that drives the two I2C lines from general-purpose pins is not served; it waits for
    the open-drain wire.
 
+The owner took these on 2026-12-29, on what the stages had left or settled themselves (25.19),
+each as it was built:
+
+6. **The message bar of 25.11,** missed by recording at the link node (S7, item 10): *accepted as
+   it is.* The place's hash goes byte by byte, which is format 4's; a hash by words would need
+   format 5 and is 25.17's. *(seen)*
+7. **The floppy controller and the flash** (S6b, items 2 and 5): *all four stand.* A disk is write
+   protected by its store being read-only. A flash image written through that is smaller than the
+   flash is refused. A volatile one of an odd size is accepted, with a warning. A disk changed
+   during a transfer through the FIFO ends the command as a missing address mark.
+8. **An SPI target put in under a held select** (S5, item 3): *stands.* It is told the select and
+   hears the remaining words.
+9. **A replay of a log of format 1 with entries,** which disagrees at its end (exit 133), all of
+   them entered: *stays as documented,* nothing changed. Format 2 made the streams' places part of
+   the state (23.19, B2), so a replay's digests hold them and the log's do not; with the places
+   left out they are equal. The same at `bb997e3`: older than S1, found by its kept logs. *(seen)*
+
 **Settled without a ruling,** by the priorities (repeatability first, nothing paid when unused):
 
 - The snapshot format stays 6; the log takes one bump, whole, in S1.
@@ -13362,22 +13379,17 @@ The owner took all five on 2026-12-28, each as recommended: 1(a), 2(b), 3(a), 4(
 - **Parts for the buses; SD, USB, raw NAND:** as boards ask.
 - **The image's digest in a snapshot,** so that a restore over another image is refused: when a
   snapshot is found restored so by mistake (a new optional record; format 6 takes it).
+- **A place's hash by words** (decision 6), which needs log format 5: when recording heavy
+  message traffic is a real need.
 
 ### 25.18 Open
 
 What the stages found and left, each entry saying how it is known (seen, read, not re-checked).
 Nothing here awaits a decision; `TODO.md` points here.
 
-- **A replay of a log of format 1 with entries disagrees at its end** (exit 133), all of them
-  entered. Format 2 made the streams' places part of the state (23.19, B2), so a replay's
-  digests hold them and the log's do not; with the places left out they are equal. The same at
-  `bb997e3`: older than S1, found by its kept logs. The document says it; nothing was changed.
-  *(seen)*
 - **A second snapshot of a recording can lack a message** (S7): one read from the hub after a snapshot
   at the same tick, until the clock has gone on and the hub was polled again. A replay from it is right (the
   log has the message to come); a run resumed from it on a live exact hub would miss it. *(read)*
-- **The message bar of 25.11 is missed** (S7, item 10 of its entry): the place's hash goes byte by byte,
-  which is format 4's. A hash by words would need format 5. *(seen)*
 - **A node on a hub that keeps time is not recorded** with several harts on cycle clocks, or in a world
   of several machines. The first needs the waits for grants out of the ends of the harts'
   turns, the second a rule for two keepers of one machine's time. *(read)*
@@ -13644,7 +13656,7 @@ the bench, and this section's commit).
    a select that is up is told so by the bus, from the positions' `moved`, after its reset and
    before any word. It hears the words from there on as the first of a frame of its own: a word
    under way in the controller at the change is one of them, whole, since a word is a call made
-   when it is done. The positions code is S4's, unchanged.
+   when it is done. The positions code is S4's, unchanged. (Accepted: 25.16, 8.)
 4. *Resets, for both buses* (the point S4 left in 25.18). 16.9 rules: a domain's reset touches what is
    under it and nothing else. So a bus reset without its targets tells them nothing. The I2C bus
    forgets its transaction, which is its own record, and the targets end theirs at the next start,
@@ -13755,7 +13767,7 @@ place, `15c6eef` drives at rest, `0134582` the floppy controller, `8ae5875` the 
    "not writable" where, its argument not given, it answered with an overrun. A disk that changes
    under a transfer through the FIFO ends the command as one that finds no address mark; by DMA a
    transfer is one access and nothing falls inside it. The geometry follows the medium and is in
-   no record.
+   no record. (Tab and change under a transfer accepted: 25.16, 7.)
 3. *The bytes.* A drive at rest with one disk, or with none, saves what it saved: the record's length and
    hash and the machine's digest were equal to `50e4169`'s in 36 cases (no disk, one in A, in B, in
    both; volatile, read-only, written through; untouched, after a read, after a write), and so were
@@ -13771,6 +13783,7 @@ place, `15c6eef` drives at rest, `0134582` the floppy controller, `8ae5875` the 
    grew when a program lay beyond its end, and a store cannot. With `-o persist=1` an image must
    so be whole 4 KiB blocks. A store only read may be shorter, and what of its image is no whole
    sector is left out, with a warning: those bytes, 511 at most, read 0xFF where they were loaded.
+   (Accepted: 25.16, 7.)
 6. *No device touches a host file:* `devices/` includes neither `fcntl.h` nor `unistd.h`, and `stdio.h`
    for `snprintf` alone.
 7. *A defect found on the way,* older than step 11: a transfer through the FIFO that ended on a
@@ -13849,7 +13862,8 @@ and this section's commit).
    unrecorded node, recorded and replayed: no payload 72 and 34 ns on a free hub, 61 and 22 on an
    exact one; 64 bytes 141 and 34, 125 and 22; 1500 bytes 1623 and 110, 1603 and 85. The bar of
    25.11 (30 ns and the copy) is missed by the place's hash: 49 bytes of the entry before the
-   payload and then the payload, about 1 ns a byte, one at a time as the format has it. Without a
+   payload and then the payload, about 1 ns a byte, one at a time as the format has it (accepted:
+   25.16, 6). Without a
    recorder, old and new binaries side by side: a free hub 23.3 and 21.9 ns a message, an exact one
    32.3 and 32.9 (1500 bytes: 36.5 and 35.8, 55.3 and 49.3).
 11. *Tests.* `record-link` turned from refusals into round trips: a guest that sleeps, one that
