@@ -1214,7 +1214,8 @@ if have_rv
   # The tools that write, end to end (runner/record-tools.py, REDESIGN 23.13): gdb's and the
   # monitor's writes refused while recording, ending a replay as diverged (exit 133).
   test('record-tools', python,
-    args: [files('runner/record-tools.py'), uam_test_run, uam_mon, fw_rv['echotest']],
+    args: [files('runner/record-tools.py'), uam_test_run, uam_mon, fw_rv['echotest'],
+           fw_rv['kbdtest']],
     suite: 'runner', kwargs: std)
   # One monitor over pair-test (tests/world/world-monitor-check.py): machine parts, all-stop
   # at a breakpoint, step, a world snapshot saved and loaded from the monitor, stops while

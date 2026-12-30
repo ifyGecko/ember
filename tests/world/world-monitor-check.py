@@ -18,6 +18,9 @@ pair-test (tests/firmware/pairtest.c) under --monitor --monitor-wait:
   slot       "slot MACHINE/NAME ..." of a busy machine and of one asleep, which it wakes;
              recorded (ended by SIGINT), and replayed on one thread and on two
   medium     "medium MACHINE/DEVICE.DRIVE ..." the same, in the same recording
+  event      "event /STREAM ..." acts in the machine that took the stream, asleep beside a busy
+             one, recorded and replayed on one thread and on two; with both asleep and nothing
+             to wake them the world waits for the monitor's client
 """
 import os
 import shutil
@@ -288,6 +291,53 @@ try:
         again = sorted(ln for ln in r.stderr.splitlines() if ": slot: " in ln)
         check(r.returncode == 124 and "digest agrees" in r.stderr and again == made,
               "replayed %s, exit %d: %s" % (how, r.returncode, r.stderr[-300:]))
+
+    # ---- events, recorded ----
+    log = os.path.join(tmp, "e.log")
+    keys = ["-o", "b/kbd=1", "--input", "tool", "--console", "b/null"]
+    p, m = start(cons_elf, echo_elf, *keys, "--record", log)
+    ok, lines, _ = m.cmd('event "press a"')
+    check(not ok and "name the machine" in lines[0], "event without a stream (%s)" % lines)
+    ok, lines, _ = m.cmd('event /nix "press a"')
+    check(not ok, "event of no stream (%s)" % lines)
+    ok, lines, _ = m.cmd("event /input")
+    check(not ok and "event [/STREAM] LINE" in lines[0], "event with no line (%s)" % lines)
+    m.cmd("cont")
+    time.sleep(0.2)
+    when = []
+    for line in ("press a", "move 1 2", "press b"):
+        ok, lines, f = m.cmd('event /input "%s"' % line)
+        when.append(f.get("tick"))
+        check(ok and f.get("tick"), "event /input %s (%s)" % (line, lines))
+        time.sleep(0.05)
+    m.cmd("hart b/hart0")
+    ok, lines, _ = m.cmd("event")
+    check(ok and len(lines) == 1 and lines[0].startswith("/input input-tool by ")
+          and "to come" not in lines[0], "all in (%s)" % lines)
+    check("later" in when, "one entered while its machine sleeps (%s)" % when)
+    p.send_signal(signal.SIGINT)
+    err = p.communicate(timeout=60)[1].decode()
+    check("recorded 3 entries" in err, "three entries recorded: %s" % err[-600:])
+    for how in ([], ["--jit"], ["--threads=2"], ["--threads=2", "--jit"]):
+        r = subprocess.run([runner, "-b", "pair-test", "--image", "a=" + cons_elf, "--image",
+                            "b=" + echo_elf, "--console", "a/file:" + os.path.join(tmp, "a.txt")]
+                           + keys + how + ["--replay", log], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        check(r.returncode == 124 and "digest agrees" in r.stderr,
+              "events replayed %s, exit %d: %s" % (how, r.returncode, r.stderr[-300:]))
+    both = ["-o", "b/kbd=1", "--input", "tool", "--console", "b/null"]
+    p, m = start(echo_elf, echo_elf, *both)
+    m.cmd("cont")
+    time.sleep(0.3)
+    ok, _, f = m.cmd("status")
+    check(ok and f.get("state") == "running", "both asleep: the world waits (%s)" % f)
+    ok, lines, _ = m.cmd('event /input "press a"')
+    check(ok, "event while both sleep (%s)" % lines)
+    time.sleep(0.1)
+    m.cmd("hart b/hart0")
+    ok, lines, _ = m.cmd("event")
+    check(ok and "to come" not in lines[0], "it came in (%s)" % lines)
+    finish(p, m, "event")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -669,6 +669,10 @@ static void usage(FILE *out)
         "                          when the run starts; deterministic: named, not recorded, by\n"
         "                          --record. The world's stream /input; a board with no device\n"
         "                          to take it is refused\n"
+        "      --input tool        the board's input from tools: the monitor's event command\n"
+        "                          (or a program's uam_input_enter), nothing until one enters\n"
+        "                          something; recorded by --record, whose --replay takes\n"
+        "                          --input tool too. A file of that name: ./tool\n"
         "      --audio SINK        the board's audio (a device that makes sound) to SINK: digest\n"
         "                          (at exit, one line: chunks, sample frames and a running\n"
         "                          digest of every chunk's time and samples, to compare runs),\n"
@@ -2024,6 +2028,9 @@ typedef struct world_opts {
     log_pc_ctx             *hits;
 } world_opts;
 
+/* "--input tool": the stream tools enter into, no script's file (one of that name: "./tool"). */
+static bool input_is_tool(const char *path) { return !strcmp(path, "tool"); }
+
 /* --input FILE, once the world is sealed: a device of the board took /input (else the board
  * offers no input stream), and the script's expect steps watch `cd`, the console of the
  * machine that took it (NULL, or another machine's: none). false after saying why. */
@@ -2037,6 +2044,8 @@ static bool input_taken(uam_input *in, const char *path, const char *board, uam_
                 "it takes /input)\n", path, board);
         return false;
     }
+    if (input_is_tool(path))
+        return true;
     const uam_brick *cby = cd ? uam_backend_taker(&cd->backend) : NULL;
     if (!cby || cby->machine != by->machine)
         cd = NULL;
@@ -2904,6 +2913,8 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
     for (unsigned k = 0; k < nm; k++)
         if (o->wm[k].console)
             uam_host_add_chardev(host, o->wm[k].console);
+    if (o->input && input_is_tool(o->input_path))   /* (a script needs no host loop) */
+        uam_host_add_input(host, o->input);
     uam_host_set_pacing(host, UAM_PACE_VIRTUAL, 0, 0);
     /* On threads no host loop: what it polls (host input) is refused above, and what is
      * left (scripted input, output) needs none. */
@@ -2921,7 +2932,7 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
                 if (!strcmp(o->cons[i].m.name, o->wm[k].name))
                     uam_recorder_script_spec(recorder, &o->wm[k].console->backend,
                                              o->cons[i].spec);
-        if (o->input)
+        if (o->input && !input_is_tool(o->input_path))
             uam_recorder_script_spec(recorder, &o->input->backend, o->input_path);
         uam_recorder_watch_all(recorder);
         if (uam_recorder_begin(recorder, rec_start) != UAM_OK) {
@@ -4518,8 +4529,10 @@ static int run_main(int argc, char **argv, const ext_set *es)
      * the script begins when the run starts. Opened after the consoles its expect steps
      * watch. */
     if (input_path) {
-        char why[300];
-        if (!(input = uam_input_script_open(w, "input", input_path, why, sizeof(why)))) {
+        char why[300] = "it cannot be opened";
+        input = input_is_tool(input_path) ? uam_input_tool_open(w, "input")
+              : uam_input_script_open(w, "input", input_path, why, sizeof(why));
+        if (!input) {
             fprintf(stderr, "uam-run: --input %s: refused: %s\n", input_path, why);
             goto out_world;
         }
@@ -5192,6 +5205,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
     }
 
     uam_host_add_chardev(host, console);
+    if (input && input_is_tool(input_path))   /* (a script needs no host loop) */
+        uam_host_add_input(host, input);
     /* Guest network stacks time out in virtual time: with virtual pacing an idle
      * guest's retransmit/ARP timers would expire before any host reply arrived. */
     if (host_net && !realtime && !virtual_time) {
@@ -5343,7 +5358,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     const uam_record_start rec_start = load_snap ? UAM_RECORD_RESTORED : UAM_RECORD_POWER_ON;
     if (recorder && !monitor_failed) {
         uam_recorder_script_spec(recorder, &console->backend, console_spec);   /* if scripted */
-        if (input)
+        if (input && !input_is_tool(input_path))
             uam_recorder_script_spec(recorder, &input->backend, input_path);
         uam_recorder_watch_all(recorder);
         if (uam_recorder_begin(recorder, rec_start) != UAM_OK) {

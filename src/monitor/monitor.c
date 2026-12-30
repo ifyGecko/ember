@@ -16,6 +16,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "uam/backend.h"
+#include "uam/input.h"
 #include "uam/machine.h"
 #include "uam/monitor.h"
 #include "uam/name.h"
@@ -2219,6 +2221,21 @@ static int named_in(const uam_monitor *mon, const char *a)
     return found;
 }
 
+/* The machine whose device took the world's stream "/NAME"; -1: none did, or no such name. */
+static int stream_machine(const uam_monitor *mon, const char *a)
+{
+    uam_brick *b = NULL;
+    while (a[0] == '/' && (b = uam_world_next(uam_machine_world(mon->m), b))) {
+        uam_input *in = uam_brick_input(b);
+        const uam_brick *by = in ? uam_backend_taker(&in->backend) : NULL;
+        if (by && by->machine && !strcmp(b->name, a + 1)) {
+            const char *nm = uam_machine_name(by->machine);
+            return world_machine(mon, nm, strlen(nm));
+        }
+    }
+    return -1;
+}
+
 /*
  * A line on a world's monitor: the world's own commands run here (false); any other acts in
  * one machine, which its arguments name (hart=MACHINE/HART, space=MACHINE/SPACE, or a first
@@ -2262,6 +2279,8 @@ static bool world_dispatch(uam_monitor *mon, client *cl, const char *id, const c
             }
         }
     }
+    if (!err && k < 0 && call.argc > 1 && !strcmp(call.argv[0], "event"))
+        k = stream_machine(mon, call.argv[1]);   /* /STREAM: whose device took it */
     if (!err && k < 0)
         k = hart_machine(mon, cl->hart);
     if (!err && k < 0)

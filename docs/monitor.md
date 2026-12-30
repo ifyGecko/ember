@@ -9,7 +9,8 @@ The commands: run control (`stop`, `cont`, `wait`, `step`, `until`, `run-for`, `
 the machine's state (`status`, `hart`, `regs`, `reg`, `map`, `history`, `bt`), its memory
 (`x`, `write`, `load`, `dump`), live instrumentation (`break`, `guard`, `watch`, `rule`,
 `trace`, `mmio-rule`), the machine as a whole (`snap`, `reset`, `bricks`, `dev`, `heap`,
-`lines`, `ports`, `irq`, `cpustate`), and its ways in and out (`send`, `expect`, `tap`, `input`, `link`).
+`lines`, `ports`, `irq`, `cpustate`), and its ways in and out (`send`, `expect`, `tap`, `input`, `event`, `slot`,
+`medium`, `link`).
 Boards add their own (`uam_monitor_offer_command`, below).
 
 ## When it is the right tool
@@ -136,7 +137,8 @@ those its board offered, run in that machine:
   (also as an item of a comma list, `guard add 0x80F00000+4:w,hart=a/hart0`), or a first
   argument `MACHINE/NAME` of `bricks`, `dev`, `lines`, `ports`, `irq`, `reset`, `slot`,
   `medium` (`medium a/disk0.a -`) and of
-  `send`, `expect`, `tap`, `input` (`send b/console hi`: the machine's console). Without
+  `send`, `expect`, `tap`, `input` (`send b/console hi`: the machine's console). `event
+  /STREAM ...` acts in the machine whose device took the stream. Without
   one it acts in the machine of the hart the client selected (`hart b/hart0`); with
   neither, or naming two machines or one not there, it is refused with the machines:
 
@@ -244,7 +246,7 @@ uam-run -b BOARD --monitor-script session.log fw.bin                         # t
 ```
 
 What the log holds: `reg` and `write`, `load`, `snap`, `reset`, `irq`, `input`, `send`,
-`slot`, `medium`, `link`, `rule`, `mmio-rule`, and a board's commands that say they change the
+`event`, `slot`, `medium`, `link`, `rule`, `mmio-rule`, and a board's commands that say they change the
 machine (`UAM_MONITOR_CHANGES`); before a command for another hart than the last one, a line
 `hart NAME` that selects it. Run control is not in it: the instruction counts are the
 timeline. A run that depends on the host clock (`--realtime`, a host network) does not
@@ -256,7 +258,7 @@ replay the same.
   whenever the guest idles. Commands that read or change the machine's state (registers,
   memory, `step`, `history`, `bt`, `break`, `guard`, `watch`, `rule`, `mmio-rule`) need it
   stopped and say so otherwise. `map`, `status`, `hart`, `wait`, `send`, `expect`, `tap`,
-  `slot`, `medium`, `link`, `trace` (but `blocks` and `ir`) and `help` work at any time. A command sent while
+  `event`, `slot`, `medium`, `link`, `trace` (but `blocks` and `ir`) and `help` work at any time. A command sent while
   the machine runs takes effect between blocks, not at an exact instruction: `break`,
   `until` and `step` are exact.
 - **What the monitor adds stops into the monitor.** A breakpoint, guard or rule added
@@ -321,6 +323,7 @@ replay the same.
 | `expect CHARDEV PATTERN [SECONDS]` | Replies once the guest has written PATTERN (escapes as for `send`) to the console. What it wrote since this client last matched (or connected; the last 64 KiB) counts, so `send` then `expect` sees the answer even when it came first. A match is used up: the next `expect` looks after it. SECONDS (host time) bounds the wait: `error: expect: timed out`. It fails when the run ends first. Not in a script. |
 | `tap CHARDEV on\|off` | The guest's output on a console, as events to this client only: `! output chardev=console text="..."` (C escapes; a line at a time, or what has come by the next host poll). |
 | `input [NAME DATA]` | Hands DATA (as for `send`) to one of the board's named inputs (a UART's receive FIFO, a DMA buffer: `uam_machine_add_input`), as the fuzz harness does. Without arguments, the names. Needs the machine stopped. |
+| `event [/STREAM] [LINE...]` | Keys, buttons and pointer motion into an input stream (`uam/input.h`; `uam-run --input tool` opens one, `/input`). Each LINE is one event line of the scripted input file, quoted where it has blanks (`event "press enter" "move 3 -1"`; `device N` holds for the lines after it), and all of them are one entry. It comes in at the next tick of the machine's clock, after everything else due there, and the reply gives that `tick`; `tick: later` when it is not known yet (a machine asleep in a world of several is woken first; the stream's queue is full). Works while the machine runs. Without `/STREAM`, the machine's only input stream; without a LINE, the machine's input streams, with how many events have not come in. A script's stream takes it too, but not under `--record`. Recorded, it is logged; during a `--replay` it ends the replay as diverged and enters ([`record.md`](record.md)). While a client may enter something, a machine asleep with nothing to wake it is waited for, not ended as a deadlock. |
 | `slot [[MACHINE/]NAME [OCCUPANT\|-]]` | The machine's slots (`uam/slot.h`), one line each: `slot0 in=card occupants=card,card2`, then `request=NAME@TICK` while a change the run asked for stands and `asked=NAME@TICK` while one from outside has not entered (`-`: nothing in, or take out). With NAME, that slot. With OCCUPANT, that device is put in, what is in taken out first; with `-` what is in is taken out. The change is input, as a key typed: it is made at the next tick of the machine's clock, after everything else due there, and the reply gives that `tick`; while the machine runs or is stopped (then once it goes on). A second one before the tick replaces the first. A machine asleep in a world of several is woken for it (`tick: wake`, and `asked=NAME@wake`): it is made the tick after the time the world wakes it at. Under `--record` it is logged; during a `--replay` it ends the replay as diverged and is made ([`record.md`](record.md)). |
 | `medium [[MACHINE/]DEVICE.DRIVE [STORE\|-]]` | The machine's drives (`uam/media.h`), one line each: `disk0.a in=red media=red,blue waiting=0` (`waiting`: the device's requests under way), then `request=NAME@TICK` and `asked=NAME@TICK` as for `slot`. With STORE, a medium the drive declares, by its store's name: that is put in, what is in taken out first; with `-` what is in is taken out. Requests still waiting fail then. It is input, as a change of a slot, with the same rules: the tick in the reply, a second one before it, a machine asleep, `--record` and `--replay`. |
 | `link [status]` | The link nodes (`--link`): connected or not, and each port's bus, whether it is up, messages sent, received, dropped and late, and those waiting for the device. |

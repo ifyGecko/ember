@@ -2,7 +2,7 @@
 """record-tools.py - the tools that write, end to end, while recording and during a replay
 (uam/record.h, REDESIGN 23.13, stage B2).
 
-    record-tools.py UAM_TEST_RUN UAM_MON ECHOTEST.ELF
+    record-tools.py UAM_TEST_RUN UAM_MON ECHOTEST.ELF KBDTEST.ELF
 
 rv32-test with echotest.elf (asleep until console input wakes it; 'q' ends it, status 0):
   gdb record      --record under --gdb: a memory write from the client is refused (an error
@@ -22,6 +22,11 @@ rv32-test with echotest.elf (asleep until console input wakes it; 'q' ends it, s
                   stopped and asleep: the same in all of that
   slot replay     "slot" during a replay ends it as diverged (exit 133) and is made; one that
                   names nothing leaves the replay alone
+  event           kbdtest.elf with --input tool: keys and the pointer entered with "event", stopped
+                  and running, recorded; the recording replays on the interpreter and the JIT;
+                  what the command refuses; "event" during a replay ends it as diverged; on a
+                  scripted stream refused while recording and taken without; a guest asleep with
+                  nothing else to wake it is waited for while the monitor is there
 """
 import os
 import random
@@ -33,7 +38,7 @@ import sys
 import tempfile
 import time
 
-runner, mon, elf = sys.argv[1:4]
+runner, mon, elf, kbd = sys.argv[1:5]
 fails = 0
 tmp = tempfile.mkdtemp()
 
@@ -160,12 +165,12 @@ check(rc == 133 and "diverged" in err and "by gdb" in err,
       "gdb replay: the replay diverged, exit %d: %s" % (rc, err[-400:]))
 
 
-def mon_launch(extra, stdin):
+def mon_launch(extra, stdin, image=None):
     sock = os.path.join(tmp, "mon.sock")
     if os.path.exists(sock):
         os.unlink(sock)
     p = subprocess.Popen([runner, "-b", "rv32-test", "--monitor", "unix:" + sock,
-                          "--monitor-wait", "--state-digest"] + extra + [elf], stdin=stdin,
+                          "--monitor-wait", "--state-digest"] + extra + [image or elf], stdin=stdin,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     end = time.time() + 60
     while not os.path.exists(sock) and time.time() < end:
@@ -307,6 +312,116 @@ rc, out, err = finish(p, b"")
 check(rc == 133 and "diverged" in err and "slot by the monitor" in err
       and "slot: slot0: card out at tick 1 " in err,
       "slot replay: the change ended the replay and was made, exit %d: %s" % (rc, err[-400:]))
+
+# event
+elog = os.path.join(tmp, "e.log")
+kopts = ["-o", "kbd=1", "--console", "stdout"]
+tool = kopts + ["--input", "tool"]
+
+
+def keys_of(out):
+    return re.findall(r"[ka]:[0-9a-f]{2}", out.decode())
+
+
+p, sock = mon_launch(tool + ["--record", elog], subprocess.DEVNULL, kbd)
+mrc, mout = mon_cmd(sock, "event")
+check(mrc == 0 and "/input input-tool by " in mout, "event lists: %s" % mout.strip()[-200:])
+for cmd, want in (('event "push b"', "expected down, up, press"), ('event "wait 5"', "expected down"),
+                  ('event "press nokey"', "nokey"), ("event /nix 'x'", "/nix is no input stream"),
+                  ("event /input", "event [/STREAM] LINE"), ('event "device 1"', "event [/STREAM] LINE"),
+                  ('event "press a" "move 1"', "move")):
+    mrc, mout = mon_cmd(sock, cmd)
+    check(mrc != 0 and want in mout, "refused, %s: %s" % (cmd, mout.strip()[-200:]))
+mrc, mout = mon_cmd(sock, "event")
+check("to come" not in mout, "nothing entered of a refused line: %s" % mout.strip()[-200:])
+mon_cmd(sock, "cont")
+time.sleep(0.3)   # past the guest's setting up of its mouse
+mrc, mout = mon_cmd(sock, 'stop; status; event "press a" "type Hi"')
+check(mrc == 0 and re.search(r"tick: \d+", mout), "event, stopped: %s" % mout.strip()[-300:])
+mrc, mout = mon_cmd(sock, "event")
+check("8 events to come" in mout,
+      "asked for, not in: %s" % mout.strip()[-200:])
+mon_cmd(sock, "cont")
+time.sleep(0.2)
+mrc, mout = mon_cmd(sock, 'event /input "button 0 down" "move 10 -3" "button 0 up"')
+check(mrc == 0 and re.search(r"tick: \d+", mout), "event, running: %s" % mout.strip()[-200:])
+time.sleep(0.2)
+mon_cmd(sock, 'event "press escape"')
+rc, out, err = finish(p, b"")
+keys = keys_of(out)
+check(rc == 0 and "recorded 3 entries" in err and keys[1:9] == ["k:1e", "k:9e", "k:2a", "k:23",
+      "k:a3", "k:aa", "k:17", "k:97"] and "a:09" in keys and keys[-1] == "k:01",
+      "event: three entries recorded, exit %d: %s %s" % (rc, keys, err[-300:]))
+for how in ([], ["--jit"]):
+    r = subprocess.run([runner, "-b", "rv32-test"] + tool + how + ["--replay", elog, kbd],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    check(r.returncode == 0 and b"every machine's state digest agrees" in r.stderr
+          and r.stdout == out, "event replay %s: %s" % (how, r.stderr[-400:]))
+r = subprocess.run([runner, "-b", "rv32-test"] + kopts + ["--replay", elog, kbd],
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+check(r.returncode == 2 and b"/input" in r.stderr, "event replay without the stream refused: %s"
+      % r.stderr[-300:])
+
+p, sock = mon_launch(tool + ["--replay", elog], subprocess.DEVNULL, kbd)
+mrc, mout = mon_cmd(sock, 'event "push b"')
+check(mrc != 0, "event replay: a line that is none leaves the replay alone")
+mrc, mout = mon_cmd(sock, 'cont; stop; event "press escape"; cont')
+rc, out, err = finish(p, b"")
+check(rc == 133 and "diverged" in err and "event by the monitor" in err,
+      "event replay: the entry ended the replay, exit %d: %s" % (rc, err[-400:]))
+
+# A session kept as a monitor script is the session again.
+mlog = os.path.join(tmp, "e.mon")
+p, sock = mon_launch(tool + ["--monitor-log", mlog], subprocess.DEVNULL, kbd)
+mon_cmd(sock, "cont")
+time.sleep(0.3)
+mrc, mout = mon_cmd(sock, 'stop; event "press a" "click 0"; cont')
+check(mrc == 0, "event, logged: %s" % mout.strip()[-200:])
+time.sleep(0.1)
+mon_cmd(sock, 'stop; event "press escape"; cont')
+rc, out, err = finish(p, b"")
+r = subprocess.run([runner, "-b", "rv32-test", "--state-digest"] + tool + ["--monitor-script", mlog, kbd],
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+check(rc == 0 and r.returncode == 0 and r.stdout == out
+      and digest_of(r.stderr.decode()) == digest_of(err),
+      "event, from a monitor script: the same run: %s" % r.stderr[-300:])
+
+script = os.path.join(tmp, "keys.txt")
+with open(script, "w") as f:
+    f.write("expect kbd: ready\npress b\n")
+for rec in ([], ["--record", os.path.join(tmp, "x.log")]):
+    p, sock = mon_launch(kopts + ["--input", script] + rec, subprocess.DEVNULL, kbd)
+    mon_cmd(sock, "cont")
+    time.sleep(0.3)
+    mrc, mout = mon_cmd(sock, 'event "press escape"')
+    if rec:
+        check(mrc != 0 and "/input: a script feeds it, which the log names and does not record; "
+              "record with --input tool" in mout, "event on a script, recorded: %s"
+              % mout.strip()[-300:])
+        mon_cmd(sock, "quit")
+    else:
+        check(mrc == 0, "event on a script: %s" % mout.strip()[-200:])
+    rc, out, err = finish(p, b"")
+    check(rec or (rc == 0 and keys_of(out)[-3:] == ["k:30", "k:b0", "k:01"]),
+          "event on a script: both, exit %d: %s" % (rc, keys_of(out)))
+
+# A guest asleep that nothing will wake: the end of a run with no tool about; with a monitor,
+# whose client may enter something, a wait.
+asleep = ["-o", "kbd=1", "--console", "null", "--input", "tool"]
+r = subprocess.run([runner, "-b", "rv32-test"] + asleep + [elf], stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=60)
+dead = r.returncode
+check(dead not in (0, 1, 2), "asleep, no monitor: the run ends (exit %d): %s" % (dead, r.stderr[-200:]))
+p, sock = mon_launch(asleep, subprocess.DEVNULL)
+mon_cmd(sock, "cont")
+time.sleep(0.4)
+check(p.poll() is None, "asleep, a monitor: it waits (exit %s)" % p.poll())
+mrc, mout = mon_cmd(sock, 'event "press a"; status')
+check(mrc == 0 and "tick: " in mout, "event, asleep: %s" % mout.strip()[-300:])
+time.sleep(0.2)
+mrc, mout = mon_cmd(sock, "event; quit")
+check(mrc == 0 and "to come" not in mout, "and it came in: %s" % mout.strip()[-200:])
+finish(p, b"")
 
 for f in os.listdir(tmp):
     os.unlink(os.path.join(tmp, f))

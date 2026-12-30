@@ -755,7 +755,8 @@ board's input controller takes (an 8042 makes scan codes and mouse reports of th
 with none is refused. The script begins when the run starts, is deterministic (a snapshot keeps
 its place; `--record` names it in the log by its digest instead of recording it) and is taken
 with fuzzing as a console script is (no board of several machines in the tree has a device to
-take it, so `--threads` has none to run it on). The guide is [`docs/record.md`](docs/record.md).
+take it, so `--threads` has none to run it on). `--input tool` opens the stream for the monitor's
+`event "press enter"` instead of a script. The guide is [`docs/record.md`](docs/record.md).
 
 The console and each `--nic` port are backends: bricks of the world rather than of the machine,
 named `/console` and `/PORT` (a board's disks `/KEY`, whose image files are not changed unless

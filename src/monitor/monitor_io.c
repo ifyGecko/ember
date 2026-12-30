@@ -14,7 +14,9 @@
 #include <string.h>
 #include <time.h>
 
+#include "uam/backend.h"
 #include "uam/host.h"
+#include "uam/input.h"
 #include "uam/link.h"
 #include "uam/media.h"
 #include "uam/name.h"
@@ -819,6 +821,99 @@ uam_status uam_monitor_add_link(uam_monitor *mon, uam_link_node *n, bool tap_fre
     return UAM_OK;
 }
 
+/* The input stream NAME of the monitor's machine ("/NAME"), or its only one (NULL). NULL: failed,
+ * the call told. */
+static uam_input *event_stream(uam_monitor_call *c, uam_machine *m, const char *name)
+{
+    uam_input *found = NULL;
+    unsigned n = 0;
+    for (uam_brick *b = NULL; (b = uam_world_next(uam_machine_world(m), b));) {
+        uam_input *in = uam_brick_input(b);
+        const uam_brick *by = in ? uam_backend_taker(&in->backend) : NULL;
+        if (!by || by->machine != m || (name && strcmp(b->name, name + 1)))
+            continue;
+        found = in;
+        n++;
+    }
+    if (n == 1)
+        return found;
+    if (name)
+        uam_monitor_fail(c, "event: %s is no input stream of machine %s (event lists them)", name,
+                         uam_machine_name(m));
+    else if (n)
+        uam_monitor_fail(c, "event: machine %s has %u input streams: name one, /STREAM first",
+                         uam_machine_name(m), n);
+    else
+        uam_monitor_fail(c, "event: machine %s has no input stream (uam-run: --input tool)",
+                         uam_machine_name(m));
+    return NULL;
+}
+
+/* event [/STREAM] LINE...: each argument an event line of the scripted input file, all of them
+ * one entry. */
+static void cmd_event(uam_monitor_call *c, void *ctx)
+{
+    mon_io *io = IO(ctx);
+    uam_machine *m = io->m;
+    const int argc = uam_monitor_argc(c);
+    if (argc == 1) {
+        for (uam_brick *b = NULL; (b = uam_world_next(uam_machine_world(m), b));) {
+            uam_input *in = uam_brick_input(b);
+            const uam_brick *by = in ? uam_backend_taker(&in->backend) : NULL;
+            if (!by || by->machine != m)
+                continue;
+            const size_t n = uam_input_asked(in, NULL);
+            if (n)
+                uam_monitor_print(c, "/%s %s by %s, %zu events to come", b->name, b->type->type,
+                                  by->name, n);
+            else
+                uam_monitor_print(c, "/%s %s by %s", b->name, b->type->type, by->name);
+        }
+        return;
+    }
+    const char *name = uam_monitor_arg(c, 1)[0] == '/' ? uam_monitor_arg(c, 1) : NULL;
+    uam_input *in = event_stream(c, m, name);
+    if (!in)
+        return;
+    static const size_t max = 1024;
+    uam_input_event *ev = malloc(max * sizeof(*ev));
+    if (!ev) {
+        uam_monitor_fail(c, "event: out of memory");
+        return;
+    }
+    size_t n = 0;
+    uint8_t device = 0;
+    char why[320];
+    for (int i = name ? 2 : 1; i < argc; i++) {
+        size_t k;
+        if (uam_input_parse(uam_monitor_arg(c, i), &device, ev + n, max - n, &k, why, sizeof(why))
+            != UAM_OK) {
+            uam_monitor_fail(c, "event: %s", why);
+            free(ev);
+            return;
+        }
+        n += k;
+    }
+    uint64_t tick = UINT64_MAX;
+    if (!n) {
+        uam_monitor_fail(c, "event [/STREAM] LINE... (\"press enter\" \"move 3 -1\": the scripted "
+                         "input file's event lines, one entry)");
+    } else {
+        /* Input, not a write: a recorder logs it. A replay ends as diverged, then it enters. */
+        uam_record_tool_input(uam_machine_world(m), "the monitor", "event");
+        if (uam_input_refuses(in, why, sizeof(why)))
+            uam_monitor_fail(c, "%s", why);
+        else if (uam_input_enter(in, ev, n, &tick) != UAM_OK)
+            uam_monitor_fail(c, "event: /%s did not take it (the log says why)",
+                             in->backend.brick.name);
+        else if (tick != UINT64_MAX)
+            uam_monitor_field(c, "tick", "%llu", (unsigned long long)tick);
+        else   /* the machine sleeps in a world, or the queue is full */
+            uam_monitor_field(c, "tick", "later");
+    }
+    free(ev);
+}
+
 uam_status mon_add_io_commands(uam_monitor *mon)
 {
     mon_io *io = calloc(1, sizeof(*io));
@@ -841,6 +936,9 @@ uam_status mon_add_io_commands(uam_monitor *mon)
           UAM_MONITOR_SERVE_ONLY, cmd_tap },
         { "input", "[NAME DATA]", "hand DATA to a named input of the board (a UART's FIFO...)",
           UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES, cmd_input },
+        { "event", "[/STREAM] [LINE...]", "the machine's input streams; enter event lines (press "
+          "enter, move 3 -1: the --input file's) as one entry, at the next tick",
+          UAM_MONITOR_CHANGES, cmd_event },
         { "slot", "[[MACHINE/]NAME [OCCUPANT|-]]", "the machine's slots and what is in them; "
           "put OCCUPANT in, or take out what is in (-), at the next tick",
           UAM_MONITOR_CHANGES, cmd_slot },

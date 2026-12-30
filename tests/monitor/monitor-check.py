@@ -1085,6 +1085,22 @@ check(r.returncode == rc1 and keep(r.stderr) == keep(err1) and b"000000000000424
       and b"0000000000000099" in r.stderr,
       "a replayed log writes each register on the hart it was for")
 
+# ---- event (its entries: tests/runner/record-tools.py, which has a board that takes them) ----
+p, path = start("-n", "4000000000", "--monitor-hold")
+m = Mon(path)
+ok, out, why = m.cmd("event")
+check(ok and not out, "event lists no stream where none is: %s" % out)
+for line in ('event "press a"', 'event /input "press a"'):
+    ok, out, why = m.cmd(line)
+    check(not ok and "input stream" in why, "refused, no stream: %s: %s" % (line, why))
+ok, out, why = m.cmd("help event")
+check(ok and any("[/STREAM] [LINE...]" in l for l in out), "help event: %s" % out)
+m.cmd("quit")
+finish(p)
+r = subprocess.run(BASE + ["--input", "tool", "-n", "1000", spin], capture_output=True, timeout=10)
+check(r.returncode == 2 and b"offers no input stream" in r.stderr,
+      "--input tool on a board that takes none (exit %d)" % r.returncode)
+
 # ---- option checks ----------------------------------------------------------------------
 for args, what in (
         (["--monitor", "stdio"], "--monitor stdio with the console on stdio"),
