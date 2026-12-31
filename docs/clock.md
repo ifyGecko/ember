@@ -562,7 +562,9 @@ Who takes it where:
   `when`: its next instruction starts that much later;
 - **a hart that waits**, when it wakes, as much of it as is left (none once
   `when + cycles` has passed); one due inside the instruction that began the
-  wait is taken before it waits.
+  wait is taken before it waits. An interrupt wakes it at the cycle it is seen
+  at, before its entry: a steal due in the entry's cycles is taken whole behind
+  it, as on a hart that ran.
 
 The timers due in the cycles taken fire before that boundary's interrupts. A
 steal that falls inside a stall lands after the stall's last cycle plus one: it

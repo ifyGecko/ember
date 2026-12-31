@@ -30,7 +30,7 @@
         /* a bus-timed hart that waits: its steals due by now cut to what is left of them
          * (none once over), wherever the wait is cut */
         if (__builtin_expect(x->bt.n_steal != 0, 0) && x->b.bus && cpu->waiting)
-            (void)uam_bus_steal_woke(x);
+            (void)uam_bus_steal_woke(x, cpu->cycles);
 #endif
         /* No block of this processor runs here: free what a flush retired. */
         if (x->tc.retired)
@@ -139,7 +139,9 @@
             if (st > 0)
                 continue;
         }
+        /* where a hart that waits wakes, if it does: here, before the entry's accesses */
         const bool was_waiting = cpu->waiting;
+        const uint64_t woke = cpu->cycles;
 #endif
 
         /* 2. Interrupts: only ever taken between blocks. (A bus-timed hart whose model
@@ -157,8 +159,15 @@
             /* held: not asked, an exit requested */
         } else
 #endif
-        if (isa->irq_take(cpu) && !irq_taken(x, from_pc))
-            return UAM_STOP_IRQ_HOOK;
+        if (isa->irq_take(cpu)) {
+#if UAM_RUN_CYCLES
+            /* (before the hooks: one may stop the run behind the entry) */
+            if (__builtin_expect(x->bt.n_steal != 0, 0) && was_waiting)
+                (void)uam_bus_steal_woke(x, woke);
+#endif
+            if (!irq_taken(x, from_pc))
+                return UAM_STOP_IRQ_HOOK;
+        }
 
         /* 3. Idle: skip virtual time to the next event (or wait for the host). */
         if (cpu->waiting) {
@@ -187,14 +196,15 @@
             }
         }
 #if UAM_RUN_CYCLES
-        /* woken (here or by the interrupt taken): its steals as much as is left of them. One
-         * that fell due in the stalls of the entry just made (every other due was taken in
-         * 1b): on a hart without bus timing at the boundary behind the entry, this one, so
-         * that a run cut here has it at the same place; on a bus-timed hart in the
-         * instruction that follows (6). */
+        /* woken (here or by the interrupt taken): its steals due by the wake, as much as was
+         * left of them there, taken at this boundary. One that fell due in the stalls of the
+         * entry just made, whether the hart ran or waited before it, is whole (every other due
+         * was taken in 1b): on a hart without bus timing taken at the boundary behind the
+         * entry, this one, so that a run cut here has it at the same place; on a bus-timed
+         * hart in the instruction that follows (6). */
         if (__builtin_expect(x->bt.n_steal != 0, 0)
-            && (was_waiting ? !cpu->waiting && uam_bus_steal_woke(x)
-                            : !x->b.bus && x->bt.steal[0].at <= cpu->cycles))
+            && ((was_waiting && uam_bus_steal_woke(x, woke))
+                || (!x->b.bus && x->bt.n_steal && x->bt.steal[0].at <= cpu->cycles)))
             continue;
 #endif
 

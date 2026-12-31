@@ -53,8 +53,10 @@
  *     time is the first the executor sees: the cycles before it, from the steal's, are
  *     fetches and internal cycles), or at the instruction's end (the run loop's boundary,
  *     uam_bus_steal_boundary) if no access at or after it halts; on a hart without bus
- *     timing at its boundary. The run loop stops blocks at the first boundary at or past
- *     the steal's cycle, so the interpreter's bus form and the JIT's bus bridges see every
+ *     timing at its boundary. A hart that waits takes what is left of it at the cycle it
+ *     wakes at (uam_bus_steal_woke): where an interrupt wakes it, the one before the entry,
+ *     whose cycles are the hart's own, so that a steal due in them is whole. The run loop
+ *     stops blocks at the first boundary at or past the steal's cycle, so the interpreter's bus form and the JIT's bus bridges see every
  *     access from it on at or past the hart's deadline; a bus-timed hart with a steal held
  *     runs on the interpreter's bus form (every access looks), and one armed inside native
  *     code empties the data-TLB so that the instruction's later accesses take the bridges.
@@ -594,10 +596,9 @@ void uam_bus_reach_call(uam_exec *x, uint32_t cost)
     uam_cycle_moved(cc);
 }
 
-bool uam_bus_steal_woke(uam_exec *x)
+bool uam_bus_steal_woke(uam_exec *x, uint64_t now)
 {
     uam_bus_hart *bt = &x->bt;
-    const uint64_t now = x->cpu->cycles;
     bool due = false;
     for (unsigned i = 0; i < bt->n_steal && bt->steal[i].at <= now;) {
         uam_bus_span *s = &bt->steal[i];

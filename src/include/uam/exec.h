@@ -123,16 +123,17 @@ void     uam_bus_clear(struct uam_exec *x);
  * form at a boundary of a hart with steals armed, `T` the run's time limit (root ticks;
  * UAM_SCHED_TIME_MAX or more: none): 0 nothing due (or the hart waits), 1 taken (the loop
  * comes round, the timers due in them first), -1 they would carry the hart past the limit
- * (x->hold set, nothing taken). uam_bus_steal_woke: the hart woke; a steal due is cut to
- * what is left of it after the wait (true: one is due now). uam_bus_poll_late: the cycles
- * of the instruction that ended at the hart's cycles landed after its poll (its sample
+ * (x->hold set, nothing taken). uam_bus_steal_woke: the hart waited until its cycle
+ * `now` (the wake: the one before an interrupt's entry); a steal due by then is cut to what
+ * is left of it there, one due later stays as it is (true: something is left of one).
+ * uam_bus_poll_late: the cycles of the instruction that ended at the hart's cycles landed after its poll (its sample
  * point's cycle, which those before it move). */
 void     uam_bus_land(struct uam_exec *x, uint64_t at, uint64_t cycles, bool stall);
 int      uam_bus_steal_boundary(struct uam_exec *x, uint64_t T);
 /* `cycles` more for the call just answered (call.c): a steal of the hart's cycle now, taken at
  * the boundary it stands at. False: the hart holds its most steals. */
 bool     uam_bus_charge(struct uam_exec *x, uint64_t cycles);
-bool     uam_bus_steal_woke(struct uam_exec *x);
+bool     uam_bus_steal_woke(struct uam_exec *x, uint64_t now);
 uint64_t uam_bus_poll_late(const struct uam_exec *x);
 /* The stepped interpreter's (stepped.c): at the hart's cycle (cpu->cycles), of kind `kind`
  * (UAM_STEAL_READ, _WRITE or _OTHER), the first steal due taken if the model halts on such a

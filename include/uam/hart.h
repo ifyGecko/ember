@@ -295,7 +295,8 @@ bool           uam_hart_bus_timing(const uam_hart *h);
  * access of the instruction, and its end, move by `cycles`. A hart without bus timing
  * takes it at its first instruction boundary at or after `when`: its next instruction
  * starts that much later. A hart that waits takes it when it wakes, as much of it as is
- * left (none, once `when` + `cycles` has passed). In either case the timers due in the
+ * left (none, once `when` + `cycles` has passed); an interrupt wakes it before its entry, so
+ * one due in the entry's cycles is taken whole, as on a hart that ran. In either case the timers due in the
  * cycles taken fire before the interrupts of that boundary are taken, and the time limit
  * holds with it: a steal armed before an instruction is foreseen by the limit's rule, one
  * taken at a boundary that would end past the limit stops the run before it, and one an
