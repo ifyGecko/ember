@@ -65,6 +65,10 @@ typedef struct uam_runner_setup {
     bool                  contexts;
     uam_hart             *cov_hart;        /* coverage on this hart alone (NULL: every hart;
                                             * uam_fuzz_config.cov_hart) */
+    /* out: what is a group of harts (uam_fuzz_config.group_by; a plain run's coverage counts
+     * by it too), with group_given */
+    bool                  group_given;
+    uam_group_by          group_by;
     /* out: iteration boundaries (turn on the fuzz harness) */
     bool                  have_begin;
     uint64_t              begin_pc;

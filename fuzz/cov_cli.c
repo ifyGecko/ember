@@ -7,6 +7,8 @@
  *                           --cov-blocks, the default when fuzzing; N, rotation, mode apply)
  *   --cov-range R[,hart=NAME]  block coverage only in R: LO-HI, LO+LEN, SYM, SYM-SYM,
  *                           SYM+LEN; hart=: coverage on that hart alone
+ *   --cov-by isa|hart|shared  machines of several harts: which harts are one group, whose
+ *                           pcs mean the same code (default isa)
  *   --cov-irq isolate|follow  block coverage: an interrupt handler's own history (default)
  *                           or the interrupted code's
  *   --cov-module NAME=BASE  a module's load base (repeatable; before the list's base table)
@@ -51,6 +53,8 @@ typedef struct cli {
     size_t          n_ranges;
     char            range_hart[UAM_NAME_MAX];  /* the hart= of the ranges ("": none) */
     uam_cov_range   ranges[MAX_RANGES];
+    bool            by_given;       /* --cov-by */
+    uam_group_by    by;
     bool            blocks;         /* after setup: the block scheme is on */
     uam_hart       *hart;           /* after setup: the fuzz target (uam_runner_setup.hart) */
     /* after setup */
@@ -68,10 +72,10 @@ static const uam_runner_opt opts[] = {
     { "cov-ngram", true }, { "cov-strict", false }, { "cov-boundary", true },
     { "cov-rotate", false }, { "fuzz-net", true }, { "cov-mode", true },
     { "cov-shm", true }, { "cov-shm-ring", true }, { "fuzz-net-timeout", true },
-    { "cov-range", true }, { "cov-irq", true },
+    { "cov-range", true }, { "cov-irq", true }, { "cov-by", true },
 };
 enum { O_SITES, O_MODULE, O_SCHEME, O_NGRAM, O_STRICT, O_BOUNDARY, O_ROTATE, O_NET, O_MODE,
-       O_SHM, O_SHM_RING, O_NET_TIMEOUT, O_RANGE, O_IRQ };
+       O_SHM, O_SHM_RING, O_NET_TIMEOUT, O_RANGE, O_IRQ, O_BY };
 
 static void *cli_create(void)
 {
@@ -162,6 +166,19 @@ static bool cli_option(void *st, size_t i, const char *arg, char *err, size_t er
             return false;
         }
         c->irq_given = true;
+        return true;
+    case O_BY:
+        if (!strcmp(arg, "isa"))
+            c->by = UAM_GROUP_BY_ISA;
+        else if (!strcmp(arg, "hart"))
+            c->by = UAM_GROUP_BY_HART;
+        else if (!strcmp(arg, "shared"))
+            c->by = UAM_GROUP_BY_SHARED;
+        else {
+            snprintf(err, errlen, "expected isa, hart or shared");
+            return false;
+        }
+        c->by_given = true;
         return true;
     case O_ROTATE:   c->scheme.rotate = true; return true;
     case O_MODE:
@@ -377,6 +394,19 @@ static uam_status cli_setup(void *st, uam_runner_setup *s, char *err, size_t err
         if (bs != UAM_OK)
             return bs;
     }
+    if (c->by_given) {
+        if (!s->cov_blocks && !c->sites_path) {
+            snprintf(err, errlen, "--cov-by needs coverage (fuzzing, --cov-blocks or --cov-sites)");
+            return UAM_ERR_INVALID;
+        }
+        if (s->cov_hart) {
+            snprintf(err, errlen, "--cov-by: coverage is on %s alone (--cov-range ...,hart=)",
+                     uam_brick_name(uam_hart_brick(s->cov_hart)));
+            return UAM_ERR_INVALID;
+        }
+        s->group_given = true;
+        s->group_by = c->by;
+    }
     if (!c->sites_path && !c->boundary_path) {
         if (c->n_mod || c->strict) {
             snprintf(err, errlen, "--cov-module and --cov-strict need --cov-sites");
@@ -528,6 +558,10 @@ const uam_runner_ext uam_fuzz_lists_runner_ext = {
         "                          LO-HI, LO+LEN, SYM (its size), SYM-SYM2, SYM+LEN (ELF\n"
         "                          symbols); hart=: coverage on that hart alone (every range\n"
         "                          names it)\n"
+        "      --cov-by G          several harts: whose pcs mean the same code, so that they count\n"
+        "                          in the same buckets and a crash at one pc is one crash: isa\n"
+        "                          (default: the harts of one ISA), hart (each its own: harts\n"
+        "                          that run different programs) or shared (all)\n"
         "      --cov-irq M         --cov-blocks: isolate (default: an interrupt handler counts\n"
         "                          with a history of its own, the interrupted code resumes with\n"
         "                          its own) or follow (the handler continues the history)\n"

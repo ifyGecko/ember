@@ -33,13 +33,14 @@
  * destroy. It adds a reset hook of its own in the same way, places a coverage instrument
  * ("fuzz-cov", coverage.h) and owns the coverage map.
  *
- * Dependencies: machine.h, guard.h, mmio_rule.h (the input stream type), uninit.h.
+ * Dependencies: machine.h, coverage.h, guard.h, mmio_rule.h (the input stream type), uninit.h.
  */
 #ifndef UAM_FUZZ_H
 #define UAM_FUZZ_H
 
 #include <stdio.h>
 
+#include "uam/coverage.h"
 #include "uam/mmio_rule.h"
 #include "uam/guard.h"
 #include "uam/machine.h"
@@ -137,8 +138,12 @@ typedef struct uam_fuzz_config {
                                     * taken (uam_fuzz_hart) */
     uam_hart       *crash_pc_hart; /* the crash pcs are this hart's alone (NULL: any hart's) */
     uam_hart       *cov_hart;      /* coverage (sites or blocks) counts on this hart alone
-                                    * (NULL: on every hart) */
+                                    * (NULL: on every hart), and by its plain pcs, whatever
+                                    * its group */
+    uam_group_by    group_by;      /* what is a group (uam_fuzz_group): zero, by ISA */
 } uam_fuzz_config;
+
+#define UAM_FUZZ_GROUPS_MAX 256u   /* more groups than a fuzz peer can be told: refused */
 
 #define UAM_FUZZ_DEFAULT_ITER_INSNS UINT64_C(10000000)
 
@@ -377,12 +382,16 @@ void                   uam_fuzz_get_info(const uam_fuzz *f, uam_fuzz_info *info)
  * info.arch and info.isa are its ISA's; a mem: route writes through it by default and a
  * fuzz peer hears its byte order. */
 uam_hart              *uam_fuzz_hart(const uam_fuzz *f);
-/* Groups: the harts whose pcs mean the same thing. Harts of one ISA are a group, numbered from
- * 0 in the order the harts were placed, uam_fuzz_hart's group first; a machine of one ISA has
- * the one group 0. Two harts of a group crashing at one pc are one crash, harts of two groups
- * two. h is of the machine under test (else 0). */
+/* Groups: the harts whose pcs mean the same thing, as uam_fuzz_config.group_by says (uam_cov_groups,
+ * coverage.h): by ISA the harts of one ISA, by hart each hart, shared all of them. They are
+ * numbered from 0 in the order the harts were placed, uam_fuzz_hart's group first; a machine of
+ * one ISA has, by ISA, the one group 0. Two harts of a group crashing at one pc are one crash,
+ * harts of two groups two; and what a pc counts in the map (blocks, sites, boundary sites) and
+ * the site its compares are logged under are the group's own (cov.h), group 0's those of a
+ * machine of one group. h is of the machine under test (else 0). */
 unsigned               uam_fuzz_group(const uam_fuzz *f, const uam_hart *h);
 unsigned               uam_fuzz_ngroups(const uam_fuzz *f);
+uam_group_by           uam_fuzz_grouping(const uam_fuzz *f);
 
 /* Stop at the next instruction boundary and end uam_fuzz_run. Signal-safe. */
 void       uam_fuzz_abort(uam_fuzz *f);

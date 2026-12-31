@@ -267,6 +267,13 @@ static unsigned exc_class(uam_exc_kind k)
 
 /* ---- hooks ------------------------------------------------------------- */
 
+/* The group a hart counts its coverage in. Coverage on one hart alone has nothing to tell
+ * apart: its buckets are those of its pcs, whichever group it is in. */
+static unsigned cov_group(const uam_fuzz *f, unsigned hart)
+{
+    return f->cfg.cov_hart ? 0 : f->group[hart];
+}
+
 /*
  * A coverage site at a boundary pc is counted here, by its hook, rather than by a COV
  * in the translated code: the hook runs before the instruction, and its hit has to be
@@ -284,7 +291,9 @@ static void count_marker(uam_fuzz *f, uam_cpu *cpu, uint64_t pc)
     uam_cov_state *cs = cpu->cov ? cpu->cov : &f->cov;
     for (size_t i = 0; i < f->n_marker; i++) {
         if (f->marker[i].pc == pc) {
-            uam_cov_count(cs, pc, f->marker[i].a, f->marker[i].b);
+            uint32_t a = f->marker[i].a, b = f->marker[i].b;
+            uam_cov_group_ab(cov_group(f, cpu->index), cs->mask, &a, &b);
+            uam_cov_count(cs, pc, a, b);
             return;
         }
     }
@@ -411,22 +420,18 @@ static void set_err(char *err, size_t n, const char *msg)
         snprintf(err, n, "%s", msg);
 }
 
-/* The groups (uam_fuzz_group), in the one place that numbers them: the harts of the fuzz
- * target's ISA are group 0, those of each other ISA the next in the order placed. */
+/* The groups (uam_fuzz_group): the fuzz target's 0. */
 static void number_groups(uam_fuzz *f)
 {
-    f->n_groups = 0;
-    for (unsigned i = 0; i < f->ncpus; i++)
-        f->group[i] = UINT_MAX;
-    for (unsigned k = 0; k <= f->ncpus; k++) {   /* the target, then every hart */
-        const uam_hart *of = k ? uam_machine_hart(f->m, k - 1) : uam_fuzz_hart(f);
-        if (f->group[uam_hart_index(of)] != UINT_MAX)
-            continue;
-        for (unsigned i = 0; i < f->ncpus; i++)
-            if (uam_hart_isa(uam_machine_hart(f->m, i)) == uam_hart_isa(of))
-                f->group[i] = f->n_groups;
-        f->n_groups++;
-    }
+    f->n_groups = uam_cov_groups(f->m, f->cfg.group_by, uam_fuzz_hart(f), f->group);
+}
+
+/* A coverage instrument just placed counts by group. One group: it is as it was made. */
+static uam_status cov_groups(uam_fuzz *f)
+{
+    return !f->cov_inst ? UAM_ERR_INVALID
+         : f->n_groups < 2 || f->cfg.cov_hart ? UAM_OK
+                                              : uam_coverage_set_groups(f->cov_inst, f->group);
 }
 
 unsigned uam_fuzz_group(const uam_fuzz *f, const uam_hart *h)
@@ -435,6 +440,7 @@ unsigned uam_fuzz_group(const uam_fuzz *f, const uam_hart *h)
 }
 
 unsigned uam_fuzz_ngroups(const uam_fuzz *f) { return f->n_groups; }
+uam_group_by uam_fuzz_grouping(const uam_fuzz *f) { return f->cfg.group_by; }
 
 uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err, size_t errlen)
 {
@@ -566,6 +572,14 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
     }
 
     number_groups(f);
+    if (f->n_groups > UAM_FUZZ_GROUPS_MAX) {
+        if (err && errlen)
+            snprintf(err, errlen, "%u groups, one for each hart: a fuzz peer is told a group in 8 "
+                     "bits, so at most %u (group by ISA, or by shared)", f->n_groups,
+                     UAM_FUZZ_GROUPS_MAX);
+        uam_fuzz_destroy(f);
+        return NULL;
+    }
 
     /* Every processor's arrivals (the named hart's, where one is named), exceptions and
      * interrupts count. */
@@ -707,7 +721,7 @@ uam_status uam_fuzz_set_sites(uam_fuzz *f, const uam_cov_site *sites, size_t n,
     if (n_body) {
         f->cov_inst = uam_coverage_create(f->m, "fuzz-cov", cov_target(f), body, n_body, &f->cov, err,
                                           errlen);
-        st = f->cov_inst ? UAM_OK : UAM_ERR_INVALID;
+        st = cov_groups(f);
     }
     free(body);
     f->has_cov = st == UAM_OK && n;
@@ -723,7 +737,7 @@ uam_status uam_fuzz_set_block_coverage(uam_fuzz *f)
         return UAM_ERR_INVALID;
     drop_coverage(f);
     f->cov_inst = uam_coverage_create_blocks(f->m, "fuzz-cov", cov_target(f), &f->cov, NULL);
-    uam_status st = f->cov_inst ? UAM_OK : UAM_ERR_INVALID;
+    uam_status st = cov_groups(f);
     f->has_cov = st == UAM_OK;
     name_scheme(f, f->has_cov ? "blocks" : "none");
     return st;
@@ -739,7 +753,7 @@ uam_status uam_fuzz_set_block_coverage_ex(uam_fuzz *f, const uam_cov_block_opts 
         opts.mask = f->cfg.map_size - 1;
     drop_coverage(f);
     f->cov_inst = uam_coverage_create_blocks(f->m, "fuzz-cov", cov_target(f), &f->cov, &opts);
-    uam_status st = f->cov_inst ? UAM_OK : UAM_ERR_INVALID;
+    uam_status st = cov_groups(f);
     f->has_cov = st == UAM_OK;
     name_scheme(f, f->has_cov ? (scheme ? scheme : "blocks") : "none");
     return st;
@@ -1740,6 +1754,8 @@ uam_status uam_fuzz_set_cmp(uam_fuzz *f, unsigned modes)
         return UAM_OK;
     if (!(f->cmp_inst = uam_cmp_create(f->m, "fuzz-cmp", NULL, f->cmp)))
         return UAM_ERR_NOMEM;
+    if (f->n_groups > 1)
+        uam_cmp_set_groups(f->cmp_inst, f->group);
     f->cmp_modes = modes;
     /* attached only during a logged iteration */
     uam_cmp_attach(f->cmp_inst, false);

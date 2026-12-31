@@ -247,7 +247,8 @@ static void print_guard(FILE *out, const uam_guard_hit *h)
 
 /* On a machine of several harts, what the line ends with: " hart=hart2 (spu)", the hart that
  * crashed, or for a hang or a timeout, which no one hart is to blame for, where each stands:
- * " harts=hart0@0x80001230,hart1@0x1a40". */
+ * " harts=hart0@0x80001230,hart1@0x1a40". The ISA names the hart's group; where the groups are
+ * others (uam_fuzz_config.group_by) a crash's line ends with the group too: " group=2". */
 static void print_harts(FILE *out, const uam_fuzz *f, const uam_fuzz_result *r)
 {
     uam_machine *m = uam_fuzz_machine(f);
@@ -263,6 +264,8 @@ static void print_harts(FILE *out, const uam_fuzz *f, const uam_fuzz_result *r)
     } else if (r->hart && r->verdict != UAM_FUZZ_OK) {
         fprintf(out, " hart=%s (%s)", uam_brick_name(uam_hart_brick(r->hart)),
                 uam_hart_isa(r->hart)->name);
+        if (uam_fuzz_grouping(f) != UAM_GROUP_BY_ISA)
+            fprintf(out, " group=%u", r->group);
     }
 }
 

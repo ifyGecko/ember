@@ -225,8 +225,9 @@ _Static_assert(sizeof(struct uam_cov_slot) == 24, "slot header is 24 bytes");
  *
  * Which hart: with UAM_NET_OPT_WHO an ember whose machine has several harts sends a WHO frame
  * right before each CRASH, and each FIND of a crash, that one hart's doing ended: the hart and
- * its group. Harts of one ISA are a group, the fuzz target's 0; a pc means something in one
- * group's code alone, so the group is part of the crash's identity. No WHO: group 0, and no
+ * its group. Harts of one ISA are a group, the fuzz target's 0 (or, with --cov-by, each hart,
+ * at most 256, or all); a pc means something in one group's code alone, so the group is part of
+ * the crash's identity. No WHO: group 0, and no
  * hart to name (a hang, a timeout, a refused input, another machine's stop, or a machine of one
  * hart, which sends none ever). */
 

@@ -1606,6 +1606,25 @@ static const uam_fuzz_frontend trace_frontend = {
     .bye = trace_fe_bye,
 };
 
+/* A plain run's coverage counts by group, as the harness's does (uam_fuzz_config.group_by), so
+ * that both make the same map of the same path. */
+static bool group_coverage(uam_machine *m, uam_instrument *cov, const uam_runner_setup *xs)
+{
+    if (xs->cov_hart)
+        return true;   /* one hart's coverage has nothing to tell apart */
+    unsigned *group = malloc(sizeof(*group) * uam_machine_nharts(m));
+    if (!group) {
+        fprintf(stderr, "uam-run: out of memory\n");
+        return false;
+    }
+    bool ok = uam_cov_groups(m, xs->group_by, xs->hart, group) < 2
+              || uam_coverage_set_groups(cov, group) == UAM_OK;
+    free(group);
+    if (!ok)
+        fprintf(stderr, "uam-run: cannot count coverage by group\n");
+    return ok;
+}
+
 /* --fuzz-begin: the harness with the replay frontend. Returns the exit status. */
 /* The extensions of a run and their states. */
 typedef struct ext_set {
@@ -5144,6 +5163,10 @@ static int run_main(int argc, char **argv, const ext_set *es)
             xs.ranges = one.ranges; xs.n_ranges = one.n_ranges; xs.contexts = one.contexts;
             xs.cov_hart = one.cov_hart;
         }
+        if (one.group_given) {
+            xs.group_given = true;
+            xs.group_by = one.group_by;
+        }
         if (one.have_begin) {
             xs.have_begin = true; xs.begin_pc = one.begin_pc; xs.end_pcs = one.end_pcs;
             xs.n_end_pcs = one.n_end_pcs; xs.nested = one.nested;
@@ -5165,6 +5188,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fz.skip_repeats = xs.skip_repeats;
     }
     fz.cov_hart = xs.cov_hart;
+    fz.group_by = xs.group_by;
     if (xs.have_begin) {
         fz.begin_pc = xs.begin_pc;
         fz.more_begin_pcs = xs.more_begin_pcs;
@@ -5178,11 +5202,15 @@ static int run_main(int argc, char **argv, const ext_set *es)
         cov_map = calloc(1, cov_map_size);
         uam_cov_state_init(&cov_state, cov_map, (uint32_t)cov_map_size, &xs.history);
         cov_state.skip_repeat = xs.skip_repeats;
-        if (!cov_map || !uam_coverage_create(m, "coverage", NULL, xs.sites, xs.n_sites,
-                                             &cov_state, err, sizeof(err))) {
+        uam_instrument *cov = !cov_map ? NULL
+            : uam_coverage_create(m, "coverage", NULL, xs.sites, xs.n_sites, &cov_state, err,
+                                  sizeof(err));
+        if (!cov) {
             fprintf(stderr, "uam-run: cannot enable coverage: %s\n", err);
             goto out_world;
         }
+        if (!group_coverage(m, cov, &xs))
+            goto out_world;
         for (unsigned i = 0; xs.namer && i < uam_machine_ncpus(m); i++)
             uam_cov_pass_set_namer(uam_hart_cov_pass(uam_machine_hart(m, i)), xs.namer,
                                    xs.namer_ctx);
@@ -5195,13 +5223,16 @@ static int run_main(int argc, char **argv, const ext_set *es)
         const uam_cov_block_opts bo = { .mask = (uint32_t)cov_map_size - 1, .ranges = xs.ranges,
                                         .n_ranges = xs.n_ranges, .splits = true,
                                         .contexts = xs.contexts };
-        if (!cov_map || !uam_coverage_create_blocks(m, "coverage",
-                                                    xs.cov_hart ? uam_hart_brick(xs.cov_hart)
-                                                                : NULL, &cov_state,
-                                                    xs.block_scheme ? &bo : NULL)) {
+        uam_instrument *cov = !cov_map ? NULL
+            : uam_coverage_create_blocks(m, "coverage",
+                                         xs.cov_hart ? uam_hart_brick(xs.cov_hart) : NULL,
+                                         &cov_state, xs.block_scheme ? &bo : NULL);
+        if (!cov) {
             fprintf(stderr, "uam-run: cannot enable coverage\n");
             goto out_world;
         }
+        if (!group_coverage(m, cov, &xs))
+            goto out_world;
     }
 
     uam_host_add_chardev(host, console);
