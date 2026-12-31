@@ -401,6 +401,7 @@ void     ppc_fp_fold(uam_cpu *cpu);
 
 /* ppc_mmu.c */
 uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out);
+uam_status ppc_view(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv, uam_xlate *out);
 void       ppc_tlb_flush(ppc_state *s);
 void       ppc_tlb_flush_page(ppc_state *s, uint64_t ea);
 void       ppc_tlb_flush_segment(ppc_state *s, unsigned n);
@@ -414,6 +415,7 @@ ppc64_mmu  *ppc64_mmu_new(void);   /* NULL: no memory; free() ends it */
 bool        ppc64_config_ok(const uam_ppc_config *c);
 uam_status  ppc64_translate(uam_cpu *cpu, uint64_t ea, bool fetch, bool store, bool debug,
                             uam_xlate *out);
+uam_status  ppc64_view(uam_cpu *cpu, uint64_t ea, bool store, bool pr, uam_xlate *out);
 void        ppc64_tlb_flush(ppc64_mmu *m);
 void        ppc64_tlb_flush_va(uam_cpu *cpu, uint64_t rb);   /* tlbie, on one hart */
 void        ppc64_slb_clear(ppc64_mmu *m);
@@ -458,6 +460,7 @@ uam_status ppc_booke_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val);
 uam_status ppc_booke_sysreg_write(uam_cpu *cpu, uint32_t id, uint32_t v);
 uam_status ppc_booke_translate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool debug,
                                uam_xlate *out);
+uam_status ppc_booke_view(uam_cpu *cpu, uint32_t ea, bool store, bool pr, unsigned ts, uam_xlate *out);
 void       ppc_booke_timer_fire(void *ctx);
 void       ppc_booke_save(uam_cpu *cpu, uam_state_writer *w);
 void       ppc_booke_restore(uam_cpu *cpu, uam_state_reader *r);

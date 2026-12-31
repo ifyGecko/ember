@@ -42,6 +42,7 @@
 #include "mips.h"
 #include "uam/bus.h"
 #include "uam/calls.h"
+#include "uam/dma_map.h"
 #include "uam/wire.h"
 #include "uam/hot.h"
 
@@ -455,6 +456,27 @@ static uam_status mips_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind ki
         return translate_kept(s, cpu->priv, vaddr, kind, out);
     return translate(s, cpu->priv, vaddr, kind, out, false);
 }
+
+/* uam_isa.view: the mode is the one asked for, and Status.ERL, under which kuseg is unmapped
+ * (reset and error handlers), counts as clear, as EXL does. Where TLB entries overlap the first
+ * one maps, so an answer from a large one holds for its 4 KiB alone. */
+static __attribute__((noinline)) uam_status mips_view(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv,
+                                                      uam_xlate *out)
+{
+    const mips_state *s = mips_st(cpu);
+    const uint32_t va = (uint32_t)vaddr;
+    const uam_xlate_kind kind = store ? UAM_XLATE_STORE : UAM_XLATE_LOAD;
+    if (va >= 0x80000000u || CFG0_MT(s->cfg.config0) != 3) {
+        const uam_status st = va < 0x80000000u ? tlb_translate_t(s, va, kind, out, false)
+                                               : translate(s, priv & UAM_DMA_VIEW_USER ? MIPS_USER : MIPS_KERNEL,
+                                                           vaddr, kind, out, false);
+        out->page_shift = 0;
+        return st;
+    }
+    out->paddr = (uint32_t)(va + 0x40000000u);   /* the fixed map's kuseg */
+    return UAM_OK;
+}
+static unsigned mips_view_privs(const uam_cpu *cpu) { (void)cpu; return UAM_DMA_VIEW_USER; }
 
 /* Random: deterministic stand-in for the free-running counter, always in
  * [Wired, entries-1]. */
@@ -1535,6 +1557,8 @@ static bool mips_keeps_scopes(const uam_cpu *cpu)
     .translate      = mips_translate,                 \
     .keeps_scopes   = mips_keeps_scopes,              \
     .xlate_class    = mips_xlate_class,               \
+    .view           = mips_view,                      \
+    .view_privs     = mips_view_privs,                \
     .gdb            = &mips_gdb,                      \
     .dump_state     = mips_dump_state,                \
     .regs_written   = mips_regs_written,              \

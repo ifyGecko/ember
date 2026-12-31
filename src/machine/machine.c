@@ -525,6 +525,7 @@ static void hart_free(uam_hart *h)
     free(h->reg_spaces);   /* the spaces are the machine's */
     free(h->helper_calls);
     uam_stepped_free(h);
+    uam_hart_views_free(h);
     free(h->name);
     free(h);
 }

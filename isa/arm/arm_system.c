@@ -35,6 +35,7 @@
 
 #include "arm.h"
 #include "uam/calls.h"
+#include "uam/dma_map.h"
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
@@ -370,6 +371,21 @@ static uam_status arm_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kin
         return xfault(out, fs_perm, dom);
     return UAM_OK;
 }
+
+/* uam_isa.view: of the hart's mode the translation takes the User bit alone, and that from
+ * cpu->priv; the tables are walked at every ask. The 16 descriptors of a large page or a
+ * supersection are each read where they are, so the answer holds for one of them. */
+static __attribute__((noinline)) uam_status arm_view(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv,
+                                                     uam_xlate *out)
+{
+    const unsigned saved = cpu->priv;
+    cpu->priv = (saved & ~ARM_PRIV_USER) | (priv & UAM_DMA_VIEW_USER ? ARM_PRIV_USER : 0);
+    const uam_status st = arm_translate(cpu, vaddr, store ? UAM_XLATE_STORE : UAM_XLATE_LOAD, out);
+    cpu->priv = saved;
+    out->page_shift = out->page_shift >= 20 ? 20 : 0;
+    return st;
+}
+static unsigned arm_view_privs(const uam_cpu *cpu) { (void)cpu; return UAM_DMA_VIEW_USER; }
 
 /* ------------------------------------------------------------------------ */
 /* Exceptions and interrupts                                                 */
@@ -1198,6 +1214,8 @@ static unsigned arm_access_state(const uam_cpu *cpu)
     .sysreg_write   = arm_sysreg_write,               \
     .translate      = arm_translate,                  \
     .xlate_class    = arm_xlate_class,                \
+    .view           = arm_view,                       \
+    .view_privs     = arm_view_privs,                 \
     .gdb            = &arm_gdb,                       \
     .dump_state     = arm_dump_state,                 \
     .save           = arm_save,                       \

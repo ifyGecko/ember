@@ -29,6 +29,7 @@
  * takes a translate that sets no scope.
  */
 #include "uam/bus.h"
+#include "uam/dma_map.h"
 
 #include "ppc.h"
 
@@ -79,9 +80,11 @@ static bool pa_read32(uam_cpu *cpu, uint64_t pa, uint32_t *v)
     return true;
 }
 
-/* A BAT hit: *pa set; returns false when no BAT of the kind covers ea. */
-static bool bat_lookup(const ppc_state *s, uint32_t ea, bool fetch, bool pr, uint32_t *pa,
-                       unsigned *acc)
+/* A BAT hit: *pa set; returns false when no BAT of the kind covers ea. (In line, as
+ * pte_search: the hart's own misses keep their copy beside ppc_view's.) */
+static inline __attribute__((always_inline)) bool
+bat_lookup(const ppc_state *s, uint32_t ea, bool fetch, bool pr, uint32_t *pa,
+           unsigned *acc)
 {
     const uint32_t (*bat)[2] = fetch ? s->s.ibat : s->s.dbat;
     for (unsigned n = 0; n < s->cfg.bat_pairs; n++) {
@@ -103,8 +106,9 @@ static bool bat_lookup(const ppc_state *s, uint32_t ea, bool fetch, bool pr, uin
  * Search the hashed page table. Returns 0 and the PTE's address and second word on a
  * hit, or the fault bits.
  */
-static uint32_t pte_search(uam_cpu *cpu, const ppc_state *s, uint32_t vsid, uint32_t ea,
-                           uint32_t *pte_pa, uint32_t *w1)
+static inline __attribute__((always_inline)) uint32_t
+pte_search(uam_cpu *cpu, const ppc_state *s, uint32_t vsid, uint32_t ea,
+           uint32_t *pte_pa, uint32_t *w1)
 {
     uint32_t pidx = (ea >> 12) & 0xFFFF, api = pidx >> 10;
     uint32_t sdr1 = (uint32_t)s->s.sdr1, org = sdr1 & 0xFFFF0000u, hmask = sdr1 & 0x1FF;
@@ -252,6 +256,42 @@ uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_
     }
     return xlate(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH, kind == UAM_XLATE_STORE,
                  kind == UAM_XLATE_DEBUG, out);
+}
+
+/*
+ * uam_isa.view: the translation a data access gets with MSR[DR] set, in the problem or the
+ * supervisor state, from the BATs, the segment registers and the table itself: the software
+ * TLB is neither asked nor filled, and R and C stay as they are.
+ */
+uam_status ppc_view(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv, uam_xlate *out)
+{
+    const ppc_state *s = ppc_st(cpu);
+    const bool pr = priv & UAM_DMA_VIEW_USER;
+    const uint32_t ea = (uint32_t)vaddr;
+    if (ppc_is64(s))
+        return ppc64_view(cpu, vaddr, store, pr, out);
+    if (ppc_booke(s))
+        return ppc_booke_view(cpu, ea, store, pr, priv & UAM_PPC_VIEW_DS ? 1 : 0, out);
+    uint32_t pa, w1;
+    unsigned acc;
+    if (!bat_lookup(s, ea, false, pr, &pa, &acc)) {
+        const uint32_t sr = s->s.sr[ea >> 28];
+        if (sr & 0x80000000u) {
+            out->fault = PPC_XF_DS;
+            return UAM_ERR_XLATE;
+        }
+        uint32_t pte_pa;
+        if ((out->fault = pte_search(cpu, s, sr & 0xFFFFFF, ea, &pte_pa, &w1)))
+            return UAM_ERR_XLATE;
+        acc = access_of(w1 & 3, pr ? (sr >> 29) & 1 : (sr >> 30) & 1);
+        pa = (w1 & 0xFFFFF000u) | (ea & 0xFFF);
+    }
+    if (acc == 0 || (store && acc != 2)) {
+        out->fault = PPC_XF_PROT;
+        return UAM_ERR_XLATE;
+    }
+    out->paddr = pa;
+    return UAM_OK;
 }
 
 bool ppc_peek_insn(uam_cpu *cpu, uint64_t pc, uint32_t *insn)

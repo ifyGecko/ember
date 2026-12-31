@@ -31,6 +31,7 @@
 #include "ppc_vec.h"
 #include "uam/bus.h"
 #include "uam/calls.h"
+#include "uam/dma_map.h"
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
@@ -1451,6 +1452,12 @@ static unsigned ppc_access_state(const uam_cpu *cpu)
     return (s->s.msr & MSR_PR) ? UAM_ACC_USER : 0;
 }
 
+static unsigned ppc_view_privs(const uam_cpu *cpu)
+{
+    const ppc_state *s = cpu->isa_state;
+    return UAM_DMA_VIEW_USER | (ppc_booke(s) ? UAM_PPC_VIEW_DS : 0);
+}
+
 const uam_isa uam_isa_ppc32 = {
     .name           = "ppc32",
     .addr_width     = 32,
@@ -1472,6 +1479,8 @@ const uam_isa uam_isa_ppc32 = {
     .sysreg_write   = ppc_sysreg_write,
     .translate      = ppc_translate,
     .xlate_class    = ppc_xlate_class,
+    .view           = ppc_view,
+    .view_privs     = ppc_view_privs,
     .keeps_scopes   = ppc_keeps_scopes,
     .gdb            = &ppc_gdb,
     .dump_state     = ppc_dump_state,
@@ -1511,6 +1520,8 @@ const uam_isa uam_isa_ppc32v = {
     .sysreg_write   = ppc_sysreg_write,
     .translate      = ppc_translate,
     .xlate_class    = ppc_xlate_class,
+    .view           = ppc_view,
+    .view_privs     = ppc_view_privs,
     .keeps_scopes   = ppc_keeps_scopes,
     .gdb            = &ppc_vec_gdb,
     .dump_state     = ppc_dump_state,
@@ -1549,6 +1560,8 @@ const uam_isa uam_isa_ppc64 = {
     .sysreg_write   = ppc_sysreg_write,
     .translate      = ppc_translate,
     .xlate_class    = ppc_xlate_class,
+    .view           = ppc_view,
+    .view_privs     = ppc_view_privs,
     .keeps_scopes   = ppc_keeps_scopes,
     .gdb            = &ppc64_vec_gdb,
     .dump_state     = ppc_dump_state,

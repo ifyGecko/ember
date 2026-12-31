@@ -16,6 +16,7 @@
 #include "xtensa_opc.h"
 #include "uam/fp.h"
 #include "uam/calls.h"
+#include "uam/dma_map.h"
 #include "uam/wire.h"
 
 #define L1(t) { UAM_XT_INT_##t, 1 }
@@ -861,6 +862,16 @@ static uam_status xt_translate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, u
     return (s->cfg.ca_rights[attr] & need) ? UAM_OK : UAM_ERR_XLATE;
 }
 
+/* uam_isa.view: a hart has one ring, so there is one privilege; a region is 512 MiB. */
+static uam_status xt_view(uam_cpu *cpu, uint64_t va, bool store, unsigned priv, uam_xlate *out)
+{
+    (void)priv;
+    const uam_status st = xt_translate(cpu, va, store ? UAM_XLATE_STORE : UAM_XLATE_LOAD, out);
+    out->page_shift = 29;
+    return st;
+}
+static unsigned xt_view_privs(const uam_cpu *cpu) { (void)cpu; return 0; }
+
 /* ------------------------------------------------------------------------ */
 /* Lifecycle                                                                 */
 /* ------------------------------------------------------------------------ */
@@ -1177,7 +1188,7 @@ const uam_isa uam_isa_xtensa = {
     .call_of = xt_call_of, .call_answered = xt_call_answered,
     .irq_wakeup = xt_irq_wakeup, .irq_input = xt_irq_input,
     .sysreg_read = xt_sysreg_read, .sysreg_write = xt_sysreg_write,
-    .translate = xt_translate, .gdb = &xt_gdb, .dump_state = xt_dump_state,
+    .translate = xt_translate, .view = xt_view, .view_privs = xt_view_privs, .gdb = &xt_gdb, .dump_state = xt_dump_state,
     .save = xt_save, .restore = xt_restore, .irq_lines = xt_irq_lines,
     .reg_spaces = xt_reg_spaces, .n_reg_spaces = UAM_ARRAY_LEN(xt_reg_spaces),
     .profiles = UAM_PROFILE_F, .fp_arch = &uam_fp_xtensa, .fp_fold = xt_fp_fold,

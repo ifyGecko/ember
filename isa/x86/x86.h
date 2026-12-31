@@ -535,6 +535,7 @@ void x86_shutdown(uam_cpu *cpu, const char *why);
 
 /* paging and linear-address memory access from C (x86_mmu.c) */
 uam_status x86_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out);
+uam_status x86_view(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv, uam_xlate *out);
 /* Access `size` bytes at a linear address, translating each page. `kind` is LOAD,
  * STORE or DEBUG; `sup` forces a supervisor access (descriptor tables, the
  * interrupt stack frame). On a translation fault, records #PF (CR2 is set by

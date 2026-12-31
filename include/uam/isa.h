@@ -417,6 +417,26 @@ typedef struct uam_isa {
      * uam_lift_calls says so (REDESIGN 26.3). What completing one leaves beside the pc is its
      * helper's to do, once uam_cpu_offer_call has returned true. */
     bool         lifts_calls;
+
+    /* Optional, together: the hart's translation as a device asks for it, which
+     * uam_hart_offer_dma_map offers (dma_map.h; REDESIGN 26.4). NULL: such an offer is refused
+     * by the ISA's name (it translates nothing, or in a way no privilege names).
+     * view: where a load (with `store` a store) at vaddr goes at the privilege `priv`, a value
+     * of dma_map.h's, whatever the hart is doing: of its state it takes what says how
+     * addresses are translated (table bases, address space numbers, a TLB that software
+     * fills, control registers), and nothing that an exception's entry or return changes.
+     * UAM_OK with out->paddr, and in out->page_shift the log2 of a size that holds vaddr, in
+     * place, within which the answer goes on: 0 for a page (UAM_PAGE_SHIFT), and here it may
+     * be less than that. Only what the hart itself would translate alike counts: a page where
+     * a smaller entry may lie over a part of a larger one. UAM_ERR_XLATE with out->fault,
+     * translate's code for the same miss. UAM_ERR_INVALID: the state the answer depends on is
+     * not there now; the run stops with a line. *out is zeros before the call; no other field of it is read.
+     * It changes nothing: no referenced or changed bit, no entry of a cache or a TLB, no
+     * statistic, and it asks no cache of the module's own (what such a cache holds is no part
+     * of the hart's state, and differs after a snapshot is restored).
+     * view_privs: the bits of `priv` the hart knows, as its model is now. Asked at sealing. */
+    uam_status (*view)(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv, uam_xlate *out);
+    unsigned   (*view_privs)(const uam_cpu *cpu);
 } uam_isa;
 
 /* The entries uam_isa.entry_accesses counts. UAM_ENTRY_IRQ: irq_take's (its pushes, vector

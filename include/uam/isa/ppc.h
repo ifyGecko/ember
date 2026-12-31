@@ -259,6 +259,15 @@ extern const uam_ppc_config uam_ppc64_ref;
 uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg);
 
 /*
+ * A hart's view for devices (uam_hart_offer_dma_map, uam/dma_map.h) translates as with
+ * MSR[DR] set, on uam_isa_ppc64 for 64-bit addresses, whatever the MSR says. On Book E the MSR
+ * also chooses between two address spaces for data (MSR[DS]), which every interrupt sets back
+ * to 0: the board says which one the device's addresses are of. This bit beside the
+ * privilege: address space 1. Book E models only.
+ */
+#define UAM_PPC_VIEW_DS 0x100u
+
+/*
  * Implementation-specific special purpose registers: the hart's "spr" register space
  * (uam_hart_reg_space(hart, "spr"), uam/hart.h), where SPR n is the 4 bytes at 4 * n, on
  * uam_isa_ppc64 the 8 bytes at 8 * n

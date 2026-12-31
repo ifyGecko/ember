@@ -12,6 +12,7 @@
 #include "x86.h"
 #include "uam/port.h"
 #include "uam/calls.h"
+#include "uam/dma_map.h"
 #include "uam/wire.h"
 
 /* ---- register descriptors ------------------------------------------------ */
@@ -1267,6 +1268,8 @@ static unsigned x86_access_state(const uam_cpu *cpu)
     return (x86_priv_cpl(cpu->priv) == 3 ? UAM_ACC_USER : 0) | (s->in_smm ? UAM_ACC_SECURE : 0);
 }
 
+static unsigned x86_view_privs(const uam_cpu *cpu) { (void)cpu; return UAM_DMA_VIEW_USER; }
+
 const uam_isa uam_isa_x86_64 = {
     .name           = "x86-64",
     .addr_width     = 64,
@@ -1290,6 +1293,8 @@ const uam_isa uam_isa_x86_64 = {
     .translate      = x86_translate,
     .keeps_scopes   = x86_keeps_scopes,
     .xlate_class    = x86_xlate_class,
+    .view           = x86_view,
+    .view_privs     = x86_view_privs,
     .gdb            = &x86_gdb,
     .dump_state     = x86_dump_state,
     .regs_written   = x86_update_priv,   /* CS and SS, RFLAGS.VM; MXCSR and the CS base */

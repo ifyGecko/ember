@@ -19,7 +19,13 @@
 #include "uam/isa.h"
 #include "uam/isa/x86_port.h"
 
-/* x86-64 (IA-32e capable), starting in real mode at the reset vector. */
+/*
+ * x86-64 (IA-32e capable), starting in real mode at the reset vector.
+ *
+ * Its view for devices (uam_hart_offer_dma_map, uam/dma_map.h) takes linear addresses. Entering
+ * SMM replaces the control registers that say how addresses are translated, so a hart in SMM
+ * has no view of what it interrupted: a device that asks then stops the run with a line.
+ */
 extern const uam_isa uam_isa_x86_64;
 
 /*

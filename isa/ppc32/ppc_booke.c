@@ -378,6 +378,26 @@ uam_status ppc_booke_translate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store
     return UAM_OK;
 }
 
+/* ppc_view (ppc_mmu.c) on Book E: in address space ts, from the TLB arrays. Where
+ * entries overlap the first one maps, so an answer from a large one holds for its 4 KiB alone. */
+uam_status ppc_booke_view(uam_cpu *cpu, uint32_t ea, bool store, bool pr, unsigned ts, uam_xlate *out)
+{
+    const ppc_state *s = ppc_st(cpu);
+    unsigned a, k;
+    if (!lookup(s, ea, ts, s->bk.pid, bcfg(s)->pids, &a, &k)) {
+        out->fault = PPC_XF_TLBMISS;
+        return UAM_ERR_XLATE;
+    }
+    const uam_ppc_tlbe *e = &s->tlb[a][k];
+    if (!(e->perm & (store ? (pr ? UAM_PPC_TLB_UW : UAM_PPC_TLB_SW) : (pr ? UAM_PPC_TLB_UR : UAM_PPC_TLB_SR)))) {
+        out->fault = PPC_XF_PROT;
+        return UAM_ERR_XLATE;
+    }
+    const uint64_t mask = uam_mask(e->size_log2);
+    out->paddr = (e->rpn & ~mask) | (ea & mask);
+    return UAM_OK;
+}
+
 /* Translations changed on this hart. */
 static void tlb_changed(uam_cpu *cpu)
 {

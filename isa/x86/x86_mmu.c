@@ -22,6 +22,7 @@
  * takes a translate that sets no scope and a CR3 load that drops everything.
  */
 #include "uam/bus.h"
+#include "uam/dma_map.h"
 #include "x86.h"
 
 enum { PERM_W = 1, PERM_U = 2, PERM_X = 4 };
@@ -601,6 +602,42 @@ uam_status x86_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_
     if (__builtin_expect(x86_st(cpu)->xmode != 0, 0))
         return translate_kept(cpu, vaddr, kind, out);
     return translate(cpu, vaddr, kind, out);
+}
+
+/*
+ * uam_isa.view: a walk of its own at every ask, which leaves the walk cache alone. In SMM the
+ * control registers are not those of the software it interrupted. The A20 mask and the SMRAM
+ * ranges are looked up by page.
+ */
+uam_status x86_view(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv, uam_xlate *out)
+{
+    const x86_state *s = x86_st(cpu);
+    if (s->in_smm)
+        return UAM_ERR_INVALID;
+    if (!(s->cr0 & CR0_PG)) {
+        out->paddr = (s->efer & EFER_LMA) ? vaddr : (vaddr & 0xFFFFFFFFull);
+    } else {
+        const uam_xlate_kind kind = store ? UAM_XLATE_STORE : UAM_XLATE_LOAD;
+        const bool user = priv & UAM_DMA_VIEW_USER;
+        const uint32_t how = (store ? PFEC_W : 0) | (user ? PFEC_U : 0);
+        uint64_t base;
+        uint32_t f;
+        unsigned shift = 12, perm = 0;
+        if (!walk_g(cpu, vaddr, &base, &shift, &perm, &f, NULL)) {
+            out->fault = f | how;
+            return UAM_ERR_XLATE;
+        }
+        if (!perm_ok_g(perm, kind, user, s)) {
+            out->fault = PFEC_P | how;
+            return UAM_ERR_XLATE;
+        }
+        out->paddr = base + (vaddr & ((1ull << shift) - 1));
+        if (!(cpu->priv & X86_PRIV_A20M) && !(s->smrr_mask & (1u << 11))
+            && !(s->smm_mask & SMMMASK_TVALID))
+            out->page_shift = (uint8_t)shift;
+    }
+    out->paddr = x86_smram_filter(cpu, out->paddr, false);
+    return UAM_OK;
 }
 
 /* ---- linear-address access from C ---------------------------------------- */

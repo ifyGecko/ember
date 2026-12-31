@@ -60,7 +60,12 @@ struct uam_hart {
     /* The cycles devices stalled the hart by (uam_device_stall), ever: a diagnostic
      * (uam_hart_stalled_cycles, the runner's --trace mmio), not state. */
     uint64_t       stalled;
+    struct uam_hart_view *views;   /* what uam_hart_offer_dma_map offered (dma_map.c), or NULL */
 };
+
+/* A hart's views (dma_map.c): sealing's check of their privileges, and their end. */
+void uam_hart_views_fit(uam_hart *h, uam_fit *f);
+void uam_hart_views_free(uam_hart *h);
 
 struct uam_space {             /* type "bus"; the machine's first is named "bus" */
     uam_brick brick;

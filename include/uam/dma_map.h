@@ -24,6 +24,10 @@
  * changed between a command and its completion counts as it is at the completion, and there is
  * nothing to invalidate, to save or to restore.
  *
+ * Who translates is the board's to say. A hart's own translation is offered by
+ * uam_hart_offer_dma_map (below): a device behind it goes through the page tables the hart's
+ * loads and stores go through.
+ *
  * What a device does at a miss is its own: uam/dev/spu_mfc.h stops with an error the board
  * hears of, and goes on when it is told to.
  */
@@ -31,6 +35,7 @@
 #define UAM_DMA_MAP_H
 
 #include "uam/device.h"
+#include "uam/hart.h"
 #include "uam/port.h"
 #include "uam/space.h"
 
@@ -113,5 +118,46 @@ typedef struct uam_dma_piece {
 uam_status uam_dma_translate(const uam_port_dma_map_ref *map, uam_device *dev,
                              const uam_dma_ask *what, uint32_t unit, uam_dma_piece *p,
                              unsigned max, unsigned *n, uam_dma_miss *miss);
+
+/*
+ * A hart's view: hart h offers its translation as the port `name` ("dma-map", say), at the
+ * privilege `priv`:
+ *
+ *     uam_hart_offer_dma_map(hart, "dma-map", UAM_DMA_VIEW_USER);
+ *     uam_port_join_named(m, "disk0:map", "hart0:dma-map");
+ *
+ * An address is answered as a load of the hart's (for an ask with `write` a store) at that
+ * privilege would be: the same place, or a miss whose code is the one the ISA's exception
+ * would carry (uam_xlate.fault, isa.h; 0 is a code like any other here).
+ *
+ * The privilege is the one named, not the one the hart is at when a transfer completes, and
+ * so with whatever else an exception's entry or return changes: a hart whose loads are
+ * untranslated for the length of a handler (PowerPC's MSR[DR], MIPS's Status.ERL) is asked as
+ * if it were not in one. What holds until software changes it counts as it is at the ask: the
+ * tables, their base, the address space number, a TLB software fills, translation switched
+ * off by a control register. So the view is of the address space the hart is in then; a
+ * device that works on another one needs a table of its own.
+ *
+ * It is a pure question, as every answer here: no referenced or changed bit is set, nothing
+ * enters a TLB, no exception is raised. Nor does it look into what ember keeps of the hart's
+ * translations: where the architecture has the guest invalidate after a change to its tables,
+ * the view sees the change at once, the hart perhaps only then.
+ *
+ * Addresses are the hart's: one wider than its registers is cut as the hart cuts it. Answers
+ * are places in the space the hart executes in (uam_hart_space), which is the one the device
+ * must move its data in; the board sees to that.
+ *
+ * A hart may offer several views, under names of their own. Before sealing: UAM_ERR_SEALED
+ * after it, UAM_ERR_INVALID (logged) for a hart whose ISA has none to offer: RISC-V, the
+ * SPU, the 6502 and the Z80 translate no address here, and AVR8, 8-bit PIC and the 8051 only
+ * tell their memories apart; UAM_ERR_EXISTS for a port name the hart has. Sealing refuses a
+ * privilege the hart's model does not have, and, as for any port, a device of another machine.
+ */
+enum uam_dma_view {
+    UAM_DMA_VIEW_SUPERVISOR = 0,   /* the most privileged mode */
+    UAM_DMA_VIEW_USER       = 1,   /* the least privileged one */
+    /* Bits from 0x100 on are an ISA's own, in its header (uam/isa/ppc.h, UAM_PPC_VIEW_DS). */
+};
+uam_status uam_hart_offer_dma_map(uam_hart *h, const char *name, unsigned priv);
 
 #endif /* UAM_DMA_MAP_H */

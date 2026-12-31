@@ -586,6 +586,7 @@ static void fit_rules(uam_world *w, uam_fit *f)
                                    "(uam_hart_set_bus_timing), and its machine has %u harts: "
                                    "bus timing is of a machine of one hart", (unsigned)m->nharts);
             }
+            uam_hart_views_fit(m->harts[h], f);
             /* the stepped interpreter (stepped.h): a bus-timed hart, a table of its ISA */
             const char *why_stepped = uam_stepped_misfit(hart);
             if (why_stepped)

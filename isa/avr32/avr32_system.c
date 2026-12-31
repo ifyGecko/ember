@@ -25,6 +25,7 @@
 #include "avr32.h"
 #include "uam/bus.h"
 #include "uam/calls.h"
+#include "uam/dma_map.h"
 #include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
@@ -551,6 +552,22 @@ static uam_status avr32_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind k
     }
     return paging ? mmu_paged(s, va, kind, app, out) : UAM_OK;   /* P0 / U0 */
 }
+
+/* uam_isa.view: of the mode the translation takes cpu->priv alone. A page may be 1 KiB, and
+ * the MPU's rights change every sixteenth of a region, which is 256 bytes in the least. */
+static __attribute__((noinline)) uam_status avr32_view(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv,
+                                                       uam_xlate *out)
+{
+    const avr32_state *s = a32_st(cpu);
+    const unsigned saved = cpu->priv;
+    cpu->priv = priv & UAM_DMA_VIEW_USER ? A32_PRIV_APP : A32_PRIV_SYS;
+    const uam_status st = avr32_translate(cpu, vaddr, store ? UAM_XLATE_STORE : UAM_XLATE_LOAD, out);
+    cpu->priv = saved;
+    if (s->cfg.mmu_entries && ((is_b(s) ? s->mmucr : s->mpucr) & 1))
+        out->page_shift = is_b(s) ? 10 : 8;
+    return st;
+}
+static unsigned avr32_view_privs(const uam_cpu *cpu) { (void)cpu; return UAM_DMA_VIEW_USER; }
 
 /* ------------------------------------------------------------------------ */
 /* System registers                                                          */
@@ -1185,6 +1202,8 @@ const uam_isa uam_isa_avr32 = {
     .sysreg_read    = avr32_sysreg_read,
     .sysreg_write   = avr32_sysreg_write,
     .translate      = avr32_translate,
+    .view           = avr32_view,
+    .view_privs     = avr32_view_privs,
     .gdb            = &avr32_gdb,
     .dump_state     = avr32_dump_state,
     .save           = avr32_save,

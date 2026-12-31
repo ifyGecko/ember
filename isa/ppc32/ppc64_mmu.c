@@ -145,8 +145,9 @@ static bool pa_read64(uam_cpu *cpu, uint64_t pa, uint64_t *v)
 
 /* Search the hashed page table for ea's page of 2^shift bytes in the segment `e`, whose PTEs
  * have `lp` in the size's bits of LP: true with the PTE's address and second doubleword. */
-static bool pte_find(uam_cpu *cpu, const ppc64_slbe *e, uint64_t ea, unsigned shift,
-                     uint8_t lp, uint64_t *pte_pa, uint64_t *dw1)
+static inline __attribute__((always_inline)) bool   /* (for the hart's misses and the view each) */
+pte_find(uam_cpu *cpu, const ppc64_slbe *e, uint64_t ea, unsigned shift,
+         uint8_t lp, uint64_t *pte_pa, uint64_t *dw1)
 {
     const uint64_t sdr1 = ppc_st(cpu)->s.sdr1;
     const unsigned size = (unsigned)(sdr1 & 31) > 28 ? 28 : (unsigned)(sdr1 & 31);   /* HTABSIZE */
@@ -242,6 +243,33 @@ uam_status ppc64_translate(uam_cpu *cpu, uint64_t ea, bool fetch, bool store, bo
         uam_bus_write(cpu->bus, pte_pa + 12, 4, UAM_ACC_BE | UAM_ACC_PHYS | UAM_ACC_WALK, (uint32_t)n1);
     *te = (tlb_entry){ .vpage = vpage, .ppage = out->paddr >> 12, .write_ok = acc == 2 && (n1 & PTE1_C),
                        .pr = pr, .shift = (uint8_t)shift };
+    return UAM_OK;
+}
+
+/* ppc_view (ppc_mmu.c) on the 64-bit descriptor: as with MSR[DR] and MSR[SF] set. */
+uam_status ppc64_view(uam_cpu *cpu, uint64_t ea, bool store, bool pr, uam_xlate *out)
+{
+    const ppc_state *s = ppc_st(cpu);
+    const ppc64_slbe *e = slb_find(s, ea);
+    if (!e) {
+        out->fault = PPC_XF_SEGMENT;
+        return UAM_ERR_XLATE;
+    }
+    const bool large = e->vsid & SLB_L;
+    const unsigned shift = large ? s->cfg.large_pages[SLB_LP(e->vsid)] : 12;
+    const uint8_t lp = large ? s->cfg.large_pte_lp[SLB_LP(e->vsid)] : 0;
+    uint64_t pte_pa, dw1;
+    if (!shift || !pte_find(cpu, e, ea, shift, lp, &pte_pa, &dw1)) {
+        out->fault = PPC_XF_NOPTE;
+        return UAM_ERR_XLATE;
+    }
+    const unsigned acc = access_of(dw1 & 3, e->vsid & (pr ? SLB_KP : SLB_KS));
+    if (acc == 0 || (store && acc != 2)) {
+        out->fault = PPC_XF_PROT;
+        return UAM_ERR_XLATE;
+    }
+    out->paddr = (dw1 & PTE1_RPN & ~uam_mask(shift)) | (ea & uam_mask(shift));
+    out->page_shift = (uint8_t)shift;
     return UAM_OK;
 }
 
