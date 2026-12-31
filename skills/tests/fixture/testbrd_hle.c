@@ -36,17 +36,17 @@ static uam_hook_action skip_puts(void *ctx, uam_cpu *cpu, uint64_t pc)
     return UAM_HOOK_CONTINUE;
 }
 
-/* The guest's system calls, by the number its software puts in v0. */
+/* The guest's system calls, by the number its software puts in v0 (r2 to the debugger's names). */
 static uam_call_verdict sys_call(void *ctx, uam_hart *h, uam_call *c)
 {
     testbrd_sys *s = ctx;                          /* the board's: state, so saved */
     uint64_t number, arg;
-    uam_hart_reg_read(h, "v0", &number);
+    uam_hart_reg_read(h, "r2", &number);
     if (number != 1)
         return UAM_CALL_DECLINED;                  /* nothing changed: the guest's own vector */
-    uam_hart_reg_read(h, "a0", &arg);
+    uam_hart_reg_read(h, "r4", &arg);
     s->total += (uint32_t)arg;
-    uam_hart_reg_write(h, "v0", s->total);
+    uam_hart_reg_write(h, "r2", s->total);
     (void)c;                                       /* c->number is the instruction's code field */
     return UAM_CALL_ANSWERED;                      /* on behind the syscall */
 }

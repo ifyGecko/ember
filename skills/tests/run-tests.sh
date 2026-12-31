@@ -277,7 +277,7 @@ if command -v mips-linux-gnu-gcc >/dev/null; then
     printf '\044\002\000\001\044\004\000\024\000\000\000\014\044\002\000\001\000\000\000\014\044\002\000\011\000\000\000\014\020\000\377\377\000\000\000\000' > "$T/sys.bin"
     rc=0; (cd "$P" && IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 6 -t call --log-pc 0x80000014,r2 --state-digest \
         > build/ca.txt 2> build/ca.log < /dev/null) || rc=$?
-    [[ $rc -eq 124 ]] && grep -q '^call: system number=0 pc=0x80000008 answered by sys0 icount=2' "$P/build/ca.log" \
+    [[ $rc -eq 124 ]] && grep -q '^call: system number=0 pc=0x80000008 answered by sys0 icount=3' "$P/build/ca.log" \
         && grep -q 'r2=0x28\b' "$P/build/ca.log" \
         && ok "calls: a board answers the guest's system calls" \
         || { bad "calls: a board answers the guest's system calls (exit $rc)"; tail -6 "$P/build/ca.log"; }
@@ -288,7 +288,7 @@ if command -v mips-linux-gnu-gcc >/dev/null; then
         && ok "calls: a snapshot between two calls keeps the handler's state" \
         || { bad "calls: a snapshot between two calls keeps the handler's state"; tail -4 "$P/build/cb.log"; }
     rc=0; (cd "$P" && IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 7 -t call > build/ca.txt 2> build/ca.log < /dev/null) || rc=$?
-    grep -q '^call: system number=0 pc=0x80000018 declined icount=6' "$P/build/ca.log" \
+    grep -q '^call: system number=0 pc=0x80000018 declined icount=7' "$P/build/ca.log" \
         && ok "calls: a number the board does not know is declined" \
         || { bad "calls: a number the board does not know is declined (exit $rc)"; tail -4 "$P/build/ca.log"; }
     rc=0; (cd "$P" && IMAGE="$T/fw/fw.bin" timeout -k 5 30 ./run.sh -o noirq=1 -n 5000000 > build/nx.txt 2> build/nx.log < /dev/null) || rc=$?
@@ -835,7 +835,7 @@ if [[ -x "$RR" && -x "$WR" && -f "$WF/echotest.elf" && -f "$WF/kbdtest.elf" && -
     [[ $rc -eq 0 && $rc2 -eq 0 ]] && grep -q '^reason: until' "$T/mon.out" && grep -q '^icount: 12000' "$T/mon.out" \
         && grep -q '^tick: 12001' "$T/mon.out" && grep -q "recorded 2 entries" "$T/play1.log" \
         && grep -q "every machine's state digest agrees" "$T/play2.log" \
-        && [[ "$(grep 'state digest [0-9a-f]' "$T/play1.log")" == "$(grep 'state digest [0-9a-f]' "$T/play2.log")" ]] \
+        && [[ "$(grep '^uam-run: state digest' "$T/play1.log")" == "$(grep '^uam-run: state digest' "$T/play2.log")" ]] \
         && ok "--input tool: a session of event and until, recorded and replayed" \
         || { bad "--input tool: a session of event and until, recorded and replayed ($rc, $rc2)"; cat "$T/mon.out"; tail -n 3 "$T/play1.log" "$T/play2.log"; }
     # events as the fuzz input (harness.md, "Routes")

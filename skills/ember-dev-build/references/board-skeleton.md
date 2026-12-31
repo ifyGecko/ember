@@ -425,12 +425,12 @@ static uam_call_verdict sys_call(void *ctx, uam_hart *h, uam_call *c)
 {
     testbrd_sys *s = ctx;                          /* the board's: state, so saved */
     uint64_t number, arg;
-    uam_hart_reg_read(h, "v0", &number);
+    uam_hart_reg_read(h, "r2", &number);
     if (number != 1)
         return UAM_CALL_DECLINED;                  /* nothing changed: the guest's own vector */
-    uam_hart_reg_read(h, "a0", &arg);
+    uam_hart_reg_read(h, "r4", &arg);
     s->total += (uint32_t)arg;
-    uam_hart_reg_write(h, "v0", s->total);
+    uam_hart_reg_write(h, "r2", s->total);
     (void)c;                                       /* c->number is the instruction's code field */
     return UAM_CALL_ANSWERED;                      /* on behind the syscall */
 }
@@ -443,10 +443,12 @@ static uam_call_verdict sys_call(void *ctx, uam_hart *h, uam_call *c)
 ```
 
 ```
-call: system number=0 pc=0x80000008 answered by sys0 icount=2
-call: system number=0 pc=0x80000018 declined icount=6
+call: system number=0 pc=0x80000008 answered by sys0 icount=3
+call: system number=0 pc=0x80000018 declined icount=7
 ```
 
+- `uam_hart_reg_read` takes the names gdb and `--log-pc` use (MIPS: `r2` for v0, `r4` for a0; RISC-V: `a7`, `a0`), not those of
+  `cpu->isa->regs`; a name it does not know leaves the value unset and returns `UAM_ERR_INVALID`.
 - Offered by default: system calls alone. `.classes = UAM_CALL_SYSTEM | UAM_CALL_BREAK | UAM_CALL_TRAP` adds breakpoints and
   conditional traps. AVR, PIC, 8051 and SPU have no call instruction.
 - Decline before you change anything. In a MIPS delay slot `c->next_known` is false: set `c->next` or decline.

@@ -13,7 +13,7 @@ conventions: which registers hold the number and the arguments is the handler's.
 
 Contents: [an example](#an-example) · [which instructions](#which-instructions) ·
 [the handler](#the-handler) · [what an answered call leaves undone](#what-an-answered-call-leaves-undone) ·
-[time](#time) · [repeatability](#repeatability) · [seeing them](#seeing-them-trace-call) ·
+[time](#time) · [repeatability](#repeatability) · [seeing them](#seeing-them---trace-call) ·
 [refusals](#refusals) · [limits](#limits) · [API](#api-map)
 
 ## An example
@@ -150,7 +150,8 @@ It gets the hart and a `uam_call`: `cls`, `number`, `pc` (the instruction), `nex
 goes on, which it may change), `cycles` ([time](#time)). It returns `UAM_CALL_ANSWERED` or
 `UAM_CALL_DECLINED`.
 
-- **It may** read and write the hart's registers and memory, drive devices and lines, arm timers, and
+- **It may** read and write the hart's registers (by the debugger's names: `a7` on RISC-V, `r2` on MIPS; an unknown one
+  returns `UAM_ERR_INVALID`) and memory, drive devices and lines, arm timers, and
   ask for a stop (`uam_machine_stop`, seen behind the call).
 - **It must not** take or restore a snapshot or run the machine: the instruction is not over.
 - **To decline it must have changed nothing.** The guest's own vector is taken then, exactly as with no
