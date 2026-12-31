@@ -14305,7 +14305,7 @@ and gets one run every time. It is not the run of a script with those lines: a s
 enters in the tick its wait passed, a tool's the tick after.
 
 **A fuzz route.** `--fuzz-input events:/STREAM[,every=TICKS]` on a tool stream. The input is records
-of 8 bytes, the stream's encoding, made valid instead of refused: kind 1 + (byte mod 4), a key's or
+of 8 bytes, the stream's encoding, made valid instead of refused: kind 1 + ((byte - 1) mod 4) (26.13, 22), a key's or
 a button's value mod 2, the bytes a last record lacks 0. So any bytes are events, one for every 8
 bytes or part of them (`uam_fuzz_events`; `docs/fuzz-formats.md`, "Event inputs"). Record k enters
 k * `every` ticks after the begin, through one ordinary timer, taken off as the iteration ends and
@@ -14548,6 +14548,30 @@ Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
    instead of ending as a deadlock; without either the run ends as it did.
    - Not taken: the deadlock there too, which ends a session before its first `event`.
 
+Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner took each as recommended:
+
+9. **What an answered SYSCALL, BRK or RST leaves alone** (S2, 4). *Taken:* kept. RCX and R11, the I flag and WZ
+   keep their values.
+10. **BRK on the JIT** (S2). *Taken:* 1.098 of a pc hook is accepted.
+11. **`--trace call`** (S1, 7). *Taken:* kept out of `--trace all`.
+12. **The reservation** (S1, 5). *Taken:* kept. An answered call drops it.
+13. **A steal due inside the entry of an interrupt that wakes a halted hart** (S2, 8). *Taken:* it must be taken. To
+    be fixed, the reference included, in a stage of its own (26.15).
+14. **A reset input held high across a snapshot.** *Taken:* studied, then fixed, in a stage of its own (26.15).
+15. **An x86 hart in SMM** (S4, 4). *Taken:* kept. It has no view; the run stops with a line.
+16. **A view of a MIPS hart** (S4). *Taken:* kept. It is the kernel's or the user's.
+17. **A table edit** (S4). *Taken:* kept. A view sees it at once.
+18. **`--cov-ngram 1`** (S6). *Taken:* the code is put right: N = 1 keeps no history. Its maps move, no others do.
+    Done (26.16, *Rulings carried out*).
+19. **Coverage on one hart alone** (S6, 4). *Taken:* kept. It counts plain pcs.
+20. **A wait's condition behind a window to another machine** (S8). *Taken:* kept. It counts as 0, with an INFO line.
+21. **The virtual range of an `on`** (S8). *Taken:* kept. It stays where it was mapped as the script started.
+22. **The kind byte of a fuzz input's event** (S9, 2). *Taken:* changed now, before there are many saved inputs: it is
+    the stream encoding's own, 1 + ((byte - 1) mod 4). Done (26.16, *Rulings carried out*).
+23. **An event that finds the queue full, with `every=`** (S9, 4). *Taken:* kept. It is lost.
+24. **A snapshot inside a fuzz iteration with events due** (S9, 6). *Taken:* kept. It is refused.
+25. **An x86 address that is not canonical.** *Taken:* reproduced, then fixed, in a stage of its own (26.15).
+
 **Settled without a ruling,** by the priorities:
 
 - An answered call is no exception: no count, no history line, no observer.
@@ -14576,46 +14600,30 @@ Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
 
 - WHO has 8 bits for the group, so by hart a machine of more than 256 harts is refused (S6). A later field of the
   frame could say the rest, if one is ever fuzzed. *(tested)*
-- Block coverage with `--cov-ngram 1` makes the map of `--cov-ngram 2`: the pass keeps a history of one block at
-  least, where the formula says N = 1 has none. Older than this step, and putting it right moves maps, so S6 left
-  it; since S10 `docs/fuzz-formats.md` says what the code does. *(seen)* *For the owner.*
 - In a world whose machines nothing joins, the target can use up its budget before a peer that
   would have stopped earlier has its turn: a timeout, not `crash-peer`, unless the iteration's time
   is bounded too. *(seen)* S5 left it: it is about which machine has a turn, not about whose a verdict is.
 - Why the plain guest loop measures 1.0 to 1.7 % faster after S0 is not known (26.16, 6).
-- *For the owner:* what an answered call of S2's leaves undone (26.16, S2, 4): SYSCALL's RCX and R11, BRK's
-  I flag, RST's WZ keep their values, as for a call that never entered anything. A guest that counts on
-  RCX and R11 being lost sees no difference; one that reads them does. Each is a line in its helper. *(read)*
 - A steal that falls due inside the entry of an interrupt that wakes a waiting hart is cut to what is left
   of it behind the entry, as if the hart had waited through it: a Z80 in HALT, every access waiting two
   T-states, woken at 10, its entry to 14: a steal of 2 due at 11 or 12 takes nothing. Alike on every executor and
   however the run is cut; older than this step (26.16, S2, 8). *(seen)*
+  *Ruled, to fix* (26.13, 13): it must be taken, by the reference too.
 - A snapshot taken while a device holds a line into the machine's reset input high, restored on a fresh machine,
   resets it again where the device's restore drives its line with a call (the test memory's does:
   `tests/boards/busram.c`). Which of the library's devices do was not looked at. *(seen)*
-- *For the owner:* an x86 hart in SMM has no view, and a device that asks then stops the run (26.16, S4, 4). Telling
-  it from the state SMM saved would need the view to read the saved control registers, which the handler may have
-  changed. *(read)*
-- *For the owner:* MIPS's supervisor mode cannot be named: a view is the kernel's or the user's. *(read)*
+  *Ruled, to fix* (26.13, 14): first which devices do, then the fix.
 - Where a page of 4 KiB is not one mapping (26.16, *Mappings finer than a page*), every access to it goes through the
   JIT's bridge, and code fetched through it is translated anew after any change of a mapping. A guest that
   lives in pages of 1 KiB pays for that; none was at hand to measure. *(read)*
 - An x86 hart takes an address that is not canonical for its low 48 bits instead of raising an exception; the view does
   as the hart. Older. *(read)*
-- *For the owner:* the trace of calls is not in `--trace all` (26.16, S1, 7), and an answered call loses
-  the hart's reservation (S1, 5). Both can be turned round in a line. *(read)*
+  *Ruled, to fix* (26.13, 25): reproduced first.
 - clang refuses three lines written before this step, which gcc takes: one in
   `tests/firmware-spu/spuasm.c` (a variable it cannot see set) and two in `tools/gfx-view/render.c`
   (arithmetic on a null pointer). *(seen)*
-- A wait whose condition reads memory behind a window to another machine counts it as 0 (S8): how far
-  the owner has run at a look is the runner's affair, so its value there would be no repeatable one, and bringing
-  the owner up to the time, as a hart's access does, is more than a look should do. *(chosen)*
 - No draw of the tester of worlds has a script in it. Scripts with waits on threads are held to the turn runner by
   one fixed world of two machines in `test_waits`. *(seen)*
-- *For the owner:* byte 1 of a fuzz input's record is not the encoding's kind but one less (0 a key; S9, 2), as 26.6
-  has it. So a stream's own bytes are no seed as they are. 1 + ((byte - 1) mod 4) would read them as
-  themselves and be as total; it changes what every saved input means, so before there are many. *(chosen)*
-- *For the owner:* an event the queue has no room for is lost in a fuzz run (S9, 4), where a tool's waits. *(chosen)*
 
 ### 26.16 As landed
 
@@ -15211,7 +15219,7 @@ unchanged).
    inputs". The brain, the mutator, trimming, minimizing and the compare stage needed nothing: to them
    an input is bytes.
 2. *The reading* is 26.6's: byte 1 modulo 4, 0 a key. The stream's own encoding has 1 there, so bytes a stream
-   carried are other events as an input (26.15).
+   carried are other events as an input. (Changed since: 26.13, 22.)
 3. *Chosen: a last record that is not whole* is an event, the bytes it lacks 0. So no byte is ignored, and a length
    that grows or shrinks by 8 is an event more or less, by 1 at most one.
 4. *Chosen: a full queue loses the event* that finds it full, in a spaced input. Record k then enters at k * `every` or not
@@ -15257,3 +15265,22 @@ unchanged).
 4. *Corrected on the way:* `check-layering.sh` refused a device file `uam/input.h`, `uam/video.h` and `uam/audio.h`, which section 3
    of `docs/architecture.md` allows and the skill told it to use; `uam/dma_map.h` is allowed with them.
 5. *Gates.* `meson test` 1330 and the one expected failure (three tests more, the guides'); the skills' tests 230 (13 new).
+
+**Rulings carried out** (2026-12-31, ABI 116; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged; commits
+`aacc557`, `6a13ffd` and this section's): 26.13, 18 and 22.
+
+1. *N = 1 keeps no history.* The pass gave each block B = A >> 1 whatever N was. `no_history` in `uam_cov_block_opts` and
+   `uam_runner_setup` makes it B = 0, as the site lists' schemes had it. Nothing is asked at run time. `cov-by-rv32` and
+   `cov-by-joined` hold the map of N = 1 to the formula over a trace of blocks, by each grouping, the JIT's to the
+   interpreter's; both failed before.
+2. *No other map moved.* 840 pairs of runs of `f9bc8ad` and this, byte for byte: RV32, MIPS32, ARM, PowerPC, a guest with
+   interrupts, three harts, a machine of two ISAs; each `--cov-by`; interpreter and JIT; N of 2, 3, 4 and 8, rotated and not, the
+   default, `--cov-irq follow`. The 84 pairs with N = 1 all differ.
+3. *The kind byte* of an event is the stream's own. `fuzz-events` takes what a stream's observer was told of a session as an input
+   and finds the same events entered, at once and spaced. An input saved for this route before means other events now.
+4. *The campaign of `fuzz-events-run`* has another random seed: with the new bytes the old one did not reach the three keys in
+   20000 inputs. Over eight seeds they are found about as often as before: 2 and 3 of 8 in 20000 inputs, 6 and 7 of 8 in 60000.
+5. *Gates.* `meson test` 1330 and the one expected failure; a loaded round (forty times, twelve at once) of seven tests, 280; three
+   rounds of `fuzz` 207 and `joined` 270; every row `f9bc8ad` has identical in results (444 files) and in code (272); the skills'
+   tests 230; the touched tests under the address and undefined-behaviour sanitizers. Executions a second against `f9bc8ad`, one core,
+   medians of 25 in turn at load 0.7 to 0.9: havoc 1.002, input-to-state 1.013, trim 1.003.
