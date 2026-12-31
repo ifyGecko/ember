@@ -9,7 +9,8 @@
 # the uncut run's state and its two file sinks hold the uncut run's frames between them,
 # none lost or repeated, and with a digest sink in both it ends with the uncut run's digest
 # line (the chain in the snapshot); pair-test with a VGA on machine a, on the turn runner and on
-# threads: the same frames and states; the refusals (a board with no presenter to take
+# threads: the same frames and states; a script (--input) waiting for frames ends in one state with a sink
+# and with none, cut or not; the refusals (a board with no presenter to take
 # /video, an unknown sink, fuzzing, two presenters on one stream).
 #
 #   video-run.sh UAM_TEST_RUN PAIRTEST_A PAIRTEST_B
@@ -85,6 +86,43 @@ else
     fail "rounds state digests: none $rs, digest $(state r1), JIT $(state rj), file $(state rfile)"
 fi
 line file >/dev/null && fail "a file sink prints no digest line"
+
+# Frames as a wait's time: they are the board's, a presenter attached or not. The script's keys
+# (nobody reads them) come in at frame 40's tick, two frames later and so on: one state digest
+# with a sink, without, on the JIT and in a run cut in the middle of a wait, and another than
+# without the script.
+printf 'frame 40\npress a\nwait 2 frames\ntype xy\non write=0x10040019,if value==7,count=2\npress b\nframe 150\npress c\n' \
+    > "$tmp/frames.txt"
+for r in "" "$rounds"; do
+    k="-o kbd=1 --input $tmp/frames.txt $r"
+    go w0 $k
+    go w1 $k --video digest
+    go w2 $k --video digest --jit
+    go w3 $k --jit
+    go wx -o kbd=1 $r
+    fs=$(state w0)
+    if [ -n "$fs" ] && [ "$(state w1)" = "$fs" ] && [ "$(state w2)" = "$fs" ] \
+        && [ "$(state w3)" = "$fs" ] && [ "$(state wx)" != "$fs" ] \
+        && [ "$(line w1)" = "$(line w2)" ] && ! grep -q "script" "$tmp/w0.err"; then
+        ok "a script waiting for frames${r:+, two harts}: one state with a presenter and without ($fs)"
+    else
+        fail "a script waiting for frames ($r): $fs, with a presenter $(state w1), JIT $(state w2)," \
+            "$(state w3); without the script $(state wx); $(cat "$tmp/w0.err")"
+    fi
+    # cut at 0.2 ms (the rest of the 2 ms from there; frame 40's wait), 0.41 (two frames'), 1 ms: with a presenter, on without
+    # the JIT, and the other way about
+    for t in 200:1800 410:1590 1000:1000; do
+        # shellcheck disable=SC2086
+        "$run" -b rv32-test --console null -o vga=1 -o vga-hz=100000 $k --video digest \
+            --max-time ${t%:*}us --save-snapshot "$tmp/w.snap" "$tmp/dac.bin" </dev/null \
+            >/dev/null 2>"$tmp/wcut.err"
+        "$run" -b rv32-test --console null -o vga=1 -o vga-hz=100000 $k --video digest --jit \
+            --max-time ${t#*:}us --state-digest --load-snapshot "$tmp/w.snap" </dev/null \
+            >/dev/null 2>"$tmp/wc.err"
+        [ "$(state wc)" = "$fs" ] && ok "cut at ${t%:*} us${r:+, two harts}: the uncut run's state" \
+            || fail "cut at ${t%:*} us ($r): $(state wc), want $fs: $(cat "$tmp/wcut.err" "$tmp/wc.err")"
+    done
+done
 
 # The file sink: 199 PPMs of the 8 x 1 picture the VGA shows at reset (one cell of text),
 # its colour moving.

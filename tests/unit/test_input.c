@@ -443,7 +443,7 @@ static void refused(const char *text, const char *want)
 static void test_script_refusals(void)
 {
     where = "the script's refusals";
-    refused("press a\nsend x\n", "t.txt:2: expected expect, wait, at, down, up, press, type");
+    refused("press a\nsend x\n", "t.txt:2: expected expect, wait, at, frame, on, poll, down, up, press, type");
     refused("waitx 5\n", "t.txt:1: expected expect, wait");
     refused("press\n", "t.txt:1: no key named");
     refused("press a nokey\n", "t.txt:1: no key is called 'nokey'");

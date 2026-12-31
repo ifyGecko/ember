@@ -55,6 +55,7 @@
 #include "trace.h"
 #include "uam/snapshot.h"
 #include "uam/uninit.h"
+#include "uam/wait.h"
 #include "uam/world.h"
 
 #define MAX_LIST 64
@@ -663,7 +664,10 @@ static void usage(FILE *out)
         "      --input FILE        the board's input (keys, buttons, pointer motion; a device\n"
         "                          such as a keyboard controller) from a scripted input file,\n"
         "                          one step a line: expect TEXT (the console prints it), wait\n"
-        "                          TIME, at TIME (TIME: ticks, or N ns/us/ms/s), down/up/press\n"
+        "                          TIME, at TIME (TIME: ticks, or N ns/us/ms/s), frame N, wait\n"
+        "                          N frames (the board declares what a frame is), on\n"
+        "                          WHERE[,if COND][,count=N] (an --on rule's place, reached N\n"
+        "                          times), poll TIME COND (looked at every TIME), down/up/press\n"
         "                          KEY..., type TEXT, button N down|up, click N, move DX DY,\n"
         "                          wheel D, axis N VALUE, device N (uam/input.h). It begins\n"
         "                          when the run starts; deterministic: named, not recorded, by\n"
@@ -2076,6 +2080,17 @@ static bool input_taken(uam_input *in, const char *path, const char *board, uam_
     return true;
 }
 
+/* The waits of --input FILE's script (`frame`, `on`, `poll`: uam/input.h) fit the machine that
+ * took it, before anything runs and once a snapshot is loaded; false after saying why not. */
+static bool input_fits(uam_input *in, const char *path)
+{
+    char why[700];
+    if (!in || input_is_tool(path) || uam_input_script_check(in, why, sizeof(why)))
+        return true;
+    fprintf(stderr, "uam-run: --input %s: refused: %s\n", path, why);
+    return false;
+}
+
 /* ---- run_world: a board of several machines (REDESIGN 21.6) -------------------------- */
 
 /* Each machine's part of the run. */
@@ -2724,6 +2739,12 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
     }
     if (!resolve_syms(o->syms, NULL, o->cfg))
         return 2;
+    /* (before a snapshot is loaded: a script's place in it reads its waits) */
+    for (unsigned k = 0; k < nm; k++) {
+        const char *image = uam_board_config_image(o->cfg, o->wm[k].name);
+        if (image)
+            uam_machine_set_wait_symbols(o->wm[k].m, rule_symbol, (void *)image);
+    }
     /* The --on rules, each machine's set before a snapshot is loaded (it may hold counts). */
     for (unsigned k = 0; k < nm; k++) {
         wmach *x = &o->wm[k];
@@ -2942,6 +2963,8 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
     for (unsigned k = 0; k < nm; k++)
         if (o->wm[k].console)
             uam_chardev_set_quit_handler(o->wm[k].console, on_console_quit, o->wm[k].m);
+    if (!input_fits(o->input, o->input_path))
+        return 2;
     /* --record: every live stream a device took, each machine's scripted console named.
      * --replay: the log's input from here; the run bounded where the recording's was. */
     const uam_record_start rec_start = o->load_snap ? UAM_RECORD_RESTORED : UAM_RECORD_POWER_ON;
@@ -4881,6 +4904,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (!resolve_syms(&syms, sym_image, NULL)) {
         goto out_world;
     }
+    if (sym_image)   /* (before a snapshot is loaded: a script's place in it reads its waits) */
+        uam_machine_set_wait_symbols(m, rule_symbol, (void *)sym_image);
     /* The --on rules, before a snapshot is loaded: it may hold their counts. */
     if (n_rule_args) {
         char rerr[768];
@@ -5383,7 +5408,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             why = UAM_STOP_ERROR;
         }
     }
-    bool monitor_failed = why == UAM_STOP_ERROR;
+    bool monitor_failed = why == UAM_STOP_ERROR || !input_fits(input, input_path);
     /* --record: every live stream a device took is recorded from here; the console's spec
      * named if it is scripted. --replay: the log's input enters from here, at its times. */
     const uam_record_start rec_start = load_snap ? UAM_RECORD_RESTORED : UAM_RECORD_POWER_ON;

@@ -3,13 +3,21 @@
  * after a pattern a console printed, one step a line, written as a console's script:FILE
  * is (the lines, the escapes and the pattern matcher are script_text.c's).
  *
- * A script is a list of steps: an expect (a pattern), a wait or an at (a time), and an
- * entry (the events of event lines one after another). It begins when its stream is taken
- * and not held (input.c calls its poll op), then goes on as far as it can: an entry enters
- * what the queue takes, a time arms the script's timer (a timer of the taking machine's
- * clock, which a snapshot keeps), an expect waits for the watched console's output (a tap
- * on it, inside the guest's write). Its place, while it has begun and not ended, is the
- * taking machine's state (the record "backend/NAME", uam/backend.h).
+ * A script is a list of steps: an expect (a pattern), a wait (a time, a frame, a place of the
+ * guest's run, a condition looked at from time to time: wait_core.h), and an entry (the
+ * events of event lines one after another). It begins when its stream is taken and not held
+ * (input.c calls its poll op), then goes on as far as it can: an entry enters what the queue
+ * takes, a time or a frame arms the script's timer (a timer of the taking machine's clock,
+ * which a snapshot keeps), an expect waits for the watched console's output (a tap on it,
+ * inside the guest's write), an `on` for its rule to count its arrivals, which then arms the
+ * timer for the next tick, and a poll's timer looks at its condition. Its place, while it has
+ * begun and not ended, is the taking machine's state (the record "backend/NAME",
+ * uam/backend.h).
+ *
+ * What an `on` or a poll names is the taking machine's, so those are read once there is one
+ * (script_ready): by uam_input_script_check, or as the script begins. The rules of every `on`
+ * stand from then until the last of them has passed, whatever step the script is on, and
+ * count only for the current one: what is translated does not depend on the place.
  */
 #include <errno.h>
 #include <inttypes.h>
@@ -22,14 +30,15 @@
 #include "uam/input.h"
 #include "uam/machine.h"
 #include "uam/state.h"
+#include "../machine/wait_core.h"
 #include "uam/world.h"
 
 #include "script_text.h"
 
-typedef enum step_kind { STEP_EXPECT, STEP_WAIT, STEP_AT, STEP_ENTRY } step_kind;
-
-/* A time's unit: ticks, or what one of the unit is in nanoseconds. */
-enum { UNIT_TICKS = 0, UNIT_NS = 1, UNIT_US = 1000, UNIT_MS = 1000000, UNIT_S = 1000000000 };
+/* (the numbers are in the script's digest: a new kind goes last) */
+typedef enum step_kind {
+    STEP_EXPECT, STEP_WAIT, STEP_AT, STEP_ENTRY, STEP_FRAME, STEP_FRAMES, STEP_ON, STEP_POLL
+} step_kind;
 
 typedef struct step {
     step_kind        kind;
@@ -38,9 +47,11 @@ typedef struct step {
     uint8_t         *data;
     size_t           len;
     uint32_t        *fail;
-    /* a time: its value and unit */
-    uint64_t         value;
-    uint32_t         unit;
+    /* a wait: its words, an on's rule in the script's set, a poll's condition (both once read
+     * in the taking machine) */
+    uam_wait_words   w;
+    int              rule;
+    uam_wait_cond   *cond;
     /* an entry's events */
     uam_input_event *ev;
     size_t           n_ev;
@@ -55,13 +66,23 @@ typedef struct script_in {
     /* the place */
     bool         started;     /* begun: taken, released */
     size_t       cur;         /* the step it is on (n_steps: ended) */
-    size_t       off;         /* an entry's events entered, an expect's bytes matched */
-    bool         waiting;     /* a time step's timer armed (or its end due, restored) */
+    size_t       off;         /* an entry's events entered, an expect's bytes matched, an on's
+                               * arrivals counted */
+    bool         waiting;     /* a wait's timer armed (or its end due, restored) */
     uint64_t     due;         /* that time, on the taking machine's clock */
     uam_timer    t;
     /* the console an expect watches */
     uam_chardev *cd;
     int          tap;
+    /* what its waits name in the taking machine */
+    size_t       n_virt;      /* its ons on a virtual range: each one's pieces are its place's */
+    bool         named;       /* it has an on or a poll */
+    bool         ready;       /* ... and they have been read */
+    bool         refused;     /* it could not begin: said once */
+    bool         keep;        /* a restore put the rules back: they stand from then on (a
+                               * fuzz run restores into the script again and again) */
+    uam_wait_rules  *rules;   /* the ons', NULL: none */
+    uam_wait_pieces *at;      /* a restored place's, for the rules to stand at; NULL: none */
 } script_in;
 
 /* ---- the run --------------------------------------------------------------------------------- */
@@ -72,18 +93,83 @@ static uam_machine *taking_machine(const script_in *s)
     return by ? by->machine : NULL;
 }
 
-/* A time step's value in the taking machine's ticks (rounded up; saturated at the horizon). */
-static uint64_t ticks_of(const step *st, uam_clock *clock)
+static bool has_on(const script_in *s, size_t from)
 {
-    if (st->unit == UNIT_TICKS)
-        return st->value < UAM_SCHED_TIME_MAX ? st->value : UAM_SCHED_TIME_MAX;
-    /* ns (below 2^92) = q seconds and r ns: q * hz + r * hz / 1e9 rounded up, each in 128
-     * bits */
-    const unsigned __int128 ns = (unsigned __int128)st->value * st->unit;
-    const unsigned __int128 hz = uam_clock_hz(clock);
-    const unsigned __int128 q = ns / 1000000000u, r = ns % 1000000000u;
-    const unsigned __int128 t = q * hz + (r * hz + 999999999u) / 1000000000u;
-    return t < UAM_SCHED_TIME_MAX ? (uint64_t)t : UAM_SCHED_TIME_MAX;
+    for (size_t i = from; i < s->n_steps; i++)
+        if (s->steps[i].kind == STEP_ON)
+            return true;
+    return false;
+}
+
+static void at_free(script_in *s)
+{
+    for (size_t k = 0; s->at && k < s->n_virt; k++)
+        free(s->at[k].p);
+    free(s->at);
+    s->at = NULL;
+}
+
+static uam_hook_action script_reached(void *ctx);
+
+/* What the steps' waits name read in machine m, and the ons' rules standing in it if the
+ * script still comes to one. false: the line that says why not in why. */
+static bool script_ready(script_in *s, uam_machine *m, char *why, size_t n)
+{
+    char what[500];
+    size_t line = 0;
+    for (size_t i = 0; i < s->n_steps; i++)
+        if (!uam_wait_fits(&s->steps[i].w, m, what, sizeof(what))) {
+            snprintf(why, n, "%s:%zu: %s", s->origin, s->steps[i].line, what);
+            return false;
+        }
+    if (!s->named)
+        return true;
+    if (!s->ready) {
+        if (has_on(s, 0) && !s->rules
+            && !(s->rules = uam_wait_rules_new(m, script_reached, s))) {
+            snprintf(why, n, "%s: out of memory", s->origin);
+            return false;
+        }
+        for (size_t i = 0; i < s->n_steps; i++) {
+            step *st = &s->steps[i];
+            bool ok = true;
+            if (st->kind == STEP_ON && st->rule < 0)
+                ok = (st->rule = uam_wait_rules_add(s->rules, st->w.text, what, sizeof(what))) >= 0;
+            else if (st->kind == STEP_POLL && !st->cond)
+                ok = (st->cond = uam_wait_cond_new(m, st->w.text, what, sizeof(what))) != NULL;
+            if (!ok) {
+                snprintf(why, n, "%s:%zu: %s: %s", s->origin, st->line,
+                         st->kind == STEP_ON ? "on" : "poll", what);
+                return false;
+            }
+        }
+        s->ready = true;
+    }
+    int bad = -1;
+    if (has_on(s, s->cur) && (s->at || !uam_wait_rules_standing(s->rules))
+        && !uam_wait_rules_stand(s->rules, s->at, s->n_virt, &bad, what, sizeof(what))) {
+        for (size_t i = 0; i < s->n_steps; i++)
+            if (s->steps[i].kind == STEP_ON && s->steps[i].rule == bad)
+                line = s->steps[i].line;
+        snprintf(why, n, "%s:%zu: on: %s", s->origin, line, what);
+        return false;
+    }
+    at_free(s);
+    return true;
+}
+
+/* The rule that counts is the current step's. */
+static void script_watch(script_in *s)
+{
+    const step *st = s->started && s->cur < s->n_steps ? &s->steps[s->cur] : NULL;
+    uam_wait_rules_watch(s->rules, st && st->kind == STEP_ON && !s->waiting ? st->rule : -1);
+}
+
+static void script_arm(script_in *s, uam_clock *clock, uint64_t due)
+{
+    s->due = due;
+    s->waiting = true;
+    uam_clock_arm(clock, &s->t, due);
 }
 
 /* Go on from the step it is on, as far as it can: entries entered (as much as the queue
@@ -105,21 +191,22 @@ static void script_go(script_in *s)
             break;
         }
         case STEP_WAIT:
-        case STEP_AT: {
+        case STEP_AT:
+        case STEP_FRAME:
+        case STEP_FRAMES:
+        case STEP_POLL: {
             if (s->waiting)
                 return;   /* its timer is armed */
-            const uint64_t now = uam_clock_now(clock);
-            uint64_t due = ticks_of(st, clock);
-            if (st->kind == STEP_WAIT)
-                due = due > UAM_SCHED_TIME_MAX - now ? UAM_SCHED_TIME_MAX : now + due;
-            if (due > now) {
-                s->due = due;
-                s->waiting = true;
-                uam_clock_arm(clock, &s->t, due);
+            const uint64_t due = uam_wait_due(&st->w, m);
+            if (due > uam_clock_now(clock)) {
+                script_arm(s, clock, due);
                 return;
             }
             break;   /* a time past: at once */
         }
+        case STEP_ON:
+            script_watch(s);
+            return;   /* its rule moves it on */
         case STEP_EXPECT:
             if (st->len)
                 return;   /* the console's output moves it on */
@@ -130,12 +217,39 @@ static void script_go(script_in *s)
     }
 }
 
+/* The current on's place was reached: its last arrival arms the timer for the next tick. */
+static uam_hook_action script_reached(void *ctx)
+{
+    script_in *s = ctx;
+    uam_machine *m = taking_machine(s);
+    const step *st = &s->steps[s->cur];
+    if (s->in.held || !m || ++s->off < st->w.value)
+        return UAM_HOOK_CONTINUE;
+    uam_clock *clock = uam_machine_clock(m);
+    script_arm(s, clock, uam_clock_now(clock) + 1);
+    script_watch(s);
+    return UAM_HOOK_CONTINUE;
+}
+
 static void script_fire(void *ctx)
 {
     script_in *s = ctx;
+    const step *st = &s->steps[s->cur];
+    uam_machine *m = taking_machine(s);
+    if (st->kind == STEP_POLL) {
+        char what[80];
+        snprintf(what, sizeof(what), "/%s, line %zu: poll", s->in.backend.brick.name, st->line);
+        if (!st->cond || !uam_wait_cond_true(st->cond, what)) {
+            script_arm(s, uam_machine_clock(m), uam_wait_next_look(&st->w, m, s->due));
+            return;
+        }
+    }
     s->waiting = false;
     s->cur++;
     s->off = 0;
+    /* The last on has passed: its rules cost nothing more. */
+    if (st->kind == STEP_ON && !s->keep && !has_on(s, s->cur))
+        uam_wait_rules_lift(s->rules);
     script_go(s);
 }
 
@@ -166,18 +280,37 @@ static void script_poll(uam_input *in)
 {
     script_in *s = (script_in *)(void *)in;
     uam_machine *m = taking_machine(s);
-    if (s->in.held || !m)
+    if (s->in.held || !m || s->refused)
         return;
+    if (!s->started) {
+        char why[700];
+        if (!script_ready(s, m, why, sizeof(why))) {
+            uam_log(UAM_LOG_ERROR, "input", "/%s: the script does not begin: %s",
+                    in->backend.brick.name, why);
+            s->refused = true;
+            return;
+        }
+    }
     s->started = true;
     script_go(s);
 }
 
 /* A restore of the taking machine: the place left as it was (no record of it), a wait's
- * timer, cancelled with every timer, is armed again, for its end or now. */
+ * timer, cancelled with every timer, is armed again, for its end or now. A place restored
+ * takes its rules back, where they are not standing as they were. */
 static void script_restored(uam_input *in, bool placed)
 {
     script_in *s = (script_in *)(void *)in;
     uam_machine *m = taking_machine(s);
+    if (m && s->started && s->named && s->cur < s->n_steps) {
+        char why[700];
+        const bool stood = uam_wait_rules_standing(s->rules);
+        if (!script_ready(s, m, why, sizeof(why)))
+            uam_log(UAM_LOG_ERROR, "input", "/%s: the script goes on without its waits: %s",
+                    in->backend.brick.name, why);
+        s->keep |= !stood && uam_wait_rules_standing(s->rules);
+        script_watch(s);
+    }
     if (placed || !s->waiting || !m)
         return;
     uam_clock *clock = uam_machine_clock(m);
@@ -187,7 +320,8 @@ static void script_restored(uam_input *in, bool placed)
 
 /* ---- the place --------------------------------------------------------------------------- */
 
-/* Begun and not ended: the step, how much of it, a time's end and the timer (input.h). A
+/* Begun and not ended: the step, how much of it, a wait's end, where in memory each on of a
+ * virtual range looks (what the hart maps there may have changed since) and the timer (input.h). A
  * script that has begun holds its place from its first step: its first wait's timer is
  * the machine's from then. */
 static bool script_midway(const uam_backend *be)
@@ -204,7 +338,50 @@ static void script_save_place(const uam_backend *be, uam_state_writer *w)
     uam_state_put_u64(w, s->off);
     uam_state_put_bool(w, s->waiting);
     uam_state_put_u64(w, s->due);
+    /* No pieces once the last on has passed, whether its rules still stand (keep) or not: the
+     * record is of the script, not of how it came here. */
+    const bool live = has_on(s, s->cur);
+    for (size_t k = 0; k < s->n_virt; k++) {
+        uam_wait_pieces at = { 0 };
+        if (live)   /* (no memory: none, armed anew) */
+            (void)uam_wait_rules_pieces(s->rules, k, &at);
+        uam_state_put_u32(w, at.p ? at.n : 0);
+        for (uint32_t i = 0; at.p && i < at.n; i++) {
+            uam_state_put_u64(w, at.p[i].pa);
+            uam_state_put_u64(w, at.p[i].len);
+            uam_state_put_u64(w, at.p[i].off);
+        }
+        free(at.p);
+    }
     uam_state_put_timer(w, &s->t);   /* last: a check reads no further (snapshot.c) */
+}
+
+/* The pieces of the k-th on of a virtual range; false: none could be read. */
+static bool pieces_read(uam_state_reader *r, uam_wait_pieces *at)
+{
+    const uint32_t n = uam_state_get_u32(r);
+    at->n = 0;
+    at->p = NULL;
+    for (uint32_t i = 0; i < n && uam_state_ok(r); i++) {
+        if (!(i & (i - 1))) {   /* grown at 0, 1, 2, 4, ...: never by what a file claims */
+            uam_wait_piece *np = realloc(at->p, (i ? 2 * (size_t)i : 1) * sizeof(*np));
+            if (!np)
+                return false;
+            at->p = np;
+        }
+        at->p[i].pa = uam_state_get_u64(r);
+        at->p[i].len = uam_state_get_u64(r);
+        at->p[i].off = uam_state_get_u64(r);
+        at->n = i + 1;
+    }
+    return uam_state_ok(r);
+}
+
+/* What `off` counts to in step st. */
+static uint64_t off_max(const step *st)
+{
+    return st->kind == STEP_ENTRY ? st->n_ev : st->kind == STEP_EXPECT ? st->len
+           : st->kind == STEP_ON ? st->w.value : 0;
 }
 
 static bool script_restore_place(uam_backend *be, uam_state_reader *r, bool apply, char *why,
@@ -219,11 +396,27 @@ static bool script_restore_place(uam_backend *be, uam_state_reader *r, bool appl
     if (!uam_state_ok(r))
         return true;   /* the reader names what is wrong */
     const step *st = cur < s->n_steps ? &s->steps[cur] : NULL;
-    if (digest != s->digest || !st
-        || off > (st->kind == STEP_ENTRY ? st->n_ev : st->kind == STEP_EXPECT ? st->len : 0)
-        || (waiting && st->kind != STEP_WAIT && st->kind != STEP_AT)) {
+    if (digest != s->digest || !st || off > off_max(st)
+        || (st->kind == STEP_ON && waiting != (off == st->w.value))
+        || (waiting && (st->kind == STEP_ENTRY || st->kind == STEP_EXPECT))) {
         snprintf(why, n, "the snapshot is at step %u of another script", cur + 1);
         return false;
+    }
+    uam_wait_pieces *at = s->n_virt ? calloc(s->n_virt, sizeof(*at)) : NULL;
+    bool got = !s->n_virt || at;
+    for (size_t k = 0; got && k < s->n_virt; k++)
+        got = pieces_read(r, &at[k]);
+    if (got && apply) {
+        at_free(s);
+        s->at = at;
+    } else {
+        for (size_t k = 0; at && k < s->n_virt; k++)
+            free(at[k].p);
+        free(at);
+    }
+    if (!got) {
+        snprintf(why, n, "out of memory");
+        return !uam_state_ok(r);   /* (the reader names what is wrong) */
     }
     if (apply) {
         s->started = true;
@@ -241,6 +434,18 @@ static uint64_t script_digest(const uam_backend *be)
     return ((const script_in *)(const void *)be)->digest;
 }
 
+static void steps_free(step *steps, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        free(steps[i].data);
+        free(steps[i].fail);
+        free(steps[i].ev);
+        uam_wait_cond_free(steps[i].cond);
+        uam_wait_free(&steps[i].w);
+    }
+    free(steps);
+}
+
 /* Steps of a script that began never completed, said when the stream closes (as a console
  * script's input never sent is). */
 static void script_destroy(uam_brick *brick)
@@ -250,6 +455,8 @@ static void script_destroy(uam_brick *brick)
         uam_clock_cancel(uam_machine_clock(taking_machine(s)), &s->t);
     if (s->cd)
         uam_chardev_remove_tap(s->cd, s->tap);
+    uam_wait_rules_free(s->rules, taking_machine(s) != NULL);
+    at_free(s);
     if (s->started && s->cur < s->n_steps) {
         size_t events = 0;
         for (size_t i = s->cur; i < s->n_steps; i++)
@@ -259,15 +466,12 @@ static void script_destroy(uam_brick *brick)
         uam_log(UAM_LOG_WARN, "input", "/%s: %zu event(s) never entered, %s (%s:%zu, step %zu "
                 "of %zu)", brick->name, events,
                 st->kind == STEP_EXPECT ? "waiting for the console's output"
-                : st->kind == STEP_ENTRY ? "waiting for room in the queue" : "waiting for a time",
+                : st->kind == STEP_ENTRY ? "waiting for room in the queue"
+                : st->kind == STEP_ON ? "waiting for a place to be reached"
+                : st->kind == STEP_POLL ? "waiting for a condition" : "waiting for a time",
                 s->origin, st->line, s->cur + 1, s->n_steps);
     }
-    for (size_t i = 0; i < s->n_steps; i++) {
-        free(s->steps[i].data);
-        free(s->steps[i].fail);
-        free(s->steps[i].ev);
-    }
-    free(s->steps);
+    steps_free(s->steps, s->n_steps);
     free(s->origin);
 }
 
@@ -376,34 +580,6 @@ static bool number(const char **s, int64_t lo, int64_t hi, int64_t *out)
     *s = q;
     *out = x;
     return true;
-}
-
-/* TIME: N, or N then ns, us, ms or s, with or without a space. */
-static bool parse_time(parse *p, size_t line, const char *text, step *st)
-{
-    const char *q = text;
-    uint64_t v = 0;
-    if (*q < '0' || *q > '9')
-        return refuse(p, line, "a time is N (ticks) or N followed by ns, us, ms or s");
-    for (; *q >= '0' && *q <= '9'; q++) {
-        v = v * 10 + (uint64_t)(*q - '0');
-        if (v > UAM_SCHED_TIME_MAX)
-            return refuse(p, line, "a time past the horizon (2^62 ticks or units)");
-    }
-    while (*q == ' ')
-        q++;
-    static const struct { const char *name; uint32_t unit; } units[] = {
-        { "", UNIT_TICKS }, { "ns", UNIT_NS }, { "us", UNIT_US }, { "ms", UNIT_MS },
-        { "s", UNIT_S },
-    };
-    for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); i++)
-        if (!strcmp(q, units[i].name)) {
-            st->value = v;
-            st->unit = units[i].unit;
-            return true;
-        }
-    return refuse(p, line, "a time is N (ticks) or N followed by ns, us, ms or s, not '%s'",
-                  text);
 }
 
 /* The keys of a down, up or press line, each entered in turn. */
@@ -559,6 +735,18 @@ static bool event_line(parse *p, size_t line, const char *text, bool *is)
     return false;
 }
 
+static step_kind step_of(uam_wait_kind k)
+{
+    switch (k) {
+    case UAM_WAIT_AT:     return STEP_AT;
+    case UAM_WAIT_FRAME:  return STEP_FRAME;
+    case UAM_WAIT_FRAMES: return STEP_FRAMES;
+    case UAM_WAIT_ON:     return STEP_ON;
+    case UAM_WAIT_POLL:   return STEP_POLL;
+    default:              return STEP_WAIT;
+    }
+}
+
 static bool parse_line(void *ctx, size_t line, char *text)
 {
     parse *p = ctx;
@@ -573,18 +761,23 @@ static bool parse_line(void *ctx, size_t line, char *text)
             return refuse(p, line, "out of memory");
         return true;
     }
-    if ((a = script_word(text, "wait")) || (a = script_word(text, "at"))) {
-        step *st = new_step(p, text[0] == 'w' ? STEP_WAIT : STEP_AT, line);
-        if (!st)
-            return refuse(p, line, "out of memory");
-        p->in_entry = false;
-        return parse_time(p, line, a, st);
-    }
+    char why[300];
+    uam_wait_words w;
     bool is;
-    const bool ok = event_line(p, line, text, &is);
+    bool ok = uam_wait_parse(&w, text, &is, why, sizeof(why));
+    if (is) {
+        step *st = ok ? new_step(p, step_of(w.kind), line) : NULL;
+        if (!st)
+            return refuse(p, line, "%s", ok ? "out of memory" : why);
+        p->in_entry = false;
+        st->w = w;
+        st->rule = -1;
+        return true;
+    }
+    ok = event_line(p, line, text, &is);
     if (is)
         return ok;
-    return refuse(p, line, "expected expect, wait, at, " EVENT_WORDS ", then a space and "
+    return refuse(p, line, "expected expect, wait, at, frame, on, poll, " EVENT_WORDS ", then a space and "
                   "its text");
 }
 
@@ -629,8 +822,19 @@ static uint64_t steps_digest(const step *steps, size_t n)
             break;
         case STEP_WAIT:
         case STEP_AT:
-            MIX(st->value);
-            MIX(st->unit);
+            MIX(st->w.value);
+            MIX(st->w.unit);
+            break;
+        case STEP_FRAME:
+        case STEP_FRAMES:
+            MIX(st->w.value);
+            break;
+        case STEP_ON:
+        case STEP_POLL:
+            MIX(st->w.value);
+            MIX(st->w.unit);
+            for (const char *c = st->w.text; *c; c++)
+                MIX((uint8_t)*c);
             break;
         case STEP_ENTRY:
             MIX(st->n_ev);
@@ -645,16 +849,6 @@ static uint64_t steps_digest(const step *steps, size_t n)
     }
 #undef MIX
     return h;
-}
-
-static void steps_free(step *steps, size_t n)
-{
-    for (size_t i = 0; i < n; i++) {
-        free(steps[i].data);
-        free(steps[i].fail);
-        free(steps[i].ev);
-    }
-    free(steps);
 }
 
 uam_input *uam_input_script_create(uam_world *w, const char *name, const char *text,
@@ -692,6 +886,10 @@ uam_input *uam_input_script_create(uam_world *w, const char *name, const char *t
     s->origin = org;
     s->digest = steps_digest(s->steps, s->n_steps);
     s->tap = -1;
+    for (size_t i = 0; i < s->n_steps; i++) {
+        s->named |= s->steps[i].kind == STEP_ON || s->steps[i].kind == STEP_POLL;
+        s->n_virt += s->steps[i].w.virt;
+    }
     uam_timer_init(&s->t, script_fire, s);
     return &s->in;
 }
@@ -754,6 +952,31 @@ uam_status uam_input_script_watch(uam_input *in, uam_chardev *cd)
         return UAM_ERR_NOMEM;
     s->cd = cd;
     return UAM_OK;
+}
+
+bool uam_input_script_check(uam_input *in, char *why, size_t n)
+{
+    script_in *s = (script_in *)(void *)in;
+    char own[700];
+    const bool tell = !why || !n;
+    if (tell) {
+        why = own;
+        n = sizeof(own);
+    }
+    why[0] = 0;
+    uam_machine *m = is_script(in) ? taking_machine(s) : NULL;
+    if (!is_script(in))
+        snprintf(why, n, "/%s: not a scripted input file", in ? in->backend.brick.name : "?");
+    else if (!m || !uam_world_sealed(uam_backend_world(&in->backend)))
+        snprintf(why, n, "/%s: no device of a machine takes it yet", in->backend.brick.name);
+    else if (script_ready(s, m, why, n)) {
+        s->refused = false;
+        script_watch(s);
+        return true;
+    }
+    if (tell)
+        uam_log(UAM_LOG_ERROR, "input", "%s", why);
+    return false;
 }
 
 size_t uam_input_script_left(const uam_input *in)

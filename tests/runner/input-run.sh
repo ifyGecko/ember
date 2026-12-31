@@ -5,7 +5,8 @@
 # time and by the console's prompts, the same on the interpreter and the JIT; a recording
 # names the script and has no entries, its replay agrees, a replay with another script is
 # refused; a run cut by a snapshot mid-script and run on from it ends in the uncut run's
-# state; fuzz replays from a boot snapshot taken mid-script; the refusals (a board offering no input stream, a script line no step reads, a
+# state; fuzz replays from a boot snapshot taken mid-script; the script's frame, on
+# and poll with the image's symbols; the refusals (waits the machine does not have, a board offering no input stream, a script line no step reads, a
 # missing file); --help names the option.
 #
 #   input-run.sh UAM_TEST_RUN KBDTEST_ELF
@@ -143,6 +144,63 @@ else
     fail "fuzzing: $(cat "$tmp/fz.err") / without the script: $(cat "$tmp/fz0.err")"
 fi
 
+# Waits (uam/wait.h): a frame, a place by the image's symbol, an access, a condition; the same on
+# the JIT, in a replay and from a snapshot taken in the middle of each.
+cat >"$tmp/waits.txt" <<'EOF'
+frame 3
+press a
+on write=p:0x10000000,if value==10,if pc>=main,count=2
+press b
+wait 2 frames
+press c
+poll 500 [main]:4!=0
+press escape
+EOF
+go w0 -o frame=4000 --input "$tmp/waits.txt" "$elf"
+go w1 -o frame=4000 --input "$tmp/waits.txt" --jit "$elf"
+go wrec -o frame=4000 --input "$tmp/waits.txt" --record "$tmp/w.log" "$elf"
+go wrep -o frame=4000 --input "$tmp/waits.txt" --replay "$tmp/w.log" --jit "$elf"
+w=$(state w0)
+if [ "$(cat "$tmp/w0.rc")" = 0 ] && [ -n "$w" ] && [ "$(state w1)" = "$w" ] \
+    && [ "$(state wrec)" = "$w" ] \
+    && [ "$(grep -c 'k:1e\|k:30\|k:2e\|k:01' "$tmp/w0.out")" = 4 ] \
+    && grep -q "every machine's state digest agrees" "$tmp/wrep.err"; then
+    ok "waits: the guest read each key; interpreter, JIT, recording and replay agree"
+else
+    fail "waits: exit $(cat "$tmp/w0.rc"), $w, JIT $(state w1), recorded $(state wrec):" \
+        "$(cat "$tmp/w0.out" "$tmp/w0.err" "$tmp/wrep.err")"
+fi
+for n in 11000 13000 17000 20300; do
+    "$run" -b rv32-test -o kbd=1 -o frame=4000 --console null -n $n --input "$tmp/waits.txt" \
+        --save-snapshot "$tmp/w$n.snap" "$elf" </dev/null >/dev/null 2>"$tmp/w$n.err"
+    # (the symbols come from the image, not from the snapshot)
+    go "wcut$n" -o frame=4000 --input "$tmp/waits.txt" --load-snapshot "$tmp/w$n.snap" "$elf"
+    [ "$(state "wcut$n")" = "$w" ] && ok "waits: cut at $n instructions: the uncut run's state" \
+        || fail "waits: cut at $n: $(state "wcut$n"), want $w: $(cat "$tmp/w$n.err" "$tmp/wcut$n.err")"
+done
+
+# unfit NAME WANT ARGS...: waits.txt's last line refused by the machine: exit 2, before it runs.
+unfit() {
+    name=$1
+    text=$2
+    shift 2
+    go "$name" --input "$tmp/$name.txt" "$@" "$elf"
+    if grep -q "$text" "$tmp/$name.err" && [ "$(cat "$tmp/$name.rc")" = 2 ] && [ ! -s "$tmp/$name.out" ]
+    then
+        ok "refused: $text"
+    else
+        fail "$name: exit $(cat "$tmp/$name.rc"): $(cat "$tmp/$name.err")"
+    fi
+}
+printf 'press a\nframe 3\n' >"$tmp/noframes.txt"
+unfit noframes "noframes.txt:2: frame: machine .* declares no frames"
+printf 'press a\non pc=no_such\n' >"$tmp/nosym.txt"
+unfit nosym "nosym.txt:2: on: 'no_such' is neither"
+printf 'press a\npoll 10 no_such==1\n' >"$tmp/nocond.txt"
+unfit nocond "nocond.txt:2: poll: 'no_such' is neither"
+printf 'press a\non pc=puts_,set a0=1\n' >"$tmp/action.txt"
+unfit action "action.txt:2: on: a wait takes no action (set)"
+
 # Refusals.
 "$run" -b rv32-test --console null -n 1000 --input "$tmp/keys.txt" "$elf" </dev/null \
     >/dev/null 2>"$tmp/noinput.err"
@@ -152,7 +210,7 @@ grep -q "board 'rv32-test' offers no input stream (no device of it takes /input)
     || fail "no input stream: $(cat "$tmp/noinput.err")"
 printf 'press a\npush b\n' >"$tmp/bad.txt"
 go badline --input "$tmp/bad.txt" "$elf"
-grep -q "bad.txt:2: expected expect, wait, at, down" "$tmp/badline.err" \
+grep -q "bad.txt:2: expected expect, wait, at, frame, on, poll, down" "$tmp/badline.err" \
     && [ "$(cat "$tmp/badline.rc")" = 2 ] && ok "refused: a line no step reads" \
     || fail "bad line: $(cat "$tmp/badline.err")"
 go missing --input "$tmp/none.txt" "$elf"

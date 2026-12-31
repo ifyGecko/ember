@@ -296,6 +296,17 @@ uam_status uam_input_parse(const char *line, uint8_t *device, uam_input_event *e
  *   wait TIME         wait TIME from the moment the step is reached
  *   at TIME           wait until the taking machine's clock reads TIME (its time from
  *                     power-on); a time already past: at once
+ *   frame N           wait until frame N begins (uam_machine_set_frames: the board declares
+ *                     what a frame is; no presenter need show them); already begun: at once
+ *   wait N frames     wait until the N-th frame to begin after the step is reached (N at
+ *                     least 1)
+ *   on WHERE[,hart=NAME][,space=NAME][,len=N][,if COND]...[,count=N]
+ *                     wait until a tick after the place was reached the N-th time (1 unless
+ *                     given) since the step was reached: a rule's WHERE, items and expressions
+ *                     (rules.h) with no action
+ *   poll TIME [hart=NAME] COND
+ *                     wait until COND, a rule's expression, is not 0, looked at TIME after
+ *                     the step is reached and every TIME after that
  *   down KEY...       the keys pressed, in turn (key names: uam_key_name)
  *   up KEY...         the keys released, in turn
  *   press KEY...      each key pressed and released, in turn
@@ -313,7 +324,7 @@ uam_status uam_input_parse(const char *line, uint8_t *device, uam_input_event *e
  *
  * TIME is a whole number of the taking machine's clock's ticks, or a whole number followed
  * by a unit, ns, us, ms or s (with or without a space), converted with the clock's rate
- * (clock.h), rounding up: "wait 500", "wait 10ms", "at 2 s". Numbers are decimal (DX, DY, D
+ * (clock.h) and rounded up: "wait 500", "wait 10ms", "at 2 s". Numbers are decimal (DX, DY, D
  * and VALUE may have a sign).
  *
  * Event lines one after another (down, up, press, type, button, click, move, wheel, axis;
@@ -322,6 +333,18 @@ uam_status uam_input_parse(const char *line, uint8_t *device, uam_input_event *e
  * entered as the frontend takes some (as a console script's send waits for ring room); the
  * steps after it wait with it. A time step's wait runs from when the step is reached: from
  * the end of the step before it.
+ *
+ * Frames, places, conditions. wait.h has what `frame`, `on` and `poll` mean, which a program and
+ * the monitor wait for with the same words. Names in their expressions are the machine's wait
+ * symbols (uam_machine_set_wait_symbols). They are of the machine that takes the stream, so
+ * they are read when it is known: by uam_input_script_check, else as the script begins, which it
+ * does not where one does not fit (an error line). An `on` counts only while it is the current
+ * step: of an instruction whose console output completes the expect before it, an access counts
+ * and its own pc does not. The rules of all of them are in the machine from the script's
+ * beginning until the last has passed, whichever step it is on. A virtual range is watched where
+ * the hart mapped it when the script began, also in a run on from a snapshot. A poll costs the
+ * guest nothing and the host one timer and one expression a look; its looks are rounds of
+ * timers, so a guest that sleeps through uam_machine_set_max_stall of them is a livelock.
  *
  * Running. The script begins when its stream is taken (the device's seal op) and not held,
  * or when it is released (uam_input_hold): uam-run releases it when the run starts, after
@@ -358,6 +381,12 @@ uam_input *uam_input_script_open(uam_world *w, const char *name, const char *pat
  * line): `in` is not a script, it began, the console was opened after it, or cd is NULL and
  * the script has an expect step (it would wait for ever). */
 uam_status uam_input_script_watch(uam_input *in, uam_chardev *cd);
+/* Whether the script's waits fit the machine that took its stream, once the world is sealed:
+ * the frames it needs are declared, its places and conditions name what the machine has, and
+ * the places can be hooked and watched as it maps memory now. false: "ORIGIN:LINE: what" in
+ * why[n] (logged instead when why is NULL). A caller that loads an image, a snapshot or sets
+ * symbols does so first; the script's rules are in the machine from then on. */
+bool       uam_input_script_check(uam_input *in, char *why, size_t n);
 /* The steps the script has not completed (0: it ended). */
 size_t     uam_input_script_left(const uam_input *in);
 
