@@ -55,6 +55,8 @@
  * entries; one opened with uam_input_tool_open has no other source. That stream is not live:
  * placed and unused it changes nothing. A tool that acts on a RUNNING machine acts at a moment
  * the host chose, which only a log repeats: stop, then act.
+ * The fuzz harness feeds such a stream too (fuzz.h, the route events:/STREAM), with events that
+ * enter in the guest's own run and not a tick after it.
  *
  * Queued events. Events the frontend cannot take yet wait in the stream's queue
  * (UAM_INPUT_QUEUE events) and are handed over when it calls uam_input_accept_input; a

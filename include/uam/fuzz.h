@@ -43,6 +43,7 @@
 #include "uam/coverage.h"
 #include "uam/mmio_rule.h"
 #include "uam/guard.h"
+#include "uam/input.h"
 #include "uam/machine.h"
 #include "uam/snapshot.h"
 #include "uam/uninit.h"
@@ -312,6 +313,22 @@ uam_status uam_fuzz_set_block_coverage_ex(uam_fuzz *f, const uam_cov_block_opts 
  *                                  Older forms: "guard" = after:r; "guard=@OFF:SZ[+-D]" =
  *                                  after:r,extent=@OFF:SZ[+-D]; "guardabs=ADDR:N" a fixed
  *                                  read zone [ADDR, ADDR+N).
+ *   "events:/STREAM[,every=TICKS]" the input as events (uam_fuzz_events, below) entering the
+ *                                  world's input stream /STREAM (input.h), which a device of
+ *                                  the machine under test takes and nothing but a tool feeds
+ *                                  (uam_input_tool_open; uam-run --input tool). Without
+ *                                  every= all enter at the begin, before the guest goes on:
+ *                                  more than the stream then has room for (the frontend's
+ *                                  and UAM_INPUT_QUEUE) is verdict REJECTED. With it record k
+ *                                  enters k * TICKS (at least 1, of the machine's root clock)
+ *                                  after the begin, in an ordinary timer; one that finds the
+ *                                  queue full is lost and the others keep their ticks. What
+ *                                  is left when the iteration ends never enters. The timers
+ *                                  are rounds uam_machine_set_max_stall counts, as a script's
+ *                                  are: a guest that sleeps through that many events is a
+ *                                  hang (livelock). Refused by name: a stream that is not
+ *                                  there, a script's or another source's, one no device of
+ *                                  the machine under test takes, one held or under a recorder.
  * Registered: uam_fuzz_add_route, then the machine's inputs (uam_machine_add_input,
  * e.g. a board's "uart0"). uam_fuzz_mmio_deliver feeds a uam_mmio_input (ctx) for
  * --mmio-rule input registers; the runner registers it as "mmio".
@@ -319,6 +336,16 @@ uam_status uam_fuzz_set_block_coverage_ex(uam_fuzz *f, const uam_cov_block_opts 
 uam_status uam_fuzz_add_route(uam_fuzz *f, const char *name, uam_fuzz_deliver_fn fn, void *ctx);
 uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_t errlen);
 uam_status uam_fuzz_mmio_deliver(void *ctx, uam_machine *m, const uint8_t *data, size_t len);
+
+/* The events of an input of the events: route: how many (a record every 8 bytes, and one for
+ * what is left over), the first max of them in ev. Any bytes are events. A record is laid out
+ * as the stream's encoding (UAM_INPUT_EVENT_SIZE: device, kind, code, value, little-endian), and
+ * read so that each is of a kind: the kind is 1 + (byte 1 mod 4) - 0 a key, 1 a button, 2 a
+ * motion, 3 an axis, so NOT the encoding's own number, which is one more - and a key's or a
+ * button's value is the lowest bit of value (1 pressed, 0 released). The bytes a last record lacks
+ * read as 0. Codes and devices are taken as they are: a frontend passes over what it does not
+ * know. (docs/fuzz-formats.md) */
+size_t     uam_fuzz_events(const uint8_t *data, size_t len, uam_input_event *ev, size_t max);
 
 /* Called by uam_fuzz_boot at the first begin, before the snapshot (e.g. to check that
  * the code there is what a site list expects). Non-OK fails the boot. */

@@ -3,8 +3,8 @@
  *
  * Built only on public interfaces: PC hooks for the iteration boundaries and crash
  * pcs, the exception observer, the machine's reset hook, edge coverage, snapshots,
- * named machine inputs and guards (redzones around the mem: route's buffer). No
- * device, ISA or fuzzer format is named here.
+ * named machine inputs, input streams (the events: route) and guards (redzones around the
+ * mem: route's buffer). No device, ISA or fuzzer format is named here.
  */
 #include <limits.h>
 #include <signal.h>
@@ -15,6 +15,7 @@
 #include "uam/coverage.h"
 #include "uam/fuzz.h"
 #include "uam/guard.h"
+#include "uam/input.h"
 #include "uam/name.h"
 #include "uam/snapshot.h"
 #include "uam/world.h"
@@ -79,6 +80,22 @@ typedef struct mem_route {
     bool       big;   /* the words' byte order: the hart's, else the fuzz target's */
 } mem_route;
 
+/*
+ * The events: route: an input's records, 8 bytes each (uam_fuzz_events), enter an input
+ * stream, record k at k * every ticks after the begin. Record 0 enters as the input is
+ * delivered, and one timer enters the others: an ordinary one of the machine's, whose place
+ * among the timers of a tick is the guest's run's. It is taken off as the iteration ends
+ * (run_iter), so the state an iteration leaves is one a snapshot can hold; and a restore takes
+ * it back, as every timer.
+ */
+typedef struct events_route {
+    uam_input *in;
+    uint64_t   every;      /* 0: all of them at the begin */
+    uam_timer  t;          /* armed for the record at `at`; initialised while in is set */
+    const uint8_t *data;   /* the input, the caller's for as long as the iteration runs */
+    size_t     len, at;
+} events_route;
+
 struct uam_fuzz {
     uam_machine   *m;              /* the machine under test */
     uam_fuzz_config cfg;
@@ -113,6 +130,7 @@ struct uam_fuzz {
     uam_input_fixup_fn fixup;
     void          *fixup_ctx;
     mem_route      mem;
+    events_route   ev;
 
     uam_snapshot  *snap;
     bool           booted;
@@ -174,6 +192,8 @@ static void clear_map(uam_fuzz *f);
 #define TOUCHED_CAP 65536u   /* buckets recorded per iteration before the map is read */
 
 static void mem_disarm(mem_route *r, uam_machine *m);
+static void events_close(uam_fuzz *f);
+static void events_drop(uam_fuzz *f);
 
 void uam_fuzz_set_boot_hook(uam_fuzz *f, uam_fuzz_boot_fn fn, void *ctx)
 {
@@ -630,6 +650,7 @@ void uam_fuzz_destroy(uam_fuzz *f)
     uam_instrument_remove(f->cmp_inst);
     uam_cmp_state_destroy(f->cmp);
     mem_disarm(&f->mem, m);
+    events_close(f);
     free(f->snap_last_pc);
     free(f->group);
     if (f->snap)
@@ -1048,6 +1069,150 @@ static bool parse_mem(mem_route *r, const char *spec)
     return !r->extent || r->after_dir;   /* an extent only places the after zone */
 }
 
+/* ---- the events: route (events_route) ---- */
+
+size_t uam_fuzz_events(const uint8_t *data, size_t len, uam_input_event *ev, size_t max)
+{
+    const size_t n = len / UAM_INPUT_EVENT_SIZE + (len % UAM_INPUT_EVENT_SIZE != 0);
+    for (size_t i = 0; i < n && i < max; i++) {
+        const size_t at = i * UAM_INPUT_EVENT_SIZE;
+        uint8_t b[UAM_INPUT_EVENT_SIZE] = { 0 };   /* what a last record lacks reads as 0 */
+        memcpy(b, data + at, len - at < sizeof(b) ? len - at : sizeof(b));
+        b[1] = (uint8_t)(UAM_INPUT_KEY + b[1] % 4);
+        uam_input_decode(b, sizeof(b), &ev[i], 1);
+        if (ev[i].kind == UAM_INPUT_KEY || ev[i].kind == UAM_INPUT_BUTTON)
+            ev[i].value = b[4] & 1;
+    }
+    return n;
+}
+
+/* The timer for the record at r->at, `every` after `when`, the tick of the one before; a tick
+ * past the time horizon never comes. */
+static void events_next(events_route *r, uam_machine *m, uint64_t when)
+{
+    if (r->at < r->len && when < UAM_SCHED_TIME_MAX && r->every < UAM_SCHED_TIME_MAX - when)
+        uam_clock_arm(uam_machine_clock(m), &r->t, when + r->every);
+}
+
+static void events_fire(void *ctx)
+{
+    uam_fuzz *f = ctx;
+    events_route *r = &f->ev;
+    uam_input_event ev;
+    uam_fuzz_events(r->data + r->at, r->len - r->at, &ev, 1);
+    r->at += UAM_INPUT_EVENT_SIZE;
+    uam_input_push(r->in, &ev, 1);   /* (a full queue: this one is lost, the rest keep their ticks) */
+    events_next(r, f->m, r->t.when);
+}
+
+/* What keeps an input from being exactly its events at their ticks, in why; false: nothing. */
+static bool events_refused(const uam_fuzz *f, const uam_input *in, char *why, size_t n)
+{
+    const uam_brick *b = &in->backend.brick;
+    if (!strcmp(b->type->type, "input-script"))
+        snprintf(why, n, "a script feeds it; open it with --input tool");
+    else if (strcmp(b->type->type, "input-tool") != 0)
+        snprintf(why, n, "a source of its own feeds it (%s); only a tool's stream takes a fuzz "
+                 "input (--input tool)", b->type->type);
+    else if (!in->backend.taker || !in->backend.taker->machine)
+        snprintf(why, n, "no device of a machine takes it");
+    else if (in->backend.taker->machine != f->m)
+        snprintf(why, n, "machine %s takes it, not the machine under test (%s): an input reaches "
+                 "the machine under test, which may pass it on over the board's links",
+                 uam_machine_name(in->backend.taker->machine), uam_machine_name(f->m));
+    else if (in->backend.gate)
+        snprintf(why, n, "a recorder or a replay holds it: an input's events would not enter at "
+                 "their ticks");
+    else if (in->held)
+        snprintf(why, n, "it is held (uam_input_hold): nothing entered reaches the guest, and no "
+                 "restore takes it back");
+    else
+        return false;
+    return true;
+}
+
+static uam_status events_deliver(void *ctx, uam_machine *m, const uint8_t *data, size_t len)
+{
+    uam_fuzz *f = ctx;
+    events_route *r = &f->ev;
+    if (__builtin_expect(r->in->backend.gate != NULL || r->in->held, 0)) {   /* since the selection */
+        char why[300];
+        events_refused(f, r->in, why, sizeof(why));
+        uam_log(UAM_LOG_ERROR, "fuzz", "events:/%s: %s", uam_brick_name(&r->in->backend.brick), why);
+        return UAM_ERR_ILLEGAL;
+    }
+    uam_input_event ev[64];
+    if (!r->every) {
+        while (len) {
+            size_t n = uam_fuzz_events(data, len, ev, UAM_ARRAY_LEN(ev));
+            n = n < UAM_ARRAY_LEN(ev) ? n : UAM_ARRAY_LEN(ev);
+            if (uam_input_push(r->in, ev, n) < n)
+                return UAM_ERR_REJECTED;   /* more than fit at one tick */
+            const size_t bytes = n * UAM_INPUT_EVENT_SIZE;
+            data += bytes < len ? bytes : len;
+            len -= bytes < len ? bytes : len;
+        }
+        return UAM_OK;
+    }
+    if (!len)
+        return UAM_OK;
+    r->data = data;
+    r->len = len;
+    r->at = UAM_INPUT_EVENT_SIZE;
+    uam_fuzz_events(data, len, ev, 1);
+    uam_input_push(r->in, ev, 1);
+    events_next(r, m, uam_clock_now(uam_machine_clock(m)));
+    return UAM_OK;
+}
+
+/* What did not enter never will: as an iteration ends. */
+static void events_drop(uam_fuzz *f)
+{
+    if (f->ev.in)
+        uam_clock_cancel(uam_machine_clock(f->m), &f->ev.t);
+}
+
+static void events_close(uam_fuzz *f)
+{
+    events_drop(f);
+    f->ev = (events_route){ 0 };
+}
+
+/* "events:/STREAM[,every=TICKS]" selected; false: why not, in err. */
+static bool events_select(uam_fuzz *f, const char *spec, char *err, size_t errlen)
+{
+    const char *path = spec + strlen("events:");
+    const size_t n = strcspn(path, ",");
+    char name[UAM_NAME_MAX + 2], why[400];
+    uint64_t every = 0;
+    if (path[0] != '/' || n < 2 || n >= sizeof(name)
+        || (path[n] && (strncmp(path + n, ",every=", 7) != 0
+                        || !parse_u64(path + n + 7, strlen(path + n + 7), &every) || !every
+                        || path[n + 7] < '0' || path[n + 7] > '9'))) {
+        set_err(err, errlen, "expected events:/STREAM[,every=TICKS] (TICKS: at least 1 of the "
+                             "machine's clock's; without it every event enters at the begin)");
+        return false;
+    }
+    memcpy(name, path, n);
+    name[n] = '\0';
+    uam_input *in = uam_brick_input(uam_world_find(uam_machine_world(f->m), name));
+    if (!in)
+        snprintf(why, sizeof(why), "there is no input stream of that name (--input tool opens "
+                 "/input)");
+    if (!in || events_refused(f, in, why, sizeof(why))) {
+        if (err && errlen)
+            snprintf(err, errlen, "events:%s: %s", name, why);
+        return false;
+    }
+    events_close(f);
+    f->ev.in = in;
+    f->ev.every = every;
+    uam_timer_init(&f->ev.t, events_fire, f);
+    f->deliver = events_deliver;
+    f->deliver_ctx = f;
+    return true;
+}
+
 uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_t errlen)
 {
     if (err && errlen)
@@ -1098,6 +1263,7 @@ uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_
             r.big = uam_hart_big_endian(r.hart);
         }
         mem_disarm(&f->mem, f->m);
+        events_close(f);
         f->mem = r;
         f->deliver = mem_deliver;
         f->deliver_ctx = &f->mem;
@@ -1107,6 +1273,8 @@ uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_
      * test (another machine's is not built: an input put into a machine that waits does not
      * wake it on the world's runner). */
     mem_disarm(&f->mem, f->m);
+    if (!strncmp(spec, "events:", 7))
+        return events_select(f, spec, err, errlen) ? UAM_OK : UAM_ERR_INVALID;
     const char *slash = strchr(spec, '/');
     if (slash && f->w) {
         const size_t ml = (size_t)(slash - spec);
@@ -1123,6 +1291,7 @@ uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_
     }
     for (size_t i = 0; i < f->n_routes; i++) {
         if (!strcmp(f->routes[i].name, spec)) {
+            events_close(f);
             f->deliver = f->routes[i].fn;
             f->deliver_ctx = f->routes[i].ctx;
             return UAM_OK;
@@ -1130,6 +1299,7 @@ uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_
     }
     const uam_machine_input *in = uam_machine_find_input(f->m, spec);
     if (in) {
+        events_close(f);
         f->deliver = in->fn;
         f->deliver_ctx = in->ctx;
         f->fixup = in->fixup;
@@ -1137,7 +1307,8 @@ uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_
         return UAM_OK;
     }
     if (err && errlen) {
-        int k = snprintf(err, errlen, "unknown input route '%s' (known: mem:ADDR", spec);
+        int k = snprintf(err, errlen, "unknown input route '%s' (known: mem:ADDR, "
+                         "events:/STREAM", spec);
         for (size_t i = 0; i < f->n_routes && k > 0 && (size_t)k < errlen; i++)
             k += snprintf(err + k, errlen - (size_t)k, ", %s", f->routes[i].name);
         for (uint32_t i = 0; i < uam_machine_ninputs(f->m) && k > 0 && (size_t)k < errlen; i++)
@@ -1232,14 +1403,20 @@ static uam_status restore_begin(uam_fuzz *f)
     return st;
 }
 
-/* Run one iteration: the machine, or the world (world_iter, to the iteration's bound). */
+/* Run one iteration: the machine, or the world (world_iter, to the iteration's bound); what the
+ * events: route has left of the input is dropped as it ends. */
 static uam_stop_reason run_iter(uam_fuzz *f)
 {
-    if (!f->w)
-        return uam_machine_run(f->m, f->cfg.iter_insns);
-    const uint64_t until = f->begin_time > UAM_LINK_NEVER - f->iter_time ? UAM_LINK_NEVER
-                         : f->begin_time + f->iter_time;
-    return world_iter(f, f->cfg.iter_insns, until);
+    uam_stop_reason why;
+    if (!f->w) {
+        why = uam_machine_run(f->m, f->cfg.iter_insns);
+    } else {
+        const uint64_t until = f->begin_time > UAM_LINK_NEVER - f->iter_time ? UAM_LINK_NEVER
+                             : f->begin_time + f->iter_time;
+        why = world_iter(f, f->cfg.iter_insns, until);
+    }
+    events_drop(f);
+    return why;
 }
 
 /* After a run: hit_cpu and ender are the hart that ended it, whichever way it did. The
