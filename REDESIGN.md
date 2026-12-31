@@ -9950,7 +9950,8 @@ video, audio or input stream class.
   taken at its own cycle where the model halts on cycles that are no access (`steal_halts`,
   `UAM_STEAL_OTHER`), else at the next access of a kind that halts; after the last access
   at the instruction's end where `OTHER` halts, else at the boundary; one inside a stall
-  lands after the stall; a waiting hart takes what is left of it when it wakes; at most 8
+  lands after the stall; a waiting hart takes what is left of it when it wakes (at the cycle
+  an interrupt is seen at, before its entry: 26.16, at its end); at most 8
   pend; the Z80's lands at its own T-state, not at the end of its machine cycle (the core
   has no mark for a machine cycle's end; 23.18); while one pends a bus-timed hart runs on
   the interpreter, and the run loop's deadline is lowered to its time.
@@ -12211,7 +12212,8 @@ with the departures below.
     stops the run before it (held, as the limit rule's hold).
   - **Waiting**: a steal due inside the instruction that began the wait is taken before it
     waits; one due later is cut to what is left of it where the wait's time catches up (none
-    once over), wherever the wait is cut.
+    once over), wherever the wait is cut. (Until 2026-12-31 the entry of the interrupt that woke
+    it counted as waited through: 26.16.)
   The run loop lowers its deadline to the first pending steal's time, so a block stops at
   it; a bus-timed hart with a steal pending runs on the interpreter's bus form (no JIT, no
   spin pass) until it is taken; a JIT hart's dTLB is flushed when one is armed. The `bus/HART`
@@ -14556,7 +14558,7 @@ Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner too
 11. **`--trace call`** (S1, 7). *Taken:* kept out of `--trace all`.
 12. **The reservation** (S1, 5). *Taken:* kept. An answered call drops it.
 13. **A steal due inside the entry of an interrupt that wakes a halted hart** (S2, 8). *Taken:* it must be taken. To
-    be fixed, the reference included, in a stage of its own (26.15).
+    be fixed, the reference included, in a stage of its own. Done: 26.16, *A steal inside the entry that wakes a hart*.
 14. **A reset input held high across a snapshot.** *Taken:* studied, then fixed, in a stage of its own (26.15).
 15. **An x86 hart in SMM** (S4, 4). *Taken:* kept. It has no view; the run stops with a line.
 16. **A view of a MIPS hart** (S4). *Taken:* kept. It is the kernel's or the user's.
@@ -14604,11 +14606,12 @@ Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner too
   would have stopped earlier has its turn: a timeout, not `crash-peer`, unless the iteration's time
   is bounded too. *(seen)* S5 left it: it is about which machine has a turn, not about whose a verdict is.
 - Why the plain guest loop measures 1.0 to 1.7 % faster after S0 is not known (26.16, 6).
-- A steal that falls due inside the entry of an interrupt that wakes a waiting hart is cut to what is left
-  of it behind the entry, as if the hart had waited through it: a Z80 in HALT, every access waiting two
-  T-states, woken at 10, its entry to 14: a steal of 2 due at 11 or 12 takes nothing. Alike on every executor and
-  however the run is cut; older than this step (26.16, S2, 8). *(seen)*
-  *Ruled, to fix* (26.13, 13): it must be taken, by the reference too.
+- A steal due by the cycle an interrupt wakes a waiting hart at is taken behind the entry, its accesses
+  where they were; a hart that ran takes one due at that boundary before the entry, whose accesses move.
+  A Z80, every access waiting two T-states, a steal of 2 due at the interrupt's boundary: the pushes 2 and 4 T-states
+  behind it where it ran, at it and 2 behind it where HALT was woken; the handler starts alike. Older, alike on every
+  executor and however the run is cut; left as it was (26.16, *A steal inside the entry that wakes a hart*, 3). *(seen)*
+  The owner's to decide: leave it, or take it first there too.
 - A snapshot taken while a device holds a line into the machine's reset input high, restored on a fresh machine,
   resets it again where the device's restore drives its line with a call (the test memory's does:
   `tests/boards/busram.c`). Which of the library's devices do was not looked at. *(seen)*
@@ -15284,3 +15287,29 @@ unchanged).
    rounds of `fuzz` 207 and `joined` 270; every row `f9bc8ad` has identical in results (444 files) and in code (272); the skills'
    tests 230; the touched tests under the address and undefined-behaviour sanitizers. Executions a second against `f9bc8ad`, one core,
    medians of 25 in turn at load 0.7 to 0.9: havoc 1.002, input-to-state 1.013, trim 1.003.
+
+**A steal inside the entry that wakes a hart** (2026-12-31, ABI 116 unchanged, as are the snapshot, record log and fuzz
+formats): 26.13, 13.
+
+1. *The cause.* A waiting hart lets a steal go by and takes what is left of it when it wakes. The run loop asked what was left
+   behind the interrupt's entry, with the hart's time there, so the entry's cycles counted as waited through. The stepped
+   interpreter shares the run loop and had the same fault. A Z80 in HALT, every access waiting two T-states, woken at 10, its
+   entry to 14, a handler that begins with LD A,(HL): with a steal of 2 due at 10, 11 or 12 the read at 20, as without it.
+2. *Now* the wake is the cycle the interrupt is seen at, before the entry (`uam_bus_steal_woke` is given it). A steal due later is
+   whole, and taken as on a hart that ran: on a bus-timed hart from the handler's first access on, on one without bus timing at
+   the boundary behind the entry. The read above is at 22. One due before the wake is cut to what was left at the wake: due at
+   9, a T-state, the read at 21. It is cut before the interrupt's hooks are called, as one may stop the run behind the entry.
+3. *Left as it was:* one due by the wake is taken behind the entry, not before it (26.15).
+4. *Which harts.* Every one on a cycle clock whose entry takes time, bus-timed or not. Of the bus-timed ISAs the Z80 waits in HALT
+   and the 65C02 in WAI; a WAI woken by a masked line makes no entry and was right. A hart on the instruction clock has no
+   steals, and its run loop is the code it was.
+5. *Tests.* `test_steal_at_wake` in `test_bus_z80` and `test_bus_6502`: a steal due at every cycle across the wake and the
+   entry, the handler's read by hand, on the four executors (the Z80 without bus timing too), cut at every cycle, run on and
+   restored on another executor, stopped by a hook behind the entry; the Z80 also in a world whose grants are shorter than the
+   entry, on the turn runner and on threads, and recorded in pieces and replayed. Both failed before. Two faults planted, both
+   caught: the steals not cut before the hooks, and those of the entry left past the boundary on a hart without bus timing.
+6. *Gates.* `meson test` 1330 and the one expected failure (the cases are in tests that were there); three rounds of `kept` 54, `places` 24,
+   `cut` 1041 and `world` 27; a loaded round (forty times, twelve at once) of seven tests of the bus, of entries and of turns,
+   280; `threads-long` 24; `test_record 1000`; `test_bus_6502 --long` and `test_bus_z80 --long`; every row `eee3f8b` has
+   identical in results (444 files) and in code (272); the two tests, `test_bus_offsets`, `test_entry_held`, `test_turn_cut`,
+   `test_record` and `test_calls` under the address and undefined-behaviour sanitizers.
