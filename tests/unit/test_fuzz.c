@@ -2374,12 +2374,15 @@ static void test_groups(void)
 }
 
 /* Two harts that reach one crash pc, as the input says which: of one ISA they are one group,
- * and the crash one identity; of two ISAs it is two crashes. (No coverage: the identity alone
- * makes a crash novel.) */
+ * and the crash one identity; of two ISAs it is two crashes. By hart it is two either way,
+ * shared one. (No coverage: the identity alone makes a crash novel.) */
 static void test_one_pc(backend bk)
 {
     enum { T0 = 5, T1 = 6, M0 = 8, M1 = 9, X = 0x300 };
-    for (int unlike = 0; unlike < 2; unlike++) {
+    for (int k6 = 0; k6 < 6; k6++) {
+        const int unlike = k6 & 1;
+        const uam_group_by by = (uam_group_by)(k6 / 2);
+        const bool two = by == UAM_GROUP_BY_HART || (by == UAM_GROUP_BY_ISA && unlike);
         uam_machine *m = tm_new(&uam_isa_rv32);
         CHECK(m && uam_machine_add_harts(m, unlike ? &uam_isa_mips32 : &uam_isa_rv32, 1) == UAM_OK,
               "harts");
@@ -2400,7 +2403,7 @@ static void test_one_pc(backend bk)
         const uint64_t never = 0xFFF0, crash = X;
         uam_fuzz_config cfg = { .begin_pc = 0x104, .end_pcs = &never, .n_end_pcs = 1,
                                 .crash_pcs = &crash, .n_crash_pcs = 1, .iter_insns = 5000,
-                                .boot_insns = 1000, .map_size = MAP_SIZE };
+                                .boot_insns = 1000, .map_size = MAP_SIZE, .group_by = by };
         char err[256] = "";
         uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
         CHECK(f, "create: %s", err);
@@ -2414,11 +2417,11 @@ static void test_one_pc(backend bk)
             uam_fuzz_judgement j;
             CHECK(uam_fuzz_run_one(f, in[k & 1], 8, &r) == UAM_OK, "run");
             CHECK(r.verdict == UAM_FUZZ_CRASH_ORACLE && r.detail == X && r.pc == X
-                  && r.hart == uam_machine_hart(m, k & 1) && r.group == (unlike ? k & 1 : 0u),
+                  && r.hart == uam_machine_hart(m, k & 1) && r.group == (two ? k & 1 : 0u),
                   "%s: hart %u at the crash pc: %s, pc 0x%llx, group %u", bk_name[bk], k & 1,
                   uam_fuzz_verdict_str(r.verdict), (unsigned long long)r.pc, r.group);
             uam_fuzz_campaign_judge(c, r.verdict, r.detail, r.group, &j);
-            CHECK(j.novel_crash == (k == 0 || (unlike && k == 1)) && j.group == r.group,
+            CHECK(j.novel_crash == (k == 0 || (two && k == 1)) && j.group == r.group,
                   "%s: %s ISAs, run %u: novel %d", bk_name[bk], unlike ? "two" : "one", k,
                   j.novel_crash);
         }

@@ -3,7 +3,8 @@
 what the brain keeps (docs/fuzz-formats.md "WHO").
 
 FIRMWARE is a build whose fuzz target has the planted bugs of tests/fuzz/fuzztarget.h; HARTS
-is `one` or, for a machine of a 64-bit PowerPC hart and SPUs that parse the input, `spu`.
+is `one` or, for a machine of a 64-bit PowerPC hart and SPUs that parse the input, `spu`; with
+--cov-by hart among the OPTIONs `each`: every hart's group is its index.
 OPTIONs go to RUN. A scripted brain, over the interpreter and the JIT:
   - with OPTIONS bit 3 a crash's CRASH, and a crash's FIND of a HAVOC batch and of a STAGE,
     come right behind a WHO with their id, group, hart index, hart name and ISA; an answer, a
@@ -32,7 +33,8 @@ spec.loader.exec_module(fb)
 
 run, board, fw, harts = sys.argv[1:5]
 extra = sys.argv[5:]
-many = harts == "spu"
+each = harts == "each"
+many = harts == "spu" or each
 WHO, OPT_WHO = 22, 8
 BASE = fb.OPT_SPARSE | fb.OPT_CMP_LOG | fb.OPT_JUDGE
 SPU = (1, "spu", "spu")          # group, the start of the hart's name, the ISA
@@ -57,7 +59,7 @@ def parse_who(p):
 
 def is_who(p, ident, want):
     w = parse_who(p)
-    return (w[0] == ident and w[1] == want[0] and w[3].startswith(want[1]) and w[4] == want[2]
+    return (w[0] == ident and w[1] == (w[2] if each else want[0]) and w[3].startswith(want[1]) and w[4] == want[2]
             and w[5] and (w[2] == 0) == (want[0] == 0))
 
 
@@ -184,15 +186,18 @@ with tempfile.TemporaryDirectory(prefix="who.") as tmp:
             continue
         want = MAIN if info["reason_name"] == "ORACLE" else SPU
         g = int(info.get("group", -1))
+        if each:   # hart0, spu0, spu1 in the order placed
+            want = (int(info["hart"][3:]) + 1,) + want[1:] if want is SPU else want
         check(name and name.group(3) == (str(g) if g else None) and g == want[0]
               and info.get("hart", "").startswith(want[1]) and info.get("isa") == want[2]
               and info["sig"] == "r%s/s%s%s" % (name.group(1), name.group(2), "/g%d" % g if g else ""),
               "%s: its .info names its hart" % n, text)
         rep = subprocess.run([run, *args, "--fuzz-replay", os.path.join(where, n), fw],
                              stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
-        m = re.search(r" pc=0x([0-9a-f]+).* hart=(\S+) \((\S+)\)$", rep, re.M)
+        m = re.search(r" pc=0x([0-9a-f]+).* hart=(\S+) \((\S+)\)( group=\d+)?$", rep, re.M)
         check(m and int(m.group(1), 16) == int(name.group(2)) and m.group(3) == info["isa"]
-              and m.group(2) == info["hart"], "%s: it replays on that hart" % n, rep)
+              and m.group(2) == info["hart"]
+              and (m.group(4) or "") == (" group=%d" % g if each else ""), "%s: it replays on that hart" % n, rep)
         seen.add((info["reason"], info["status"], g))
         minimized += info["minimized"] == "yes"
     # the skills' readers of replay lines, with one of every kind
@@ -201,6 +206,7 @@ with tempfile.TemporaryDirectory(prefix="who.") as tmp:
     rep = subprocess.run([run, *args, "--fuzz-replay", seeds, fw], stdin=subprocess.DEVNULL,
                          capture_output=True, text=True).stdout
     lines = re.findall(r"replay: .*", rep)
+    crash = [l for l in lines if ": crash-" in l and "(spu)" in l]
     skills = os.path.join(here, "..", "..", "skills")
     for path in ("ember-fuzz-triage/scripts/triage.py", "ember-fuzz-triage/scripts/minimize.py"):
         s = importlib.util.spec_from_file_location("reader", os.path.join(skills, path))
@@ -208,11 +214,18 @@ with tempfile.TemporaryDirectory(prefix="who.") as tmp:
         s.loader.exec_module(reader)
         check(len(lines) == 5 and all(reader.RE_REPLAY.search(l) for l in lines),
               "%s reads the lines" % path, lines)
+        if each and crash and "minimize" in path:
+            def sig(l):
+                m = reader.RE_REPLAY.search(l)
+                return reader.signature(m.group(2), m.group(3), m.group(7) or m.group(6))
+            other = re.sub(r"group=(\d+)", lambda m: "group=%d" % (3 - int(m.group(1))), crash[0])
+            check(sig(crash[0]) != sig(other), "minimize.py holds an input to its group", crash[0])
     with open(os.path.join(tmp, "rep"), "w", encoding="utf-8") as f:
         f.write(rep)
     text = subprocess.run([sys.executable, "-B", os.path.join(skills, "ember-fuzz/scripts/replay_summary.py"),
                            os.path.join(tmp, "rep")], capture_output=True, text=True).stdout
-    check("5 inputs" in text and "not understood" not in text and ("(spu)" in text) == many,
+    check("5 inputs" in text and "not understood" not in text and ("(spu)" in text) == (many and not each)
+          and (re.search(r"group=[12]\b", text) is not None) == each,
           "replay_summary.py reads the lines", text)
     if many:
         check(len(seen) >= 3 and minimized >= 2, "the planted bugs, minimized", (seen, minimized, log[-800:]))

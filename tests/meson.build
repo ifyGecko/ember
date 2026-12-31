@@ -220,7 +220,7 @@ m_dep = cc.find_library('m', required: false)
 core_dep = declare_dependency(include_directories: core_inc, dependencies: [uam_dep, m_dep])
 # What a unit test takes besides its own file: the test cards of boards/card.c.
 unit_srcs = { 'record': ['boards/card.c'] }
-foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'fuzz',
+foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'cov_group', 'fuzz',
              'mutate', 'oracles', 'smp', 'ppc', 'ppc64', 'ppc64_mmu', 'ppc_vec', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
              'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link', 'xlate', 'bricks',
              'world', 'seal', 'clock', 'space', 'wire', 'cross_wire', 'world_snapshot', 'port',
@@ -938,6 +938,11 @@ if have_rv
   # A crash's hart on the wire and in what the brain keeps (fuzz/who-check.py): on one hart, none.
   test('who-rv32', python,
     args: [files('fuzz/who-check.py'), uam_run, 'rv32-ref', rv['fuzztarget'], 'one'],
+    suite: 'fuzz', kwargs: std)
+  # Coverage by group (--cov-by) on harts of one ISA.
+  test('cov-by-rv32', python,
+    args: [files('fuzz/cov-by-check.py'), uam_run, 'rv32-ref', rv['smptest'], 'hart0=0,hart1=0,hart2=0',
+      'smp_main', 'mem:0x80100000,max=16', '-o', 'cpus=3'],
     suite: 'fuzz', kwargs: std)
   test('uninit-rv32', sh, args: [uninit_check, uam_run, 'rv32-ref', rv['fuzztarget'], '0x80100000'],
     suite: 'fuzz', kwargs: std)
@@ -1865,6 +1870,19 @@ if have_joined
   test('who-joined', python,
     args: [files('fuzz/who-check.py'), uam_test_run, 'ppc64-spu-test', fw_joined['fuzztarget'], 'spu',
       '-o', 'spus=2', '-o', 'delay=40', '--fuzz-crash-exc', 'trap'],
+    suite: ['fuzz', 'joined'], kwargs: std)
+  # Coverage and identities by group (--cov-by): two ISAs, and each hart its own.
+  test('who-joined-by-hart', python,
+    args: [files('fuzz/who-check.py'), uam_test_run, 'ppc64-spu-test', fw_joined['fuzztarget'], 'each',
+      '-o', 'spus=2', '-o', 'delay=40', '--fuzz-crash-exc', 'trap', '--cov-by', 'hart'],
+    suite: ['fuzz', 'joined'], kwargs: std)
+  test('restore-repeat-joined-by-hart', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run,
+      fw_joined['atomic-smp'], 'sym:atomic'] + joined + ['-o', 'cpus=2', '-o', 'spus=4', '-o', 'delay=300',
+      '--cov-by', 'hart', '--fuzz-crash-exc', 'none', '--fuzz-input', 'mem:0x800000,max=4'],
+    suite: ['fuzz', 'joined'], kwargs: std)
+  test('cov-by-joined', python,
+    args: [files('fuzz/cov-by-check.py'), uam_test_run, 'ppc64-spu-test', fw_joined['fuzztarget'],
+      'hart0=0,spu0=1,spu1=1', 'fuzz_iteration', 'uart0', '-o', 'spus=2', '-o', 'delay=40'],
     suite: ['fuzz', 'joined'], kwargs: std)
   test('joined-tools', python,
     args: [files('runner/joined-check.py'), uam_test_run, uam_mon, fw_joined['jobs'], fw_joined['mailbox'],
