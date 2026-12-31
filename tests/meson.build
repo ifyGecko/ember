@@ -227,7 +227,7 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
              'instrument',
              'backends', 'name',
              'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80',
-             'cycles_6502', 'cycles_pic', 'record', 'video', 'bus_offsets', 'code_pages', 'reg_key',
+             'cycles_6502', 'cycles_pic', 'record', 'video', 'bus_offsets', 'code_pages', 'small_pages', 'reg_key',
              'slot']
   # (test_record replays the logs of older formats kept in unit/record-logs)
   exe = executable('test_' + n, ['unit/test_' + n + '.c'] + unit_srcs.get(n, []),
