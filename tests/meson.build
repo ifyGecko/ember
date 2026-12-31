@@ -324,6 +324,11 @@ test('input', executable('test_input', 'unit/test_input.c', 'boards/test_boards.
     'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', include_directories: include_directories('boards'),
     dependencies: core_dep),
   args: have_rv ? [fw_rv['kbdtest']] : [], suite: 'unit', kwargs: std)
+# The fuzz route events: (unit/test_fuzz_events.c, uam/fuzz.h; REDESIGN 26.6, stage S9): any
+# bytes as events, their ticks, one input one digest whatever ran before it, what is left
+# over, what does not fit, refusals; RV32, MIPS32, both, one asleep, a world of two.
+test('fuzz-events', executable('test_fuzz_events', 'unit/test_fuzz_events.c', dependencies: core_dep),
+  suite: 'fuzz', kwargs: std)
 # Waits (unit/test_waits.c, uam/wait.h; REDESIGN 26.6): frames; a scripted input's frame, on and
 # poll and uam_machine_run_until on RV32, MIPS32 and 6502, one hart and two, instruction and
 # cycle clocks and a timed bus, held to the ticks a run stepped one instruction at a time gives;
@@ -1288,6 +1293,11 @@ if have_rv
     args: [files('world/world-fuzz.sh'), uam_test_run, fw_rv['fuzzpair-a'], fw_rv['fuzzpair-b'],
            fw_rv['fuzztarget']],
     suite: 'world', kwargs: std)
+  # The route events: by uam-run (tests/fuzz/events-check.sh; REDESIGN 26.6, stage S9): replays,
+  # a begin snapshot, a board of two, a campaign of the brain, refusals.
+  test('fuzz-events-run', sh,
+    args: [files('fuzz/events-check.sh'), uam_test_run, fw_rv['eventtest'], fw_rv['fuzzpair-b']],
+    suite: 'fuzz', kwargs: std)
   # A gdb stub per machine (tests/world/world-gdb-check.py): pair-test and, with a MIPS
   # toolchain, rv32-mips-pair-test.
   test('world-gdb', python,
