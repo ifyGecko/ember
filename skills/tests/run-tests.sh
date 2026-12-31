@@ -281,8 +281,8 @@ if command -v mips-linux-gnu-gcc >/dev/null; then
         && grep -q 'r2=0x28\b' "$P/build/ca.log" \
         && ok "calls: a board answers the guest's system calls" \
         || { bad "calls: a board answers the guest's system calls (exit $rc)"; tail -6 "$P/build/ca.log"; }
-    (cd "$P" && rm -f build/ca.snap && IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 3 --save-snapshot build/ca.snap \
-        && IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 3 --load-snapshot build/ca.snap --state-digest) > "$P/build/cb.log" 2>&1 < /dev/null || true
+    (cd "$P" && rm -f build/ca.snap && IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 3 --save-snapshot build/ca.snap; \
+        IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 3 --load-snapshot build/ca.snap --state-digest) > "$P/build/cb.log" 2>&1 < /dev/null || true
     dg="$(grep -o 'state digest [0-9a-f]*' "$P/build/ca.log" || true)"
     [[ -n "$dg" ]] && grep -q "$dg" "$P/build/cb.log" \
         && ok "calls: a snapshot between two calls keeps the handler's state" \
