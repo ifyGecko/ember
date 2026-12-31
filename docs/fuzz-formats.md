@@ -190,7 +190,8 @@ Every integer is big-endian, and maps are raw u8 counters.
 | 20 UNINIT | ember → brain, right before the input's usual reply or FIND (only from an ember started with `--fuzz-uninit`) | u64 id, u32 kinds (bit 0 verdict, 1 detail, 2 insns, 3 path, 4 output: what differed between the input's two runs), u64 detail (the pc of the first read of a page nothing had written, else kinds in the top byte and the pc the filled run ended at), u8 verdict (the filled run's: 0 ok, 1 fault, 2 oracle, 3 hang, 4 timeout, 5 rejected, 6 guard), u64 insns (the filled run's), u16 n, then n × (u64 pc, u64 paddr) (its first reads of pages nothing had written), u32 len, data (the input) |
 | 22 WHO | ember → brain, right before the CRASH, or the FIND of a crash, it belongs to (OPTIONS bit 3; only from a machine of several harts) | u64 id (that frame's), u8 group, u8 hart (its index in the machine; 255: 255 or more), u8 name_len, name, u8 isa_len, isa (its ISA's name, as HELLO's arch); names are cut at 255 bytes; later fields, if any, are ignored |
 
-**WHO** names the hart that crashed. Harts of one ISA are a group; the fuzz target's is 0, the
+**WHO** names the hart that crashed. Harts of one ISA are a group (or as `--cov-by` says, "Coverage
+buckets" below); the fuzz target's is 0, the
 others are numbered in the order the harts were placed. A hang, a timeout, a refused input, a
 reset and another machine's stop are no one hart's: no WHO, and so group 0. A brain sets the
 option without knowing how many harts there are; an ember of one hart sends the same bytes
@@ -359,6 +360,21 @@ much for each N above (at most 4 MiB). The site model sizes the map from the sit
 then at least 4 KiB and at least `next_pow2(n)`, so every site id has its own bucket.
 No map is larger than 2 GiB. `--cov-map-size` overrides the rule (a power of two up to 1 GiB; with `--fuzz-net` the map must also fit a frame, 64 MiB). HELLO and the region
 header carry the actual size.
+
+**Groups of harts.** On a machine of several harts, those whose pcs mean the same code are a
+group: by default the harts of one ISA, with `--cov-by hart` each hart, with `--cov-by shared`
+all. Group 0, the fuzz target's, counts as above, and so does a machine of one group. For group
+*g* > 0, with `k = g × 0xD6E8FEB86659FD93` (u64):
+
+```
+block model:   cur = mix(pc ^ k) & mask
+site list:     cur = turn(cur);   prev[0] = p ? turn(p) : 0, p being what the above puts there
+               turn(v) = ((v ^ lo32(k)) * (hi32(k) | 1)) & mask       (one-to-one on the map)
+CMPS site:     of pc ^ k in place of pc
+```
+
+With `--cov-range ...,hart=` one hart alone counts, and its buckets are group 0's whatever its
+group. A bucket holds no group, so a map does not say whose it is; the `-t blocks` trace does.
 
 **Which executions count.** In `--cov-mode leapfrog`, the default for site lists, a site counts again only
 after another site has counted: a block looping on itself counts once per entry, and no
