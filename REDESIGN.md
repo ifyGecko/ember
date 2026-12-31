@@ -13925,7 +13925,7 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0 to S5 and S7 have landed (26.16); nothing else is built. The owner has taken the five
+library (26.1). S0 to S7 have landed (26.16); nothing else is built. The owner has taken the five
 decisions, and three more on what the stages brought up (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
@@ -14184,7 +14184,9 @@ controller takes the port later with one optional need and `uam_dma_move`; none 
 - **Coverage.** The pc is mixed with a constant of its group before it is hashed; group 0's is
   nothing. It is done when a block is translated, so a block costs what it cost. The same constant
   goes into site lists, boundary markers and compare sites. One map, one size, one history shape.
-  What `last_pc`, block resumes and interrupt contexts compare stays the real pc.
+  What `last_pc`, block resumes and interrupt contexts compare stays the real pc. Coverage on one hart alone
+  (`--cov-range ...,hart=`) counts its plain pcs, whatever its group. A plain run's `--cov-blocks` and
+  `--cov-sites` count by the same groups. The formula is in `docs/fuzz-formats.md`.
 - **The verdict** gains `hart` (NULL when no one hart ended it) and `group`. On a machine of several
   harts the replay line ends with them:
 
@@ -14195,7 +14197,7 @@ controller takes the port later with one optional need and `uam_dma_move`; none 
 
   A hang or a timeout has no culprit, so every hart's pc is listed. The line of an input that ran
   well, was refused, or ended by a reset or by another machine names none. On one hart every line is
-  as now.
+  as now. Where the groups are not the ISAs (`--cov-by hart`, `shared`) a crash's line ends with ` group=N` too.
 - **Crash identity** is (reason, status, group), in the campaign engine and in the brain. The
   group and not the hart: two harts of one group crashing at one pc are one bug.
 - **On the wire.** Version 2 stays. A new frame, **WHO** (type 22, ember to brain: u64 id, u8 group,
@@ -14314,6 +14316,8 @@ The lines are what the stages print, or a stage says here why not.
 | a view asked while the hart is in a state it cannot be told in (x86 in SMM) | the run stops with an error, and nothing moves | `hart0:dma-map: asked for 0x... while the hart (x86-64) is in a state its translation cannot be told in` |
 | an answer of length 0, or above the ask's | the run stops with an error, and nothing moves | `mfc0:map: main/iomap0 answered 0 bytes at 0x..., asked for 128` |
 | `--cov-by` with `--cov-range ...,hart=` | before the run (exit 2) | `--cov-by: coverage is on hart1 alone (--cov-range ...,hart=)` |
+| `--cov-by` where nothing counts | before the run (exit 2) | `--cov-by needs coverage (fuzzing, --cov-blocks or --cov-sites)` |
+| more than 256 groups, by hart | creating the harness | `257 groups, one for each hart: a fuzz peer is told a group in 8 bits, so at most 256 (group by ISA, or by shared)` |
 | `event` or `uam_input_enter` on a running threaded world | the call | `/input: input from a tool on threads is refused, as live input is (the turn runner takes it)` |
 | the same on a scripted stream while recording | the call | `/input: a script feeds it, which the log names and does not record; record with --input tool` |
 | `frame` or `frames` where the board declares none | before the run (exit 2) | `keys.txt:3: frame: machine main declares no frames (uam_machine_set_frames)` |
@@ -14441,7 +14445,7 @@ takes one ABI version or none, numbered in the order landed. No format changes i
 | **S3** The translation port | `uam/dma_map.h`, the helper, the controller's need, the table device, `spu-mfc-test -o map=1` | `test_dma_map`, `test_spu_mfc`; the transfer bar | S0 | next |
 | **S4** A hart's view | `uam_hart_offer_dma_map`; each ISA's translation at a privilege given, `uam_isa.view` | the view against the hart's own accesses, page by page | S3 | next |
 | **S5** The verdict's hart | `hart` and `group` in the result, the replay lines, identity, WHO, the brain | `test_fuzz`; one-hart bytes equal; the fuzz bar | S0 | next |
-| **S6** Coverage by group | `--cov-by`, the hash, markers, site lists, compare sites, the tools that turn a bucket into a pc | `test_fuzz`; the fuzz bar | S5 | next |
+| **S6** Coverage by group | `--cov-by`, the hash, markers, site lists, compare sites, the tools that turn a bucket into a pc | `test_cov_group`, `test_fuzz`; the fuzz bar | S5 | 113 |
 | **S7** Events from tools | the tool stream, `uam_input_enter`, `uam_input_parse`, the monitor's `event` | `test_input`, `test_record`, `monitor-check.py` | S0 | next |
 | **S8** Waits | frames, `frame`, `frames`, `on`, `poll`; `uam_machine_run_until`, the monitor's `until` | `test_input`; the cut rows of a script | S7 | next |
 | **S9** The fuzz route | `events:` | the route's digest; the fuzz suite | S7 | next |
@@ -14464,8 +14468,8 @@ time), `spu.md` ("Not modelled" and the paragraph on verdicts), `fuzzing.md`, `f
 - **`translate` at another privilege.** Checked in S4, and three ISAs' reads more than `cpu->priv`: the
   view is a function of its own on those (26.16, S4, 2). What remains is that the two can drift apart: `test_dma_view`
   holds each view to the hart's own accesses.
-- **A tool that inverts the block hash** (from a bucket to a pc) goes wrong for groups above 0. The
-  tools under `fuzz/tools` were not all read for this; S6 lists them first.
+- **A tool that inverts the block hash** (from a bucket to a pc) goes wrong for groups above 0. None of
+  ember's does: S6 read them all (26.16, S6, 6). A tool of someone's own needs the group in the formula.
 - **Old corpora of a mixed machine** keep their inputs, but their coverage is counted anew: by ISA,
   the buckets of every group but the first move.
 - **A tool that acts on a running machine** is input at a moment the host chose. It is repeatable
@@ -14545,8 +14549,11 @@ Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
 
 - No machine of two ISAs was fuzzed for this study. That their pcs share buckets follows from the
   hash. *(read)*
-- WHO has 8 bits for the group. By ISA that is plenty; by hart (S6) a machine of more than 256 harts
-  would need S6 to refuse it or to say the rest in a later field. *(read)*
+- WHO has 8 bits for the group, so by hart a machine of more than 256 harts is refused (S6). A later field of the
+  frame could say the rest, if one is ever fuzzed. *(tested)*
+- Block coverage with `--cov-ngram 1` makes the map of `--cov-ngram 2`: the pass keeps a history of one block at
+  least, where `docs/fuzz-formats.md` says N = 1 has none. Older than this step; putting either right moves
+  maps or the document, so S6 left it. *(seen)*
 - In a world whose machines nothing joins, the target can use up its budget before a peer that
   would have stopped earlier has its turn: a timeout, not `crash-peer`, unless the iteration's time
   is bounded too. *(seen)* S5 left it: it is about which machine has a turn, not about whose a verdict is.
@@ -14957,8 +14964,8 @@ unchanged).
    it. `docs/fuzz-formats.md` has the frame, `docs/fuzzing.md` the lines, names and notes.
 2. *The groups* are numbered in one function (`number_groups`, `fuzz/harness.c`), which S6 extends: the harts of the
    fuzz target's ISA are 0, those of each other ISA the next, in the order placed. An ISA is what the hart was
-   made with, so a byte order or a model makes no group of its own. `uam_fuzz_config.group_by` is not
-   there yet: an option with one value says nothing, and S6 brings it with the others.
+   made with, so a byte order or a model makes no group of its own. `uam_fuzz_config.group_by` came
+   with S6: an option with one value says nothing.
 3. *Whose a verdict is* is S0's hart. None, and group 0, for a hang, a timeout, a refused input, a reset and
    another machine's stop. The tail stands at the end of the line, behind `buckets=`. The judging calls of the
    campaign engine (`uam_fuzz_campaign_judge`, `_probe`, `_batch_judge`) take the group from their caller, as
@@ -14997,6 +15004,47 @@ unchanged).
    pair, and others) were each caught; three only after a test was added for them.
 9. *The bar.* Load below 1.2 at the start, medians of twelve runs in turn with `d7f1df1`, a fresh copy of the program for
    each, one core, executions a second over the build before: havoc 0.997, input-to-state 1.011, trim 1.000.
+
+
+**S6** (2026-12-31, ABI 113; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
+
+1. *What is built.* `uam_cov_groups` numbers a machine's harts three ways (`enum uam_group_by`);
+   `uam_coverage_set_groups` and `uam_cmp_set_groups` give an instrument's harts their groups;
+   `uam_fuzz_config.group_by`, `uam_fuzz_grouping`; `--cov-by`. The arithmetic is `uam_cov_group_pc` and
+   `uam_cov_group_ab` (`analysis/cov.c`).
+2. *The constant* is the group times an odd 64-bit number: nothing for group 0. A block's and a compare's pc is
+   XORed with it before the hash. A site's operands are chosen by whoever wrote the list, on a map that may be
+   small, so they are turned one-to-one on the map: two sites of a group never fall together because of the group. An
+   operand B of 0 stays 0, so a list that keeps no history keeps none.
+3. *Translations are not shared between harts:* each hart has a cache and passes of its own, so the group is in the
+   immediates of its blocks, with no key and nothing read at run time. Giving a hart another group drops its
+   translations; giving it the one it has does nothing. Should harts ever share a cache, the group belongs in
+   its key.
+4. *Chosen: one hart alone counts plainly.* With `--cov-range ...,hart=` there is nobody to tell apart, and the map
+   stays the one it was. Its compare sites and its crashes keep its group. `--cov-by` beside it is refused.
+5. *A begin snapshot* (`--fuzz-snapshot`) made under one grouping is not used under another: the command line is in
+   its fingerprint, so ember says so, boots and replaces it. `--cov-by isa` written out is another command line than
+   none, and boots once more too. The snapshot itself holds no group.
+6. *The tools.* None under `fuzz/tools` or the skills turns a bucket into a pc. `fuzz_frontier.py` reads a trace of
+   blocks and took every hart's pcs for one program's: `--hart NAME` now takes one's. The skills' three readers
+   of replay lines take ` group=N`, and two of them group and minimize by it.
+7. *Tests.* `test_cov_group`: two RV32 and two MIPS32 harts at the same pcs, each grouping on three backends, for
+   blocks, a site list, a site at a begin pc and compare sites, against the documented formula written out
+   again; after restores and a run cut short; groups set and taken back; 256 harts and 257. `test_fuzz`: two harts
+   at one crash pc under each grouping. `cov-by-rv32` and `cov-by-joined`: the command, its map against the
+   formula over a trace of blocks, the snapshot, the refusals, the frontier. `who-joined-by-hart`: the brain, WHO
+   and the `_gN` names. `restore-repeat-joined-by-hart`.
+8. *Gates.* `meson test` 1324 and the one expected failure (5 new); three rounds of `--suite fuzz` 201, five of `world` 45; a
+   loaded round (forty times, twelve at once) of `test_fuzz`, the recorder's, the calls', the brain's and the stage's
+   own tests, 440; every row `09db280` has identical in results and in code; the skills' tests 217; eleven
+   tests, the stage's own among them, under the address and undefined-behaviour sanitizers. `--cov-by shared` on
+   `ppc64-spu-test` makes `09db280`'s map byte for byte (three inputs, interpreter and JIT). Sixteen faults planted one at
+   a time (a group left out of the blocks, sites, markers or compares, one hart alone counted by its group, a
+   translation kept over a change of group, 257 groups taken, and others) were each caught; one, the compares'
+   translations kept, only after a test was added for it.
+9. *The bar.* Load below 1 at the start, one core, medians of twelve runs in turn, a fresh copy of the program for each,
+   executions a second over `09db280`, two sessions: havoc 1.000 and 0.997, input-to-state 0.990 and 0.998,
+   trim 1.001 and 0.991. On `ppc64-spu-test`, by ISA over `--cov-by shared`: 1.002, 1.005, 1.004.
 
 
 **S7** (2026-12-30, ABI 109; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
