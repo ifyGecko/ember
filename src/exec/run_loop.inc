@@ -187,9 +187,14 @@
             }
         }
 #if UAM_RUN_CYCLES
-        /* woken (here or by the interrupt taken): its steals as much as is left of them */
-        if (__builtin_expect(x->bt.n_steal != 0, 0) && was_waiting && !cpu->waiting
-            && uam_bus_steal_woke(x))
+        /* woken (here or by the interrupt taken): its steals as much as is left of them. One
+         * that fell due in the stalls of the entry just made (every other due was taken in
+         * 1b): on a hart without bus timing at the boundary behind the entry, this one, so
+         * that a run cut here has it at the same place; on a bus-timed hart in the
+         * instruction that follows (6). */
+        if (__builtin_expect(x->bt.n_steal != 0, 0)
+            && (was_waiting ? !cpu->waiting && uam_bus_steal_woke(x)
+                            : !x->b.bus && x->bt.steal[0].at <= cpu->cycles))
             continue;
 #endif
 
@@ -317,10 +322,14 @@
                     deadline = end;
             }
             /* a steal armed: blocks stop at the first boundary at or past its cycle, and a
-             * bus-timed hart's accesses from it on look (bus_timing.c) */
-            if (__builtin_expect(x->bt.n_steal != 0, 0) && x->bt.steal[0].at > at
-                && x->bt.steal[0].at < deadline)
-                deadline = x->bt.steal[0].at;
+             * bus-timed hart's accesses from it on look (bus_timing.c). One due by now fell
+             * due in the stalls of the interrupt's entry just made (2, on a bus-timed hart):
+             * the next instruction's accesses look, and the block stops behind it. */
+            if (__builtin_expect(x->bt.n_steal != 0, 0)) {
+                const uint64_t s = x->bt.steal[0].at > at ? x->bt.steal[0].at : at;
+                if (s < deadline)
+                    deadline = s;
+            }
             /* A hart on a cost table: no instruction ends past the run's time limit (with
              * several harts the run's, not the round's end, run.c), limit_rule; held short
              * of it, the run stops there (several harts: a pause inside the turn). */
