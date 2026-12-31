@@ -63,7 +63,8 @@
  *      is still seen at the boundary and where the accesses after it fall, pinned, and cut
  *      at every cycle (NMOS and W65C02S; every model with --long); a steal due at each cycle
  *      across an entry (IRQ, NMI, BRK, a reset, WAI woken) whose accesses stall, cut and
- *      restored; a hold for one line
+ *      restored, and across WAI's wake-up, with an entry and without, by hand, cut at every
+ *      cycle; a hold for one line
  *      holding another at that boundary (IRQ and NMI, one late), as it stands.
  * `test_bus_6502 --long` runs many more states and sequences; `--bench` reports the
  * stepped interpreter's speed against the bus-timed interpreter's; `--seed N` another
@@ -1492,6 +1493,106 @@ static void test_steal_in_entry(void)
     }
 }
 
+/* The same where the interrupt wakes the hart (REDESIGN 26.16): it wakes at the cycle the
+ * interrupt is seen at, and the steal is cut to what is left of it there, not behind the entry. The
+ * W65C02S's WAI (0 to 3), every access stalling a cycle, IRQ at cycle 10: the entry's five
+ * accesses end at 15, the handler's LDA abs reads at 18 (cycle 3 of its instruction). A steal of
+ * 2 due up to 8 is over at the wake; of one due at 9 a cycle is left, the read at 19; one due from
+ * 10 to 18, at the wake, in the entry or before the read, is taken whole, the read at 20.
+ * WAI with IRQ masked wakes without an entry and goes on behind it: LDA abs from 10, the read
+ * at 13, 14 and 15. On every executor, cut at every cycle, run on and restored on another, and
+ * stopped by a hook behind the entry and run on. */
+static uint64_t n_sk_cuts;
+
+static uint64_t sk_start(rig *g, const se_case *c, exec_id e, unsigned slot, bool masked)
+{
+    const uint64_t c0 = se_start(g, c, e, slot);
+    if (masked) {   /* I set, LDA 0x0300 and a JMP to itself behind the WAI */
+        static const uint8_t code[] = { 0xCB, 0xAD, 0x00, 0x03, 0x4C, 0x04, 0x14 };
+        load_code(g, 0x1400, code, sizeof code);
+        uint64_t p = 0;
+        uam_hart_reg_read(g->h, "p", &p);
+        CHECK(uam_hart_reg_write(g->h, "p", p | UAM_M6502_P_I) == UAM_OK, "I set");
+    }
+    return c0;
+}
+
+static uint64_t sk_read_of(rig *g, uint64_t c0, size_t want_n)
+{
+    ent log[8];
+    const size_t n = gather(g, log, 8, c0);
+    return n == want_n && !log[n - 1].w && log[n - 1].addr == 0x0300 ? log[n - 1].t : 0;
+}
+
+static uam_hook_action sk_stop(void *ctx, uam_cpu *cpu, const uam_interrupt *irq)
+{
+    (void)ctx;
+    (void)cpu;
+    (void)irq;
+    return UAM_HOOK_STOP;
+}
+
+static void test_steal_at_wake(void)
+{
+    enum { W = 40 };
+    for (unsigned masked = 0; masked < 2; masked++)
+        for (unsigned at = 0; at < 22; at++) {
+            const se_case c = { .md = MD_W65, .entry = SE_WAI, .stall = 1, .at = at, .cycles = 2 };
+            const unsigned read = masked ? 13 : 18, want = read + (at == 9 ? 1 : at >= 10 && at <= read ? 2 : 0);
+            const char *const what = masked ? "WAI woken at 10, IRQ masked" : "WAI woken at 10";
+            const size_t na = masked ? 1 : 6;
+            seq_end whole[N_EX];
+            for (int e = 0; e < N_EX; e++) {
+                rig g;
+                const uint64_t c0 = sk_start(&g, &c, (exec_id)e, 0, masked);
+                se_to(&g, c0 + W);
+                const uint64_t r = sk_read_of(&g, c0, na);
+                whole[e] = end_of(&g);
+                CHECK(r == want && g.n_irq == !masked && !uam_hart_steal_pending(g.h) && seq_same(&whole[e], &whole[0]),
+                      "%s (%c), a steal of 2 at %u: the read at %llu (want %u)", what, exec_letter[e], at, ULL(r), want);
+                rig_free(&g);
+            }
+            for (int e = 0; e < N_EX; e++) {   /* a hook that stops the run behind the entry, then on */
+                rig g;
+                const uint64_t c0 = sk_start(&g, &c, (exec_id)e, 0, masked);
+                uam_hart_add_irq_hook(g.h, sk_stop, NULL);
+                uam_machine_set_max_time(g.m, c0 + W);
+                const bool stopped = uam_machine_run(g.m, 0) == UAM_STOP_IRQ_HOOK;
+                se_to(&g, c0 + W);
+                const seq_end x = end_of(&g);
+                CHECK(stopped == !masked && seq_same(&x, &whole[0]),
+                      "%s (%c), a steal at %u, a hook stopping the run behind the entry: the same end", what,
+                      exec_letter[e], c.at);
+                rig_free(&g);
+            }
+            for (int e = 0; e < N_EX; e++)
+                for (unsigned k = 1; k < 28; k++) {
+                    const exec_id to = (exec_id)(((unsigned)e + 1 + k % (N_EX - 1)) % N_EX);
+                    rig a, b;
+                    const uint64_t c0 = sk_start(&a, &c, (exec_id)e, 0, masked);
+                    se_to(&a, c0 + k);
+                    const uint64_t stood = uam_hart_cycles(a.h) - c0;
+                    uam_snapshot *snap = NULL;
+                    CHECK(stood <= k && uam_snapshot_take(a.m, &snap) == UAM_OK, "a snapshot at the cut");
+                    se_to(&a, c0 + W);
+                    seq_end x = end_of(&a);
+                    CHECK(seq_same(&x, &whole[0]), "%s, a steal at %u, cut at %u (%c, at %llu): the uncut run's end (the "
+                          "read at %llu, want %u)", what, at, k, exec_letter[e], ULL(stood), ULL(sk_read_of(&a, c0, na)),
+                          want);
+                    rig_free(&a);
+                    se_make(&b, &c, to, 1);
+                    CHECK(snap && uam_snapshot_restore(b.m, snap) == UAM_OK, "restored");
+                    uam_snapshot_free(snap);
+                    se_to(&b, c0 + W);
+                    x = end_of(&b);
+                    CHECK(seq_same(&x, &whole[0]), "%s, a steal at %u, cut at %u on %c, restored on %c: the uncut run's end",
+                          what, at, k, exec_letter[e], exec_letter[to]);
+                    rig_free(&b);
+                    n_sk_cuts++;
+                }
+        }
+}
+
 /* A hold is for every line (REDESIGN 23.18, ruled 2026-12-25; measured, the mechanism kept):
  * a line that rises after an instruction's poll holds that instruction's boundary, and every
  * other line waits with it, also one raised in time. NOPs (two cycles, the poll at the
@@ -1882,6 +1983,7 @@ int main(int argc, char **argv)
     test_irq_entry_held();
     test_steal_in_stall();
     test_steal_in_entry();
+    test_steal_at_wake();
     test_hold_every_line();
     test_dma_sequences(seed, long_mode ? 32 : 4, long_mode ? 6000 : 2500);
     const uint64_t seqs1 = seqs_run;
@@ -1897,6 +1999,7 @@ int main(int argc, char **argv)
     printf("test_bus_6502: a steal inside a stall: %llu runs sweeping the line, %llu cut runs\n", ULL(n_sis_cases),
            ULL(n_sis_cuts));
     printf("test_bus_6502: %llu runs with a steal across an entry, %llu cut\n", ULL(n_se_runs), ULL(n_se_cuts));
+    printf("test_bus_6502: %llu cuts of a steal across the wake-up\n", ULL(n_sk_cuts));
     printf("test_bus_6502: %llu single-instruction states, %llu sample-point runs, %llu sequences (%llu "
            "writing over their code), %llu instructions and %llu interrupts in I's runs, %llu cut runs\n",
            ULL(cases_run), ULL(sample_runs), ULL(seqs_run), ULL(seq_selfmod), ULL(seq_insns), ULL(seq_irqs),
