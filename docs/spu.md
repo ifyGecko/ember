@@ -106,7 +106,9 @@ moves; a mapping changed before then counts. A 128-byte line lies in one page. A
 error as below, `UAM_SPU_MFC_NO_TRANSLATION`, with the address, whether it was a write and the
 answerer's code in `uam_spu_mfc_fault_of`: nothing of that piece has moved, a list keeps its
 place, and `uam_spu_mfc_restart` goes on once the map is mended. `spu-mfc-test -o map=1` is an
-example: a table of pages (`tests/boards/iomap.c`) that `maptest.s` mends from its interrupt.
+example: a table of pages (`tests/boards/iomap.c`) that `maptest.s` mends from its interrupt. Where the
+table is a main processor's own, that hart offers its translation (`uam_hart_offer_dma_map`). The port, both
+sides of it, is in [`dma-map.md`](dma-map.md).
 
 **Errors.** A command that Table 7-6 refuses stops both queues, and calls the port end
 `error`; `uam_spu_mfc_fault_of` has the command, `uam_spu_mfc_restart` tries it again or drops
@@ -155,9 +157,10 @@ processor, every interrupt, stop, restart and single steps. What to know for suc
   leaves the atomic commands undefined on such storage (7.8). A main processor's reservation
   ends with its turn, so `--quantum 1` lets none succeed, here as on `ppc64-ref`.
 - **Names.** pcs of different harts are in different programs: give `--break`, `--log-pc`,
-  `--fuzz-begin`, `--fuzz-crash-pc` and `--cov-range` their `hart=`. Block coverage of all harts
-  counts equal pcs in one place, and a fuzz verdict `crash-fault pc=` does not say whose pc it
-  is.
+  `--fuzz-begin`, `--fuzz-crash-pc` and `--cov-range` their `hart=`. A fuzz verdict names the hart
+  that crashed (`crash-fault pc=0xf0 ... hart=spu0 (spu)`). Block coverage keeps the pcs of the two
+  ISAs apart; SPUs that run programs of their own are kept apart by `--cov-by hart`
+  ([`fuzzing.md`](fuzzing.md), "Whose pcs are one code").
 - **gdb** gets a stub per architecture, at PORT and PORT+1; the machine runs while both clients
   let it.
 

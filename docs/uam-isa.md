@@ -891,6 +891,20 @@ re-evaluated only after an exit request (chained native code does not return to 
 otherwise), so an ISA must raise one on every change that can make an interrupt
 deliverable.
 
+**Calls** ([`calls.md`](calls.md)). An instrument may answer a call instruction in place of the software it
+would enter. Two ways lead to it, and an ISA has the one its instruction needs:
+
+- *The instruction raises an exception* (`TRAPPED`: RISC-V `ecall`, MIPS `break`, ARM `svc`, x86 `int n`). Before
+  `take_exception` the core asks `isa->call_of(cpu, exc, &call, &rest)` whether this trap is a call: its class, number
+  and the pc behind it, with nothing entered or changed. Answered, `call_answered` (optional) does what completing the instruction
+  leaves beside the pc (ARM's IT state, Xtensa's loop count). Code is lifted as without an instrument.
+- *It raises none* (x86 `syscall`, the 6502's `brk`, the Z80's `rst`): the ISA sets `lifts_calls`, and where `uam_lift_calls(lc)`
+  says someone listens its lifter puts a helper in front that calls `uam_cpu_offer_call`. True, and the helper completes the
+  instruction and returns a failure, which raises nothing here and leaves the block. False, and the instruction runs as
+  ever. Without a listener the block has no such op; placing the first one, or removing the last, discards the hart's code.
+
+An ISA with neither has no call instruction, and an instrument that answers calls is refused on its harts.
+
 ---
 
 ## 10. Common idioms
@@ -1024,7 +1038,14 @@ all are ISA-neutral and unused by ISAs that do not need them.
   An answer that holds for less than the page (a page of 1 KiB, a part of a protection
   region) says so with a `uam_xlate.page_shift` below `UAM_PAGE_SHIFT`: the JIT's data TLB
   does not keep it, and code fetched through it is dropped at any change of a mapping. The
-  accesses of an ISA that has such answers must not cross such a part.
+  accesses of an ISA that has such answers must not cross such a part. `uam_page_partial(shift)` says whether an answer
+  is one, and `uam_page_room(va, shift)` (`uam/space.h`) how many bytes from `va` on it holds for, a page at most: what code
+  that asks for a range steps by.
+  An ISA whose translation a device may ask for (`uam_hart_offer_dma_map`, [`dma-map.md`](dma-map.md)) supplies `view` and
+  `view_privs`: where a load or a store at a named privilege goes, a function apart from `translate`, since it takes of the
+  hart's state only what software sets until it changes it, and nothing an exception's entry changes. It sets no bit, fills no cache,
+  counts nothing and asks no cache of the module's own. `view_privs` gives the privilege bits the hart's model has, asked
+  at sealing. NULL: the offer is refused.
   An ISA may also supply `xlate_class`: the part of a `cpu->priv` value its answers for
   loads and stores depend on (MIPS: the mode; x86: the CPL, mode, SMM, paging and A20M;
   PowerPC and ARM: the user bit). The JIT keeps its data TLB in four sets, one per class

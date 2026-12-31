@@ -583,6 +583,13 @@ by the limit's rule; one taken at a boundary that would end past the limit
 stops the run before it; one that an access arms (or a timer fired at the
 access) is in the device's declaration.
 
+### Calls answered
+
+A call instruction a board's handler answers ([`calls.md`](calls.md)) costs its static cycles and what the handler
+charges, a steal taken at the boundary behind it: the timers due in it fire first, and the time limit is held. The
+handler sees the time behind the instruction's static cycles. On a bus-timed hart the accesses that would
+enter other software are not made, and a line the handler drives is seen an instruction later.
+
 ### Snapshots, recording, fuzzing and tools
 
 - **Snapshots** stay between instructions. A hart that holds an interrupt, a
@@ -826,6 +833,9 @@ hot path.
 | `uam_hart_set_bus_timing`, `uam_hart_bus_timing` | `hart.h` | bus timing on a hart, before sealing |
 | `uam_hart_steal`, `uam_hart_steal_pending` | `hart.h` | cycles a device takes from a hart |
 | `uam_machine_set_quantum` | `machine.h` | a round's length on several harts |
+| `uam_machine_set_frames`, `uam_machine_frame_at` | `machine.h` | what a frame is, for waits that count them ([`record.md`](record.md#frames)); before sealing |
+| `uam_machine_run_until` | `wait.h` | run until a time, a frame, a place or a condition |
+| `uam_call.cycles`, `uam_calls_config.max_cycles` | `calls.h` | what an answered call costs beside its instruction |
 | `uam_board_clock_option` | `boards.h` | `-o clock=insn\|unit` for a board |
 | `uam_lift_cycles`, `uam_cost`, `uam_cost_dyn` | `ir.h` | an ISA's cost table |
 | `uam_lift_bus`, `uam_bus_at`; `bus_timing`, `irq_sample`, `irq_held`, `steal_halts` | `ir.h`; `isa.h` | an ISA's schedule (`docs/uam-isa.md` 6.2) |
