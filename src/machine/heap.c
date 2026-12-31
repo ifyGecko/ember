@@ -556,7 +556,7 @@ static bool split(heap *h, uam_space *sp, bool phys, char *err, size_t errlen)
     }
     uam_cpu *cpu = hart ? hart->cpu : NULL;
     const bool virt = !phys && cpu->isa->translate;
-    const uint64_t cap = virt ? h->size / UAM_PAGE_SIZE + 2 : 1;
+    uint64_t cap = virt ? h->size / UAM_PAGE_SIZE + 2 : 1;
     h->pieces = calloc(cap, sizeof(*h->pieces));
     if (!h->pieces) {
         set_err(err, errlen, "out of memory");
@@ -565,9 +565,6 @@ static bool split(heap *h, uam_space *sp, bool phys, char *err, size_t errlen)
     for (uint64_t off = 0; off < h->size;) {
         uint64_t va = h->base + off, pa = va, chunk = h->size - off;
         if (virt) {
-            const uint64_t room = UAM_PAGE_SIZE - (va & (UAM_PAGE_SIZE - 1));
-            if (chunk > room)
-                chunk = room;
             uam_xlate xl = { 0 };
             if (cpu->isa->translate(cpu, va, UAM_XLATE_LOAD, &xl) != UAM_OK
                 && cpu->isa->translate(cpu, va, UAM_XLATE_DEBUG, &xl) != UAM_OK) {
@@ -578,6 +575,18 @@ static bool split(heap *h, uam_space *sp, bool phys, char *err, size_t errlen)
             if (!xl.fixed && !xl.regs_only)
                 cpu->xlate_tables = true;
             pa = xl.paddr;
+            const uint64_t room = uam_page_room(va, xl.page_shift);
+            if (chunk > room)
+                chunk = room;
+        }
+        if (h->n_pieces == cap) {   /* parts of pages are more pieces than pages */
+            piece *p = realloc(h->pieces, 2 * cap * sizeof(*p));
+            if (!p) {
+                set_err(err, errlen, "out of memory");
+                return false;
+            }
+            h->pieces = p;
+            cap *= 2;
         }
         piece *last = h->n_pieces ? &h->pieces[h->n_pieces - 1] : NULL;
         if (last && last->pa + last->len == pa)

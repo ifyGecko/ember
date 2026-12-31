@@ -779,16 +779,18 @@ static uam_status write_virt(const mem_route *r, uint64_t va, const uint8_t *dat
     uam_cpu *cpu = r->hart ? uam_hart_cpu(r->hart) : NULL;
     uam_space *sp = r->space;
     while (len) {
-        size_t chunk = UAM_PAGE_SIZE - (va & (UAM_PAGE_SIZE - 1));
-        if (chunk > len)
-            chunk = len;
         uint64_t pa = va;
+        unsigned shift = 0;
         if (cpu && cpu->isa->translate) {
             uam_xlate xl = { 0 };
             if (cpu->isa->translate(cpu, va, UAM_XLATE_STORE, &xl) != UAM_OK)
                 return UAM_ERR_XLATE;
             pa = xl.paddr;
+            shift = xl.page_shift;
         }
+        size_t chunk = (size_t)uam_page_room(va, shift);
+        if (chunk > len)
+            chunk = len;
         uam_status st = uam_space_dma_write(sp, NULL, pa, data, chunk);
         if (st != UAM_OK)
             return st;
@@ -814,8 +816,7 @@ static int arm_zone(mem_route *r, uam_machine *m, const char *name, uint64_t lo,
          * maps it otherwise, so the zone goes in as the physical range it maps to. */
         g.phys = true;
         uam_cpu *cpu = r->hart ? uam_hart_cpu(r->hart) : NULL;
-        for (uint64_t va = lo; cpu && cpu->isa->translate && va < hi;
-             va = (va | (UAM_PAGE_SIZE - 1)) + 1) {
+        for (uint64_t va = lo; cpu && cpu->isa->translate && va < hi;) {
             uam_xlate xl = { 0 };
             if (cpu->isa->translate(cpu, va, UAM_XLATE_DEBUG, &xl) != UAM_OK
                 || (va != lo && xl.paddr != g.addr + (va - lo))) {
@@ -826,6 +827,7 @@ static int arm_zone(mem_route *r, uam_machine *m, const char *name, uint64_t lo,
             }
             if (va == lo)
                 g.addr = xl.paddr;
+            va += uam_page_room(va, xl.page_shift);
         }
     }
     int id = r->zones ? uam_guard_add(r->zones, &g, err, sizeof(err)) : -1;

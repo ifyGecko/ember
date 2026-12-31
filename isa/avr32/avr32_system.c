@@ -459,13 +459,22 @@ static uam_status mpu_translate(const avr32_state *s, uint32_t va, uam_xlate_kin
         out->fault = A32_XF_PROT;
         return UAM_ERR_XLATE;
     }
+    /* Sixteenths of less than a page whose rights differ inside this page (regions are of a
+     * page at least, so the same one holds all of it). */
+    if (size < 16 * 4096u) {
+        const unsigned per = (unsigned)(4096u * 16 / size), all = (1u << per) - 1;
+        const unsigned bits = s->mpupsr[hit] >> (sub & ~(per - 1)) & all;
+        if (bits && bits != all)
+            out->page_shift = (uint8_t)(__builtin_ctzll(size) - 4);
+    }
     return UAM_OK;
 }
 
 static const uint32_t page_mask[4] = { 0x3FFu, 0xFFFu, 0xFFFFu, 0xFFFFFu };
 
-/* The entry of `tlb` that maps va, or -1; -2 for several. */
-static int tlb_match(const avr32_state *s, const avr32_tlb_entry *tlb, uint32_t va)
+/* The entry of `tlb` that maps va, or -1; -2 for several. *near is set where an entry of
+ * 1 KiB maps another part of va's 4 KiB. */
+static int tlb_match(const avr32_state *s, const avr32_tlb_entry *tlb, uint32_t va, bool *near)
 {
     bool shared = s->mmucr & (1u << 1);   /* M: shared virtual memory */
     int hit = -1;
@@ -474,8 +483,12 @@ static int tlb_match(const avr32_state *s, const avr32_tlb_entry *tlb, uint32_t 
         if (!(e->hi & (1u << 9)))
             continue;
         uint32_t m = page_mask[(e->lo >> 2) & 3];
-        if (((e->hi ^ va) & ~m & 0xFFFFFC00u) != 0)
+        const uint32_t d = e->hi ^ va;
+        if ((d & ~m & 0xFFFFFC00u) != 0) {
+            if (!(d & 0xFFFFF000u))
+                *near = true;
             continue;
+        }
         if (!shared && !(e->lo & (1u << 8)) && (e->hi & 0xFF) != (s->tlbehi & 0xFF))
             continue;
         if (hit >= 0)
@@ -487,20 +500,20 @@ static int tlb_match(const avr32_state *s, const avr32_tlb_entry *tlb, uint32_t 
 
 static uam_status mmu_paged(const avr32_state *s, uint32_t va, uam_xlate_kind kind, bool app, uam_xlate *out)
 {
-    bool ins = kind == UAM_XLATE_FETCH;
-    int i = tlb_match(s, ins ? s->itlb : s->dtlb, va);
+    bool ins = kind == UAM_XLATE_FETCH, near = false;
+    int i = tlb_match(s, ins ? s->itlb : s->dtlb, va, &near);
     if (i == -2) {
         out->fault = A32_XF_MULTI;
         return UAM_ERR_XLATE;
     }
     if (i < 0) {
-        if (kind == UAM_XLATE_DEBUG && (i = tlb_match(s, s->itlb, va)) >= 0)
+        if (kind == UAM_XLATE_DEBUG && (i = tlb_match(s, s->itlb, va, &near)) >= 0)
             goto found;   /* a debugger looks in both */
         out->fault = A32_XF_MISS;
         return UAM_ERR_XLATE;
     }
 found:;
-    const avr32_tlb_entry *e = kind == UAM_XLATE_DEBUG && tlb_match(s, s->dtlb, va) < 0 ? &s->itlb[i]
+    const avr32_tlb_entry *e = kind == UAM_XLATE_DEBUG && tlb_match(s, s->dtlb, va, &near) < 0 ? &s->itlb[i]
                              : ins ? &s->itlb[i] : &s->dtlb[i];
     unsigned ap = (e->lo >> 4) & 7;
     if (kind != UAM_XLATE_DEBUG) {
@@ -515,6 +528,8 @@ found:;
     }
     uint32_t m = page_mask[(e->lo >> 2) & 3];
     out->paddr = (e->lo & ~m & 0xFFFFFC00u) | (va & m);
+    if (m == page_mask[0] || near)
+        out->page_shift = 10;   /* the 4 KiB is not one page */
     return UAM_OK;
 }
 
@@ -845,7 +860,8 @@ static uint64_t h_tlb(void *env, uint64_t op, uint64_t b, uint64_t c, uam_status
         }
         uam_cpu_xlate_changed(cpu);
     } else {                               /* tlbs */
-        int i = tlb_match(s, t, s->tlbehi);
+        bool near = false;
+        int i = tlb_match(s, t, s->tlbehi, &near);
         s->mmucr |= 1u << 3;               /* N: not found */
         if (i >= 0) {
             s->mmucr &= ~(1u << 3);

@@ -125,8 +125,7 @@ static uam_status load_bytes_xlated(uam_bus *bus, uam_cpu *cpu, uint64_t vaddr,
         else
             uam_log(UAM_LOG_DEBUG, "loader", "load address 0x%llx has no translation: physical",
                     (unsigned long long)vaddr);
-        uint64_t page_end = (vaddr | (UAM_PAGE_SIZE - 1)) + 1;
-        size_t chunk = (size_t)(page_end - vaddr);
+        size_t chunk = (size_t)uam_page_room(vaddr, xl.page_shift);
         if (chunk > len)
             chunk = len;
         uam_status st = uam_bus_load_bytes(bus, pa, p, chunk);

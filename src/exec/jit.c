@@ -124,7 +124,8 @@ static int jit_fault(uam_jit_ctx *jc, uam_status st, uint64_t addr, uint32_t xf,
  * owned by one region and unwatched (uam_bus_page_host enforces both). A RAM page that
  * holds translated code goes into the write set tagged DTLB_CODE, with its code-line
  * mask in jc->clines: stores to it stay inline only where they miss the code. Device
- * and ROMD pages are never cached. On a hart whose caches are kept (cpu.h, dtlb_scope) the
+ * and ROMD pages are never cached, nor is an answer that holds for a part of the page only
+ * (uam_xlate.page_shift). On a hart whose caches are kept (cpu.h, dtlb_scope) the
  * answer's scope is noted beside the entry.
  */
 UAM_HOT("30_jit")
@@ -141,6 +142,8 @@ static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned s
     if (uam_execops_xlate_shift(cpu, addr, write ? UAM_XLATE_STORE : UAM_XLATE_LOAD,
                                 flags & ~UAM_ACC_ALIGNED, size, &pa, &xf, &shift, &scope) != UAM_OK)
         return;
+    if (uam_page_partial(shift))
+        return;   /* the rest of the page translates otherwise: an entry is a whole page */
     const uam_region *r = uam_bus_find(cpu->bus, pa);
     if (!r || (r->kind != UAM_REGION_RAM && !(r->kind == UAM_REGION_ROM && !write)))
         return;

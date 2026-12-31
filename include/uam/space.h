@@ -57,6 +57,19 @@
 #define UAM_PAGE_SHIFT 12u
 #define UAM_PAGE_SIZE  (UINT64_C(1) << UAM_PAGE_SHIFT)
 
+/* Does a translation of this uam_xlate.page_shift hold for less than a page? */
+static inline bool uam_page_partial(unsigned page_shift)
+{
+    return page_shift - 1u < UAM_PAGE_SHIFT - 1u;
+}
+
+/* The bytes from va to the end of what such a translation holds for, a page at most. */
+static inline uint64_t uam_page_room(uint64_t va, unsigned page_shift)
+{
+    const uint64_t size = uam_page_partial(page_shift) ? UINT64_C(1) << page_shift : UAM_PAGE_SIZE;
+    return size - (va & (size - 1));
+}
+
 typedef struct uam_space   uam_space;
 typedef struct uam_region  uam_region;
 typedef struct uam_device  uam_device;

@@ -439,6 +439,9 @@ static uam_status mcs51_translate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind
         out->paddr = (uint64_t)bank * (0x10000u - from) + (va - from);
         out->fixed = false;
     }
+    /* A window smaller than a page shares its page with the common area. */
+    if (__builtin_expect(from > 0xF000 && va >= 0xF000 && va < 0x10000, 0) && kind != UAM_XLATE_DEBUG)
+        out->page_shift = from == 0xFFFF ? 1 : (uint8_t)__builtin_ctz(0x10000u - from);
     return UAM_OK;
 }
 

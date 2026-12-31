@@ -887,7 +887,8 @@ static bool arm(rule *r, char *err, size_t errlen)
     const bool virt = !r->phys && cpu->isa->translate;
     const uam_xlate_kind kind = r->dir == UAM_WATCH_WRITE ? UAM_XLATE_STORE : UAM_XLATE_LOAD;
     r->bus = uam_space_bus(sp);
-    r->piece = calloc(virt ? r->len / UAM_PAGE_SIZE + 2 : 1, sizeof(*r->piece));
+    uint64_t cap = virt ? r->len / UAM_PAGE_SIZE + 2 : 1;
+    r->piece = calloc(cap, sizeof(*r->piece));
     if (!r->piece) {
         set_err(err, errlen, "out of memory");
         return false;
@@ -895,9 +896,6 @@ static bool arm(rule *r, char *err, size_t errlen)
     for (uint64_t off = 0; off < r->len;) {
         uint64_t va = r->addr + off, pa = va, chunk = r->len - off;
         if (virt) {
-            const uint64_t room = UAM_PAGE_SIZE - (va & (UAM_PAGE_SIZE - 1));
-            if (chunk > room)
-                chunk = room;
             uam_xlate xl = { 0 };
             if (cpu->isa->translate(cpu, va, kind, &xl) != UAM_OK
                 && cpu->isa->translate(cpu, va, UAM_XLATE_DEBUG, &xl) != UAM_OK) {
@@ -909,6 +907,19 @@ static bool arm(rule *r, char *err, size_t errlen)
             if (!xl.fixed && !xl.regs_only)
                 cpu->xlate_tables = true;
             pa = xl.paddr;
+            const uint64_t room = uam_page_room(va, xl.page_shift);
+            if (chunk > room)
+                chunk = room;
+        }
+        if (r->n_piece == cap) {   /* parts of pages are more pieces than pages */
+            piece *p = realloc(r->piece, 2 * cap * sizeof(*p));
+            if (!p) {
+                set_err(err, errlen, "out of memory");
+                disarm(r);
+                return false;
+            }
+            r->piece = p;
+            cap *= 2;
         }
         piece *last = r->n_piece ? &r->piece[r->n_piece - 1] : NULL;
         if (last && last->pa + last->len == pa)

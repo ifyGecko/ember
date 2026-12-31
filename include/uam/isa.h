@@ -110,7 +110,15 @@ typedef struct uam_xlate {
     bool     regs_only;
     /* log2 of the size of the mapping the answer came from when larger than a page
      * (UAM_PAGE_SHIFT); 0 for a page. Needed only from an ISA that calls
-     * uam_cpu_xlate_changed_page (cpu.h). */
+     * uam_cpu_xlate_changed_page (cpu.h).
+     * Less than UAM_PAGE_SHIFT (and not 0) where the answer does not hold for the whole
+     * page: log2 of a size that holds vaddr, in place, within which it does (a page of
+     * 1 KiB, a part of a region with rights of its own). Every ISA that has such answers
+     * must say so, `fixed` ones too: the JIT then caches none of them, and code fetched
+     * through one is translated anew after any change of a mapping. A page whose parts all
+     * answer alike is a page: 0 keeps it fast. The core splits an access at the end of a
+     * page only, so the loads, stores and fetches of such an ISA must not cross such a part
+     * (aligned ones do not). */
     uint8_t  page_shift;
     /* The part of the ISA's translation state this answer depends on, for a hart whose
      * caches are kept: 1..64 in the ISA's own numbering, or 0 for an answer every change

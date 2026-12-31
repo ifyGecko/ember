@@ -672,6 +672,7 @@ typedef struct lift_core {
     uam_exec *x;
     bool      mapped;     /* some code came through a non-fixed mapping */
     uint8_t   shift;      /* the largest uam_xlate.page_shift of those */
+    bool      partial;    /* some came through an answer for a part of a page */
     uint64_t  fault_addr; /* first failing fetch address */
     uam_status fault_st;  /* its status (UAM_ERR_FAULT / UAM_ERR_XLATE) */
     uint32_t  fault_xf;   /* its translation fault sub-cause */
@@ -697,6 +698,7 @@ static uam_status fetch_xlate(lift_core *lc, uint64_t addr, uint64_t *pa)
         return st;
     }
     lc->mapped |= !xl.fixed;
+    lc->partial |= uam_page_partial(xl.page_shift);
     if (!xl.fixed && xl.page_shift > lc->shift)
         lc->shift = xl.page_shift;
     *pa = xl.paddr;
@@ -737,6 +739,32 @@ static uam_status lift_fetch(uam_lift_ctx *lc, uint64_t addr, unsigned size, uin
 static uam_print_ctx print_ctx(const uam_isa *isa)
 {
     return (uam_print_ctx){ .regs = isa->regs, .n_regs = isa->n_regs, .helpers = &isa->helpers };
+}
+
+/* mark_block_code for a block fetched through answers for parts of a page: where a byte
+ * lies in its frame does not follow from its address, so each instruction is translated
+ * again, part by part. */
+static __attribute__((cold, noinline)) void mark_partial_code(uam_cpu *cpu, const uam_block *blk)
+{
+    const uint64_t state_bits = uam_isa_pc_state_bits(cpu->isa);
+    for (uint32_t i = 0; i < blk->n_insn; i++) {
+        const uam_insn *in = &blk->insn[i];
+        if (in->op != UAM_OP_IMARK || !uam_ref_is_imm(in->a))
+            continue;
+        uint64_t va = blk->imm[uam_ref_index(in->a)] & ~state_bits;
+        for (uint64_t left = in->aux; left;) {
+            uam_xlate xl = { 0 };
+            if (cpu->isa->translate(cpu, va, UAM_XLATE_FETCH, &xl) != UAM_OK) {
+                for (uint32_t k = 0; k < blk->n_pages; k++)   /* (it was fetched just now) */
+                    uam_bus_mark_code(cpu->bus, blk->page[k]);
+                return;
+            }
+            const uint64_t room = uam_page_room(va, xl.page_shift), n = left < room ? left : room;
+            uam_bus_mark_code_range(cpu->bus, xl.paddr, n);
+            va += n;
+            left -= n;
+        }
+    }
 }
 
 /* Translate the block at pc. On failure returns NULL and sets *st; a fetch
@@ -803,7 +831,10 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
     }
     blk->page_shift = core.shift;
     x->stats.ir_ops_lifted += blk->n_insn;
-    mark_block_code(cpu->bus, blk, uam_isa_pc_state_bits(cpu->isa));
+    if (__builtin_expect(core.partial, 0))
+        mark_partial_code(cpu, blk);
+    else
+        mark_block_code(cpu->bus, blk, uam_isa_pc_state_bits(cpu->isa));
     for (uint32_t i = 0; i < blk->n_pages; i++)
         blk->page_gen[i] = uam_bus_page_gen(cpu->bus, blk->page[i]);
     /* A page that just became a code page must lose its JIT data-TLB write entry before
@@ -889,9 +920,10 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
     }
     /* A fetch that failed during the lift (the block stops short of it, or raises the
      * fault itself) also depends on the current mappings, of a page it was not fetched
-     * from: such a block is not revalidated, and any change of a mapping drops it. */
+     * from: such a block is not revalidated, and any change of a mapping drops it. Nor is
+     * one fetched through a part of a page, which its pages' addresses do not tell. */
     *st = uam_tcache_insert_ex(&x->tc, blk, cpu->priv, core.mapped || core.fault_st != UAM_OK,
-                               cpu->xlate_gen, core.fault_st == UAM_OK);
+                               cpu->xlate_gen, core.fault_st == UAM_OK && !core.partial);
     if (*st != UAM_OK) {
         uam_block_free(blk);
         return NULL;
