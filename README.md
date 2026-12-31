@@ -13,6 +13,8 @@ with one module per concern.
 - [docs/world.md](docs/world.md): boards of several machines (one process, exact time, link buses, cross wires, remote windows; `uam-run`, snapshots, the monitor, gdb and fuzzing on them; on one host thread or several)
 - [docs/clock.md](docs/clock.md): clocks: the instruction clock, cycle clocks with cost tables (`-o clock=cycle|unit`), clock nodes and rate changes, and bus timing on the 6502 and the Z80 (each device access at its cycle, wait states, DMA steals)
 - [docs/record.md](docs/record.md): recording a run's live input and replaying it (`--record`, `--replay`), and the media streams: video (`--video`, the VGA presenter), audio (`--audio`) and scripted input (`--input`)
+- [docs/calls.md](docs/calls.md): a guest's system calls answered by a function of the board, in place of the guest's own software
+- [docs/dma-map.md](docs/dma-map.md): the addresses a device was given, translated by another brick or by a hart's own page tables
 - [docs/slots-buses-media.md](docs/slots-buses-media.md): devices put in and taken out while the machine runs (`--plug`), I2C and SPI buses, disks whose medium is changed (`--medium`) and how a store keeps what is written
 - [docs/spu.md](docs/spu.md): the SPU and its memory flow controller: putting one in a machine, what is modelled
 - [docs/gfx.md](docs/gfx.md): 3D drawing for device models, the capture stream (`--gfx`, `uam-gfx-replay`), showing a surface;
@@ -75,7 +77,9 @@ once, resume in milliseconds), a gdb stub, guarded and watched guest memory (`--
 `--watch`), an opt-in check for reads of memory nothing wrote (`--fuzz-uninit`), a return guard and call stacks (`--guard-returns`, `--backtrace`), a guarded heap
 a board puts behind a firmware's allocator, bring-up traces that are off until asked for (device accesses, system registers,
 interrupt lines, the register and value a polling loop waits for, stamped console lines), a persistent-mode fuzz harness, host console and network backends (tap, tun, UDP,
-pcap; a virtio-net device model), a 3D drawing library for device models that gives the same
+pcap; a virtio-net device model), keys and pointer events from a script that can wait for what the guest does, or from a tool
+(`--input`, `docs/record.md`), a guest's system calls answered by a board (`docs/calls.md`), a device's addresses translated
+by a hart's own tables (`docs/dma-map.md`), a 3D drawing library for device models that gives the same
 pixels on every host (`docs/gfx.md`), whose calls can leave a run as a stream (`--gfx`) that
 `uam-gfx-view` draws with the host's GPU (`docs/gfx-view.md`), links that connect emulations over any channel with free, loose or exact timing (`docs/link.md`), boards of several machines in one process in exact time, on one host thread or, with the threaded runner, on several with the same result (`docs/world.md`, `docs/threads.md`), and a library build for out-of-tree boards. C11, no
 dependencies beyond libc.
@@ -422,7 +426,8 @@ many blocks were entered by chaining.
 list and no static analysis: N-gram edges (`--cov-ngram N`, `--cov-rotate`), a block ember had
 to split counting once, a block resumed after a timer counting not at all, and interrupt
 handlers kept apart from the code they interrupt (`--cov-irq`), so the map follows the code's
-path only; `--cov-range SYM` keeps an RTOS's other tasks out. `--cov-blocks` asks for the same
+path only; `--cov-range SYM` keeps an RTOS's other tasks out, and harts of unlike ISAs count apart
+(`--cov-by hart`: every hart; `--cov-by shared`: none). `--cov-blocks` asks for the same
 on a plain run, and `--cov-out FILE` writes the raw map when the run stops. The interpreter and
 the JIT produce byte-identical maps, and the guest runs exactly as without coverage. Overhead on a
 synthetic worst case (a MIPS loop of 2-7 instruction blocks, 3e8 instructions): JIT 0.145 s
@@ -430,13 +435,13 @@ to 0.190 s (+31%), interpreter 2.93 s to 3.05 s (+4%). Real firmware has longer 
 
 `--fuzz-begin PC` turns the runner into a persistent-mode fuzz harness: it boots to PC,
 snapshots there and runs every input from the snapshot, delivered through `--fuzz-input`
-(`mem:ADDR`, `mmio`, or a board input such as `uart0`), and classifies each run as ok, crash
+(`mem:ADDR`, `mmio`, `events:/input` for keys and pointer events, or a board input such as `uart0`), and classifies each run as ok, crash
 (an exception, a `--fuzz-crash-pc`, a reset, a touched redzone or guard), hang or timeout, or
 rejected when the route refuses an input. The `mem:` route can put read and/or write redzones
 in front of its buffer and past the input in it (`before=N`, `after`). On a machine of
 several harts, `--fuzz-begin PC,hart=NAME` fuzzes that hart (its arrivals alone are the
 boundaries, and the input is written through it); the crash pcs, the route and
-`--cov-range` take `hart=` (the route `space=` too). `--fuzz-replay
+`--cov-range` take `hart=` (the route `space=` too), and a crash's line names the hart that crashed. `--fuzz-replay
 FILE|DIR` runs saved inputs once each and exits with the most severe verdict of any input
 (20/21/25 crash, else 22 hang, else 23 timeout, else 26 an input that depended on memory nothing
 wrote (`--fuzz-uninit`, below), else 24 rejected, else 0). See [`docs/fuzzing.md`](docs/fuzzing.md).
@@ -518,7 +523,7 @@ ones a bring-up step needs, all on stderr:
 | kind | what it shows | for |
 |---|---|---|
 | `exc` | exceptions (`exc: kind=2 (load-fault) pc=.. cause=.. tval=.. icount=N`), interrupts taken (handler, the pc they came from, the pending lines), resets; at the stop, the exceptions counted by kind, cause and pc, and the interrupt handlers entered | where control went; an exception storm in one line |
-| `call` | every call instruction (a system call, a breakpoint, a conditional trap that fired) and what became of it: `call: system number=0 pc=0x80000012 answered by sys0 icount=5`, or `declined` by every instrument asked, or `not offered`: there is none for it (`uam/calls.h`). An answered call is no exception, so `exc` does not show it; not in `all` | a board that answers its guest's calls: which number is missing |
+| `call` | every call instruction (a system call, a breakpoint, a conditional trap that fired) and what became of it: `call: system number=0 pc=0x80000012 answered by sys0 icount=5`, or `declined` by every instrument asked, or `not offered`: there is none for it (`docs/calls.md`). An answered call is no exception, so `exc` does not show it; not in `all` | a board that answers its guest's calls: which number is missing |
 | `blocks`, `ir` | every block executed; the IR of each translated block | control flow, the lifter |
 | `mmio` | every access a device serves (MMIO, a ROM device in device mode, an unmapped address, x86 ports): `mmio: r 1 0x10000005 uart0+0x5 = 0x60 reg=LSR pc=0x8000025e icount=141` (with ` reg=NAME` after the value for a device that names its registers); at the stop, one line per register: `mmio:   0x10000005 uart0+0x5: 324 reads (always 0x60), 0 writes, first pc=0x8000025e reg=LSR` | the register protocol a driver speaks: what to model, in which order, with which values |
 | `mmio-summary` | only that per-register summary | the register map a firmware uses, on a long boot; the register a stalled run polls (the most accessed one, reads that always return the same value) |
@@ -597,7 +602,8 @@ build/uam-run --console pty fw.elf            # console on a pseudo-terminal (al
 build/uam-run --console 'string:ls\n,after=# ' fw.elf  # type "ls" once the shell's prompt is printed
 build/uam-run --uart-input 'ls\n' fw.elf      # shorthand for --console 'string:ls\n'
 build/uam-run --input keys.txt fw.elf         # keys and pointer events from a script, to the
-                                              # board's input controller (an 8042, ...)
+                                              # board's input controller (an 8042, ...); --input tool:
+                                              # from the monitor's `event` (docs/record.md)
 build/uam-run --video file:frame- fw.elf      # the board's display (a VGA presenter) to a PPM a
                                               # frame; --audio wav:out.wav its sound (docs/record.md)
 build/uam-run --record s.log fw.elf           # record the console typed (live input) to s.log, then
@@ -749,14 +755,16 @@ until the machine's time from power-on (TIME in ticks, or N with `ns`, `us`, `ms
 `down KEY...`, `up KEY...` and `press KEY...` press and release keys by ember's names (`a`, `0`,
 `enter`, `left-shift`, `f1`, `kp-7`, ... in `uam/input.h`); `type TEXT` types text as a US
 keyboard does, shift included; `button N down|up`, `click N...`, `move DX DY`, `wheel D` and
-`axis N VALUE` are the pointer's; `device N` sends what follows to the board's input device N.
+`axis N VALUE` are the pointer's; `frame N` and `wait N frames` wait for the board's frames,
+`on WHERE` until the guest reaches a pc or touches memory (`on write=flag,if value==1,count=2`) and `poll TIME COND`
+until a condition holds; `device N` sends what follows to the board's input device N.
 Event lines in a row enter together. The events go to the world's input stream `/input`, which a
 board's input controller takes (an 8042 makes scan codes and mouse reports of them); a board
 with none is refused. The script begins when the run starts, is deterministic (a snapshot keeps
 its place; `--record` names it in the log by its digest instead of recording it) and is taken
-with fuzzing as a console script is (no board of several machines in the tree has a device to
-take it, so `--threads` has none to run it on). `--input tool` opens the stream for the monitor's
-`event "press enter"` instead of a script. The guide is [`docs/record.md`](docs/record.md).
+with fuzzing as a console script is, on a board of several machines and with `--threads` too.
+`--input tool` opens the stream for the monitor's `event "press enter"` instead of a script, and the
+monitor's `until frame 3` runs to such a wait. The guide is [`docs/record.md`](docs/record.md).
 
 The console and each `--nic` port are backends: bricks of the world rather than of the machine,
 named `/console` and `/PORT` (a board's disks `/KEY`, whose image files are not changed unless
@@ -1356,7 +1364,8 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
 tests/boards/      the test boards ("What belongs where"), run by build/tests/uam-test-run:
                    x86_64-test, rv32-test, rv32-mips-test, rv32-domain-test, pair-test and
                    rv32-mips-pair-test, rv32-gfx-test (a 3D device), spu-mfc-test and
-                   ppc64-spu-test, mostly reference boards plus what only the tests use
+                   ppc64-spu-test, arm-view-test and mips-view-test (devices behind a hart's
+                   translation), 6502-test and z80-test (calls answered), mostly reference boards plus what only the tests use
                    (storage, VGA, printer, virtio-net, a device on a link port, a guarded heap's
                    hooks, harts of two ISAs, reset domains, two machines)
 tests/firmware/    bare-metal RV32 self-test, network-test, multiprocessor, fuzz-target and
@@ -1406,8 +1415,8 @@ tests/gdb/         gdb-check.py: the gdb stub over the remote protocol
 tests/monitor/     monitor-check.py and its companions: the monitor's commands, names and reset domains
 tests/mixed/       an RV32 and a big-endian MIPS32 hart in one machine (rv32-mips-test)
 tests/headers/     what the installed headers show a board outside the core
-tests/guide-check.sh  builds and runs the examples of docs/slots-buses-media.md, compares their
-                   output with the text's
+tests/guide-check.sh  builds and runs the programs of docs/slots-buses-media.md, calls.md,
+                   dma-map.md and record.md, compares their output with the text's
 tests/runner/      runner-check.sh: --log-pc, --dump-mem, --trace-after, --guard/--watch;
                    trace-check.sh: --trace exc/mmio/mmio-summary/sysreg/irq/console/dma,
                    --history, --trace-file, --log-pc registers, --unknown-mmio stop, --log-stamp;
