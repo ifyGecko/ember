@@ -61,7 +61,9 @@
  *      irq-entry-past), cut at every cycle and run on, on every executor and model; a
  *      steal inside a stall (LDA, INC and STA abs from a stalling device): where the line
  *      is still seen at the boundary and where the accesses after it fall, pinned, and cut
- *      at every cycle (NMOS and W65C02S; every model with --long); a hold for one line
+ *      at every cycle (NMOS and W65C02S; every model with --long); a steal due at each cycle
+ *      across an entry (IRQ, NMI, BRK, a reset, WAI woken) whose accesses stall, cut and
+ *      restored; a hold for one line
  *      holding another at that boundary (IRQ and NMI, one late), as it stands.
  * `test_bus_6502 --long` runs many more states and sequences; `--bench` reports the
  * stepped interpreter's speed against the bus-timed interpreter's; `--seed N` another
@@ -1338,6 +1340,158 @@ static void test_steal_in_stall(void)
                 }
 }
 
+/* A steal due inside an entry (REDESIGN 26.16, S2, 8). An interrupt's accesses are no
+ * instruction's, and none looks for a steal: one that falls due in them (the stack and the
+ * vectors stalling) is taken in the handler's first instruction, at its first access of a kind
+ * the model halts on or, if it makes none, at its end. A NOP at 0x1400 (or BRK, or the W65C02S's
+ * WAI), the line raised at the start (WAI: at cycle 10) for IRQ, NMI or a reset, a steal of 2 or
+ * 3 due at every cycle across the first instruction, the entry and the handler, whose first
+ * instruction reads, writes, pushes, reads and writes back or makes no access (then a JMP to
+ * itself): every executor ends as the stepped interpreter's reference (cycles, count, state
+ * digest, every device access and its cycle), and a run cut at a time limit, run on or
+ * restored on another executor, as the run that was not cut. (The 6502's interrupt entry sets I,
+ * which requests an exit, and accesses look under one: it was right before the run loop was.)
+ * By hand, IRQ, every access
+ * stalling a cycle, a handler that begins with LDA abs: the entry, whose cost is its five
+ * stalls, from cycle 2 to 7, the read at 10 (cycle 3 of its instruction), and at 12 with a
+ * steal of 2 due at any cycle from 0 to 10. */
+enum { SE_IRQ, SE_NMI, SE_BRK, SE_RESET, SE_WAI, N_SE };
+enum { SE_W = 56, SE_K = 36 };
+static uint64_t n_se_runs, n_se_cuts;
+
+typedef struct se_case {
+    model_id md;
+    int      entry;
+    unsigned handler, stall, at, cycles;
+} se_case;
+
+static const struct { uint8_t code[10], n; } se_handler[] = {   /* (then JMP to itself) */
+    { { 0xAD, 0x00, 0x03 }, 3 },                     /* LDA 0x0300 */
+    { { 0x8D, 0x00, 0x03, 0xAD, 0x00, 0x03 }, 6 },   /* STA 0x0300; LDA 0x0300 */
+    { { 0x48, 0xAD, 0x00, 0x03 }, 4 },               /* PHA; LDA 0x0300 */
+    { { 0xEE, 0x00, 0x03 }, 3 },                     /* INC 0x0300 */
+    { { 0xEA, 0xEA, 0xAD, 0x00, 0x03 }, 5 },         /* NOP; NOP; LDA 0x0300 */
+};
+
+static void se_make(rig *g, const se_case *c, exec_id e, unsigned slot)
+{
+    g_stall = c->stall;
+    g_nmi = c->entry == SE_NMI;
+    g_reset = c->entry == SE_RESET;
+    rig_make(g, c->md, e, slot);
+    g_stall = 0;
+    g_nmi = g_reset = false;
+}
+
+static uint64_t se_start(rig *g, const se_case *c, exec_id e, unsigned slot)
+{
+    se_make(g, c, e, slot);
+    const state s = { .a = 0x12, .s = 0xF0, .p = 0x20, .pc = 0x1400,
+                      .code = { c->entry == SE_BRK ? 0x00 : c->entry == SE_WAI ? 0xCB : 0xEA, 0xEA, 0xEA } };
+    set_state(g, &s);
+    uint8_t *v = test_busram_bytes(g->hi) + 0xFFFA - 0x2000;   /* the three vectors: the handler */
+    for (unsigned i = 0; i < 6; i += 2) {
+        v[i] = HANDLER & 0xFF;
+        v[i + 1] = HANDLER >> 8;
+    }
+    uint8_t h[13];
+    const unsigned n = se_handler[c->handler].n;
+    memcpy(h, se_handler[c->handler].code, n);
+    h[n] = 0x4C;
+    h[n + 1] = (uint8_t)((HANDLER & 0xFF) + n);
+    h[n + 2] = HANDLER >> 8;
+    load_code(g, HANDLER, h, n + 3);
+    g->n_irq = 0;   /* (set_state's reset not counted) */
+    const uint64_t c0 = uam_hart_cycles(g->h);
+    if (c->entry != SE_BRK)
+        test_busram_raise_at(c->entry == SE_NMI || c->entry == SE_RESET ? g->hi : g->lo, c0 + (c->entry == SE_WAI ? 10 : 0));
+    CHECK(uam_hart_steal(g->h, c0 + c->at, c->cycles) == UAM_OK, "the steal");
+    return c0;
+}
+
+static void se_to(rig *g, uint64_t t)
+{
+    uam_machine_set_max_time(g->m, t);
+    uam_machine_run(g->m, 0);
+}
+
+static void test_steal_in_entry(void)
+{
+    static const char *const ename[N_SE] = { "IRQ", "NMI", "BRK", "a reset", "WAI, IRQ" };
+    se_case c;
+    for (unsigned at = 0; at <= 11; at++)   /* (11: past the read) */
+        for (int e = 0; e < N_EX; e++) {
+            c = (se_case){ .entry = SE_IRQ, .stall = 1, .at = at, .cycles = 2 };
+            rig g;
+            const uint64_t c0 = se_start(&g, &c, (exec_id)e, 0);
+            se_to(&g, c0 + SE_W);
+            ent log[8];
+            const size_t n = gather(&g, log, 8, c0);
+            CHECK(n == 6 && !log[5].w && log[5].addr == 0x0300 && log[5].t == (at < 11 ? 12 : 10),
+                  "IRQ (%c), a steal of 2 at %u: the handler's read at %llu (want %u)", exec_letter[e], at,
+                  ULL(n == 6 ? log[5].t : 0), at < 11 ? 12 : 10);
+            rig_free(&g);
+        }
+    /* (short: the NMOS and the W65C02S, stalls of 1 and 2, a cut in every eleven) */
+    const unsigned step = long_mode_g ? 1 : 11;
+    for (unsigned v = 0; v < N_MODELS * N_SE * UAM_ARRAY_LEN(se_handler) * 3 * SE_K; v++) {
+        unsigned w = v;
+        c = (se_case){ .at = w % SE_K };
+        c.cycles = 2 + c.at % 2;
+        c.stall = (w /= SE_K) % 3;
+        c.handler = (w /= 3) % UAM_ARRAY_LEN(se_handler);
+        c.entry = (int)((w /= UAM_ARRAY_LEN(se_handler)) % N_SE);
+        c.md = (model_id)(w / N_SE);
+        if ((c.entry == SE_WAI && c.md != MD_W65)
+            || (!long_mode_g && ((c.md != MD_NMOS && c.md != MD_W65) || !c.stall)))
+            continue;
+        char what[128];
+        snprintf(what, sizeof what, "%s on %s, handler %u, stalls of %u, a steal of %u at %u", ename[c.entry],
+                 model_name[c.md], c.handler, c.stall, c.cycles, c.at);
+        seq_end whole[N_EX];
+        for (int e = 0; e < N_EX; e++) {
+            rig g;
+            const uint64_t c0 = se_start(&g, &c, (exec_id)e, 0);
+            se_to(&g, c0 + SE_W);
+            whole[e] = end_of(&g);
+            CHECK(diffs_ok(&g, -1, ename[c.entry]) && g.n_irq == (c.entry != SE_BRK),
+                  "%s (%c): the entry made (%llu), every disagreement accepted", what, exec_letter[e], ULL(g.n_irq));
+            rig_free(&g);
+            n_se_runs++;
+        }
+        for (int e = 0; e < N_EX; e++)
+            CHECK(seq_same(&whole[e], &whole[EX_R]), "%s: %c ends as the stepped reference (cycles %llu/%llu)", what,
+                  exec_letter[e], ULL(whole[e].cycles), ULL(whole[EX_R].cycles));
+        for (unsigned k = 1 + (step > 1 ? v % step : 0); k < SE_W; k += step) {
+            const exec_id from = (exec_id)((k + c.at) % N_EX), to = (exec_id)((k / 5 + c.handler) % N_EX);
+            rig a, b;
+            const uint64_t c0 = se_start(&a, &c, from, 0);
+            se_to(&a, c0 + k);
+            const uint64_t stood = uam_hart_cycles(a.h) - c0;
+            uam_snapshot *snap = NULL;
+            CHECK(stood <= k && uam_snapshot_take(a.m, &snap) == UAM_OK, "%s: a snapshot at the cut", what);
+            se_to(&a, c0 + SE_W);
+            seq_end x = end_of(&a);
+            CHECK(seq_same(&x, &whole[EX_R]), "%s, cut at %u (%c, at %llu): the uncut run's end (cycles %llu/%llu)",
+                  what, k, exec_letter[from], ULL(stood), ULL(x.cycles), ULL(whole[EX_R].cycles));
+            rig_free(&a);
+            /* (a reset is not restored: the device's restore drives its line, still high, into a
+             * fresh machine's reset input, which asks for the reset again) */
+            if (c.entry != SE_RESET) {
+                se_make(&b, &c, to, 1);
+                CHECK(snap && uam_snapshot_restore(b.m, snap) == UAM_OK, "%s: restored", what);
+                se_to(&b, c0 + SE_W);
+                x = end_of(&b);
+                CHECK(seq_same(&x, &whole[EX_R]), "%s, cut at %u on %c, restored on %c: the uncut run's end", what, k,
+                      exec_letter[from], exec_letter[to]);
+                rig_free(&b);
+            }
+            uam_snapshot_free(snap);
+            n_se_cuts++;
+        }
+    }
+}
+
 /* A hold is for every line (REDESIGN 23.18, ruled 2026-12-25; measured, the mechanism kept):
  * a line that rises after an instruction's poll holds that instruction's boundary, and every
  * other line waits with it, also one raised in time. NOPs (two cycles, the poll at the
@@ -1727,6 +1881,7 @@ int main(int argc, char **argv)
     test_steal_kinds();
     test_irq_entry_held();
     test_steal_in_stall();
+    test_steal_in_entry();
     test_hold_every_line();
     test_dma_sequences(seed, long_mode ? 32 : 4, long_mode ? 6000 : 2500);
     const uint64_t seqs1 = seqs_run;
@@ -1741,6 +1896,7 @@ int main(int argc, char **argv)
            ULL(t5_cases), ULL(t5_samples), ULL(seqs1 - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
     printf("test_bus_6502: a steal inside a stall: %llu runs sweeping the line, %llu cut runs\n", ULL(n_sis_cases),
            ULL(n_sis_cuts));
+    printf("test_bus_6502: %llu runs with a steal across an entry, %llu cut\n", ULL(n_se_runs), ULL(n_se_cuts));
     printf("test_bus_6502: %llu single-instruction states, %llu sample-point runs, %llu sequences (%llu "
            "writing over their code), %llu instructions and %llu interrupts in I's runs, %llu cut runs\n",
            ULL(cases_run), ULL(sample_runs), ULL(seqs_run), ULL(seq_selfmod), ULL(seq_insns), ULL(seq_irqs),

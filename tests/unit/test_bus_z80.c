@@ -40,7 +40,8 @@
  *      stalling a T-state (a device's WAIT), with a steal of 2 or 3 T-states armed at each
  *      T-state of the instruction (uam_hart_steal: a bus request), the sample point with
  *      both; by hand, where a steal lands (each cut at every limit); sequences with the
- *      DMA, cut and restored; a hold for one line holding another at that boundary (/INT
+ *      DMA, cut and restored; a steal due at each T-state across an interrupt's entry whose
+ *      accesses stall, cut and restored; a hold for one line holding another at that boundary (/INT
  *      and /NMI, one late), as it stands.
  *   5. Probes: an instruction of each machine-cycle pattern against T-states derived by
  *      hand from the manual (the reasoning beside each), on I and J with the brick, and on
@@ -1504,6 +1505,137 @@ static void test_irq_entry_world(void)
             }
 }
 
+/* A steal due inside an interrupt's entry (REDESIGN 26.16, S2, 8). An entry's accesses are the
+ * interrupt's, not an instruction's, and none looks for a steal: one that falls due in them (the
+ * stack stalling) is taken in the handler's first instruction, at its first access or, if it
+ * makes none, at its end. NOPs at 0x0400, the line raised at the start (HALT: at T-state 10),
+ * a steal of 2 or 3 due at every T-state across the first instruction, the entry and the
+ * handler, whose first instruction reads, writes, pushes or makes no access (then a JR to
+ * itself): every executor ends as the stepped interpreter's reference (cycles, count, state
+ * digest, every device access and its T-state), and a run cut at a time limit, run on or
+ * restored on another executor, as the run that was not cut. On I and J
+ * without the brick too, where it is taken at the boundary behind the entry. By
+ * hand, IM 1, every access waiting a T-state, a handler that begins with LD A,(HL): the entry,
+ * whose cost is its two stalls, from T-state 4 to 6, the read at 12 (T-state 6 of its
+ * instruction), and at 14 with a steal of 2 due at any T-state from 0 to 12. */
+enum { SE_IM0, SE_IM1, SE_IM2, SE_NMI, SE_HALT, N_SE };
+enum { SE_W = 64, SE_K = 44 };
+static uint64_t n_se_runs, n_se_cuts;
+
+typedef struct se_case {
+    model_id md;
+    int      entry;
+    unsigned handler, stall, at, cycles;
+    bool     nobus;   /* without the brick (I and J) */
+} se_case;
+
+static const struct { uint8_t code[6], n; } se_handler[] = {
+    { { 0x7E, 0x18, 0xFE }, 3 },                     /* LD A,(HL); JR $ */
+    { { 0x77, 0x7E, 0x18, 0xFE }, 4 },               /* LD (HL),A; LD A,(HL); JR $ */
+    { { 0xF5, 0xF1, 0x18, 0xFE }, 4 },               /* PUSH AF; POP AF; JR $ */
+    { { 0x00, 0x00, 0x7E, 0x18, 0xFE }, 5 },         /* NOP; NOP; LD A,(HL); JR $ */
+};
+
+static uint64_t se_start(rig *g, const se_case *c, exec_id e, unsigned slot)
+{
+    g_stall = c->stall;
+    rig_make_bus(g, c->md, e, slot, !c->nobus);
+    g_stall = 0;
+    state s = { .af = 0x1200, .hl = 0x3100, .sp = 0xC000, .pc = 0x0400, .i = IM2_I, .iff = true,
+                .im = (uint8_t)(c->entry == SE_IM0 ? 0 : c->entry == SE_IM2 ? 2 : 1) };
+    if (c->entry == SE_HALT)
+        s.code[0] = 0x76;
+    set_state(g, &s);
+    memcpy(code_image + (c->entry == SE_NMI ? NMI_AT : INT_AT), se_handler[c->handler].code, se_handler[c->handler].n);
+    load_image(g);
+    const uint64_t c0 = uam_hart_cycles(g->h);
+    test_busram_raise_at(c->entry == SE_NMI ? g->io : g->lo, c0 + (c->entry == SE_HALT ? 10 : 0));
+    CHECK(uam_hart_steal(g->h, c0 + c->at, c->cycles) == UAM_OK, "the steal");
+    return c0;
+}
+
+static void se_to(rig *g, uint64_t t)
+{
+    uam_machine_set_max_time(g->m, t);
+    uam_machine_run(g->m, 0);
+}
+
+static void test_steal_in_entry(void)
+{
+    static const char *const ename[N_SE] = { "IM 0", "IM 1", "IM 2", "/NMI", "HALT, IM 1" };
+    se_case c;
+    for (unsigned at = 0; at <= 13; at++)   /* (13: past the read) */
+        for (int e = 0; e < N_EX; e++) {
+            c = (se_case){ .entry = SE_IM1, .stall = 1, .at = at, .cycles = 2 };
+            rig g;
+            const uint64_t c0 = se_start(&g, &c, (exec_id)e, 0);
+            se_to(&g, c0 + SE_W);
+            ent log[8];
+            const size_t n = gather(&g, log, 8, c0);
+            CHECK(n == 3 && !log[2].w && log[2].addr == 0x3100 && log[2].t == (at < 13 ? 14 : 12),
+                  "IM 1 (%c), a steal of 2 at %u: the handler's read at %llu (want %u)", exec_letter[e], at,
+                  ULL(n == 3 ? log[2].t : 0), at < 13 ? 14 : 12);
+            rig_free(&g);
+        }
+    /* (short: each entry on one model, stalls of 1 and 2, a cut in every eleven) */
+    const unsigned step = long_mode_g ? 1 : 11;
+    for (unsigned v = 0; v < 2 * N_MODELS * N_SE * UAM_ARRAY_LEN(se_handler) * 3 * SE_K; v++) {
+        unsigned w = v;
+        c = (se_case){ .at = w % SE_K };
+        c.cycles = 2 + c.at % 2;
+        c.stall = (w /= SE_K) % 3;
+        c.handler = (w /= 3) % UAM_ARRAY_LEN(se_handler);
+        c.entry = (int)((w /= UAM_ARRAY_LEN(se_handler)) % N_SE);
+        c.md = (model_id)((w /= N_SE) % N_MODELS);
+        c.nobus = w / N_MODELS;
+        if (!long_mode_g && (c.md != (model_id)(c.entry % N_MODELS) || !c.stall))
+            continue;
+        const int n_ex = c.nobus ? EX_J + 1 : N_EX, ref = c.nobus ? EX_I : EX_R;
+        char what[128];
+        snprintf(what, sizeof what, "%s on %s%s, handler %u, stalls of %u, a steal of %u at %u", ename[c.entry],
+                 model_name[c.md], c.nobus ? " without the brick" : "", c.handler, c.stall, c.cycles, c.at);
+        seq_end whole[N_EX];
+        for (int e = 0; e < n_ex; e++) {
+            rig g;
+            const uint64_t c0 = se_start(&g, &c, (exec_id)e, 0);
+            se_to(&g, c0 + SE_W);
+            whole[e] = end_of(&g);
+            CHECK(!g.n_diff && g.n_irq == 1, "%s (%c): the interrupt taken (%llu), no disagreement (%u)", what,
+                  exec_letter[e], ULL(g.n_irq), g.n_diff);
+            rig_free(&g);
+            n_se_runs++;
+        }
+        for (int e = 0; e < n_ex; e++)
+            CHECK(seq_same(&whole[e], &whole[ref]), "%s: %c ends as %c (T-states %llu/%llu)", what, exec_letter[e],
+                  exec_letter[ref], ULL(whole[e].cycles), ULL(whole[ref].cycles));
+        for (unsigned k = 1 + (step > 1 ? v % step : 0); k < SE_W; k += step) {
+            const exec_id from = (exec_id)((k + c.at) % (unsigned)n_ex), to = (exec_id)((k / 5 + c.handler) % (unsigned)n_ex);
+            rig a, b;
+            const uint64_t c0 = se_start(&a, &c, from, 0);
+            se_to(&a, c0 + k);
+            const uint64_t stood = uam_hart_cycles(a.h) - c0;
+            uam_snapshot *snap = NULL;
+            CHECK(stood <= k && uam_snapshot_take(a.m, &snap) == UAM_OK, "%s: a snapshot at the cut", what);
+            se_to(&a, c0 + SE_W);
+            seq_end x = end_of(&a);
+            CHECK(seq_same(&x, &whole[ref]), "%s, cut at %u (%c, at %llu): the uncut run's end (T-states %llu/%llu)",
+                  what, k, exec_letter[from], ULL(stood), ULL(x.cycles), ULL(whole[ref].cycles));
+            rig_free(&a);
+            g_stall = c.stall;
+            rig_make_bus(&b, c.md, to, 1, !c.nobus);
+            g_stall = 0;
+            CHECK(snap && uam_snapshot_restore(b.m, snap) == UAM_OK, "%s: restored", what);
+            uam_snapshot_free(snap);
+            se_to(&b, c0 + SE_W);
+            x = end_of(&b);
+            CHECK(seq_same(&x, &whole[ref]), "%s, cut at %u on %c, restored on %c: the uncut run's end", what, k,
+                  exec_letter[from], exec_letter[to]);
+            rig_free(&b);
+            n_se_cuts++;
+        }
+    }
+}
+
 static void test_dma_sequences(uint64_t seed, unsigned per_model, uint64_t run_cycles)
 {
     g_dma = true;
@@ -1868,9 +2000,8 @@ static void test_answered_call(void)
                               "%llu, SP %04llx, pc %04llx, R %02llx", v, model_name[md], exec_letter[e], c, charge,
                               ULL(o.cycles), o.n, ULL(o.n ? o.log[0].t : 0), ULL(sp), ULL(uam_hart_pc(r[e].h)), ULL(rr));
                     }
-                    /* (a steal due inside the interrupt's entry behind it is another matter:
-                     * REDESIGN 26.16, S2) */
-                    for (unsigned k = 0; k <= n + charge; k += c && !long_mode_g ? 3 : 1) {
+                    /* (to past the entry of the interrupt behind it: test_steal_in_entry) */
+                    for (unsigned k = 0; k <= n + charge + 4; k += c && !long_mode_g ? 3 : 1) {
                         case_steal_n = 2 + k % 2;
                         case_steal_k = k;
                         run_case(r, &s, (model_id)md);
@@ -2088,6 +2219,7 @@ int main(int argc, char **argv)
     test_hold_every_line();
     test_irq_entry_held();
     test_irq_entry_world();
+    test_steal_in_entry();
     test_dma_sequences(seed, long_mode ? 24 : 3, long_mode ? 12000 : 4000);
     const uint64_t seqs1 = seqs_run;
     test_answered_call();
@@ -2105,6 +2237,7 @@ int main(int argc, char **argv)
            "%llu cuts of an interrupt's entry (%llu holding it at the limit)\n",
            ULL(t5_cases), ULL(t5_samples), ULL(seqs1 - seqs0), ULL(n_entry_cuts), ULL(n_entry_held));
     printf("test_bus_z80: %llu cut runs of a steal by hand (one inside a stall)\n", ULL(n_sbh_cuts));
+    printf("test_bus_z80: %llu runs with a steal across an interrupt's entry, %llu cut\n", ULL(n_se_runs), ULL(n_se_cuts));
     CHECK(seq_irqs > 5 * seqs_run, "the sequences took %llu interrupts", ULL(seq_irqs));
     printf("unaccepted disagreements by kind: table-only %llu, unmade-write %llu, ir-only %llu, offset %llu, cycles %llu, "
            "sample %llu\n", ULL(diff_kinds[0]), ULL(diff_kinds[1]), ULL(diff_kinds[2]), ULL(diff_kinds[3]),
