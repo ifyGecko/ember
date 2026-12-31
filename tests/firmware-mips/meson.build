@@ -31,6 +31,11 @@ if have_mips
   fw_mips += {'tlbsmp': custom_target('mips-tlbsmp',
     output: 'tlbsmp-be.elf', input: files('tlbstart.S', 'tlbsmp.c'), depend_files: files('link.ld'),
     command: [mips_be_gcc, '-EB', mips_flags, '-Wl,--no-warn-rwx-segments', '@INPUT@', '-o', '@OUTPUT@'])}
+  # Copiers behind the processor's TLB (../view/view_test.h).
+  fw_mips += {'viewtest': custom_target('mips-viewtest',
+    output: 'viewtest-be.elf', input: files('start.S', 'viewtest.c'),
+    depend_files: files('link.ld', '../view/view_test.h'),
+    command: [mips_be_gcc, '-EB', mips_flags, '-Wl,--no-warn-rwx-segments', '@INPUT@', '-o', '@OUTPUT@'])}
   # The MIPS32 machine of rv32-mips-pair-test (tests/firmware/pair.h), big-endian, with
   # tests/mixed's entry and link script (kseg0 0x80020000: its RAM is at physical 0).
   fw_mips += {'pairtest': custom_target('mips-pairtest',

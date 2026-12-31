@@ -17,6 +17,8 @@ extern const uam_board test_board_z80;         /* "z80-test" (z80_test.c, with s
 extern const uam_board test_board_rv32_gfx;    /* "rv32-gfx-test" (gfx_test.c, with gfxtoy.c) */
 extern const uam_board test_board_spu_mfc;     /* "spu-mfc-test" (spu_mfc_test.c) */
 extern const uam_board test_board_ppc64_spu;   /* "ppc64-spu-test" (ppc64_spu_test.c) */
+extern const uam_board test_board_arm_view;    /* "arm-view-test" (view_test.c, with copier.c) */
+extern const uam_board test_board_mips_view;   /* "mips-view-test" (the same) */
 
 /* heap_hooks.c: with -o heap=BASE+SIZE, a guarded heap behind the firmware's allocation
  * functions (-o malloc=ADDR, free=ADDR, realloc=ADDR), on a RISC-V board. */

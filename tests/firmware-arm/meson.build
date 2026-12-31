@@ -33,13 +33,14 @@ if have_arm
     'selftest-thumb-be': ['selftest', 'start.S', ['-mthumb'] + arm_be],
     'fuzztarget': ['fuzztarget', 'start.S', ['-mthumb']],
     'fuzztarget-be': ['fuzztarget', 'start.S', ['-mthumb'] + arm_be],
+    'viewtest': ['viewtest', 'start.S', ['-marm']],
     'smptest-arm': ['smptest', 'smpstart.S', ['-marm']],
     'smptest-thumb-be': ['smptest', 'smpstart.S', ['-mthumb'] + arm_be],
   }
     fw_arm += {name: custom_target('arm-' + name,
       output: name + '.elf',
       input: files(v[1], v[0] + '.c'),
-      depend_files: files('link.ld', '../fuzz/fuzztarget.h', '../smp/smp_test.h'),
+      depend_files: files('link.ld', '../fuzz/fuzztarget.h', '../smp/smp_test.h', '../view/view_test.h'),
       command: [arm_gcc, v[2], arm_flags, '@INPUT@', '-o', '@OUTPUT@'])}
   endforeach
   foreach name : ['selftest-arm', 'selftest-thumb']

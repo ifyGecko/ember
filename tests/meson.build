@@ -207,6 +207,7 @@ uam_test_run = executable('uam-test-run',
   'boards/m6502_test.c', 'boards/calls8.c', 'boards/stamp.c', 'boards/z80_test.c', 'boards/busram.c',
   'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
   'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/iomap.c', 'boards/ppc64_spu_test.c',
+  'boards/view_test.c', 'boards/copier.c',
   dependencies: uam_dep)
 
 # ---------------------------------------------------------------------------------------
@@ -677,7 +678,7 @@ if not cc.has_multi_link_arguments(dt_wrap) or get_option('b_lto')
 endif
 dt_args = dt_wrap != [] ? ['-DDT_TURNS'] : []
 dtester = executable('dtester', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', 'boards/busram.c', 'boards/iomap.c',
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', 'boards/busram.c', 'boards/iomap.c', 'boards/copier.c',
   include_directories: include_directories('unit', '../isa/spu'), c_args: dt_args, link_args: dt_wrap, dependencies: core_dep)
 # The test boards' worlds (pair-test, rv32-mips-pair-test) take their firmware.
 dtester_images = []
@@ -727,7 +728,7 @@ test('tester-takeback-harts', dtester, args: ['check', '--world', 'takeback-hart
 foreach w : ['beacons', 'wires', 'relays', 'windows', 'pair', 'mips-pair', 'cycles',
              'cycle-costs', 'held', 'held-harts', 'takeback', 'takeback-harts', 'stops',
              'parks', 'mates', 'wakes', 'steals', 'steals-held', 'steal-harts', 'bus',
-             'slots', 'calls', 'maps']
+             'slots', 'calls', 'maps', 'views']
   test('tester-long-' + w, dtester,
     args: ['threaded', '200', '--long', '--draws', '--world', w] + dtester_images,
     suite: 'threads-long', timeout: 600, is_parallel: false, workdir: src_root)
@@ -749,7 +750,7 @@ wbench_queued = executable('wbench_queued', 'bench/wbench.c', 'boards/test_board
 test('world-smoke-queued', wbench_queued, args: ['smoke'], suite: 'unit', kwargs: std)
 test('world-threads-shapes-queued', wbench_queued, args: ['tsmoke'], suite: 'unit', kwargs: std)
 dtester_queued = executable('dtester_queued', 'threads/dtester.c', 'boards/test_boards.c',
-  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', 'boards/busram.c', 'boards/iomap.c',
+  'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', 'boards/busram.c', 'boards/iomap.c', 'boards/copier.c',
   c_args: ['-DUAM_TEST_QUEUED'] + dt_args, link_args: dt_wrap,
   include_directories: include_directories('unit', '../isa/spu'), dependencies: core_dep)
 test('tester-reference-queued', dtester_queued, args: ['check'] + dtester_images, suite: 'unit',
@@ -983,6 +984,7 @@ if have_rv
     command: [sh, files('net/net-check.sh'), uam_test_run, rv['nettest'], 'both'])
 endif
 
+view_late = ['-o', 'delay=5000']   # (viewtest: a copy is due after the change it makes)
 if have_mips
   runs += [
     ['mips', 'selftest-be', uam_run, ['-b', 'mips-ref', '--stats'], fw_mips['selftest-be'], both],
@@ -1000,6 +1002,19 @@ if have_mips
     ['mips-smptest-be-unit', uam_run, 'mips-ref', fw_mips['smptest-be'],
      ['50000', '--', '-o', 'cpus=4', '--quantum', '333', '-o', 'clock=unit']],
   ]
+  # Copiers behind the hart's own translation, a TLB software fills (view/view_test.h, uam/dma_map.h).
+  runs += [
+    ['mips', 'viewtest', uam_test_run, ['-b', 'mips-view-test', '--stats'], fw_mips['viewtest'], both],
+    ['mips', 'viewtest-late', uam_test_run, ['-b', 'mips-view-test', '--stats'] + view_late, fw_mips['viewtest'], both],
+  ]
+  snapshots += [
+    ['mips-viewtest', uam_test_run, 'mips-view-test', fw_mips['viewtest'], ['150000', '201234', '400001', '--'] + view_late],
+  ]
+  test('restore-repeat-view-mips', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run, fw_mips['viewtest'],
+    'sym:view_test', '-b', 'mips-view-test'] + view_late + ['--fuzz-input', 'mem:0x807ff000,max=4'],
+    suite: ['fuzz', 'map'], kwargs: std)
+  test('record-view-mips', sh, args: [files('runner/record-view.sh'), uam_test_run, 'mips-view-test', fw_mips['viewtest']],
+    suite: ['runner', 'map'], kwargs: std)
   # -n N on several harts (runner/insn-limit-check.sh; the slack: a delay slot)
   test('insn-limit-mips-be', sh,
     args: [files('runner/insn-limit-check.sh'), uam_run, 'mips-ref', fw_mips['smptest-be'], '1'],
@@ -1052,6 +1067,19 @@ if have_arm
     ['arm-smptest-thumb-be-unit', uam_run, 'armeb-ref', fw_arm['smptest-thumb-be'],
      ['40000', '--', '-o', 'cpus=4', '--quantum', '211', '-o', 'clock=unit']],
   ]
+  # Copiers behind the hart's own translation, tables it walks (view/view_test.h, uam/dma_map.h).
+  runs += [
+    ['arm', 'viewtest', uam_test_run, ['-b', 'arm-view-test', '--stats'], fw_arm['viewtest'], both],
+    ['arm', 'viewtest-late', uam_test_run, ['-b', 'arm-view-test', '--stats'] + view_late, fw_arm['viewtest'], both],
+  ]
+  snapshots += [
+    ['arm-viewtest', uam_test_run, 'arm-view-test', fw_arm['viewtest'], ['150000', '201234', '400001', '--'] + view_late],
+  ]
+  test('restore-repeat-view-arm', sh, args: [files('fuzz/restore-repeat.sh'), uam_test_run, fw_arm['viewtest'],
+    'sym:view_test', '-b', 'arm-view-test'] + view_late + ['--fuzz-input', 'mem:0x7ff000,max=4'],
+    suite: ['fuzz', 'map'], kwargs: std)
+  test('record-view-arm', sh, args: [files('runner/record-view.sh'), uam_test_run, 'arm-view-test', fw_arm['viewtest']],
+    suite: ['runner', 'map'], kwargs: std)
   # -n N on several harts (runner/insn-limit-check.sh; Thumb's slack: the rest of an IT block)
   test('insn-limit-thumb-be', sh,
     args: [files('runner/insn-limit-check.sh'), uam_run, 'armeb-ref', fw_arm['smptest-thumb-be'],
@@ -2059,6 +2087,7 @@ custom_target('identity-list', output: 'identity.list',
 test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c', 'boards/tone.c',
   'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
   'boards/gfx_test.c', 'boards/gfxtoy.c', 'boards/spu_mfc_test.c', 'boards/iomap.c', 'boards/ppc64_spu_test.c',
+  'boards/view_test.c', 'boards/copier.c',
   'boards/m6502_test.c', 'boards/z80_test.c', 'boards/calls8.c', 'boards/stamp.c', 'boards/busram.c',
   dependencies: core_dep)
 # The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
@@ -2357,6 +2386,7 @@ endforeach
 # where calls are answered: the handler charges cycles, which the instruction clock does not
 # count (uam/calls.h).
 test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c', 'boards/spu_mfc_test.c', 'boards/iomap.c', 'boards/ppc64_spu_test.c',
+  'boards/view_test.c', 'boards/copier.c',
   'boards/heap_hooks.c', 'boards/tone.c',
   'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c',
   dependencies: core_dep)

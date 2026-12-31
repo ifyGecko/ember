@@ -154,6 +154,9 @@
  *   maps      three SPUs whose memory flow controllers find their addresses through a table of
  *             pages (boards/iomap.c) that the device's ticks change while commands wait:
  *             transfers and atomic commands miss, stand and go on
+ *   views     three machines whose guests rewrite their own page table without end, and whose
+ *             devices copy through it (uam_hart_offer_dma_map, boards/copier.c) as their
+ *             ticks say: which pages a copy finds is the table at the moment it is due
  *   wakes     one busy machine sending every 1.5 us to six asleep, nothing else busy: a
  *             machine woken must be counted in the run before it can count itself out
  * The test boards' worlds need their images (--image-a pairtest-a.elf, --image-b
@@ -196,7 +199,9 @@
 #include "uam/clock.h"
 #include "uam/dev/spu_mfc.h"
 #include "uam/device.h"
+#include "uam/dma_map.h"
 #include "uam/hart.h"
+#include "uam/isa/arm.h"
 #include "uam/isa/m6502.h"
 #include "uam/isa/riscv.h"
 #include "uam/isa/spu.h"
@@ -212,6 +217,7 @@
 
 #include "../boards/busram.h"
 #include "../boards/card.h"
+#include "../boards/copier.h"
 #include "../boards/iomap.h"
 #include "../boards/test_boards.h"
 
@@ -281,6 +287,10 @@ static uint32_t rv_j(int off)
 #define WORD   0x8000u     /* the guest's word */
 #define FOLD   0x8100u     /* what arrived, folded by the device */
 #define WINDOW 0x20000000u
+#define VIEWED 0x40000000u /* the views world's translated pages: four, */
+#define V_L1   0x10000u    /* by the tables here, L2 after L1, */
+#define V_FRAMES 0x18000u  /* to four frames from here */
+#define V_COPIER 0x30000000u
 #define PAGES  0x10000u    /* what the maps world's guests give as addresses in main storage */
 
 #define BRAM   0x4000u     /* the bus-timed machines' memory device (boards/busram.c), ... */
@@ -288,7 +298,8 @@ static uint32_t rv_j(int off)
 #define B_DMA  0x4020u     /* a write steals its value's cycles, */
 #define B_LINE 0x4021u     /* the interrupt line, lowered by a write of 0 */
 
-typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_CALLS, G_FOLD6502, G_MIX, G_BUS6502, G_BUSZ80, G_MAPS } guest;
+typedef enum { G_BUSY, G_FOLD, G_WAIT, G_WINDOW, G_CALLS, G_FOLD6502, G_MIX, G_BUS6502, G_BUSZ80, G_MAPS,
+               G_VIEWS } guest;
 
 static void put_bytes(uam_machine *m, uint64_t at, const uint8_t *c, size_t n)
 {
@@ -384,6 +395,24 @@ static void put_guest(uam_machine *m, guest g)
         };
         for (; n < sizeof(c) / 4; n++)   /* instructions are big-endian */
             p[n] = (c[n] & 0xFF) << 24 | (c[n] & 0xFF00) << 8 | (c[n] >> 8 & 0xFF00) | c[n] >> 24;
+        break;
+    }
+    case G_VIEWS: {  /* TTBR0 = V_L1, DACR = 1, the MMU on; r4 = WORD, r6 = the L2 table, r5 = 0;
+                      * loop: ldr r0,FOLD; r5 += r0 + 0x11; str r5,WORD; one of the four pages, by
+                      * bits 2 and 3 of r5, to the frame bits 12 and 13 say, or none; b loop. It
+                      * uses none of the pages, so it owes no invalidation */
+        static const uint32_t c[] = {
+            0xE3000000u | (V_L1 & 0xFFFu), 0xE3400000u | V_L1 >> 16, 0xEE020F10u, 0xE3A01001u, 0xEE031F10u,
+            0xEE112F10u, 0xE3822001u, 0xEE012F10u, 0xF57FF06Fu, 0xE3A04902u, 0xE2806901u, 0xE3A05000u,
+            /* loop: */
+            0xE5940100u, 0xE0855000u, 0xE2855011u, 0xE5845000u, 0xE2051A03u, 0xE3811906u, 0xE3811032u,
+            0xE3150C07u, 0x03A01000u, 0xE205200Cu, 0xE7861002u, 0xEAFFFFF3u,
+        };
+        const uint32_t sect[2] = { 3u << 10 | 2u, (V_L1 + 0x4000) | 1u };   /* itself, and L2 */
+        put_bytes(m, V_L1, (const uint8_t *)&sect[0], 4);
+        put_bytes(m, V_L1 + (VIEWED >> 18), (const uint8_t *)&sect[1], 4);
+        for (; n < sizeof(c) / 4; n++)
+            p[n] = c[n];
         break;
     }
     case G_FOLD6502: {   /* loop: clc; lda FOLD; adc WORD; sta WORD; inc WORD+1; jmp loop */
@@ -742,6 +771,7 @@ typedef struct dtdev {
     uam_slot      *slot;            /* each third tick changes what is in it (NULL: none) */
     uint32_t       called;          /* its handler's state (the calls world) */
     uam_device    *mfc, *iomap;     /* what its ticks give commands, and change (maps) */
+    uam_device    *copier;          /* what its ticks start (views) */
     uint32_t       fold;
     uint64_t       events, order;   /* the event order: a count and a hash */
 } dtdev;
@@ -787,6 +817,25 @@ static void dt_remap(dtdev *d)
                                                       .lsa = FOLD & ~127u, .ea = PAGES + (k % 2 << 12) });
 }
 
+/* The views world's tick: what the last copy came to into the fold, and another, from the
+ * tick's number (ignored while the last one is not over). The registers are big-endian. */
+static void dt_copy(dtdev *d)
+{
+    const uint64_t k = uam_clock_now(d->clock) / d->period;
+    const uint32_t go[] = { VIEWED + (uint32_t)(k * 0x5B4 % 0x2800), VIEWED + (uint32_t)(k * 0x9D8 % 0x2800),
+                            1 + (uint32_t)(k * 0x3C1 % 0x1700) };
+    for (uint32_t r = 0x14; r <= 0x20; r += 4) {
+        uint64_t v = 0;
+        uam_space_read(d->space, V_COPIER + r, 4, UAM_ACC_BE, &v);
+        d->fold = d->fold * 0x9E3779B1u ^ (uint32_t)v;
+    }
+    uam_space_write(d->space, FOLD, 4, 0, d->fold);
+    uam_space_write(d->space, V_FRAMES + k % 4 * 0x1000 + k * 52 % 0x1000, 4, 0, d->fold);
+    for (unsigned i = 0; i < 3; i++)
+        uam_space_write(d->space, V_COPIER + 4 * i, 4, UAM_ACC_BE, go[i]);
+    uam_space_write(d->space, V_COPIER + 0x10, 4, UAM_ACC_BE, 1);
+}
+
 static void dt_tick(void *ctx)
 {
     dtdev *d = ctx;
@@ -821,6 +870,8 @@ static void dt_tick(void *ctx)
     }
     if (d->mfc)
         dt_remap(d);
+    if (d->copier)
+        dt_copy(d);
     uint64_t next = d->period;
     if (d->burst && ++d->nsent % d->burst == 0)   /* the last of a burst: silent for `gap` */
         next = d->gap;
@@ -1839,6 +1890,45 @@ static void maps_ready(dt_world *dw)
         put_guest(uam_world_machine(dw->w, i), G_MAPS);
 }
 
+/*
+ * views: devices behind a hart's own translation (uam_hart_offer_dma_map), while the hart
+ * rewrites the table its view reads: a copy done an instruction early or late, on one route
+ * or another, finds other pages. The device and the hart are of one machine, so on one thread
+ * at a time (a view of another machine's hart is refused when the world is sealed).
+ */
+static void views_machine(dt_world *dw, uint64_t hz, uint64_t period, uint32_t delay, unsigned harts)
+{
+    uam_machine *m = dt_machine_isa(dw, &uam_isa_arm, harts, hz);
+    dtdev *d = dt_device(dw, m, period);
+    dt_lines(d);
+    d->wire = true;
+    d->port = dt_port(d, "vw", "vw", 2000000);
+    d->copier = test_copier_create(m, "copier", delay);
+    if (!d->copier || uam_space_map_ram(d->space, "tables", V_L1, 0x10000) != UAM_OK
+        || uam_space_map_device(d->space, d->copier, V_COPIER, TEST_COPIER_SIZE, NULL) != UAM_OK
+        || uam_hart_offer_dma_map(uam_machine_hart(m, harts - 1), "dma-map", UAM_DMA_VIEW_USER) != UAM_OK
+        || uam_port_join(uam_port_of(&d->copier->brick, "map"),
+                         uam_port_of(uam_hart_brick(uam_machine_hart(m, harts - 1)), "dma-map")) != UAM_OK)
+        die("cannot place a copier");
+}
+static void views_build(dt_world *dw)
+{
+    views_machine(dw, 1000000000u, 1100, 300, 1);
+    views_machine(dw, 300000000u, 410, 1, 2);
+    views_machine(dw, 700000000u, 530, 0, 1);
+    for (unsigned i = 0; i < 3; i++) {
+        char out[16], in[16];
+        snprintf(out, sizeof(out), "m%u/dev:out", i);
+        snprintf(in, sizeof(in), "m%u/dev:in0", (i + 1) % 3);
+        dt_cross(dw, out, in, 1500000);
+    }
+}
+static void views_ready(dt_world *dw)
+{
+    for (unsigned i = 0; i < dw->n; i++)
+        put_guest(uam_world_machine(dw->w, i), G_VIEWS);
+}
+
 static const dt_spec worlds[] = {
     { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event, 0, 0,
       NULL, 0, false },
@@ -1883,6 +1973,8 @@ static const dt_spec worlds[] = {
     { "calls", calls_build, calls_ready, 1500000000u, 0x13198A2E03707344u, NULL, 0, 0, NULL, 0,
       false },
     { "maps", maps_build, maps_ready, 600000000, 0xA4093822299F31D0u, NULL, 0, 1300000, NULL, 0,
+      false },
+    { "views", views_build, views_ready, 600000000, 0x082EFA98EC4E6C89u, NULL, 0, 1300000, NULL, 0,
       false },
     { "wakes", wakes_build, parks_ready, 600000000, 0x9B05688C2B3E6C1Fu, wakes_event, 0, 0,
       NULL, 0, false },
