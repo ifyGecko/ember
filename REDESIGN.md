@@ -13925,7 +13925,7 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0 to S7 have landed (26.16); nothing else is built. The owner has taken the five
+library (26.1). S0 to S8 have landed (26.16); nothing else is built. The owner has taken the five
 decisions, and three more on what the stages brought up (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
@@ -14266,17 +14266,20 @@ run. Frames a guest makes itself, by writing a flip register, are counted with `
 |---|---|
 | `frame N` | at the tick frame N begins; at once if past |
 | `wait N frames` | at the N-th frame to begin after the step is reached |
-| `on WHERE[,hart=][,space=][,if COND][,count=N]` | a tick after the rule's place was reached the N-th time (1 unless given) since the step was reached |
-| `poll TIME COND` | at the first of now + TIME, now + 2 TIME, ... at which COND is not zero |
+| `on WHERE[,hart=][,space=][,len=][,if COND][,count=N]` | a tick after the rule's place was reached the N-th time (1 unless given) since the step was reached |
+| `poll TIME [hart=NAME] COND` | at the first of now + TIME, now + 2 TIME, ... at which COND is not zero |
 
 - `on` is the rules engine's WHERE and condition (`uam/rules.h`) with no action. `poll` is for what
   no access shows, such as memory a device writes. `poll` takes `hart=NAME` before COND, as a rule
   does.
-- The rules of every `on` step stand from the script's release to its end, and count only while
-  their step is the current one. So what is translated does not depend on where the script is.
+- The rules of every `on` step stand from the script's release until the last `on` has passed, and count
+  only while their step is the current one. So what is translated does not depend on which `on` it is at.
 - `on` completes through the script's own timer, not inside the hook. The script's timers stay
-  ordinary ones, of the guest's run. The place in the record `backend/NAME` gains the count left;
-  a script without the new steps writes the record it writes now.
+  ordinary ones, of the guest's run. The place in the record `backend/NAME` holds the arrivals counted, in
+  the field that held an `expect`'s bytes matched; only a script with an `on` of a virtual range adds to it, where in
+  memory each looks (26.16, S8, 4). A script without the new steps writes the record it wrote.
+- What names something is read when the machine is known: `uam_input_script_check`, a call this section did
+  not have, which `uam-run` makes before the run.
 
 **The same waits for a program:**
 
@@ -14285,9 +14288,11 @@ run. Frames a guest makes itself, by writing a flip register, are counted with `
  * passes, or limit ticks have gone by (0: none). */
 uam_stop_reason uam_machine_run_until(uam_machine *m, const char *wait, uint64_t limit, char *why,
                                       size_t n);
+/* What a name in a wait's expressions is worth where it is no register (uam-run: its symbols). */
+void uam_machine_set_wait_symbols(uam_machine *m, uam_rule_symbol_fn fn, void *ctx);
 ```
 
-The monitor's `until` takes the same words beside its PC form. Both are for a world of one machine,
+(`uam/wait.h`.) The monitor's `until` takes the same words beside its PC form. Both are for a world of one machine,
 as `until` is today. A program in any language thus
 writes `until frame 120`, `event "press enter"`, `until frame 180` over the socket, or the C calls,
 and gets one run every time. It is not the run of a script with those lines: a script's entry
@@ -14321,7 +14326,12 @@ The lines are what the stages print, or a stage says here why not.
 | `event` or `uam_input_enter` on a running threaded world | the call | `/input: input from a tool on threads is refused, as live input is (the turn runner takes it)` |
 | the same on a scripted stream while recording | the call | `/input: a script feeds it, which the log names and does not record; record with --input tool` |
 | `frame` or `frames` where the board declares none | before the run (exit 2) | `keys.txt:3: frame: machine main declares no frames (uam_machine_set_frames)` |
-| an action in `on` | parsing | `keys.txt:4: on: a wait takes no action (set)` |
+| a frame past the horizon | before the run (exit 2) | `keys.txt:3: frame: frame 4611686018427387903 of machine main begins past the horizon` |
+| a place or a condition the machine does not have | before the run (exit 2) | the rule parser's line behind `keys.txt:4: on: ` or `poll: ` |
+| an action in `on`; `delay=`, `name=` | parsing | `keys.txt:4: on: a wait takes no action (set)`; `on: a wait takes no delay=` |
+| `poll 0 COND`, `wait 0 frames` | parsing | `keys.txt:5: poll: a time of 0 between its looks`; `frames: at least 1 of them` |
+| `uam_machine_run_until` on threads | the call, `m` not run | `a run until a wait passes is refused on threads` |
+| the same in a world of several machines | the call, `m` not run | `a run until a wait passes is for a world of one machine, and this has 2 (each one's scripted input can wait)` |
 | `events:` on a scripted stream | before the run (exit 2) | `--fuzz-input events:/input: a script feeds it; open it with --input tool` |
 
 ### 26.8 What is ember's and what is the board's
@@ -14428,7 +14438,8 @@ order of the two swapped every round, load below 1 at the start, all but the fuz
 - **`test_input`:** every event line parsed for a tool; a tool's session with and without a recorder,
   the events, their ticks and the instructions equal (a snapshot under a recorder holds the log's place, so
   the digests are the recording's and its replay's);
-  the refusals; each new step, cut everywhere and restored mid-wait; `frame` with and without
+  the refusals. **`test_waits`:** each new step, cut everywhere and restored mid-wait; runs until a wait
+  passes, recorded and replayed. `video-run`: `frame` with and without
   `--video`, digests equal. `test_record`: tool events at random polls, recorded and replayed.
   `monitor-check.py`: `event`, `until frame`. The route: one input run twice gives one digest.
 
@@ -14447,7 +14458,7 @@ takes one ABI version or none, numbered in the order landed. No format changes i
 | **S5** The verdict's hart | `hart` and `group` in the result, the replay lines, identity, WHO, the brain | `test_fuzz`; one-hart bytes equal; the fuzz bar | S0 | next |
 | **S6** Coverage by group | `--cov-by`, the hash, markers, site lists, compare sites, the tools that turn a bucket into a pc | `test_cov_group`, `test_fuzz`; the fuzz bar | S5 | 113 |
 | **S7** Events from tools | the tool stream, `uam_input_enter`, `uam_input_parse`, the monitor's `event` | `test_input`, `test_record`, `monitor-check.py` | S0 | next |
-| **S8** Waits | frames, `frame`, `frames`, `on`, `poll`; `uam_machine_run_until`, the monitor's `until` | `test_input`; the cut rows of a script | S7 | next |
+| **S8** Waits | frames, `frame`, `frames`, `on`, `poll`; `uam_machine_run_until`, the monitor's `until` | `test_waits`, which cuts scripts; `video-run`, `input-run`, `monitor` | S7 | 114 |
 | **S9** The fuzz route | `events:` | the route's digest; the fuzz suite | S7 | next |
 | **S10** Documents, skills | below | review; the skills' tests | all | none |
 
@@ -14582,6 +14593,11 @@ Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
 - clang refuses three lines written before this step, which gcc takes: one in
   `tests/firmware-spu/spuasm.c` (a variable it cannot see set) and two in `tools/gfx-view/render.c`
   (arithmetic on a null pointer). *(seen)*
+- A wait whose condition reads memory behind a window to another machine counts it as 0 (S8): how far
+  the owner has run at a look is the runner's affair, so its value there would be no repeatable one, and bringing
+  the owner up to the time, as a hart's access does, is more than a look should do. *(chosen)*
+- No draw of the tester of worlds has a script in it. Scripts with waits on threads are held to the turn runner by
+  one fixed world of two machines in `test_waits`. *(seen)*
 
 ### 26.16 As landed
 
@@ -15109,3 +15125,62 @@ unchanged).
    record 0.997, replay 1.004 of `44fa9b1`. Executions a second over the build before, eight runs in turn:
    havoc 0.999, input-to-state 0.991, trim 0.999. `tools/xbench.sh --os`, the best of three rounds each: 0.999
    in the mean over 25 guests, 0.971 to 1.014 a guest.
+
+**S8** (2026-12-31, ABI 114; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
+
+1. *What is built.* `include/uam/wait.h`, `src/machine/wait.c` (the words of a wait, one parser for the script, the
+   program and the monitor; its ticks; the run until it passes) and `src/machine/wait_core.h`, inside the library.
+   Frames in `src/machine/machine.c`. Places and conditions are a set of the rules engine that is no
+   instrument (`src/machine/rules.c`): it is in no list, no snapshot and no statistics. The script's four steps
+   (`src/host/input_script.c`), the monitor's `until`, `uam-run`'s check of a script before the run. Two calls the
+   spec did not have: `uam_input_script_check` and `uam_machine_set_wait_symbols`.
+2. *Two kinds of wait.* A script's is the guest's: ordinary timers, in snapshots, one run however cut. A tool's is
+   not: it pauses the run by the time limit and never arms a timer, so the run that stopped for it is the run that
+   did not. Its place is held in no snapshot.
+3. *When each passes.* `on`: the arrival's tick plus one. A pc counts before its instruction, an access as its
+   instruction completes, once an instruction and by its first access, as a rule's (so the value of an
+   instruction that writes twice is the first written). `poll TIME`: TIME is rounded up to ticks once
+   and the looks are its multiples. `wait N frames` counts frame starts after now. A hart that cannot stop at a
+   tick (a delay slot, an instruction of several cycles) stops or goes on at its next boundary, as at any timer or limit.
+4. *A virtual range* is watched where the hart mapped it when the script began. The pages could be mapped otherwise
+   by the time a snapshot is restored, so the record holds the pieces of physical memory, after the due tick and
+   before the timer, until the last `on` has passed. The script's digest covers its words, so a record is only
+   read by the script that wrote it, and format 6 is unchanged.
+5. *A restore* that had to put the rules back leaves them standing to the end of the script: a fuzz harness that
+   restores the same place again and again then translates nothing anew. The record does not tell the two apart.
+6. *What a condition cannot read* counts as 0: an unmapped address, a device with nothing to peek at, memory behind a
+   window to another machine. One line at the level of information says so.
+7. *Asleep.* A run until a time, a frame or a look goes on over harts that wait with nothing armed, where a plain run
+   ends as a deadlock (`uam_run.sleep_to`); an `on` with no limit does not, since nothing can reach it. A replay goes
+   on so to its log's end, as the recording did, and no round of harts begins there. A poll that finds no instruction
+   executed in `max_stall` looks is a livelock, a script's by the rounds of its timers, a tool's by its own count.
+8. *Another stop at the same arrival wins:* a breakpoint where the last `on` is counted stops the run as a breakpoint.
+9. *Refused:* 26.7's lines. A script's waits are machine-local, so scripts wait on boards of several machines and
+   on threads too, with the ticks of the turn runner; a tool's are refused on both, as `until PC` is on the first.
+   A script a caller did not check and that does not fit does not begin (an error line): half of one would be another run.
+10. *A step at which the machine stands apart.* In rounds of several harts on cycle clocks a tool's look sees what a run
+   bounded at that tick leaves, some harts past others; a script's look runs when all have reached it.
+11. *Test boards.* The boards with a VGA or a scan-out declare the presenter's period, `--video` or not; `-o frame=TICKS`
+   on `rv32-test` and the pair boards declares one with no picture.
+12. *Two defects of this stage's own first draft, found by its tests.* The record of a script restored after its last
+   `on` still named the pieces an uncut run's no longer did, so the two ended in different digests; and the replay of a
+   session over two sleeping harts in rounds began one more round at its log's end, a tick past it.
+13. *Tests.* `test_waits`: RV32, MIPS32 big-endian and the 6502, one hart and two in rounds, on the instruction clock,
+   unit and table costs and a timed bus, on both backends. Where each wait passes is worked out from the guest stepped
+   one instruction at a time, apart from the waits; the script is cut at every one of its 900 ticks into a fresh world, and
+   at every fifth into the machine that ran on. A page remapped in the middle of an `on` (ARM), sessions
+   recorded and replayed, machines asleep, worlds in turn and on threads, the refusals. `video-run`: `frame` with a
+   presenter and without, one digest, cut too. `input-run`: the steps by `uam-run`, symbols, a replay, the refusals.
+   `monitor`: `until` with events between. Not in the matrix of `cut-` rows: `test_cut` takes no script.
+14. *Gates.* `meson test` 1325 and the one expected failure (one test more, `waits`); `--suite cut` 347; five rounds of
+   `world` 45; one loaded round (forty times, twelve at once) of the recorder's, the input's, the monitor's and the
+   calls' tests with `waits` and `video-run`, 400; `test_record 1000`; every row `3150671` has identical in
+   results (444 files) and in code (272); the skills' tests 217; the ten tests of the loaded round under the address and
+   undefined-behaviour sanitizers. Twenty-one faults planted one at a time: eighteen were caught, one (a call inside a
+   run) only after a test was added for it, and two show in no test: a check that only a damaged snapshot file meets, and the
+   clearing of a pending access as the step changes, which nothing was found to reach.
+15. *The cost.* Load 0.7 to 1.0, one core, medians of 25 runs in turn, a loop of four instructions for 20 million ticks with a
+   look every 1000: on the JIT a script's look 82 ns (81 at a physical address), a tool's 69; on the interpreter
+   193 and 81, at the edge of what the runs differ by. The cost of a look does not grow with the wait. An `on` nobody
+   reaches costs nothing measurable; one at a busy pc 25 ns an arrival on the JIT, 8 on the interpreter. A run
+   without a wait against `3150671`, the best of three copies: 0.997 to 1.004 over four guests.
