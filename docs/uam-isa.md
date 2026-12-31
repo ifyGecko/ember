@@ -1021,6 +1021,10 @@ all are ISA-neutral and unused by ISAs that do not need them.
   both ends (its pages may map to unrelated frames); unless they turn out physically
   contiguous the executor moves its bytes one at a time, in the access's byte order, and
   a translation fault on the second page reports that page's first byte as `tval`.
+  An answer that holds for less than the page (a page of 1 KiB, a part of a protection
+  region) says so with a `uam_xlate.page_shift` below `UAM_PAGE_SHIFT`: the JIT's data TLB
+  does not keep it, and code fetched through it is dropped at any change of a mapping. The
+  accesses of an ISA that has such answers must not cross such a part.
   An ISA may also supply `xlate_class`: the part of a `cpu->priv` value its answers for
   loads and stores depend on (MIPS: the mode; x86: the CPL, mode, SMM, paging and A20M;
   PowerPC and ARM: the user bit). The JIT keeps its data TLB in four sets, one per class

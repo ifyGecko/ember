@@ -14565,10 +14565,9 @@ Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
   it from the state SMM saved would need the view to read the saved control registers, which the handler may have
   changed. *(read)*
 - *For the owner:* MIPS's supervisor mode cannot be named: a view is the kernel's or the user's. *(read)*
-- On an AVR32 hart with pages of 1 KiB (and with an MPU region's sixteenths below 4 KiB) the JIT keeps a data
-  translation for 4 KiB: a load from the next 1 KiB page, mapped elsewhere, reads the first page's frame, where
-  the interpreter reads the right one. Older than this step; the entry is made in `dtlb_fill` (`src/exec/jit.c`),
-  which every ISA shares, so it was left for a change of its own. *(seen for pages, read for the MPU)*
+- Where a page of 4 KiB is not one mapping (26.16, *Mappings finer than a page*), every access to it goes through the
+  JIT's bridge, and code fetched through it is translated anew after any change of a mapping. A guest that
+  lives in pages of 1 KiB pays for that; none was at hand to measure. *(read)*
 - An x86 hart takes an address that is not canonical for its low 48 bits instead of raising an exception; the view does
   as the hart. Older. *(read)*
 - *For the owner:* the trace of calls is not in `--trace all` (26.16, S1, 7), and an answered call loses
@@ -14898,6 +14897,35 @@ unchanged).
    and the hart it asks are on one thread. The tester's `views` has guests that rewrite their page table without
    end while copies come due, on the threaded runner too.
 7. *Tests.* As 26.10; 25 in the default run and the tester's `views`, long, in its suite.
+
+**Mappings finer than a page** (2026-12-31, ABI 112; formats unchanged). A defect S4 found, older than this step.
+
+1. *Cause.* The core keeps answers of `translate` by the 4 KiB page. An AVR32B page may be 1 KiB, a sixteenth of an
+   MPU region on AVR32A 256 bytes, an 8051 bank window any power of two. In three places the rest of the page was
+   taken to go on as the part asked for:
+
+   | Where | What went wrong | On |
+   |---|---|---|
+   | `dtlb_fill` (`src/exec/jit.c`) | loads and stores in a neighbouring part went to the first part's frame, with its rights | the JIT |
+   | `block_page` (`run.c`), asked by `find_slow` (`tcache.c`) | code remapped to another part of the same frame page was found unchanged, and the old code ran | both executors |
+   | `mark_block_code` (`run.c`) | the marks that find writes to code were set at the address's offset in the page, not the frame's: rewritten code ran as it was | both executors |
+
+   Guards, access rules, the guarded heap, the loader and a fuzz input's memory route also took a virtual range a page
+   at a time.
+2. *The rule.* `uam_xlate.page_shift` below `UAM_PAGE_SHIFT` (and not 0) says the answer holds for that much only.
+   The JIT caches no such answer; a block fetched through one is marked instruction by instruction where its bytes
+   lie, and is dropped, not revalidated, at a change of a mapping; `uam_page_room` (`uam/space.h`) bounds the walks. No
+   inline path changed, on either host.
+3. *Who says it.* AVR32B for a page of 1 KiB, and for a larger page where an entry of 1 KiB lies in the same 4 KiB (both
+   match there, an exception). AVR32A where the sixteenths inside a page differ in MPUPSR; alike, they
+   are a page and stay cached. The 8051 from 0xF000 up with a window below 4 KiB. The others have nothing finer: ARM's
+   small page, x86-64's and PowerPC's are 4 KiB, a Book E model with smaller ones is refused, MIPS has no 1 KiB
+   pages (PageMask's low bits are not kept), Xtensa's regions are 512 MiB, RISC-V's PMP reads as zero, AVR8 and
+   8-bit PIC add a constant, the SPU, 6502 and Z80 translate nothing.
+4. *A limit.* An access is still split at the end of a page only. Those ISAs' accesses are aligned or bytes, so none
+   crosses a part; `uam/isa.h` asks it of any other.
+5. *Tests.* `test_small_pages`, each case on both executors: loads, stores, rights, overlapping entries, `tlbw` between two loads,
+   code across two frames rewritten and remapped, a snapshot restored, the MPU at six sizes, a bank window, a guard.
 8. *Gates.* `meson test` 1318 and the one expected failure (25 new); the stage's own, `dma_map`, `record`, `calls` and
    `tester-reference` forty times, twelve at once: 1160; `spu` 220 in five rounds, `world` 45 in five, `threads-long` 24;
    every row `0ba0d6c` has identical in results and in code, `arm-viewtest` and `mips-viewtest` the new ones; the skills'
