@@ -13925,7 +13925,7 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0 to S3, S5 and S7 have landed (26.16); nothing else is built. The owner has taken the five
+library (26.1). S0 to S5 and S7 have landed (26.16); nothing else is built. The owner has taken the five
 decisions, and three more on what the stages brought up (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
@@ -14140,7 +14140,10 @@ uam_status uam_dma_translate(const uam_port_dma_map_ref *map, uam_device *dev,
   nothing, so asking twice is asking once. It sets no referenced or changed bits (26.14).
 - **Who offers.** Ember ships two. *A hart's view:* `uam_hart_offer_dma_map(h, "dma-map", priv)`
   answers as the hart's `translate` would for a load or a store **at the privilege the board
-  names**, not at the one the hart happens to run at when a transfer completes (decision 2). *A
+  names**, not at the one the hart happens to run at when a transfer completes (decision 2). It
+  goes by the state that says how addresses are translated and by nothing an exception's entry or return
+  changes, consults no cache of ember's, and changes nothing; so an ISA gives it a function of its own
+  (`uam_isa.view`), which `translate` is not (26.16, S4). *A
   table device* in `tests/boards`, its pages set by the guest through registers, for the tests and
   as an example. Any other table is the board's to write: one function.
 - **No translation is kept in a device.** It asks at each piece, when the piece moves. So a mapping
@@ -14305,6 +14308,10 @@ The lines are what the stages print, or a stage says here why not.
 | a charge above the declared one | the run stops with an error | `calls sys0: hart0 pc 0x...: the handler charged 900 cycles, max_cycles is 200` |
 | `uses_host` with record, replay, fuzzing | before the run (exit 2) | the fit check's existing line for a nondeterministic brick, naming `main/sys0 (calls-host)` |
 | a hart's view of an ISA with no translation | the call | `hart0 (avr8): offers no dma-map: its ISA translates no address` |
+| a view offered at a privilege the model does not have | sealing | `hart0: it offers its translation as dma-map at privilege 0x101 (uam_hart_offer_dma_map), and ppc32 has no 0x100 on this model` |
+| a view offered after sealing, or under a name the hart has | the call | `hart0 (armv7): offering dma-map: it has a port of that name` |
+| a view of a hart of another machine | sealing | the line of any join between two machines, naming both ends |
+| a view asked while the hart is in a state it cannot be told in (x86 in SMM) | the run stops with an error, and nothing moves | `hart0:dma-map: asked for 0x... while the hart (x86-64) is in a state its translation cannot be told in` |
 | an answer of length 0, or above the ask's | the run stops with an error, and nothing moves | `mfc0:map: main/iomap0 answered 0 bytes at 0x..., asked for 128` |
 | `--cov-by` with `--cov-range ...,hart=` | before the run (exit 2) | `--cov-by: coverage is on hart1 alone (--cov-range ...,hart=)` |
 | `event` or `uam_input_enter` on a running threaded world | the call | `/input: input from a tool on threads is refused, as live input is (the turn runner takes it)` |
@@ -14406,6 +14413,10 @@ order of the two swapped every round, load below 1 at the start, all but the fuz
   and the map changed before it ends; restart and drop; a snapshot while the error stands.
   `spu-mfc-test -o map=1` with a guest that mends its map from the interrupt, with cut and
   restore-repeat rows and a dtester world, `maps`.
+- **`test_dma_view`** (unit): on every ISA with a view, random tables, TLBs and protection units; the answer
+  against the hart's own load or store at that privilege, asked while the hart is somewhere else; tables edited
+  untold; a restored machine; the refusals. `arm-view-test` and `mips-view-test`, two copiers behind the hart's
+  view and one guest, with the rows of `spu-mfc-test -o map=1`, a recorded run, and a dtester world, `views`.
 - **`test_fuzz`:** S0's probe; two ISAs crashing at one pc are two identities and set different
   buckets; two harts of one ISA are one; `--cov-by` each way; a one-hart machine's map, lines and
   wire bytes equal to those before (`cov_golden.txt` unmoved). The brain against a mixed board, and
@@ -14428,7 +14439,7 @@ takes one ABI version or none, numbered in the order landed. No format changes i
 | **S1** Calls that trap | `uam/calls.h`, the two ISA ops, RISC-V, MIPS, PowerPC, ARM, x86's software interrupts, AVR32, Xtensa; `--trace call` | `test_calls`; the `calls` rows; the call bar | S0 | next |
 | **S2** Calls that do not | x86's SYSCALL, the 6502's BRK, the Z80's RST | their part of `test_calls`; identity of code | S1 | next |
 | **S3** The translation port | `uam/dma_map.h`, the helper, the controller's need, the table device, `spu-mfc-test -o map=1` | `test_dma_map`, `test_spu_mfc`; the transfer bar | S0 | next |
-| **S4** A hart's view | `uam_hart_offer_dma_map`; each ISA's `translate` checked to depend on the privilege it is given | the view against the hart's own accesses, page by page | S3 | next |
+| **S4** A hart's view | `uam_hart_offer_dma_map`; each ISA's translation at a privilege given, `uam_isa.view` | the view against the hart's own accesses, page by page | S3 | next |
 | **S5** The verdict's hart | `hart` and `group` in the result, the replay lines, identity, WHO, the brain | `test_fuzz`; one-hart bytes equal; the fuzz bar | S0 | next |
 | **S6** Coverage by group | `--cov-by`, the hash, markers, site lists, compare sites, the tools that turn a bucket into a pc | `test_fuzz`; the fuzz bar | S5 | next |
 | **S7** Events from tools | the tool stream, `uam_input_enter`, `uam_input_parse`, the monitor's `event` | `test_input`, `test_record`, `monitor-check.py` | S0 | next |
@@ -14450,8 +14461,9 @@ time), `spu.md` ("Not modelled" and the paragraph on verdicts), `fuzzing.md`, `f
   call. A debug build can compare the registers around a decline; memory it cannot.
 - **x86's single step over an answered interrupt.** Which trap follows is not worked out here; S1
   settles it from the manual and writes it down.
-- **`translate` at another privilege.** That each ISA's reads the level only from `cpu->priv` was
-  not checked. An ISA where it does not is refused by name in S4 rather than answered wrongly.
+- **`translate` at another privilege.** Checked in S4, and three ISAs' reads more than `cpu->priv`: the
+  view is a function of its own on those (26.16, S4, 2). What remains is that the two can drift apart: `test_dma_view`
+  holds each view to the hart's own accesses.
 - **A tool that inverts the block hash** (from a bucket to a pc) goes wrong for groups above 0. The
   tools under `fuzz/tools` were not all read for this; S6 lists them first.
 - **Old corpora of a mixed machine** keep their inputs, but their coverage is counted anew: by ISA,
@@ -14549,6 +14561,16 @@ Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
 - A snapshot taken while a device holds a line into the machine's reset input high, restored on a fresh machine,
   resets it again where the device's restore drives its line with a call (the test memory's does:
   `tests/boards/busram.c`). Which of the library's devices do was not looked at. *(seen)*
+- *For the owner:* an x86 hart in SMM has no view, and a device that asks then stops the run (26.16, S4, 4). Telling
+  it from the state SMM saved would need the view to read the saved control registers, which the handler may have
+  changed. *(read)*
+- *For the owner:* MIPS's supervisor mode cannot be named: a view is the kernel's or the user's. *(read)*
+- On an AVR32 hart with pages of 1 KiB (and with an MPU region's sixteenths below 4 KiB) the JIT keeps a data
+  translation for 4 KiB: a load from the next 1 KiB page, mapped elsewhere, reads the first page's frame, where
+  the interpreter reads the right one. Older than this step; the entry is made in `dtlb_fill` (`src/exec/jit.c`),
+  which every ISA shares, so it was left for a change of its own. *(seen for pages, read for the MPU)*
+- An x86 hart takes an address that is not canonical for its low 48 bits instead of raising an exception; the view does
+  as the hart. Older. *(read)*
 - *For the owner:* the trace of calls is not in `--trace all` (26.16, S1, 7), and an answered call loses
   the hart's reservation (S1, 5). Both can be turned round in a line. *(read)*
 - clang refuses three lines written before this step, which gcc takes: one in
@@ -14836,6 +14858,69 @@ unchanged).
    trim 1.003. A first ten had 0.89 to 0.93 in every run: one copy of the program was slow and byte-identical copies
    of it were not, so a file is to be copied more than once before a figure of it is believed.
    `tools/xbench.sh --os`, the best of three rounds each: 1.003 in the mean over 25 guests, 0.982 to 1.022 a guest.
+
+**S4** (2026-12-31, ABI 111; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
+
+1. *What is built.* `uam_hart_offer_dma_map(h, name, priv)` in `uam/dma_map.h`: a port of the hart's under any
+   name, several to a hart. The privilege is `UAM_DMA_VIEW_SUPERVISOR` or `_USER`, not the ISA module's own
+   number, which is private to it; bits from 0x100 on are an ISA's own, of which there is one,
+   `UAM_PPC_VIEW_DS`. Behind it two optional functions of the ISA, `view` and `view_privs` (`uam/isa.h`).
+2. *The check of every `translate`.* Does its answer depend on the address, the kind of access, the privilege it is
+   given and the state that says how addresses are translated, and on nothing else?
+
+   | ISA | `translate` | The view |
+   |---|---|---|
+   | ARM | passes: the mode from `cpu->priv` alone | `translate` with the User bit set or cleared |
+   | AVR32 | passes likewise | the same; answers of 1 KiB with paging, 256 bytes with the MPU |
+   | Xtensa | passes: one ring, no privilege | the same; no user's view, refused at sealing |
+   | MIPS32, PIC32 | reads `Status.ERL` too | its own: ERL counts as clear, as EXL does |
+   | PowerPC, 32 and 64 bits, Book E | reads the MSR (PR, DR, DS, SF), fills its software TLB, sets R and C, counts walks | its own: as with DR (and SF) set, from the BATs or the SLB, the segments and the table, or the TLB arrays |
+   | x86-64 | fills its cache of walks, counts them | its own walk; none in SMM |
+   | RISC-V, SPU, 6502, Z80 | none | refused by name |
+   | AVR8, 8-bit PIC, 8051 | tells memories and banks apart | refused by name |
+
+   No `translate` changed. The PowerPC's two table searches, which the view calls too, are forced in line, or the
+   compiler would have taken them out of the hart's own miss path. `os-h4` on 32- and
+   64-bit PowerPC and MIPS, twelve runs in turn with `0ba0d6c`: 0.996 to 1.014 of its time, on both backends (load 1.7 to 1.9, so no closer than that).
+3. *What a view goes by.* The privilege named, and what software sets as translation state: tables and their bases,
+   address space numbers, a TLB software fills, a control register that turns translation off. Not what an exception's
+   entry or return changes, or the answer would depend on whether a handler ran when the copy was due. And no cache of
+   ember's: what the software TLB holds is in no snapshot, so a run cut there would answer otherwise.
+   So the view sees a changed table at once, the hart perhaps only after its invalidation, which the
+   architectures allow.
+4. *SMM.* It replaces the control registers the walk starts from, so a device that asks then stops the run with a line. A
+   wrong answer would have been silent.
+5. *How far an answer holds* is to the end of the page, or of a large page where the hart itself takes it as one. The
+   first version said so for every large entry. `test_dma_view` showed it wrong where entries overlap (MIPS, Book E:
+   the first one maps) and where the sixteen descriptors of a large page differ (ARM): there the answer holds
+   for 4 KiB (1 MiB in a supersection).
+6. *Threads.* A join between two machines is refused when the world is sealed, as for every port, so a device
+   and the hart it asks are on one thread. The tester's `views` has guests that rewrite their page table without
+   end while copies come due, on the threaded runner too.
+7. *Tests.* As 26.10; 25 in the default run and the tester's `views`, long, in its suite.
+8. *Gates.* `meson test` 1318 and the one expected failure (25 new); the stage's own, `dma_map`, `record`, `calls` and
+   `tester-reference` forty times, twelve at once: 1160; `spu` 220 in five rounds, `world` 45 in five, `threads-long` 24;
+   every row `0ba0d6c` has identical in results and in code, `arm-viewtest` and `mips-viewtest` the new ones; the skills'
+   tests 217. The stage's rows and `views` under the address and undefined-behaviour sanitizers; not under the thread
+   sanitizer. Fifteen faults planted one at a time (a privilege not applied or not put back, ERL counted, an answer
+   too long, the software TLB asked, the miss's code lost, the check at sealing gone, and others) were each caught by
+   `test_dma_view`.
+9. *The cost.* Load 0.5, medians of 41, ns; `test_dma_view bench`. A transfer of 128 bytes with the need open takes
+   11.1, and a table of pages answers it for 6.7 more; a further page asked of the table is 3.3 (the asking alone, without
+   the copying S3's 17 has in it):
+
+   | View | First page, over open | Each further page, the asking |
+   |---|---|---|
+   | ARM (a section; pages walk one level more) | +17.8 | in the first answer |
+   | MIPS32: TLB / fixed map | +7.6 to +13 / +7.7 | 4.4 to 8.9 / 4.4 |
+   | PowerPC: BAT and hashed table / Book E / 64 bits | +22 to +78 / +19 / +82 | 45 to 53 / 16 / 75 |
+   | x86: 32-bit / PAE / four levels | +27 / +34 / +35 to +42 | 20 / 31 / 39 |
+   | AVR32: A / B | +10 / +10.5 | 5.5 / 27 (four answers) |
+   | Xtensa | +8 | in the first answer |
+
+   The range is where the entry stands in the TLB or its group. What is above the table's cost is the walk, made at each
+   ask because no answer is kept. The controller's transfers of S3's table, eight runs in turn with `0ba0d6c` and four
+   copies of each program: 0.982 to 1.000 of before, open and joined.
 
 **S5** (2026-12-30, ABI 108; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
 
