@@ -46,7 +46,8 @@
  * -o vga=1 places a VGA "vga" (uam/dev/vga.h): its ports 0x3B0-0x3DF at 0x10040000 (port
  * 0x3B0 + offset), its legacy window (0xA0000 in a PC) at 0x10100000; with the world's video
  * stream "/video" (uam-run --video SINK) the VGA presenter at -o vga-hz=N frames a second of
- * virtual time (default 60).
+ * virtual time (default 60). Those are the machine's frames (uam_machine_set_frames), with a
+ * presenter or without; -o frame=TICKS declares frames of TICKS ticks on a board with no VGA.
  * -o kbd=1 places an 8042 keyboard controller "i8042" (uam/dev/i8042.h): its data port at
  * 0x10030000, its status/command port at 0x10030004 (a byte each), its interrupts not
  * wired (a guest polls the status); it takes the world's input stream "/input" if there is
@@ -287,7 +288,9 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
 }
 
 /* The world's video stream "/video" (uam-run --video SINK), if it has one: the VGA presenter
- * of vga, at -o KEY=N frames a second of the root clock's time (default 60). */
+ * of vga, at -o KEY=N frames a second of the root clock's time (default 60). The machine's
+ * frames (uam_machine_set_frames) are that period, presenter or none: what it shows first is
+ * frame 0 as it ends. */
 static uam_status vga_presenter_add(uam_machine *m, const uam_board_config *cfg,
                                     const char *key, const char *board, uam_device *vga)
 {
@@ -300,11 +303,28 @@ static uam_status vga_presenter_add(uam_machine *m, const uam_board_config *cfg,
                 "rate", key, hz ? hz : "");
         return UAM_ERR_INVALID;
     }
+    const uint64_t period = (root + fps / 2) / fps;
     uam_video *video = uam_brick_video(uam_world_find(uam_machine_world(m), "/video"));
-    if (video && !uam_vga_presenter_create(m, "vga-presenter", vga, video,
-                                           (root + fps / 2) / fps))
+    if (video && !uam_vga_presenter_create(m, "vga-presenter", vga, video, period))
         return UAM_ERR_INVALID;
-    return UAM_OK;
+    return uam_machine_set_frames(m, 0, period);
+}
+
+/* -o PREFIXframe=TICKS: frames of that many ticks from tick 0, on a board that shows none. */
+static uam_status frames_add(uam_machine *m, const uam_board_config *cfg, const char *prefix,
+                             const char *board)
+{
+    char key[UAM_NAME_MAX + 16], *end;
+    snprintf(key, sizeof(key), "%sframe", prefix);
+    const char *v = uam_board_config_option(cfg, key);
+    if (!v)
+        return UAM_OK;
+    const unsigned long long t = strtoull(v, &end, 0);
+    if (!t || *end) {
+        uam_log(UAM_LOG_ERROR, board, "bad -o %s=%s: ticks, at least 1", key, v);
+        return UAM_ERR_INVALID;
+    }
+    return uam_machine_set_frames(m, 0, t);
 }
 
 static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_bus *pci)
@@ -1098,6 +1118,7 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
     }
     if ((st = stopper_add(m, cfg)) != UAM_OK || (st = tone_add(w, m, cfg)) != UAM_OK
         || (st = kbd_add(w, m, cfg, "", "rv32-test")) != UAM_OK || (st = vga_mmio_add(m, cfg, "", "rv32-test")) != UAM_OK
+        || (st = frames_add(m, cfg, "", "rv32-test")) != UAM_OK
         || (st = window_add(m, cfg)) != UAM_OK || (st = slot_add(m, cfg, "", "rv32-test")) != UAM_OK
         || (st = i2c_add(m, cfg, "", "rv32-test")) != UAM_OK
         || (st = spi_add(m, cfg, "", "rv32-test")) != UAM_OK
@@ -1640,6 +1661,7 @@ static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const cha
     char prefix[UAM_NAME_MAX + 2];
     snprintf(prefix, sizeof(prefix), "%s/", name);
     if ((st = vga_mmio_add(m, cfg, prefix, board)) != UAM_OK
+        || (st = frames_add(m, cfg, prefix, board)) != UAM_OK
         || (st = kbd_add(w, m, cfg, prefix, board)) != UAM_OK
         || (st = slot_add(m, cfg, prefix, board)) != UAM_OK
         || (st = i2c_add(m, cfg, prefix, board)) != UAM_OK

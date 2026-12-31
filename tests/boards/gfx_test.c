@@ -39,10 +39,10 @@ static uam_status presenter_add(uam_world *w, uam_machine *m, uam_device *toy,
         return UAM_ERR_INVALID;
     }
     uam_video *video = uam_brick_video(uam_world_find(w, "/video"));
-    if (video && !uam_scanout_presenter_create(m, NULL, NULL, test_gfxtoy_shown, toy, video,
-                                               (root + fps / 2) / fps))
+    const uint64_t period = (root + fps / 2) / fps;
+    if (video && !uam_scanout_presenter_create(m, NULL, NULL, test_gfxtoy_shown, toy, video, period))
         return UAM_ERR_INVALID;
-    return UAM_OK;
+    return uam_machine_set_frames(m, 0, period);   /* with a presenter or without */
 }
 
 static uam_status rv32_gfx_test_build(uam_world *w, const uam_board_config *cfg)
