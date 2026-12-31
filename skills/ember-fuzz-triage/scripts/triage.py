@@ -33,7 +33,7 @@ import subprocess
 import sys
 
 RE_REPLAY = re.compile(r"^replay: (.*?): (ok|crash-fault|crash-guard|crash-oracle|crash-peer|hang|timeout|rejected)"
-                       r"(.*?) insns=(\d+) buckets=(\d+)( hart=\S+ \(\S+\)| harts=\S+)?\s*$")
+                       r"(.*?) insns=(\d+) buckets=(\d+)( hart=\S+ \(\S+\)(?: group=\d+)?| harts=\S+)?\s*$")
 
 MEANING = {
     "ok": "The input ran to the end of the iteration and nothing was detected. If it was "

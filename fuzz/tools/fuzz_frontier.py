@@ -66,6 +66,10 @@ Usage:
   build/uam-run -b rv32-ref ... -t blocks --trace-file t.txt --fuzz-replay run/queue FW
   python3 fuzz/tools/fuzz_frontier.py FIRMWARE --corpus run/queue --trace t.txt --range parse
 
+On a machine whose harts run different programs (harts of several ISAs, or --cov-by hart),
+give --hart NAME, the hart that runs FIRMWARE: a pc another program ran would count as run
+otherwise. Harts that share FIRMWARE count together without it.
+
 --range SYM | LO-HI | LO+LEN (repeatable) restricts both the CFG and the block trace to
 those pcs (an ELF symbol's name resolves to its [addr, addr+size), with an ARM Thumb
 symbol's bit 0 cleared; hex addresses are absolute). Without it the whole image is analysed,
@@ -164,11 +168,11 @@ def snapshot_corpus(corpus, dest):
             pass                       # removed meanwhile (a trimmed entry): skip it
 
 
-def run_replay(cmd, corpus, firmware, ranges, trace_path):
-    """Run the replay command with block tracing to trace_path. cmd is the uam-run command
+def run_replay(cmd, corpus, firmware, ranges, trace_path, hart=None):
+    """Run the replay command with block tracing (of one hart, if named) to trace_path. cmd is the uam-run command
     without the firmware or -t/--fuzz-replay. Returns [(name, size)] of the inputs in the
     order ember ran them (input N of the trace is element N-1), from its `replay:` lines."""
-    full = list(cmd) + ["-t", "blocks", "--trace-file", trace_path,
+    full = list(cmd) + ["-t", "blocks,hart=" + hart if hart else "blocks", "--trace-file", trace_path,
                         "--fuzz-replay", corpus]
     for lo, hi in ranges:
         full += ["--trace-range", "0x%x:0x%x" % (lo, hi)]
@@ -387,6 +391,8 @@ def main():
                     "image with --raw")
     ap.add_argument("--corpus", required=True, help="directory of inputs (e.g. run/queue)")
     ap.add_argument("--trace", help="parse this block trace instead of replaying the corpus")
+    ap.add_argument("--hart", metavar="NAME",
+                    help="only what this hart ran (a machine whose harts run several programs)")
     ap.add_argument("--range", action="append", default=[], dest="ranges",
                     metavar="SYM|LO-HI|LO+LEN", help="restrict to these pcs (repeatable)")
     ap.add_argument("--module", action="append", default=[], metavar="NAME:PATH",
@@ -455,6 +461,8 @@ def main():
         die("--corpus %r is not a directory" % args.corpus)
     if not args.trace and not cmd:
         die("give either --trace FILE or, after --, the uam-run replay command")
+    if args.hart and args.trace:
+        die("--hart is for a replay: make the trace of that hart alone (-t blocks,hart=NAME)")
     bases = {}
     args.base_addr = None
     for b in args.base:
@@ -504,7 +512,7 @@ def main():
             if not os.listdir(snap):
                 die("the corpus is empty (no inputs under %r)" % args.corpus)
             trace_path = os.path.join(tmpdir, "blocks.trace")
-            inputs = run_replay(cmd, snap, args.firmware, ranges, trace_path)
+            inputs = run_replay(cmd, snap, args.firmware, ranges, trace_path, args.hart)
         if not inputs:
             die("the corpus is empty (no inputs under %r)" % args.corpus)
         covered, per_input = parse_trace(trace_path, len(inputs))
