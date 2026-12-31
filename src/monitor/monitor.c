@@ -24,6 +24,7 @@
 #include "uam/snapshot.h"
 #include "uam/world.h"
 #include "uam/record.h"
+#include "../machine/wait_core.h"
 #include "monitor_int.h"
 
 #ifndef MSG_NOSIGNAL
@@ -108,6 +109,8 @@ struct uam_monitor {
     bool               until_on, until_hit;
     uint64_t           until_pc, until_from;   /* hooked pc; machine icount when it began */
     uam_hart          *until_hart;    /* the hart "until" watches (NULL: every hart) */
+    bool               wait_on;       /* "until" of a wait's words (uam/wait.h) */
+    uam_until          wait;
     bool               runfor_on;
     uint64_t           runfor_end, saved_max_time;
     uam_symbolize_fn   sym;
@@ -1715,6 +1718,10 @@ static void clear_targets(uam_monitor *mon)
         mon->until_on = false;
     }
     mon->until_hit = false;
+    if (mon->wait_on) {
+        uam_until_end(&mon->wait);
+        mon->wait_on = false;
+    }
     if (mon->runfor_on) {
         uam_machine_set_max_time(mon->m, mon->saved_max_time);
         mon->runfor_on = false;
@@ -1733,7 +1740,7 @@ static bool begin_targeted(uam_monitor_call *c, uam_monitor *mon)
         uam_monitor_fail(c, "%s: not in a script (the machine has not started)", c->argv[0]);
         return false;
     }
-    if (mon->step_end || mon->until_on || mon->runfor_on) {
+    if (mon->step_end || mon->until_on || mon->wait_on || mon->runfor_on) {
         uam_monitor_fail(c, "%s: another client's step is under way", c->argv[0]);
         return false;
     }
@@ -1771,15 +1778,40 @@ static void cmd_step(uam_monitor_call *c, void *ctx)
     go_targeted(c, mon);
 }
 
+/* "until" and a wait's words: the arguments are the line they were written as. */
+static void until_wait(uam_monitor_call *c, uam_monitor *mon)
+{
+    char line[LINE_MAX_LEN], why[600];
+    size_t at = 0;
+    for (int i = 1; i < c->argc && at < sizeof(line); i++)
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s", i > 1 ? " " : "", c->argv[i]);
+    if (!begin_targeted(c, mon))
+        return;
+    mon->wait_on = uam_until_begin(&mon->wait, mon->m, line, why, sizeof(why));
+    if (!mon->wait_on) {
+        uam_until_end(&mon->wait);
+        uam_monitor_fail(c, "until: %s", why);
+        return;
+    }
+    go_targeted(c, mon);
+}
+
 static void cmd_until(uam_monitor_call *c, void *ctx)
 {
     uam_monitor *mon = ctx;
     uint64_t pc;
     uam_name_where w;
+    static const char *const words[] = { "wait", "at", "frame", "on", "poll" };
+    for (size_t i = 0; c->argc > 1 && i < UAM_ARRAY_LEN(words); i++)
+        if (!strcmp(c->argv[1], words[i])) {
+            until_wait(c, mon);
+            return;
+        }
     if (!uam_monitor_where(c, UAM_SEL_HART, &w))
         return;
     if (c->argc != 2 || !parse_u64(c->argv[1], &pc)) {
-        uam_monitor_fail(c, "until: PC [hart=NAME], an address");
+        uam_monitor_fail(c, "until: PC [hart=NAME], an address; or wait TIME, at TIME, frame N, "
+                         "wait N frames, on WHERE..., poll TIME COND");
         return;
     }
     if (!begin_targeted(c, mon))
@@ -1866,7 +1898,9 @@ uam_monitor *uam_monitor_create(uam_machine *m, uam_host *h, const uam_monitor_c
         { "json",   "on|off",    "answer this client in JSON, one object per line", 0, cmd_json },
         { "step",   "[N]",       "run N instructions (1), then stop (answers then)", UAM_MONITOR_SERVE_ONLY,
           cmd_step },
-        { "until",  "PC [hart=NAME]", "run until a hart (that one) reaches PC again, then stop",
+        { "until",  "PC [hart=NAME] | WAIT", "run until a hart (that one) reaches PC again, or "
+          "a wait passes (wait TIME, at TIME, frame N, wait N frames, on WHERE[,if COND][,count=N], "
+          "poll TIME COND), then stop",
           UAM_MONITOR_SERVE_ONLY,
           cmd_until },
         { "run-for", "TICKS",    "run for TICKS of virtual time (scheduler ticks), then stop", UAM_MONITOR_SERVE_ONLY,
@@ -3038,7 +3072,11 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
         limit = mon_instr_limit(mon, limit);
         if (next_timed_at(mon) > done && next_timed_at(mon) < limit)
             limit = next_timed_at(mon);
-        if (limit != UINT64_MAX && done >= limit) {
+        if (mon->wait_on)
+            uam_until_bound(&mon->wait, 0);
+        if (mon->wait_on && mon->wait.passed) {   /* passed as it began: a time or a frame past */
+            why = UAM_STOP_TIME_LIMIT;
+        } else if (limit != UINT64_MAX && done >= limit) {
             why = UAM_STOP_INSN_LIMIT;
         } else {
             mon->in_run = true;
@@ -3065,6 +3103,9 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
         const uint64_t icount = uam_machine_icount(mon->m);
         const uint64_t now = uam_clock_now(uam_machine_clock(m));
         const char *mine = NULL, *claimed = mon_instr_claim(mon, why);
+        const uam_until_said said = !mon->wait_on ? UAM_UNTIL_NOT_MINE
+                                    : mon->wait.passed ? UAM_UNTIL_PASSED
+                                    : uam_until_after(&mon->wait, why);
         if (why == UAM_STOP_REQUEST && mon->stop_wanted && uam_machine_stop_status(m) == 0) {
             mine = "monitor";
             uam_machine_cancel_stop(m);
@@ -3076,6 +3117,12 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
             mine = mon->why_buf;
         } else if (why == UAM_STOP_HOOK && mon->until_hit) {
             mine = "until";
+        } else if (said == UAM_UNTIL_PASSED) {
+            mine = "until";
+        } else if (said == UAM_UNTIL_GO_ON) {
+            continue;   /* a pause on the way to it */
+        } else if (said == UAM_UNTIL_STUCK) {
+            why = UAM_STOP_LIVELOCK;
         } else if (why == UAM_STOP_TIME_LIMIT && mon->runfor_on
                    && (now >= mon->runfor_end
                        ? !mon->saved_max_time || now < mon->saved_max_time

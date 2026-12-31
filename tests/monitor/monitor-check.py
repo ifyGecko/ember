@@ -9,7 +9,8 @@ errors, help, quit with a status), --monitor-wait, --monitor-hold at the end of 
 run, --monitor-script, tcp:PORT, two clients at once, a stale socket file, uam-mon
 -c, SIGINT while stopped, the interpreter and the JIT, the option checks, and
 Ctrl-A m on a raw stdio console (guest output held while the terminal is the
-monitor's, then written out).
+monitor's, then written out). "until" of a frame, a time, a place and a condition, with
+events entered between: one state however run, and a recording that replays.
 """
 import atexit
 import json
@@ -443,6 +444,100 @@ for jit in ([], ["--jit"]):
     got = digest_of(err)
     check(hit and rc == rc2 == 124 and want and got == want,
           "%s: break, cont: the uncut run's state digest (%s, %s)" % (name, got, want))
+
+# ---- until and a wait's words (uam/wait.h) -------------------------------------------------
+# rv32-test with frames of 100 ticks (-o frame=100), the keyboard controller taking a tool's
+# stream, and a loop: lw t0,0x200(t1); addi t0,t0,1; sw t0,0x200(t1); j - 12, t1 = RAM's start.
+count = os.path.join(tmp, "count.bin")
+with open(count, "wb") as f:
+    f.write(bytes.fromhex("37030080" "83220320" "93821200" "23205320" "6ff05fff"))
+COUNT = [test_runner, "-b", "rv32-test", "-o", "frame=100", "-o", "kbd=1", "--console", "null",
+         "--input", "tool", "-n", "5000", "--state-digest"]
+
+
+def session(name, extra, checks):
+    """One session of waits and two events; its state digest at the end of the run."""
+    path = os.path.join(tmp, "u%d.sock" % time.monotonic_ns())
+    p = subprocess.Popen(COUNT + extra + ["--monitor", "unix:" + path, "--monitor-wait", count],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    for _ in range(1000):
+        if os.path.exists(path):
+            break
+        time.sleep(0.01)
+    m = Mon(path)
+
+    def until(words, at, pc=None):
+        ok, out, err = m.cmd("until " + words)
+        st = fields(out or [])
+        ok2, out2, _ = m.cmd("status")
+        t = fields(out2)["time"]
+        if checks:
+            check(ok and st.get("reason") == "until" and (at is None or t == str(at))
+                  and (pc is None or st.get("pc") == pc),
+                  "%s: until %s (%s at %s; %s)" % (name, words, st, t, err))
+        return int(t)
+
+    until("frame 3", 300)
+    m.cmd('event "press a"')
+    until("frame 2", 300)                     # past: at once
+    until("wait 2 frames", 500)
+    until("wait 7", 507)
+    until("at 600", 600)
+    # pc 0x80000004 at 1, 5, 9, ...: the third arrival from 600 is at 609
+    until("on pc=0x80000004,count=3", 610)
+    # the store at pc 0x8000000c, 600 + 3 + 4 k, has completed a tick later: counted at 612, 616
+    until("on write=0x80000200,if value>=100,count=2", 617)
+    m.cmd('event "press b"')
+    t = until("poll 10 [0x80000200]:4>=200", 807)
+    if checks:
+        ok, out, _ = m.cmd("x 0x80000200 4 w4")
+        check(ok and out[0].split()[1] == "0x%08x" % 201, "%s: what the poll waited for (%s)"
+              % (name, out))
+        ok, _, err = m.cmd("until frame x")
+        check(ok is False and "until: expected 'frame N'" in err, "%s: refused: %s" % (name, err))
+        ok, _, err = m.cmd("until on pc=0x80000004,stop")
+        check(ok is False and "takes no action (stop)" in err, "%s: refused: %s" % (name, err))
+        ok, _, err = m.cmd("until on pc=nosuch")
+        check(ok is False and "nosuch" in err, "%s: refused: %s" % (name, err))
+        ok, _, err = m.cmd("until on")
+        check(ok is False, "%s: refused: %s" % (name, err))
+        ok, _, err = m.cmd("until poll 0 1")
+        check(ok is False and "a time of 0" in err, "%s: refused: %s" % (name, err))
+        ok, out, _ = m.cmd("status")
+        check(fields(out)["time"] == str(t), "%s: a refusal runs nothing" % name)
+        # a stop from another client ends a wait that would never pass; so does a breakpoint
+        m.cmd("break add 0x80000008")
+        ok, out, _ = m.cmd("until poll 10 0")
+        check(ok and fields(out).get("reason") == "break 1", "%s: a breakpoint on the way (%s)"
+              % (name, out))
+        m.cmd("break del 1")
+    m.cmd("cont")
+    m.close()
+    rc, _, err = finish(p)
+    if checks:
+        check(rc == 124, "%s: the run goes on to its limit (%s)" % (name, rc))
+    return digest_of(err)
+
+
+log = os.path.join(tmp, "until.log")
+one = session("until, interp", [], True)
+check(one and session("until, jit", ["--jit"], True) == one,
+      "until: the JIT's session ends in the interpreter's state (%s)" % one)
+# (a state under a recorder holds the log's place: the digest is another than without)
+two = session("until, recorded", ["--record", log], False)
+check(two and session("until, recorded, jit", ["--jit", "--record", log + "2"], False) == two,
+      "until: two recorded sessions, one state (%s)" % two)
+rc, _, err = finish(subprocess.Popen(COUNT[:COUNT.index("-n")] + ["--replay", log, "--jit", count],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE))
+check(rc in (0, 124) and b"every machine's state digest agrees" in err,
+      "until: the session's recording replays (%s: %s)" % (rc, err[-300:]))
+p, path = start("--monitor-wait", "-n", "1000")
+m = Mon(path)
+ok, _, err = m.cmd("until frame 3")
+check(ok is False and "declares no frames" in err, "until frame where none are declared: %s" % err)
+m.cmd("quit")
+finish(p)
 
 # ---- phase 2: break, guard, watch, rule, history on/off, trace, mmio-rule, wait ------------
 # mov [0x5000],ax; jmp 0: a store on every turn
