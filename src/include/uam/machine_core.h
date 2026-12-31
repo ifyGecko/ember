@@ -616,6 +616,11 @@ struct uam_machine {
     /* The input streams its devices took that a tool enters into (input_tool.c): those of type
      * "input-tool", others from the first entry on; NULL: none. Last, likewise. */
     struct uam_input_tool *tools;
+    /* Its frames (uam_machine_set_frames; period 0: none declared), and the names a wait's
+     * expressions know (uam_machine_set_wait_symbols, wait.h). Last, likewise. */
+    uint64_t           frame_first, frame_period;
+    bool             (*wait_sym)(void *ctx, const char *name, uint64_t *value);
+    void              *wait_sym_ctx;
 };
 
 /* Slots (slot.c). Sealing: once every join is carried out, the initial occupants' regions

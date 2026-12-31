@@ -19,6 +19,7 @@
 #include "uam/rules.h"
 #include "uam/machine_core.h"
 #include "uam/name.h"
+#include "wait_core.h"
 
 typedef struct uam_rules uam_rules;
 
@@ -150,6 +151,12 @@ struct uam_rules {
     bool               stopped;
     uam_rule_stop      stop;
     int                parse_cpu;    /* the hart= of the rule being parsed (-1: none) */
+    /* A set of waits (uam_wait_rules, wait_core.h): not placed on the machine, its rules have
+     * no action, and wait_fn is told of the arrivals at the one that counts. */
+    uam_wait_fn        wait_fn;
+    void              *wait_ctx;
+    int                wait_cur;     /* that rule (-1: none) */
+    bool               standing;     /* its hooks and watches are in the machine */
 };
 
 /* ---- parsing ---------------------------------------------------------------- */
@@ -510,7 +517,9 @@ static bool mem_where(uam_cpu *cpu, uint64_t addr, bool phys, unsigned size, uin
     return true;
 }
 
-static bool mem_read(uam_cpu *cpu, uint64_t addr, bool phys, unsigned size, uint64_t *val,
+/* own: a byte behind a window to another machine is not read. A debug access does not bring
+ * that machine up to this one's time, so what it shows depends on whose turn it is. */
+static bool mem_read(uam_cpu *cpu, uint64_t addr, bool phys, unsigned size, bool own, uint64_t *val,
                      char *why, size_t n)
 {
     const bool be = cpu->endian == UAM_ACC_BE;
@@ -519,6 +528,13 @@ static bool mem_read(uam_cpu *cpu, uint64_t addr, bool phys, unsigned size, uint
         return false;
     for (unsigned i = 0; i < size; i++) {
         uint64_t b;
+        const uam_region *reg = own ? uam_bus_find(cpu->bus, pa[i]) : NULL;
+        const uam_machine *om = reg && reg->dev ? uam_brick_remote_owner(&reg->dev->brick) : NULL;
+        if (om) {
+            snprintf(why, n, "%s 0x%llx is machine %s's, seen through a window", space_of(phys),
+                     (unsigned long long)(addr + i), uam_machine_name(om));
+            return false;
+        }
         if (uam_bus_read(cpu->bus, pa[i], 1, UAM_ACC_LE | UAM_ACC_DEBUG, &b) != UAM_OK) {
             snprintf(why, n, "%s 0x%llx cannot be read", space_of(phys),
                      (unsigned long long)(addr + i));
@@ -551,6 +567,7 @@ typedef struct fire {
     uam_cpu      *cpu;
     uint64_t      pc;
     const access *acc;
+    bool          own;   /* memory of its own machine alone (mem_read) */
 } fire;
 
 /* f may be NULL for an expression parsed as a constant. */
@@ -575,7 +592,7 @@ static bool eval(const expr *e, const fire *f, uint64_t *out, char *why, size_t 
             st[sp++] = a;
             continue;
         case N_LOAD:
-            if (!mem_read(f->cpu, st[sp - 1], nd->phys, nd->size, &st[sp - 1], why, n))
+            if (!mem_read(f->cpu, st[sp - 1], nd->phys, nd->size, f->own, &st[sp - 1], why, n))
                 return false;
             continue;
         case N_NEG:  st[sp - 1] = -st[sp - 1]; continue;
@@ -720,7 +737,7 @@ static void do_dump(rule *r, const action *a, const fire *f)
     }
     for (; got < len; got++) {
         uint64_t b;
-        if (!mem_read(f->cpu, addr + got, a->dst.phys, 1, &b, why, sizeof(why)))
+        if (!mem_read(f->cpu, addr + got, a->dst.phys, 1, false, &b, why, sizeof(why)))
             break;
         buf[got] = (uint8_t)b;
     }
@@ -745,10 +762,34 @@ static void do_dump(rule *r, const action *a, const fire *f)
     free(buf);
 }
 
+/* The place of a set of waits' rule was reached: counted where it is the one that counts and
+ * its conditions hold. */
+static uam_hook_action wait_reached(rule *r, const fire *at)
+{
+    uam_rules *rs = r->set;
+    fire f = *at;
+    f.own = true;
+    if (rs->wait_cur < 0 || rs->r[rs->wait_cur] != r)
+        return UAM_HOOK_CONTINUE;
+    for (uint32_t i = 0; i < r->n_cond; i++) {
+        char why[200];
+        uint64_t v;
+        if (!eval(&r->cond[i], &f, &v, why, sizeof(why))) {
+            note_failure(r, f.cpu, "if", why);
+            return UAM_HOOK_CONTINUE;
+        }
+        if (!v)
+            return UAM_HOOK_CONTINUE;
+    }
+    return rs->wait_fn(rs->wait_ctx);
+}
+
 /* The rule's place was reached: check its conditions, run its actions. */
 static uam_hook_action fire_rule(rule *r, const fire *f)
 {
     uam_rules *rs = r->set;
+    if (rs->wait_fn)
+        return wait_reached(r, f);
     r->arrivals++;
     if ((r->limit && r->fired >= r->limit) || r->waiting)
         return UAM_HOOK_CONTINUE;
@@ -844,6 +885,8 @@ static void on_access(void *ctx, uint64_t pa, unsigned size, bool is_write, uint
     const unsigned hart = uam_machine_current_cpu(m);
     if (r->cpu >= 0 && hart != (unsigned)r->cpu)
         return;
+    if (r->set->wait_fn && (r->set->wait_cur < 0 || r->set->r[r->set->wait_cur] != r))
+        return;
     if (!r->hit) {
         r->hit = true;
         r->hit_cpu = hart;
@@ -864,6 +907,22 @@ static void disarm(rule *r)
     free(r->piece);
     r->piece = NULL;
     r->n_piece = 0;
+}
+
+/* The pieces worked out are watched. */
+static bool watch_pieces(rule *r, char *err, size_t errlen)
+{
+    for (uint32_t i = 0; i < r->n_piece; i++) {
+        piece *p = &r->piece[i];
+        p->wid = uam_bus_add_watch(r->bus, p->pa, p->len, r->dir, on_access, p);
+        if (p->wid <= 0) {
+            set_err(err, errlen, "rule %s: cannot watch physical 0x%llx", r->name,
+                    (unsigned long long)p->pa);
+            disarm(r);
+            return false;
+        }
+    }
+    return true;
 }
 
 /* Watch the rule's range in its space: one piece per page of a virtual range, as its hart
@@ -928,17 +987,7 @@ static bool arm(rule *r, char *err, size_t errlen)
             r->piece[r->n_piece++] = (piece){ .r = r, .pa = pa, .len = chunk, .off = off };
         off += chunk;
     }
-    for (uint32_t i = 0; i < r->n_piece; i++) {
-        piece *p = &r->piece[i];
-        p->wid = uam_bus_add_watch(r->bus, p->pa, p->len, r->dir, on_access, p);
-        if (p->wid <= 0) {
-            set_err(err, errlen, "rule %s: cannot watch physical 0x%llx", r->name,
-                    (unsigned long long)p->pa);
-            disarm(r);
-            return false;
-        }
-    }
-    return true;
+    return watch_pieces(r, err, errlen);
 }
 
 void uam_rules_arm_later(uam_instrument *set)
@@ -1387,7 +1436,7 @@ static bool check_rule(const rule *r, char *err, size_t errlen)
     bool stop = false;
     for (uint32_t i = 0; i < r->n_act; i++)
         stop |= r->act[i].kind == A_STOP;
-    if (!r->n_act)
+    if (!r->n_act && !r->set->wait_fn)
         set_err(err, errlen, "the rule does nothing: add set DST=EXPR, log [EXPR...], "
                 "dump [p:]ADDR LEN or stop");
     else if (r->delay && !r->n_set)
@@ -1401,11 +1450,9 @@ static bool check_rule(const rule *r, char *err, size_t errlen)
     return false;
 }
 
-int uam_rules_add(uam_instrument *set, const char *text, char *err, size_t errlen)
+/* The rule `text` read, not yet in the set nor in the machine; NULL with the reason in err. */
+static rule *read_rule(uam_rules *rs, const char *text, char *err, size_t errlen)
 {
-    uam_rules *rs = rules_of(set);
-    if (!rs)
-        return -1;
     char *copy = strdup(text);
     rule *r = calloc(1, sizeof(*r));
     bool ok = copy && r;
@@ -1452,6 +1499,37 @@ int uam_rules_add(uam_instrument *set, const char *text, char *err, size_t errle
         ok = false;
     }
     ok = ok && check_rule(r, err, errlen);
+    free(copy);
+    if (!ok) {
+        rule_free(r);
+        return NULL;
+    }
+    return r;
+}
+
+/* Room for one more rule. */
+static bool room(uam_rules *rs, char *err, size_t errlen)
+{
+    if (rs->n < rs->cap)
+        return true;
+    const uint32_t ncap = rs->cap ? rs->cap * 2 : 8;
+    rule **nr = realloc(rs->r, sizeof(*nr) * ncap);
+    if (!nr) {
+        set_err(err, errlen, "out of memory");
+        return false;
+    }
+    rs->r = nr;
+    rs->cap = ncap;
+    return true;
+}
+
+int uam_rules_add(uam_instrument *set, const char *text, char *err, size_t errlen)
+{
+    uam_rules *rs = rules_of(set);
+    if (!rs)
+        return -1;
+    rule *r = read_rule(rs, text, err, errlen);
+    bool ok = r != NULL;
     if (ok && r->delay) {
         uam_timer_init(&r->timer, deliver, r);
         if (!(r->held = calloc(r->n_set, sizeof(*r->held)))) {
@@ -1459,17 +1537,7 @@ int uam_rules_add(uam_instrument *set, const char *text, char *err, size_t errle
             ok = false;
         }
     }
-    if (ok && rs->n == rs->cap) {
-        const uint32_t ncap = rs->cap ? rs->cap * 2 : 8;
-        rule **nr = realloc(rs->r, sizeof(*nr) * ncap);
-        if (nr) {
-            rs->r = nr;
-            rs->cap = ncap;
-        } else {
-            set_err(err, errlen, "out of memory");
-            ok = false;
-        }
-    }
+    ok = ok && room(rs, err, errlen);
     if (ok && stateful(r) && !rs->has_state) {
         if (uam_instrument_save_as(&rs->base, rs->state_name) != UAM_OK) {
             set_err(err, errlen, "cannot register the state '%s' (is another rule set called "
@@ -1485,7 +1553,6 @@ int uam_rules_add(uam_instrument *set, const char *text, char *err, size_t errle
         if (!ok)
             set_err(err, errlen, "cannot hook pc 0x%llx", (unsigned long long)r->pc);
     }
-    free(copy);
     if (!ok) {
         rule_free(r);
         return -1;
@@ -1617,4 +1684,205 @@ uam_status uam_rules_enable(uam_instrument *set, size_t i, bool on, char *err, s
     }
     r->off = false;
     return UAM_OK;
+}
+
+/* ---- waits (wait_core.h) ---------------------------------------------------------- */
+
+struct uam_wait_cond {
+    uam_rules rs;     /* the names it is read with */
+    expr      e;
+    uam_cpu  *cpu;
+    bool      told;
+};
+
+uam_wait_rules *uam_wait_rules_new(uam_machine *m, uam_wait_fn fn, void *ctx)
+{
+    uam_rules *rs = calloc(1, sizeof(*rs));
+    if (!rs)
+        return NULL;
+    rs->m = m;
+    rs->sym = m->wait_sym;
+    rs->sym_ctx = m->wait_sym_ctx;
+    rs->parse_cpu = -1;
+    rs->wait_fn = fn;
+    rs->wait_ctx = ctx;
+    rs->wait_cur = -1;
+    return rs;
+}
+
+int uam_wait_rules_add(uam_wait_rules *rs, const char *text, char *err, size_t errlen)
+{
+    rule *r = read_rule(rs, text, err, errlen);
+    if (!r || !room(rs, err, errlen)) {
+        rule_free(r);
+        return -1;
+    }
+    rs->r[rs->n] = r;
+    return (int)rs->n++;
+}
+
+void uam_wait_rules_watch(uam_wait_rules *rs, int i)
+{
+    if (!rs)
+        return;
+    if (rs->wait_cur >= 0)
+        rs->r[rs->wait_cur]->hit = false;
+    rs->wait_cur = i;
+}
+
+static bool virt_access(const rule *r) { return r->on_access && !r->phys; }
+
+/* Whether r watches the pieces of p. */
+static bool same_pieces(const rule *r, const uam_wait_pieces *p)
+{
+    if (r->n_piece != p->n)
+        return false;
+    for (uint32_t i = 0; i < p->n; i++)
+        if (r->piece[i].pa != p->p[i].pa || r->piece[i].len != p->p[i].len
+            || r->piece[i].off != p->p[i].off)
+            return false;
+    return true;
+}
+
+/* r watches the pieces of p, whatever the hart maps now. */
+static bool arm_pieces(rule *r, const uam_wait_pieces *p, char *err, size_t errlen)
+{
+    disarm(r);
+    r->bus = uam_space_bus(r->space);
+    if (!(r->piece = calloc(p->n, sizeof(*r->piece)))) {
+        set_err(err, errlen, "out of memory");
+        return false;
+    }
+    for (uint32_t i = 0; i < p->n; i++)
+        r->piece[i] = (piece){ .r = r, .pa = p->p[i].pa, .len = p->p[i].len, .off = p->p[i].off };
+    r->n_piece = p->n;
+    return watch_pieces(r, err, errlen);
+}
+
+bool uam_wait_rules_stand(uam_wait_rules *rs, const uam_wait_pieces *at, size_t n_at, int *bad,
+                          char *err, size_t errlen)
+{
+    size_t v = 0;
+    for (uint32_t i = 0; i < rs->n; i++) {
+        rule *r = rs->r[i];
+        const uam_wait_pieces *p = virt_access(r) && v < n_at ? &at[v] : NULL;
+        v += virt_access(r);
+        bool ok = true;
+        if (r->on_access) {
+            if (p && p->n)
+                ok = same_pieces(r, p) || arm_pieces(r, p, err, errlen);
+            else if (!r->n_piece)
+                ok = arm(r, err, errlen);
+        } else if (!r->hooked) {
+            ok = r->hooked = uam_machine_add_pc_hook(rs->m, r->pc, pc_hook, r) == UAM_OK;
+            if (!ok)
+                set_err(err, errlen, "cannot hook pc 0x%llx", (unsigned long long)r->pc);
+        }
+        if (!ok) {
+            *bad = (int)i;
+            uam_wait_rules_lift(rs);
+            return false;
+        }
+    }
+    rs->standing = true;
+    return true;
+}
+
+bool uam_wait_rules_standing(const uam_wait_rules *rs) { return rs && rs->standing; }
+
+void uam_wait_rules_lift(uam_wait_rules *rs)
+{
+    if (!rs)
+        return;
+    for (uint32_t i = 0; i < rs->n; i++) {
+        rule *r = rs->r[i];
+        if (r->hooked)
+            uam_machine_remove_pc_hook(rs->m, r->pc, pc_hook, r);
+        r->hooked = false;
+        disarm(r);
+        r->hit = false;
+    }
+    for (unsigned i = 0; i < uam_machine_ncpus(rs->m); i++)
+        uam_exec_cancel_call(uam_machine_exec(rs->m, i), accessed, rs);
+    rs->standing = false;
+}
+
+bool uam_wait_rules_pieces(const uam_wait_rules *rs, size_t k, uam_wait_pieces *out)
+{
+    *out = (uam_wait_pieces){ 0 };
+    for (uint32_t i = 0; rs && i < rs->n; i++) {
+        const rule *r = rs->r[i];
+        if (!virt_access(r) || k--)
+            continue;
+        if (r->n_piece && !(out->p = calloc(r->n_piece, sizeof(*out->p))))
+            return false;
+        out->n = r->n_piece;
+        for (uint32_t j = 0; j < r->n_piece; j++)
+            out->p[j] = (uam_wait_piece){ r->piece[j].pa, r->piece[j].len, r->piece[j].off };
+        break;
+    }
+    return true;
+}
+
+void uam_wait_rules_free(uam_wait_rules *rs, bool machine)
+{
+    if (!rs)
+        return;
+    if (machine)
+        uam_wait_rules_lift(rs);
+    for (uint32_t i = 0; i < rs->n; i++)
+        rule_free(rs->r[i]);
+    free(rs->r);
+    free(rs);
+}
+
+uam_wait_cond *uam_wait_cond_new(uam_machine *m, const char *text, char *err, size_t errlen)
+{
+    uam_wait_cond *c = calloc(1, sizeof(*c));
+    if (!c) {
+        set_err(err, errlen, "out of memory");
+        return NULL;
+    }
+    uam_hart *h = uam_machine_default_hart(m);
+    c->rs = (uam_rules){ .m = m, .sym = m->wait_sym, .sym_ctx = m->wait_sym_ctx, .parse_cpu = -1 };
+    bool ok = h != NULL;
+    if (!ok)
+        set_err(err, errlen, "machine %s has no hart", uam_machine_name(m));
+    if (ok && !strncmp(text, "hart=", 5)) {
+        char name[2 * UAM_NAME_MAX];
+        const size_t n = strcspn(text + 5, " \t,");
+        snprintf(name, sizeof(name), "%.*s", (int)(n < sizeof(name) ? n : sizeof(name) - 1), text + 5);
+        ok = (h = uam_name_hart(m, name, err, errlen)) != NULL;
+        text += 5 + n + (text[5 + n] != 0);
+        if (ok)
+            c->rs.parse_cpu = (int)uam_hart_index(h);
+    }
+    if (!ok || !parse_expr(&c->rs, text, M_STATE, &c->e, err, errlen)) {
+        free(c);
+        return NULL;
+    }
+    c->cpu = h->cpu;
+    return c;
+}
+
+bool uam_wait_cond_true(uam_wait_cond *c, const char *what)
+{
+    char why[200], hb[24];
+    uint64_t v;
+    if (eval(&c->e, &(fire){ .cpu = c->cpu, .pc = c->cpu->pc, .own = true }, &v, why, sizeof(why)))
+        return v != 0;
+    if (!c->told)
+        uam_log(UAM_LOG_INFO, "rules", "%s: the condition cannot be worked out: %s (%s pc 0x%llx); "
+                "it counts as 0, and later failures are not told", what, why,
+                hart_name(c->cpu, hb, sizeof(hb)), (unsigned long long)c->cpu->pc);
+    c->told = true;
+    return false;
+}
+
+void uam_wait_cond_free(uam_wait_cond *c)
+{
+    if (!c)
+        return;
+    expr_free(&c->e);
+    free(c);
 }

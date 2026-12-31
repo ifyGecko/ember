@@ -439,8 +439,12 @@ static bool called(uam_exec *x)
     bool stop = false;
     memcpy(calls, x->calls, sizeof(calls[0]) * n);
     x->n_calls = 0;
-    for (uint32_t i = 0; i < n; i++)
-        stop |= calls[i].fn(calls[i].ctx, x->cpu, x->cpu->pc) == UAM_HOOK_STOP;
+    for (uint32_t i = 0; i < n; i++) {
+        if (calls[i].fn(calls[i].ctx, x->cpu, x->cpu->pc) == UAM_HOOK_STOP) {
+            stop = true;
+            x->run->hook_stops++;
+        }
+    }
     uam_cpu_regs_written(x->cpu);   /* a callee's register writes: the keys (cpu.h) */
     return stop;
 }
@@ -659,8 +663,10 @@ static bool run_hooks(uam_exec *x)
         if (x->hooks[i].pc != pc)
             continue;
         x->stats.hooks++;
-        if (x->hooks[i].fn(x->hooks[i].ctx, cpu, pc) == UAM_HOOK_STOP)
+        if (x->hooks[i].fn(x->hooks[i].ctx, cpu, pc) == UAM_HOOK_STOP) {
             stop = true;
+            x->run->hook_stops++;
+        }
     }
     return stop;
 }
@@ -1131,10 +1137,12 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit, bool count)
     uint64_t next = uam_sched_next(x->sched), now = uam_sched_now(x->sched);
     uint64_t ticks = next == UINT64_MAX ? UINT64_MAX : (next > now ? next - now : 0);
     /* A replayed node whose hub kept time: the recording's harts waited for its grants, which
-     * went on with nothing armed and whatever the stall rounds. */
-    const bool granted = now < x->hub_until;
+     * went on with nothing armed and whatever the stall rounds. So does a run to a given tick
+     * (sleep_to). */
+    const uint64_t to = x->hub_until > x->sleep_to ? x->hub_until : x->sleep_to;
+    const bool granted = now < to;
     if (granted && ticks == UINT64_MAX)
-        ticks = x->hub_until - now;
+        ticks = to - now;
     uint64_t skip = ticks;
     stall_rounds(x);
     x->sched->grants = 0;   /* (of those that fired while a hart ran) */
@@ -1186,7 +1194,7 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit, bool count)
      * with `count`. Waiting on host input alone (no timer) is not, nor is a skip that ends
      * at the run's time limit, short of the timer or on its tick: the next run reaches it
      * and counts it, so a run cut anywhere counts as one whole run does. */
-    if (count && ticks != UINT64_MAX && skip == ticks && now + skip < tlimit)
+    if (count && next != UINT64_MAX && skip == ticks && now + skip < tlimit)
         x->stall++;
     return UAM_STOP_NONE;
 }
@@ -1753,26 +1761,32 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                 why = idle(x, tlimit, true);
                 if (why == UAM_STOP_NONE && uam_sched_now(s) > x->fire_floor)
                     x->fire_floor = uam_sched_now(s);   /* its skip fired the passive ones */
-                if (why == UAM_STOP_NONE && uam_sched_now(s) >= tlimit) {
+                /* Harts gone on to a given tick with nothing armed (sleep_to: a replay, at
+                 * its log's end) stand there as at a limit, and idle again: no round begins. */
+                const bool slept = x->sleep_to && uam_sched_now(s) == x->sleep_to
+                                   && uam_sched_next(s) == UINT64_MAX;
+                if (why == UAM_STOP_NONE && (uam_sched_now(s) >= tlimit || slept)) {
                     /* The idle reached the time limit, short of the timer or on its tick
                      * (the timer fires in the next run, which goes on with the idle). Each
                      * hart waits on to the limit, as a turn's wait does. */
+                    const uint64_t at = uam_sched_now(s);
                     for (uint32_t i = 0; i < x->n_harts; i++) {
                         uam_cpu *cpu = x->harts[i]->cpu;
                         uam_cycle_node *cc = uam_cycle_of(cpu->clock);
-                        const uint64_t to = uam_cycle_first(cc, tlimit);
+                        const uint64_t to = uam_cycle_first(cc, at < tlimit ? at : tlimit);
                         if (to > cpu->cycles) {
                             cc->idle += to - cpu->cycles;
                             cpu->cycles = to;
                             uam_cycle_moved(cc);
                         }
                     }
-                    why = UAM_STOP_TIME_LIMIT;
+                    if (at >= tlimit)
+                        why = UAM_STOP_TIME_LIMIT;
                 }
                 /* The idle stopped the run (the time limit above, nothing armed, a stop
                  * asked): it ends with the round over and nothing run in it, and the next
                  * run goes on with the idle (above). */
-                if (why != UAM_STOP_NONE)
+                if (why != UAM_STOP_NONE || slept)
                     x->slice_cpu = x->n_harts;
             }
         }

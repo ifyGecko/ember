@@ -1184,6 +1184,35 @@ void uam_machine_set_quantum(uam_machine *m, uint32_t insns)
     m->run.quantum = insns;
 }
 
+/* ---- frames --------------------------------------------------------------- */
+
+uam_status uam_machine_set_frames(uam_machine *m, uint64_t first, uint64_t period)
+{
+    if (!m || !period || period >= UAM_SCHED_TIME_MAX || first >= UAM_SCHED_TIME_MAX) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: frames of %llu ticks from tick %llu: a period is at "
+                "least 1, and both are below the horizon", m ? uam_machine_name(m) : "no machine",
+                (unsigned long long)period, (unsigned long long)first);
+        return UAM_ERR_INVALID;
+    }
+    if (uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: declaring its frames: the world is %s",
+                uam_machine_name(m), uam_world_sealed(m->world) ? "sealed" : "refused at sealing");
+        return UAM_ERR_SEALED;
+    }
+    m->frame_first = first;
+    m->frame_period = period;
+    return UAM_OK;
+}
+
+bool uam_machine_frame_at(const uam_machine *m, uint64_t k, uint64_t *tick)
+{
+    if (!m || !m->frame_period || k > (UAM_SCHED_TIME_MAX - 1 - m->frame_first) / m->frame_period)
+        return false;
+    if (tick)
+        *tick = m->frame_first + k * m->frame_period;
+    return true;
+}
+
 /* ---- observers on every processor --------------------------------------- */
 
 uam_status uam_machine_add_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx)

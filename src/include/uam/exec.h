@@ -538,6 +538,12 @@ typedef struct uam_run {
     const char      *machine_name;   /* its machine's, which uam_origin reports (NULL: none) */
     uam_cpu         *ended_by;       /* the processor whose turn ended the last run (NULL: no one
                                       * hart's, uam_machine_ended_by) */
+    uint64_t         sleep_to;       /* harts that wait with nothing armed go on to this tick (a
+                                      * run until a wait passes, wait.c; a replay's end,
+                                      * record.c) instead of ending the run; 0: none */
+    uint64_t         hook_stops;     /* hooks and requested calls that stopped a run, ever: a
+                                      * hook of ember's own that stops tells whether another
+                                      * did at the same arrival (wait.c) */
 } uam_run;
 
 /* Inside a call's handler (calls.h): no snapshot, no run. */

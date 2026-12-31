@@ -2413,6 +2413,7 @@ static void rep_release(rep_mach *mm)
         if (p->s[i].mm == mm)
             uam_clock_cancel(uam_machine_clock(mm->m), &p->s[i].feed);
     mm->m->run.hub_until = 0;
+    mm->m->run.sleep_to = 0;
     uam_clock_cancel(uam_machine_clock(mm->m), &mm->t);
     uam_clock_cancel(uam_machine_clock(mm->m), &mm->pt);
 }
@@ -2463,7 +2464,8 @@ static bool ends_entering(const rep_mach *mm)
            && p->e[mm->e[mm->ne - 1]].time == p->end_time && p->end_time < UINT64_MAX - 1;
 }
 
-/* The log's end as mm's time limit, from where the replay stands. */
+/* The log's end as mm's time limit, from where the replay stands. Harts asleep with nothing
+ * armed go on to it: a recording run until a wait passed (uam/wait.h) went on so. */
 static void rep_limit(rep_mach *mm)
 {
     uam_replayer *p = mm->p;
@@ -2473,6 +2475,7 @@ static void rep_limit(rep_mach *mm)
     const bool more = (p->ms[0].waits && p->end_time < UINT64_MAX - 1)
                       || (ends_entering(mm) && mm->next < mm->ne);
     const uint64_t end = p->end_time + more;
+    mm->m->run.sleep_to = p->end_time;
     if (!lim || end < lim || lim == p->limit) {
         uam_machine_set_max_time(mm->m, end);
         p->limit = end;

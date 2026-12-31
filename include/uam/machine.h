@@ -383,6 +383,20 @@ void        uam_machine_set_max_stall(uam_machine *m, uint64_t rounds);
 void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
 
 /*
+ * Frames. What a frame is to whoever counts them (a scripted input's `frame 120`, input.h; a
+ * program's or the monitor's wait, wait.h): a period the board declares before sealing, in
+ * ticks of the machine's root clock. Frame k begins at first + k * period. It is arithmetic
+ * alone: no brick, no timer, nothing in a snapshot, and nothing that depends on whether a
+ * presenter shows them (--video); a board that has one gives it the same period.
+ * set_frames: UAM_ERR_INVALID for a period of 0 or a number at or past the horizon,
+ * UAM_ERR_SEALED once sealing has begun its work (both logged); a later call replaces an
+ * earlier one. frame_at: false where no frames were declared, or frame k begins at or past
+ * UAM_SCHED_TIME_MAX.
+ */
+uam_status uam_machine_set_frames(uam_machine *m, uint64_t first, uint64_t period);
+bool       uam_machine_frame_at(const uam_machine *m, uint64_t k, uint64_t *tick);
+
+/*
  * Harts. Every hart of a machine is equal: placed by name (uam_machine_add_hart, NULL with
  * the reason logged) or `count` at a time (uam_machine_add_harts, named "hart<i>" from the
  * number placed so far). Hart i has index i (and, unless the board gives another with
