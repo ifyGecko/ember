@@ -324,6 +324,13 @@ test('input', executable('test_input', 'unit/test_input.c', 'boards/test_boards.
     'boards/heap_hooks.c', 'boards/tone.c', 'boards/card.c', 'boards/i2c_dev.c', 'boards/spi_dev.c', 'boards/disk.c', include_directories: include_directories('boards'),
     dependencies: core_dep),
   args: have_rv ? [fw_rv['kbdtest']] : [], suite: 'unit', kwargs: std)
+# Waits (unit/test_waits.c, uam/wait.h; REDESIGN 26.6): frames; a scripted input's frame, on and
+# poll and uam_machine_run_until on RV32, MIPS32 and 6502, one hart and two, instruction and
+# cycle clocks and a timed bus, held to the ticks a run stepped one instruction at a time gives;
+# cut at every tick; a recording and its replay; a mapping changed in the middle of a wait;
+# machines asleep; the refusals.
+test('waits', executable('test_waits', 'unit/test_waits.c', dependencies: core_dep),
+  suite: 'unit', kwargs: std)
 # uam-run --audio end to end (runner/audio-run.sh): rv32-test -o tone=1 and a few raw
 # instructions; the digest line, the state the same with any sink or none, the WAV header,
 # the pipe's chunks, a run cut by a snapshot, a recording and its replay, the refusals.
