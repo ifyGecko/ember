@@ -18,7 +18,8 @@
 #      NOR flash as ROMD (ID, program, erase; kseg0/kseg1/mirror views),
 #      timer -> intc -> CPU interrupt with WAIT, the test finisher - interpreter and --jit;
 #      with the interrupt unwired the run must end in a clean deadlock (exit 125); an HLE
-#      PC hook (fixture/testbrd_hle.c) replaces a firmware function; an --mmio-rule answers
+#      PC hook (fixture/testbrd_hle.c) replaces a firmware function; its system calls answered
+#      (-o calls=1, --trace call, a snapshot between two calls); an --mmio-rule answers
 #      an unmodelled register; runs split by --save-snapshot / --load-snapshot (interpreter
 #      and JIT on either side) equal the uninterrupted run, so every example device saves
 #      and restores its state; ember-fuzz: the harness replays inputs through the board's
@@ -38,7 +39,7 @@
 #      interpreter and JIT; snapshot splits; x86 fuzz replay through the board's com1 input
 #      (an oracle crash and a #UD); gdb_trace_calls.py on 32-bit code; and, when OVMF is
 #      installed, OVMF boots to the UEFI shell on the same board
-#   5. layering: a device may include uam/state.h, uam/blockdev.h and uam/machine.h;
+#   5. layering: a device may include uam/state.h, uam/blockdev.h, uam/machine.h, uam/dma_map.h and uam/input.h;
 #      check-layering.sh rejects one including uam/hart.h. Guardrails: rebuild.sh rejects uncaptured ember
 #      edits; regen-patches.sh exports them as a format-patch file that build-ember.sh applies
 #      as a commit on the pin and `git am` lands upstream; repin.sh rebases it onto a newer
@@ -50,7 +51,8 @@
 #      without it, late events 0; --gdb with it refused); fuzzing one machine: crash-peer (exit 27), replay_summary.py grouping it,
 #      triage.py naming the machine under test, minimize.py on a crash-peer input, the
 #      peer's stop as a plain run from the begin snapshot
-#   7. recording and the media streams: a console session recorded and replayed (with a
+#   7. recording and the media streams (with a script's waits for frames, places and conditions, a session
+#      entered from the monitor and replayed, the fuzz route events:, --cov-by): a console session recorded and replayed (with a
 #      trace and --history; --backtrace refused; a --break keeps exit 127; cut into a snapshot and
 #      replayed on; refused with fuzzing), a recorded crash replayed, cut and fuzzed from the
 #      cut; a run on a hub recorded and replayed with --link PORT=none; --input through the rv32-test 8042 and the PC template's (refused without a
@@ -271,6 +273,24 @@ if command -v mips-linux-gnu-gcc >/dev/null; then
     rc=0; (cd "$P" && IMAGE="$T/fw/fw.bin" ./run.sh -o hle=1 -n 5000000 > build/hx.txt 2> build/hx.log < /dev/null) || rc=$?
     [[ "$rc" -eq 0 && "$(cat "$P/build/hx.txt")" == "00001234803fffe000001234803fffe0" ]] \
         && ok "HLE hook replaces puts_" || bad "HLE hook replaces puts_ (exit $rc)"
+    # board-skeleton.md, "Answering the guest's system calls": v0 = 1, a0 = 20, syscall; v0 = 1, syscall; v0 = 9, syscall
+    printf '\044\002\000\001\044\004\000\024\000\000\000\014\044\002\000\001\000\000\000\014\044\002\000\011\000\000\000\014\020\000\377\377\000\000\000\000' > "$T/sys.bin"
+    rc=0; (cd "$P" && IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 6 -t call --log-pc 0x80000014,r2 --state-digest \
+        > build/ca.txt 2> build/ca.log < /dev/null) || rc=$?
+    [[ $rc -eq 124 ]] && grep -q '^call: system number=0 pc=0x80000008 answered by sys0 icount=2' "$P/build/ca.log" \
+        && grep -q 'r2=0x28\b' "$P/build/ca.log" \
+        && ok "calls: a board answers the guest's system calls" \
+        || { bad "calls: a board answers the guest's system calls (exit $rc)"; tail -6 "$P/build/ca.log"; }
+    (cd "$P" && rm -f build/ca.snap && IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 3 --save-snapshot build/ca.snap \
+        && IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 3 --load-snapshot build/ca.snap --state-digest) > "$P/build/cb.log" 2>&1 < /dev/null || true
+    dg="$(grep -o 'state digest [0-9a-f]*' "$P/build/ca.log" || true)"
+    [[ -n "$dg" ]] && grep -q "$dg" "$P/build/cb.log" \
+        && ok "calls: a snapshot between two calls keeps the handler's state" \
+        || { bad "calls: a snapshot between two calls keeps the handler's state"; tail -4 "$P/build/cb.log"; }
+    rc=0; (cd "$P" && IMAGE="$T/sys.bin" ./run.sh -o calls=1 -n 7 -t call > build/ca.txt 2> build/ca.log < /dev/null) || rc=$?
+    grep -q '^call: system number=0 pc=0x80000018 declined icount=6' "$P/build/ca.log" \
+        && ok "calls: a number the board does not know is declined" \
+        || { bad "calls: a number the board does not know is declined (exit $rc)"; tail -4 "$P/build/ca.log"; }
     rc=0; (cd "$P" && IMAGE="$T/fw/fw.bin" timeout -k 5 30 ./run.sh -o noirq=1 -n 5000000 > build/nx.txt 2> build/nx.log < /dev/null) || rc=$?
     [[ "$rc" -eq 125 ]] && ok "unwired interrupt ends in deadlock (exit 125)" || bad "unwired interrupt: exit $rc, expected 125"
     rc=0; (cd "$P" && IMAGE="$T/fw/fw.bin" ./run.sh -o con=stride -n 5000000 --mmio-rule 0x18070000=fixed:0x600d \
@@ -581,8 +601,8 @@ grep -q "AR9331: AP121 Board" "$T/strs-near.txt" && ! grep -q "bootdelay" "$T/st
     && ok "strings_scan.py: --near by address" || bad "strings_scan.py --near"
 
 # 5. layering and guardrails
-printf '#include "uam/state.h"\n#include "uam/blockdev.h"\n#include "uam/machine.h"\nint ok_dev_x;\n' > "$P/emulation/ok_dev.c"
-check "device may include uam/state.h, uam/blockdev.h and uam/machine.h" "$P/scripts/check-layering.sh"
+printf '#include "uam/state.h"\n#include "uam/blockdev.h"\n#include "uam/machine.h"\n#include "uam/dma_map.h"\n#include "uam/input.h"\nint ok_dev_x;\n' > "$P/emulation/ok_dev.c"
+check "device may include uam/state.h, uam/blockdev.h, uam/machine.h, uam/dma_map.h and uam/input.h" "$P/scripts/check-layering.sh"
 rm -f "$P/emulation/ok_dev.c"
 printf '#include "uam/hart.h"\nint bad_dev_x;\n' > "$P/emulation/bad_dev.c"
 cp "$P/emulation/meson.build" "$T/sources.keep"; list_sources "$P"
@@ -787,6 +807,68 @@ if [[ -x "$RR" && -x "$WR" && -f "$WF/echotest.elf" && -f "$WF/kbdtest.elf" && -
         && [[ "$(grep -o '\bk:[0-9a-f][0-9a-f]' "$T/kbd.out" | cut -c3- | tr '\n' ' ')" == "1e 9e 2a 23 a3 aa 17 97 1c 9c 01 " ]] \
         && ok "--input: keys and the mouse through the 8042 (record-replay.md's script)" \
         || { bad "--input: keys and the mouse through the 8042"; cat "$T/kbd.out"; tail -2 "$T/kbd.log"; }
+    # waits for the guest (record-replay.md's second script), and a script the board cannot serve
+    printf 'frame 3\npress a\non write=p:0x10000000,if value==10,count=2\npress b\nwait 2 frames\npress c\npoll 500 [main]:4!=0\npress escape\n' \
+        > "$T/waits.txt"
+    for j in "" "--jit"; do
+        rc=0; timeout 60 "$WR" -b rv32-test -o kbd=1 -o frame=4000 $j --console stdout --input "$T/waits.txt" --state-digest \
+            "$WF/kbdtest.elf" < /dev/null > "$T/kbd.out" 2> "$T/kbd$j.log" || rc=$?
+        [[ $rc -eq 0 && "$(grep -o '\bk:[0-9a-f][0-9a-f]' "$T/kbd.out" | cut -c3- | tr '\n' ' ')" == "1e 9e 30 b0 2e ae 01 " ]] \
+            && ok "--input: waits for frames, a place and a condition ${j}" \
+            || { bad "--input: waits for frames, a place and a condition ${j} (exit $rc)"; cat "$T/kbd.out"; tail -2 "$T/kbd$j.log"; }
+    done
+    [[ -s "$T/kbd.log" ]] && [[ "$(grep 'state digest' "$T/kbd.log")" == "$(grep 'state digest' "$T/kbd--jit.log")" ]] \
+        && ok "--input: the waits pass at the same ticks with --jit" || bad "--input: the waits pass at the same ticks with --jit"
+    rc=0; timeout 60 "$WR" -b rv32-test -o kbd=1 --input "$T/waits.txt" "$WF/kbdtest.elf" < /dev/null > /dev/null 2> "$T/kbd.log" || rc=$?
+    [[ $rc -eq 2 ]] && grep -q 'waits.txt:1: frame: machine main declares no frames' "$T/kbd.log" \
+        && ok "--input: frame refused on a board that declares none" || { bad "--input: frame refused on a board that declares none"; tail -2 "$T/kbd.log"; }
+    # keys from the monitor, recorded and replayed (record-replay.md, "Playing by hand")
+    MON="${EMBER_BUILD:-$UP/build}/uam-mon"
+    TR=("$WR" -b rv32-test -o kbd=1 -o frame=4000 --console null --state-digest --input tool)
+    timeout 60 "${TR[@]}" --monitor "unix:$T/mon.sock" --monitor-wait --record "$T/play.log" "$WF/kbdtest.elf" \
+        < /dev/null > /dev/null 2> "$T/play1.log" & runpid=$!
+    for i in $(seq 100); do [[ -S "$T/mon.sock" ]] && break; sleep 0.1; done
+    timeout 30 "$MON" "$T/mon.sock" -c 'until frame 3; event "press a" "move 10 -3"; until wait 2 frames' > "$T/mon.out" 2>&1 || true
+    timeout 30 "$MON" "$T/mon.sock" -c 'event "press escape"; cont' >> "$T/mon.out" 2>&1 || true
+    rc=0; wait "$runpid" || rc=$?
+    rc2=0; timeout 60 "${TR[@]}" --replay "$T/play.log" "$WF/kbdtest.elf" < /dev/null > /dev/null 2> "$T/play2.log" || rc2=$?
+    [[ $rc -eq 0 && $rc2 -eq 0 ]] && grep -q '^reason: until' "$T/mon.out" && grep -q '^icount: 12000' "$T/mon.out" \
+        && grep -q '^tick: 12001' "$T/mon.out" && grep -q "recorded 2 entries" "$T/play1.log" \
+        && grep -q "every machine's state digest agrees" "$T/play2.log" \
+        && [[ "$(grep 'state digest [0-9a-f]' "$T/play1.log")" == "$(grep 'state digest [0-9a-f]' "$T/play2.log")" ]] \
+        && ok "--input tool: a session of event and until, recorded and replayed" \
+        || { bad "--input tool: a session of event and until, recorded and replayed ($rc, $rc2)"; cat "$T/mon.out"; tail -n 3 "$T/play1.log" "$T/play2.log"; }
+    # events as the fuzz input (harness.md, "Routes")
+    if [[ -f "$WF/eventtest.elf" ]]; then
+        mkdir -p "$T/ev"
+        python3 -c 'import struct, sys
+for d, kind, code, value in [(0, 0, 21, 1), (0, 0, 1, 1), (0, 0, 13, 1)]:
+    sys.stdout.buffer.write(struct.pack("<BBHi", d, kind, code, value))' > "$T/ev/word"
+        for e in "" ",every=90"; do
+            rc=0; timeout 60 "$WR" -b rv32-test -o kbd=1 --console null --input tool --fuzz-begin event_iteration \
+                --fuzz-crash-pc event_panic --fuzz-input "events:/input$e" --fuzz-replay "$T/ev" "$WF/eventtest.elf" \
+                < /dev/null > "$T/ev.log" 2>&1 || rc=$?
+            [[ $rc -eq 20 ]] && grep -q 'ev/word: crash-fault pc=0x[0-9a-f]* (store-fault cause 0x0 tval 0x30000000)' "$T/ev.log" \
+                && ok "fuzz: the route events:/input$e" || { bad "fuzz: the route events:/input$e (exit $rc)"; tail -3 "$T/ev.log"; }
+        done
+    else
+        echo "skip  the route events: (eventtest.elf missing)"
+    fi
+    # whose crash it is (harness.md, "Coverage"; verdicts.md)
+    SF="${WF}-ppc64-spu/fuzztarget.elf"
+    if [[ -f "$SF" ]]; then
+        printf 'FUZ!' > "$T/in1"
+        for by in "isa:" "hart: group=1" "shared: group=0"; do
+            rc=0; timeout 60 "$WR" -b ppc64-spu-test -o spus=2 -o delay=40 --fuzz-begin fuzz_iteration,hart=hart0 --fuzz-input uart0 \
+                --fuzz-iter-insns 200000 --fuzz-crash-exc default,trap --cov-by "${by%%:*}" --fuzz-replay "$T/in1" "$SF" \
+                < /dev/null > "$T/by.log" 2>&1 || rc=$?
+            [[ $rc -eq 20 ]] && grep -q "in1: crash-fault pc=0xf0 .* hart=spu0 (spu)${by#*:}\$" "$T/by.log" \
+                && ok "fuzz: --cov-by ${by%%:*} names the hart that crashed" \
+                || { bad "fuzz: --cov-by ${by%%:*} names the hart that crashed (exit $rc)"; tail -3 "$T/by.log"; }
+        done
+    else
+        echo "skip  --cov-by ($SF missing)"
+    fi
     printf '\267\002\002\020\023\003\020\000\043\240\142\000\163\000\120\020\157\360\337\377' > "$T/tone.bin"
     for i in 1 2; do
         timeout 60 "$WR" -b rv32-test -o tone=1 --console null --max-time 20ms --audio digest "$T/tone.bin" \

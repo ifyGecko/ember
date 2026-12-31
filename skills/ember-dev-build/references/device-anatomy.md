@@ -281,7 +281,7 @@ when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
 Only the device-side interfaces: `uam/common.h access.h device.h regs.h signal.h wire.h port.h clock.h backend.h chardev.h
-netdev.h link.h blockdev.h media.h i2c.h spi.h slot.h state.h space.h`, `uam/machine.h` for its create function
+netdev.h link.h video.h audio.h input.h blockdev.h media.h i2c.h spi.h slot.h dma_map.h state.h space.h`, `uam/machine.h` for its create function
 (`uam_device_new`, `uam_reg_device_new`), `uam_device_clock` (`uam/device.h`) in its seal op, the stock device headers `uam/dev/*.h`, an
 ISA's port types (`uam/isa/*_port.h`: a flash controller serving AVR's SPM, say), and other
 device headers of the project (`check-layering.sh` enforces this). Everything else comes from
@@ -297,6 +297,8 @@ the board as a parameter:
 | network | `uam_netdev *` | `uam_netdev_send`, `uam_netdev_set_frontend` (in `seal`), `uam_netdev_accept_input` |
 | another emulation, over any channel | `uam_link_port *` | `uam_link_send`, `uam_link_port_set_frontend` (in `seal`), `uam_link_accept_input` (`links.md`) |
 | guest memory (DMA) | `uam_space *` (the board passes `uam_machine_space(m)`) | `uam_space_dma_read/write(space, &s->dev, addr, buf, len)` (physical addresses; the device names itself as the transfer's master) |
+| guest memory at addresses a page table stands behind (an accelerator given a process's pointers, a DMA engine behind an I/O translator) | a port end it declares at create: `uam_port_need_dma_map(&s->dev.brick, "map", &s->map, 0)` (`uam/dma_map.h`) | `uam_dma_move(&s->map, space, &s->dev, &ask, buf, &miss)`; `UAM_ERR_XLATE`: nothing moved, `miss` says where ("DMA engines" below) |
+| keys and pointer events | `uam_input *` | `uam_input_set_frontend` (in `seal`), `uam_input_accept_input` (`record-replay.md`) |
 | who made an access (rarely) | nothing | `uam_device_access(&s->dev)` while serving one: the master (the hart, NULL for a tool) and its flags |
 | an I2C or SPI bus | a port end it declares at create (`uam_port_need_i2c_bus`, `uam_port_offer_i2c_target`; `uam/i2c.h`, `uam/spi.h`) | the controller calls the bus, the bus calls the target; the board joins them (`slots-buses-media.md`) |
 | a disk whose medium may change | stores (`uam_blockdev *`), declared in its `uam_media` before sealing | `uam_media_read`, `_write`, `_cancel`, `_save`, `_restore` (`uam/media.h`) |
@@ -470,6 +472,26 @@ uam_netdev_accept_input(nd);              /* the driver returned RX buffers: del
   registers, ring indices and pending interrupt state. `devices/virtio_net.c` shows it.
 - A NULL netdev (port not given with `--nic`) is an unplugged cable: create the MAC anyway
   and report link down. Link state comes from `link_changed`.
+- **Addresses that a page table stands behind** (`uam/dma_map.h`). The device asks through a port and never walks a table
+  itself; the board says who answers. Left open, the addresses are physical and nothing is asked:
+
+  ```c
+  /* create: */ uam_port_need_dma_map(&s->dev.brick, "map", &s->map, 0);
+  /* a transfer: */
+  uam_dma_ask ask = { .addr = s->src, .len = n, .write = false };
+  uam_dma_miss miss;
+  uam_status st = uam_dma_move(&s->map, s->space, &s->dev, &ask, buf, &miss);
+  if (st == UAM_ERR_XLATE)
+      /* nothing moved: latch miss.addr and miss.fault as the hardware does, raise its interrupt */;
+
+  /* the board, before sealing: the processor's own page tables answer, as for its user code */
+  uam_hart_offer_dma_map(uam_machine_hart(m, 0), "dma-map", UAM_DMA_VIEW_USER);
+  uam_port_join_named(m, "copier0:map", "hart0:dma-map");
+  ```
+
+  Harts that offer it: MIPS, ARM, x86, PowerPC, AVR32 and Xtensa (no user view there). An I/O translator with tables of its own is a
+  device of the project that offers the port (`uam_port_offer_dma_map`). ember's `docs/dma-map.md` has both, as programs, and
+  `tests/boards/copier.c`, `iomap.c` and `view_test.c` are tested versions.
 - Decode the descriptor layout from the driver's RX/TX reap loops: which bit means "owned by
   hardware", where the length lives, whether it includes the 4-byte FCS (drivers often
   subtract 4). `-t dma,mmio` shows the ring base the driver programs and every transfer your

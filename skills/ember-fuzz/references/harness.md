@@ -98,7 +98,9 @@ taken is host state, not snapshot state: never leave a step pending into the ite
 `references/record-replay.md`) reaches the handler with a scripted input file in the same
 way: `--input fuzz/boot.keys` in `fuzz.sh`, with `expect`, `wait`, `press`, `type` and
 `click` steps. The harness takes it as it takes a console script: its place is in the begin
-snapshot, so its last event must be consumed before the begin pc too.
+snapshot, so its last event must be consumed before the begin pc too. Its waits (`frame N`, `on WHERE`, `poll`) follow
+the boot better than times do. To fuzz the keys themselves: `--input tool` and the route `events:/input`
+("Routes").
 
 **A session typed by hand.** When the way to the handler is only known by doing it (a
 long menu walk), record it once on a plain run, replay it to a point before the begin pc,
@@ -156,8 +158,8 @@ and the console given is `null`, `stdout`, `file:`, `string:` or `script:`.
   baseline and mid-range families, the PC itself on PIC18.
 - Several processors (`-o cpus=N`, or a board of harts of unlike ISAs): any of them can
   hit a boundary, a crash pc, an exception or a guard; the result's pc is that of the
-  processor that ended the iteration (a guard hit also names it,
-  `uam_fuzz_result.guard.hart`). To fuzz one hart, name it: `--fuzz-begin PC,hart=NAME`
+  processor that ended the iteration, and a crash's line names it (` hart=NAME (isa)`,
+  `uam_fuzz_result.hart`). To fuzz one hart, name it: `--fuzz-begin PC,hart=NAME`
   (the boundaries are then its alone, one hart for every `--fuzz-begin`/`--fuzz-end`; it is
   the fuzz target, so a `mem:` route writes through it and its ISA is the one reported),
   `--fuzz-crash-pc PC,hart=NAME`, `--cov-range R,hart=NAME` (coverage on that hart alone),
@@ -172,6 +174,17 @@ and the console given is `null`, `stdout`, `file:`, `string:` or `script:`.
 | `mem:ADDR[,len=ADDR][,max=N][,reject]` `[,before=N[:DIR]][,after[=N][:DIR]][,extent=@OFF:SZ[:le\|:be][+D\|-D]]` | written at virtual ADDR as a store translates it (truncated to N, default 4096; `reject` refuses longer ones), optionally its length as a 32-bit word in the CPU's byte order; optional redzones around the buffer ("Redzones" below) | a handler that takes a buffer and length: quickest, skips the driver |
 | `mmio` | the stream `--mmio-rule ADDR=input,width=N` registers read (`--mmio-input` for a plain run) | firmware that reads its input straight from device registers |
 | a link port (`--link PORT=none`, then `--fuzz-input PORT`) | the input's records, each a 16-bit little-endian length and that many payload bytes, are handed to the port's device as messages, in order (a record that runs past the end takes what is left; an input under two bytes, or one byte left behind the last record, is one message, so no byte goes unused). Nothing is dropped: what the device has no room for waits | the input arrives over a link (ember-dev-build `references/links.md`): a bus controller or radio model of the board's own, a UART behind `--console link:PORT`, a NIC behind `--nic NAME=link:PORT`. One record is one frame, so the mutator varies frame boundaries too |
+
+| `events:/STREAM[,every=TICKS]` | keys, buttons and motion into an input stream a tool opened (`--input tool` opens `/input`), 8 bytes an event: device, kind (0 a key, 1 a button, 2 motion, 3 an axis), code (16 bits), value (32 bits), little-endian. Any bytes are valid. All at the begin pc, where more than the 256 the stream queues are rejected; with `every=TICKS` one each TICKS, and one that finds the queue full is lost | firmware driven by a keyboard or a pointer. Give a spacing when it polls slowly or drops what comes too fast |
+
+An input for `events:` is written with a line of Python (key codes: `include/uam/input.h`), and tested as any other:
+
+```bash
+python3 -c 'import struct, sys
+for d, kind, code, value in [(0, 0, 21, 1), (0, 0, 1, 1), (0, 0, 13, 1)]:       # u, a, m pressed
+    sys.stdout.buffer.write(struct.pack("<BBHi", d, kind, code, value))' > fuzz/seeds/word
+FUZZ --input tool --fuzz-input events:/input --fuzz-replay fuzz/seeds
+```
 
 A UART behind `--console link:PORT` or a NIC behind `--nic NAME=link:PORT` takes the messages
 as stream input (`uam_stream_input`, stamped with the time the port delivers each); what it
@@ -646,6 +659,13 @@ works on every ISA; ember's fuzz-check compares the maps of interpreter, JIT and
 JIT on every stock board but `x86_64-ref` and `xtensaeb-ref` (several only when their
 toolchain is installed). With several processors all
 count into one map, each in its own history; edges between processors are not counted.
+
+**Several processors: whose pcs are one code (`--cov-by`).** By default (`isa`) processors of one ISA count in the same buckets
+and those of another ISA in others. Processors of one ISA with firmware of their own (two images, or coprocessors each running another
+program) need `--cov-by hart`: otherwise equal pcs of different code look like one block, and a crash in one passes for the
+other's. `--cov-by shared` puts all in one place. It is part of the crash identity (the replay line then ends in
+` group=N`) and of the `--fuzz-snapshot` key: decide before the campaign, and give triage the same option.
+Refused with `--cov-range ...,hart=`, where one processor counts alone.
 
 ## Triage
 

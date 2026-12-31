@@ -228,6 +228,8 @@ python3 fuzz/tools/fuzz_frontier.py fw.bin --raw --base 0x8000000 --arch arm --b
   A bare `SYM` (ELF only) also matches the compiler's clones (`parse` → `parse.constprop.0`).
   **Use it** — on a whole firmware the report is large and most of it is library/scheduler
   noise.
+- `--hart NAME`: count only what that hart ran. On a machine whose harts run several programs, give the image of the hart
+  and its name (one run per program); a name that is not there is refused with the harts there are.
 - `--all-functions`: include functions the analyser found on its own (not at a symbol), off
   by default.
 - `--top N` (default 40; 0 = all); `--json` (a list of records, for machine reading).

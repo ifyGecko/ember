@@ -422,6 +422,10 @@ uam-mon mon.sock -c "quit"
   `--monitor-hold` the crashed machine stays for `regs`, `bt`, `x`, `history`.
 - Breakpoints, guards (`guard add ADDR+LEN:w`) and rules (`rule add pc=parse,if
   a1>0x400,stop`) added here stop *into the monitor*; `cont` goes on past them.
+- `until` stops at more than a pc: `until on write=0x80000530+16,if value>0x7f` (the access that spoils a buffer),
+  `until poll 100 [len]>64`; on one machine only (several: a rule with `stop`).
+- An input of the route `events:/input` has no console: run with `--input tool` from the begin snapshot, and enter
+  its keys with `event "down u" "down a"`.
 - `snap save` / `snap load` are the way back: there is no reverse execution, but going
   back to a saved point is instant and exact.
 - For a `mem:` route, at the snapshot: `load 0xADDR INPUT` and `write 0xLADDR w4 123` do

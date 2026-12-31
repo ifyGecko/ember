@@ -10,7 +10,9 @@ replay: PATH: VERDICT [pc=0x...] [(details)] insns=N buckets=N
 `buckets` how much coverage it touched (two inputs with different `buckets` took different
 paths). On a machine of several harts a crash's line ends with the hart that crashed and its
 ISA, ` hart=NAME (isa)`, and a hang's or timeout's with every hart's pc,
-` harts=hart0@0x...,hart1@0x...`. This page explains each verdict, what to do first, and the usual root causes.
+` harts=hart0@0x...,hart1@0x...`. The pc is an address in **that** hart's program: look it up in the image it runs, and
+name it in what follows (`--log-pc PC,hart=NAME`, `regs hart=NAME`). With `--cov-by hart` or `shared` a ` group=N` follows, part
+of the crash's identity; the campaign's `.info` file has the same as `hart=`, `isa=` and `group=`. This page explains each verdict, what to do first, and the usual root causes.
 
 ## crash-fault: the processor took an exception
 

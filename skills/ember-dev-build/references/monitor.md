@@ -94,7 +94,10 @@ restart. What worked goes into the board (or a journaled
 `--mmio-rule`), as `diagnostics.md` says.
 
 **Stop exactly where it matters.** `--monitor-wait`, then `break add PC; cont; wait`, or
-`until PC` (runs to the next arrival at PC). `step N` steps N instructions in all; `hart NAME`
+`until PC` (runs to the next arrival at PC). `until` takes the waits of an input script too: `until on
+write=p:0x10000000,if value==10,count=2` (the second newline to a UART), `until poll 500 [flag]!=0` (memory a device
+writes), `until frame 3` (a board that declares frames), `until at 5ms`; the run is then `reason: until`. An `on` that never
+comes true runs on: `-c stop` from another `uam-mon`. `step N` steps N instructions in all; `hart NAME`
 picks the hart that `regs`, `reg`, `x` and `bt` look at, and `hart=NAME` / `space=NAME` on one
 command name another for it alone (`regs hart=hart1`, `x p:ADDR 16 space=bus`, `break add PC
 hart=hart1`; `guard add SPEC,space=NAME` as an item of the list). Breakpoints, guards and rules
@@ -155,7 +158,8 @@ experiment found the answer: it is the evidence, and anyone can replay it.
 - **Before a campaign** (ember-fuzz): on a plain run of the campaign's machine,
   `break add BEGIN; cont; wait` proves the boot reaches the begin pc;
   `status` there and again after `until END` gives the instructions an ordinary input
-  takes (a basis for `--fuzz-iter-insns`); `input uart0 "..."; cont; expect console ...`
+  takes (a basis for `--fuzz-iter-insns`); on a board with keys, `--input tool` and `event "press enter"; until wait 2 frames`
+  walk to the handler (`record-replay.md`, "Playing by hand"); `input uart0 "..."; cont; expect console ...`
   shows the route delivers. A hanging smoke-test input: replay it as a plain run (the
   triage skill's step 6) and `stop; history; bt` on the hang instead of waiting for the
   budget.
@@ -191,7 +195,7 @@ $M $S -c "quit"
 - **All-stop.** A breakpoint, guard or rule in any machine stops every machine (the ones
   behind first run up to its time); `cont` resumes all of them; `stop` stops all of them.
 - `step N hart=M/H` runs until that machine has run N instructions more; the others take
-  their turns in exact time. `until` is refused: `break add PC hart=M/H; cont; wait`.
+  their turns in exact time. `until`, a PC as a wait, is refused: `break add PC hart=M/H; cont; wait`.
 - `run-for TIME` takes world time in **picoseconds** (no `us` suffix).
 - `snap save`/`snap load` are the world's snapshot; `--save-snapshot` files load too.
 - Refused on such a board: `--monitor-script`, `--monitor-log`, `--max-time` together with

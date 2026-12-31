@@ -103,6 +103,9 @@ say why it stopped:
 | `SIGABRT` | ember could not go on: an internal error, or a fault loop (the exception handler itself cannot be fetched). Look at the registers |
 | `[Inferior 1 (Remote target) exited with code N]` | the firmware ended the run itself |
 
+On a machine of several harts the stop comes with the thread of the hart that ended the run, so `$pc` and `bt` are
+that hart's from the start; `info threads` lists the others.
+
 A processor exception (a bus fault, an illegal instruction) is **not** a stop: the guest
 takes it and runs its own handler, as real hardware would. To stop there, put a breakpoint
 on the handler, or on the faulting instruction itself.

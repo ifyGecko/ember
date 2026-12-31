@@ -62,6 +62,7 @@ static const struct board_reg {
 
 typedef struct board {
     char *os_path;   /* --image os=PATH; placed after every system reset */
+    testbrd_sys sys; /* the answered system calls' state (testbrd_hle.c) */
 } board;
 
 /* The soc_uart's RX FIFO as the machine input "uart0" (--fuzz-input uart0). */
@@ -232,7 +233,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
             return eh ? st : UAM_ERR_INVALID;
     }
 
-    if ((st = testbrd_hle_install(m, cfg)) != UAM_OK)
+    if ((st = testbrd_hle_install(m, cfg, &b->sys)) != UAM_OK)
         return st;
     uam_machine_set_reset_pc(m, entry);
     return UAM_OK;

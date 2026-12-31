@@ -35,11 +35,15 @@ gdb per machine, running the machines on several host threads (`--threads`), and
 refused. **When a run needs input typed live** (a login, a menu, a shell session) and has to
 be seen again exactly, or the board has a keyboard, a pointer, sound or a display, read
 `references/record-replay.md`: `--record` / `--replay` of a session, what a replay needs and
-which tools it takes, cutting a replay into a snapshot, scripted keys (`--input`), audio
+which tools it takes, cutting a replay into a snapshot, scripted keys (`--input`) that wait for a frame,
+a place or a condition of the guest's, keys entered from the monitor (`--input tool`, `event`, `until`), audio
 sinks (`--audio`) and a VGA's frames (`--video`, the VGA presenter). **When the board has an I2C or
 SPI controller with parts behind it, a card or module that comes and goes, or a disk** read
 `references/slots-buses-media.md`: ember's buses, slots (`--plug`) and drives (`--medium`), with a
-tested controller and part for each. **When 6502 or Z80
+tested controller and part for each. **When the guest
+calls software you do not have** (an operating system, a ROM monitor) read `references/board-skeleton.md`, "Answering
+the guest's system calls" (`uam/calls.h`, `-t call`); **when a device is given a program's addresses instead of physical
+ones** read `references/device-anatomy.md`, "DMA engines" (`uam/dma_map.h`). **When 6502 or Z80
 firmware depends on what a device sees inside an instruction** (a timer read a cycle before
 its expiry, a read-modify-write of a device register, a DMA that halts the processor, wait
 states) read `references/bus-timing.md`: bus timing on a cycle clock, a device that stalls

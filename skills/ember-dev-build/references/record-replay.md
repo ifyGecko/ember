@@ -132,7 +132,7 @@ Steps: `expect TEXT` (the console of the machine that took the stream), `wait TI
 TIME` (`ns`/`us`/`ms`/`s` or ticks), `press`/`down`/`up KEY...` (`a`..`z`, `0`..`9`,
 `enter`, `escape`, `left-shift`, `f1`..`f12`, `up`, `kp-enter`, ...; `include/uam/input.h`
 lists all 105), `type TEXT` (a US layout, shift added), `click N`, `button N down|up`,
-`move DX DY`, `wheel D`, `axis N V`, `device N`. Event lines in a row enter together. A bad
+`move DX DY`, `wheel D`, `axis N V`, `device N`; and the waits for what the guest does, below. Event lines in a row enter together. A bad
 line is refused before the run with its file and line. The script is part of the run: it
 needs no recording, it is taken with fuzzing, and a recording names it by digest (its
 replay needs the same file).
@@ -145,6 +145,44 @@ uam_input *in = uam_brick_input(uam_world_find(w, "/input"));   /* NULL without 
 if (in && (st = uam_i8042_take_input(kbc, in)) != UAM_OK)
     return st;
 ```
+
+**Waiting for the guest, not for a time.** A time guessed from a trace moves with every change of the board; these do
+not:
+
+```
+# game.keys: a at the third frame, b once the guest has printed two lines, c two frames on
+frame 3
+press a
+on write=p:0x10000000,if value==10,count=2
+press b
+wait 2 frames
+press c
+poll 500 [main]:4!=0
+press escape
+```
+
+- `on pc=SYM`, `on write=RANGE`, `on read=RANGE`, with `,if COND` and `,count=N`: a place the guest reaches. Best where
+  firmware polls: wait on the read of the input register, then press.
+- `poll TIME COND`: memory no access of a hart shows (a device's DMA). A condition reads a device only through its `peek`; what
+  cannot be read is 0.
+- `frame N`, `wait N frames`: the board must say what a frame is, before sealing: `uam_machine_set_frames(m, first, period)`
+  in ticks, the presenter's period where it has one. Without it: `frame: machine main declares no frames`.
+
+Rules' syntax and symbols, as `--on` has them. They pass at the same tick on every run, with `--jit`, across snapshots, on a board
+of several machines (the machine whose device took `/input`) and with `--threads`.
+
+**Playing by hand (`--input tool`).** To find out what to write in the script, enter the events from the monitor. Stop with
+`until`, then act: the same commands then make the same run, and `--record` keeps it:
+
+```bash
+RUN --input tool --monitor unix:mon.sock --monitor-wait --record play.log &
+uam-mon mon.sock -c 'until frame 3; event "press a" "move 10 -3"; until wait 2 frames'
+uam-mon mon.sock -c 'event "press escape"; cont'
+RUN --input tool --replay play.log          # --input tool again, or the replay is refused
+```
+
+`event` alone lists the input streams and what they have to come. A stream takes a script or a tool, not both while it is recorded. In a program:
+`uam_input_enter` and `uam_machine_run_until` (`docs/record.md` in ember has a whole one).
 
 A device of the project's own (a key matrix, a keypad, a touch controller) takes it in its
 `seal` op with `uam_input_set_frontend(in, can_receive, receive, dev)`: `receive` gets

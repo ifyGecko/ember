@@ -203,7 +203,9 @@ takes up the crashes it had left for later (`minimized=later`) again.
   crash at it had: look at those too, they may be other bugs; a crash met while minimizing
   another is saved as found the same way), as
   `crash_r<reason>_s<status>_<sha1>` plus an `.info` note (`reason=`, `reason_name=`,
-  `status=`, `status_hex=`, `minimized=`, `len=`, `sig=`, `hex=`). Only the first crash is
+  `status=`, `status_hex=`, `minimized=`, `len=`, `sig=`, `hex=`; from ember the hart that crashed too, `group=`,
+  `hart=`, `isa=`). On a machine of several groups of harts (`--cov-by`, `harness.md`) the group is a third part of the
+  identity, and the file names of groups above 0 end in `_g<group>`. Only the first crash is
   minimized at once: one bug often faults at many instructions, each a `(reason, status)`
   of its own. The later ones are saved as found and minimized one by one within
   `--minimize-share` percent of the runs (default 2), those that ran the most code no

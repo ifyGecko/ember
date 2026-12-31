@@ -125,6 +125,8 @@ tries rizin, then Ghidra. If you already have a graph, `--cfg FILE` reads it (an
 `--rizin-cmd` / `--ghidra-arg` pass straight through. If none works it exits 2; fall back to
 reading the disassembly yourself (Ghidra MCP, `objdump`, the recon project).
 
+On a machine whose processors run programs of their own add `--hart NAME`, with that hart's image.
+
 Read a frontier branch, then read the firmware around its address to learn what input makes
 it go the other way.
 

@@ -413,6 +413,51 @@ replaces firmware code in that one instrument; a probe that only reads stays a p
 branch delay slot (that is an error: hook the branch). Adding a hook discards translated code once; it costs nothing afterwards.
 The board calls the install function in `build`, before the runner seals the world.
 
+## Answering the guest's system calls, in `<board>_hle.c`
+For a guest whose other half is not in the image: a program without its operating system, firmware that calls a
+monitor in a ROM you do not have. `-t call` lists what it asks for: with nothing to answer them, every call instruction
+is `not offered` and enters the guest's own vector. `uam/calls.h` answers those the board knows; the hart goes on behind the
+instruction, and no exception is taken. Which registers hold the number and the arguments is your RECON's finding, never
+ember's. From `skills/tests/fixture/testbrd_hle.c` (`-o calls=1`, MIPS):
+
+```c
+static uam_call_verdict sys_call(void *ctx, uam_hart *h, uam_call *c)
+{
+    testbrd_sys *s = ctx;                          /* the board's: state, so saved */
+    uint64_t number, arg;
+    uam_hart_reg_read(h, "v0", &number);
+    if (number != 1)
+        return UAM_CALL_DECLINED;                  /* nothing changed: the guest's own vector */
+    uam_hart_reg_read(h, "a0", &arg);
+    s->total += (uint32_t)arg;
+    uam_hart_reg_write(h, "v0", s->total);
+    (void)c;                                       /* c->number is the instruction's code field */
+    return UAM_CALL_ANSWERED;                      /* on behind the syscall */
+}
+
+    /* in the install function; s: a member of the board's own struct, one per machine */
+    uam_instrument *i = uam_calls_create(m, "sys0", NULL, &(uam_calls_config){
+        .fn = sys_call, .ctx = s, .save = sys_save, .restore = sys_restore });
+    if (!i || uam_instrument_save_as(i, "sys0") != UAM_OK)
+        return UAM_ERR_INVALID;
+```
+
+```
+call: system number=0 pc=0x80000008 answered by sys0 icount=2
+call: system number=0 pc=0x80000018 declined icount=6
+```
+
+- Offered by default: system calls alone. `.classes = UAM_CALL_SYSTEM | UAM_CALL_BREAK | UAM_CALL_TRAP` adds breakpoints and
+  conditional traps. AVR, PIC, 8051 and SPU have no call instruction.
+- Decline before you change anything. In a MIPS delay slot `c->next_known` is false: set `c->next` or decline.
+- What the handler keeps from call to call needs `save` and `restore` and `uam_instrument_save_as`: nothing notices a missing one, a
+  run from a snapshot then differs. One that asks the host (its files, its clock) must say `.uses_host = true`; recording, replaying and fuzzing then refuse the machine. Take input through a
+  backend and time from the machine's clock instead.
+- A call that costs time: `c->cycles` within `.max_cycles` of the configuration. A call that waits for something is not
+  built: decline it, or model what it waits for.
+
+The whole contract, with a program: `docs/calls.md` in the ember checkout.
+
 ## A guarded heap behind the firmware's allocator, in `<board>_heap.c`
 For fuzzing (ember-fuzz, "Memory oracles"): on flat memory a heap overflow or a use after
 free faults nowhere. `uam/heap.h` is an allocator ember runs **in place of** the firmware's
@@ -570,6 +615,8 @@ grep -n "_configure\|_ref;\|_BASE" include/uam/isa/mips32.h      # CPU models, a
                                                                   # the second table of "Per ISA")
 sed -n '/^static uam_status .*build/,/^}/p' boards/mips_ref.c     # how ember wires that ISA (its reference board)
 grep -n "uam_hart_add_pc_hook\|uam_hook_action\|UAM_STOP_" include/uam/hart.h
+grep -n "uam_calls_create\|uam_call_verdict" include/uam/calls.h   # a guest's calls answered
+grep -n "uam_machine_set_frames" include/uam/machine.h            # what a frame is, for scripts' waits
 sed -n '/static void usage/,/^}/p' src/runner/runner.c            # the runner's options
 sed -n '/^ \* Exit status/,/\*\//p' src/runner/runner.c             # exit codes (also in uam-run --help)
 sed -n '/Dependency rules/,/^## 4/p' docs/architecture.md          # layering (check-layering.sh mirrors it)

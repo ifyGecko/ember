@@ -109,7 +109,7 @@ own: the harness is part of ember's library, which the project already links.
 2. **Pick the route** (`references/harness.md`, "Routes"): the device the input arrives
    through, published by the board as a named input (`uart0`, `eth0.rx`; ember's PC board
    names its serial port `com1`), is the most faithful; `mem:ADDR` to a buffer the handler
-   reads is the quickest; `mmio` feeds `--mmio-rule ...=input` registers (`--trace mmio
+   reads is the quickest; `events:/input` (with `--input tool`) presses keys and moves a pointer; `mmio` feeds `--mmio-rule ...=input` registers (`--trace mmio
    --trace-mmio-range` on a normal run shows which registers the handler reads its input
    from, with their pcs). If the firmware
    reaches the handler only after console interaction (a login, a menu choice), script it
@@ -170,7 +170,8 @@ own: the harness is part of ember's library, which the project already links.
    path-sensitive parsers), a split block counting once, a resumed one not at all, and an
    interrupt handler with a history of its own (`--cov-irq isolate`, the default), so timer
    interrupts add no noise. Add `--cov-range` (`SYM`, `SYM-SYM2`, `LO-HI`) around the code
-   under test so an RTOS's scheduler and other tasks stay out of the map.
+   under test so an RTOS's scheduler and other tasks stay out of the map. Several
+   processors with firmware of their own: `--cov-by hart` (`references/harness.md`, "Coverage").
    **Opt into a site list** (`--cov-sites`, `references/lists-and-brain.md`) only when the
    target is worth the rizin or Ghidra pass: you want to instrument chosen points only
    (a huge image where most blocks are noise and ranges cannot express the selection), site
