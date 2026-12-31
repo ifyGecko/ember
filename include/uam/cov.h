@@ -81,7 +81,31 @@ bool       uam_cov_pass_covers(const uam_cov_pass *cp, uint64_t pc);
 typedef void (*uam_cov_namer_fn)(void *ctx, uint64_t pc, char *buf, size_t len);
 void            uam_cov_pass_set_namer(uam_cov_pass *cp, uam_cov_namer_fn fn, void *ctx);
 
-/* A pass that instruments exactly as cp does (sites or block options, and namer), for
+/*
+ * Groups: harts whose pcs mean different code (two ISAs, or two programs in stores of their
+ * own) may count in one map without falling on each other's buckets. A group is a number;
+ * group 0 changes nothing. Of any other, the group's constant
+ *     k = group * 0xD6E8FEB86659FD93 (mod 2^64)
+ * goes into what a bucket is made from:
+ *     a block at pc:      uam_cov_block_hash(uam_cov_group_pc(pc, group)), i.e. of pc ^ k;
+ *     a site's A and B:   uam_cov_group_ab, for a map of mask + 1 bytes:
+ *                         turn(v) = (((v ^ lo32(k)) * (hi32(k) | 1)) mod 2^32) & mask
+ *                         A = turn(A);  B = B ? turn(B) : 0 (a scheme without a history has
+ *                         B = 0 and keeps it). turn is one-to-one on the map's indices, so
+ *                         sites with buckets of their own keep them;
+ *     a compare's site:   uam_cmp_site of the block's mixed pc (cmp.h).
+ * It is done when code is translated: the counting costs what it cost. Everything that
+ * compares pcs (ranges, resumes, repeats, interrupt contexts) goes on with the real ones.
+ */
+uint64_t uam_cov_group_pc(uint64_t pc, unsigned group);
+void     uam_cov_group_ab(unsigned group, uint32_t mask, uint32_t *a, uint32_t *b);
+/* Put the pass in a group (0 at first), its sites for a map of mask + 1 bytes. For blocks
+ * translated from now on: whoever runs the pass discards the others (uam_coverage_set_groups,
+ * coverage.h, does both). */
+void     uam_cov_pass_set_group(uam_cov_pass *cp, unsigned group, uint32_t mask);
+unsigned uam_cov_pass_group(const uam_cov_pass *cp);
+
+/* A pass that instruments exactly as cp does (sites or block options, group and namer), for
  * another processor. */
 uam_status      uam_cov_pass_clone(const uam_cov_pass *cp, uam_cov_pass **out);
 
@@ -91,7 +115,7 @@ void            uam_cov_pass_destroy(uam_cov_pass *cp);
 /* Number of sites (0 in block mode). */
 size_t          uam_cov_pass_sites(const uam_cov_pass *cp);
 
-/* The block-mode hash of a pc. */
+/* The block-mode hash of a pc (in group 0; of uam_cov_group_pc in another). */
 uint32_t        uam_cov_block_hash(uint64_t pc);
 
 #endif /* UAM_COV_H */

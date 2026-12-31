@@ -11,9 +11,11 @@
 #include <string.h>
 
 #include "uam/cmp.h"
+#include "uam/cov.h"
 
 struct uam_cmp_pass {
     uam_pass pass;
+    unsigned group;
 };
 
 uint32_t uam_cmp_site(uint64_t pc, unsigned k)
@@ -49,7 +51,7 @@ static bool is_zero(const uam_block *blk, uam_ref r)
 
 static uam_status cmp_run(void *ctx, uam_block *blk)
 {
-    (void)ctx;
+    const uam_cmp_pass *cp = ctx;
     const uint32_t n = blk->n_insn;
     uint32_t *def = malloc(sizeof(*def) * (blk->n_temp ? blk->n_temp : 1));
     rec *recs = NULL;
@@ -164,7 +166,8 @@ static uam_status cmp_run(void *ctx, uam_block *blk)
         recs[n_rec] = (rec){ .at = at, .seq = n_rec, .rx = rx, .ry = ry,
                              .dirs = kind & UAM_CMP_ORDER ? 1 : 0,
                              .op = { .op = UAM_OP_CMPLOG, .width = (uint8_t)W,
-                                     .flags = (uint16_t)kind, .aux = uam_cmp_site(pc, k_in_insn++),
+                                     .flags = (uint16_t)kind, .aux = uam_cmp_site(uam_cov_group_pc(pc, cp->group),
+                                                         k_in_insn++),
                                      .guard = UAM_REF_NONE, .dst = UAM_REF_NONE, .a = x, .b = y,
                                      .c = UAM_REF_NONE } };
         n_rec++;
@@ -204,5 +207,8 @@ uam_status uam_cmp_pass_create(uam_cmp_pass **out)
 }
 
 const uam_pass *uam_cmp_pass_get(const uam_cmp_pass *cp) { return &cp->pass; }
+
+void uam_cmp_pass_set_group(uam_cmp_pass *cp, unsigned group) { cp->group = group; }
+unsigned uam_cmp_pass_group(const uam_cmp_pass *cp) { return cp->group; }
 
 void uam_cmp_pass_destroy(uam_cmp_pass *cp) { free(cp); }

@@ -168,6 +168,15 @@ uam_status uam_exec_set_cmp(uam_exec *x, uam_cmp_state *s)
     return UAM_OK;
 }
 
+void uam_exec_set_cmp_group(uam_exec *x, unsigned group)
+{
+    if (!x->cmp_pass || uam_cmp_pass_group(x->cmp_pass) == group)
+        return;
+    uam_cmp_pass_set_group(x->cmp_pass, group);
+    uam_exec_flush(x);
+    uam_cpu_request_exit(x->cpu);
+}
+
 void uam_exec_cmp_attach(uam_exec *x, bool on)
 {
     x->cpu->cmp = on ? x->cmp_state : NULL;

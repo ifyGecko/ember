@@ -665,6 +665,11 @@ uam_status      uam_exec_set_block_coverage(uam_exec *x, uam_cov_state *state);
 uam_status      uam_exec_set_block_coverage_ex(uam_exec *x, uam_cov_state *state,
                                                const uam_cov_block_opts *o);
 
+/* The hart's coverage, or its compare logging, in a group (cov.h; 0 where it is turned on):
+ * nothing where it is off or in that group already, else translated code is discarded. */
+void            uam_exec_set_coverage_group(uam_exec *x, unsigned group);
+void            uam_exec_set_cmp_group(uam_exec *x, unsigned group);
+
 /* An exception return ran (COV with UAM_COV_ERET): the next COV may restore a context. */
 void            uam_cov_eret(uam_cov_state *s);
 /* COV with state->pending set (uam_cov_count otherwise): a resume or a split skipped,

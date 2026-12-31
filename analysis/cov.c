@@ -20,6 +20,8 @@ struct uam_cov_pass {
     size_t        n_range;
     uam_cov_site *site;    /* sorted by pc */
     size_t        n_site;
+    unsigned      group;       /* uam_cov_pass_set_group: 0 mixes nothing in */
+    uint32_t      group_mask;  /* ... and the map's mask, for its sites */
     uam_cov_namer_fn namer;
     void         *namer_ctx;
 };
@@ -31,6 +33,24 @@ uint32_t uam_cov_block_hash(uint64_t pc)
     v *= UINT64_C(0xff51afd7ed558ccd);
     v ^= v >> 33;
     return (uint32_t)v;
+}
+
+static uint64_t group_constant(unsigned group)
+{
+    return group * UINT64_C(0xD6E8FEB86659FD93);
+}
+
+uint64_t uam_cov_group_pc(uint64_t pc, unsigned group) { return pc ^ group_constant(group); }
+
+void uam_cov_group_ab(unsigned group, uint32_t mask, uint32_t *a, uint32_t *b)
+{
+    if (!group)
+        return;
+    const uint64_t k = group_constant(group);
+    const uint32_t x = (uint32_t)k, m = (uint32_t)(k >> 32) | 1;
+    *a = ((*a ^ x) * m) & mask;
+    if (*b)
+        *b = ((*b ^ x) * m) & mask;
 }
 
 static const uam_cov_site *find_site(const uam_cov_pass *cp, uint64_t pc)
@@ -128,7 +148,7 @@ static uam_status run_blocks(const uam_cov_pass *cp, uam_block *blk)
     }
     uam_status st = UAM_OK;
     if (uam_cov_pass_covers(cp, blk->guest_pc)) {
-        uint32_t h = uam_cov_block_hash(blk->guest_pc);
+        uint32_t h = uam_cov_block_hash(uam_cov_group_pc(blk->guest_pc, cp->group));
         if (cp->mask)
             h &= cp->mask;
         ops[n] = cov_op(blk, h, h >> 1);
@@ -200,8 +220,10 @@ static uam_status run_sites(const uam_cov_pass *cp, uam_block *blk)
         const uam_cov_site *s = find_site(cp, blk->imm[uam_ref_index(in->a)]);
         if (!s)
             continue;
+        uint32_t a = s->a, b = s->b;
+        uam_cov_group_ab(cp->group, cp->group_mask, &a, &b);
         at[k] = i + 1;
-        ops[k] = cov_op(blk, s->a, s->b);   /* may move blk->imm; `in` stays valid */
+        ops[k] = cov_op(blk, a, b);   /* may move blk->imm; `in` stays valid */
         if (uam_ref_is_none(ops[k].a) || uam_ref_is_none(ops[k].b))
             st = UAM_ERR_NOMEM;
         k++;
@@ -353,6 +375,14 @@ void uam_cov_pass_set_namer(uam_cov_pass *cp, uam_cov_namer_fn fn, void *ctx)
     cp->namer = fn;
     cp->namer_ctx = ctx;
 }
+
+void uam_cov_pass_set_group(uam_cov_pass *cp, unsigned group, uint32_t mask)
+{
+    cp->group = group;
+    cp->group_mask = mask;
+}
+
+unsigned uam_cov_pass_group(const uam_cov_pass *cp) { return cp->group; }
 
 size_t uam_cov_pass_sites(const uam_cov_pass *cp) { return cp->n_site; }
 

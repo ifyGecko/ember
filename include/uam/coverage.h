@@ -41,6 +41,28 @@ uam_instrument *uam_coverage_create(uam_machine *m, const char *name, uam_brick 
 uam_instrument *uam_coverage_create_blocks(uam_machine *m, const char *name,
                                            uam_brick *target, uam_cov_state *state,
                                            const uam_cov_block_opts *o);
+/*
+ * Groups of harts (cov.h), as a fuzzer tells them apart: by ISA, harts of one ISA are one; by
+ * hart, each is one (harts of one ISA that run different programs in stores of their own);
+ * shared, all are one. uam_cov_groups numbers the harts of m into group[0..n - 1] (n:
+ * uam_machine_nharts) from 0 in the order placed, the group of `first` (NULL: the machine's
+ * first hart) before the others, and returns how many there are. An ISA is what the hart was
+ * made with: a byte order or a model makes no group of its own.
+ */
+typedef enum uam_group_by {
+    UAM_GROUP_BY_ISA,
+    UAM_GROUP_BY_HART,
+    UAM_GROUP_BY_SHARED,
+} uam_group_by;
+unsigned        uam_cov_groups(uam_machine *m, uam_group_by by, const uam_hart *first,
+                               unsigned *group);
+/* The group of each hart of the machine, by index (copied): harts of two groups count one pc in
+ * different buckets, and group 0's buckets are those of an instrument without groups.
+ * Translated code of the harts whose group changes is discarded; what they counted before
+ * stays where it is, so set the groups before the first run. UAM_ERR_INVALID for an
+ * instrument that is not coverage. */
+uam_status      uam_coverage_set_groups(uam_instrument *cov, const unsigned *group);
+
 /* Hart i's coverage state under `cov`; NULL when cov does not cover hart i (or is not a
  * coverage instrument). */
 uam_cov_state  *uam_coverage_state(const uam_instrument *cov, unsigned i);

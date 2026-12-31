@@ -103,6 +103,15 @@ uam_status uam_exec_set_block_coverage_ex(uam_exec *x, uam_cov_state *state,
     return coverage_on(x, cp, state);
 }
 
+void uam_exec_set_coverage_group(uam_exec *x, unsigned group)
+{
+    if (!x->cov_pass || uam_cov_pass_group(x->cov_pass) == group)
+        return;
+    uam_cov_pass_set_group(x->cov_pass, group, x->cpu->cov->mask);
+    uam_exec_flush(x);
+    uam_cpu_request_exit(x->cpu);
+}
+
 /* ---- block contexts (cpu.h, uam_cov_irq_ctx) --------------------------------- */
 
 void uam_cov_eret(uam_cov_state *s)

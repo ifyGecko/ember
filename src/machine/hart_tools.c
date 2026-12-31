@@ -75,6 +75,15 @@ uam_instrument *uam_cmp_create(uam_machine *m, const char *name, uam_brick *targ
     return &c->base;
 }
 
+void uam_cmp_set_groups(uam_instrument *i, const unsigned *group)
+{
+    if (!i || i->brick.type != &cmp_ops.brick)
+        return;
+    const hart_span *c = (const hart_span *)(const void *)i;
+    for (uint32_t k = c->lo; k < c->hi; k++)
+        uam_exec_set_cmp_group(uam_machine_exec(i->brick.machine, k), group[k]);
+}
+
 void uam_cmp_attach(uam_instrument *i, bool on)
 {
     if (!i || i->brick.type != &cmp_ops.brick)

@@ -6,6 +6,7 @@
  * harts after the first count in; the executor of each covered hart owns its coverage
  * pass (uam_exec_set_coverage). Removing it turns coverage off on those harts.
  */
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,4 +147,38 @@ uam_cov_state *uam_coverage_state(const uam_instrument *cov, unsigned i)
         return NULL;
     const coverage *c = (const coverage *)(const void *)cov;
     return i < c->nharts ? c->state[i] : NULL;
+}
+
+uam_status uam_coverage_set_groups(uam_instrument *cov, const unsigned *group)
+{
+    if (!cov || cov->brick.type != &coverage_ops.brick || !group)
+        return UAM_ERR_INVALID;
+    const coverage *c = (const coverage *)(const void *)cov;
+    for (uint32_t i = 0; i < c->nharts; i++)
+        if (c->state[i])
+            uam_exec_set_coverage_group(uam_machine_exec(cov->brick.machine, i), group[i]);
+    return UAM_OK;
+}
+
+unsigned uam_cov_groups(uam_machine *m, uam_group_by by, const uam_hart *first,
+                        unsigned *group)
+{
+    const unsigned n = uam_machine_nharts(m), none = UINT_MAX;
+    unsigned groups = 0;
+    for (unsigned i = 0; i < n; i++)
+        group[i] = by == UAM_GROUP_BY_SHARED ? 0 : none;
+    if (by == UAM_GROUP_BY_SHARED)
+        return n ? 1 : 0;
+    for (unsigned k = 0; k <= n; k++) {   /* first, then every hart */
+        const uam_hart *of = k ? uam_machine_hart(m, k - 1) : first;
+        if (!of || group[uam_hart_index(of)] != none)
+            continue;
+        for (unsigned i = 0; i < n; i++) {
+            const uam_hart *h = uam_machine_hart(m, i);
+            if (h == of || (by == UAM_GROUP_BY_ISA && uam_hart_isa(h) == uam_hart_isa(of)))
+                group[i] = groups;
+        }
+        groups++;
+    }
+    return groups;
 }

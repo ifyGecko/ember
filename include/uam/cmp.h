@@ -28,7 +28,7 @@
  * uam_cmp_create puts the pass on one hart or on every hart, all reporting to one state,
  * and uam_instrument_remove takes it off again.
  *
- * Dependencies: instrument.h, pass.h.
+ * Dependencies: instrument.h, pass.h; cov.h for the groups.
  */
 #ifndef UAM_CMP_H
 #define UAM_CMP_H
@@ -39,7 +39,7 @@
 /* ---- the state CMPLOG reports to ---------------------------------------- */
 
 typedef struct uam_cmp_entry {
-    uint32_t site;      /* uam_cmp_site(pc, k) */
+    uint32_t site;      /* uam_cmp_site(pc, k), the pc mixed with the hart's group */
     uint8_t  width;     /* bits: 8, 16, 32 or 64 */
     uint8_t  kind;      /* UAM_CMP_* (ir.h) */
     uint16_t reserved;  /* 0 */
@@ -76,8 +76,13 @@ uam_status      uam_cmp_pass_create(uam_cmp_pass **out);
 const uam_pass *uam_cmp_pass_get(const uam_cmp_pass *cp);
 void            uam_cmp_pass_destroy(uam_cmp_pass *cp);
 
-/* The site id of the k-th record of the instruction at pc. */
+/* The site id of the k-th record of the instruction at pc: in a group other than 0 (cov.h) of
+ * the instruction at uam_cov_group_pc(pc, group), so that harts whose pcs mean different code
+ * neither share a site nor its UAM_CMP_SITE_MAX. */
 uint32_t        uam_cmp_site(uint64_t pc, unsigned k);
+/* Put the pass in a group (0 at first), for blocks translated from now on. */
+void            uam_cmp_pass_set_group(uam_cmp_pass *cp, unsigned group);
+unsigned        uam_cmp_pass_group(const uam_cmp_pass *cp);
 
 /* ---- the instrument -------------------------------------------------------- */
 
@@ -91,6 +96,10 @@ uint32_t        uam_cmp_site(uint64_t pc, unsigned k);
  */
 uam_instrument *uam_cmp_create(uam_machine *m, const char *name, uam_brick *target,
                                uam_cmp_state *s);
+/* The group (cov.h) of each hart of the machine, by index: what each reports has its group's
+ * sites from now on. Translated code of the harts whose group changes is discarded. Nothing
+ * for an instrument that is not compare logging. */
+void            uam_cmp_set_groups(uam_instrument *i, const unsigned *group);
 /* Detach the state from the harts it covers, or attach it again: no retranslation; while detached a CMPLOG costs a load and an untaken branch. Nothing
  * for an instrument that is not compare logging. */
 void            uam_cmp_attach(uam_instrument *i, bool on);
