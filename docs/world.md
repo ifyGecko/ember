@@ -318,7 +318,9 @@ runner wakes it when its input comes, and when every machine waits, it waits for
 itself. The woken machine first skips to the time of the machine furthest on (input comes
 from outside world time). A run fed that way is as deterministic as its input's arrival;
 scripted consoles (`string:`, `script:`, `file:,in=`) have no descriptor and stay
-deterministic. One machine's console at most is on stdio (the process has one stdin), and
+deterministic, and so does a scripted input file (`--input FILE`, [`record.md`](record.md#input-the-scripted-input-file)):
+its waits, frames, places and conditions among them, are those of the machine whose device takes `/input`.
+One machine's console at most is on stdio (the process has one stdin), and
 `--monitor stdio` is refused when one is.
 
 **Recording it.** `uam-run --record FILE` on a world (turn runner) logs each live input
@@ -449,7 +451,8 @@ machines. The world's own commands:
 | `step [N] [hart=MACHINE/HART]` | until that machine has run N instructions more; the others take their turns |
 | `run-for TIME` | for TIME of world time, in picoseconds |
 | `snap save NAME [FILE]`, `snap load NAME\|FILE`, `snap list` | the world's snapshots, while stopped |
-| `until` | refused: a breakpoint and `cont` do it |
+| `until` | refused, a PC as a wait: a breakpoint, or a rule with `stop`, and `cont` do it |
+| `event /STREAM ...` | enters events in the machine whose device took the stream |
 
 ```sh
 $P --console a/null --console b/null --monitor unix:m.sock --monitor-wait &
@@ -536,6 +539,7 @@ rest.
 | `--realtime` | pacing counts one machine's ticks |
 | `--monitor-script`, `--monitor-log` | their timed lines count one machine's instructions |
 | `--max-time` with `--gdb` or `--monitor` | the monitor's `run-for` runs for a time |
+| `uam_machine_run_until` and the monitor's `until` | they run one machine that is alone; a script waits on a world (`frame`, `on`, `poll`) |
 | two machines' consoles on stdio; `--monitor stdio` beside a machine's console on stdio | one stdin |
 | a name without its machine | no tool guesses one |
 | a hub in `free` or `loose`; a port of latency 0 on a shared bus | exact time needs a lookahead |

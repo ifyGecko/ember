@@ -95,7 +95,8 @@ with nothing to run spins about 50 us, then sleeps until a machine it depends on
   timing") stays held on threads on every cycle clock, unit cost included. The tester runs
   held steals (`steals`, `steals-held`), steals on harts in rounds (`steal-harts`),
   bus-timed machines (`bus`), machines that change what is in their slots (`slots`) and
-  machines whose guests' calls are answered (`calls`) on threads.
+  machines whose guests' calls are answered (`calls`, [`calls.md`](calls.md)) or whose devices' addresses are
+  translated (`maps`, `views`, [`dma-map.md`](dma-map.md)) on threads.
 - **A run ended by a machine's stop under `UAM_WORLD_END_FIRST`** (what `uam-run` uses: the
   first machine to stop in world time ends the run): the stop that ends the run is the turn
   runner's, and the stopped machine and every machine at or behind its world time are the
@@ -174,6 +175,7 @@ the turn runner with the same result.
 | a recorder (`uam_world_add_recorder`, `uam-run --record`) | sealing | it logs host input where host timing has it enter (decision 9): record on the turn runner, replay with `--threads` |
 | the fuzz harness, the monitor, the gdb stub, the host loop (`uam_host_attach`) | when made or attached | each runs a world from one thread and stops it there; all-stop on threads is not built |
 | a change from outside of what is in a slot or a drive (`uam_slot_change`, `uam_media_change`; [`slots-buses-media.md`](slots-buses-media.md)) | the call, with a line | it enters at the time the host asks. A request of the run (`--plug`, `--medium`, a device's) is taken |
+| a tool's events into an input stream (`uam_input_enter`), a tool's waits (`uam_machine_run_until`) | the call, with a line | they enter, and stop the run, where the host asks. A scripted input file and its waits (`--input FILE`: `frame`, `on`, `poll`) are taken, with the ticks of the turn runner |
 | `uam_world_step`, `_step_until`, `_resume` | the call, with a line | the tools' calls of the turn runner |
 
 ## Running it: `uam-run --threads`
@@ -398,6 +400,9 @@ reaches the guests' state:
 | `steal-harts` | steals from each hart in turn of three RV32 harts in rounds, and of two 6502 harts in rounds on their cost tables |
 | `bus` | a 6502 and a Z80 on bus timing with a memory device that logs each access at its cycle, stalls it, steals cycles and interrupts, beside an RV32 |
 | `slots` | two machines exchanging messages, each changing what is in its slot (`uam/slot.h`) on its own schedule: a card's line through the slot, the slot's `present` by a cross wire, a guest at work in the card's memory or in the RAM under it |
+| `calls` | three machines whose guests' calls a handler answers (`uam/calls.h`), folding the time into a state of its own, charging up to 12 cycles and now and then changing a cross wire to the next machine: one of unit cost with steals beside, three harts in rounds, one on the instruction clock |
+| `maps` | three SPUs whose memory flow controllers find their addresses through a table of pages that a device changes while commands wait: transfers and atomic commands miss, stand and go on |
+| `views` | three machines whose guests rewrite their own page tables without end while devices copy through them (`uam_hart_offer_dma_map`) |
 | `held-harts` | `held` (below) with its first machine two 6502 harts in rounds on their cost tables |
 | `stops` | six machines at unlike rates, three of which stop, beside messages, cross wires and a machine asleep: its runs also end at each stop (below) |
 | `parks` | bursts of four messages to five machines asleep and nothing between, a pause point in each silence: the last message of a burst reaches machines that are parking |
@@ -658,6 +663,7 @@ type run at once. So:
 - **Something the process has once** (a terminal, a fixed host port, an environment
   variable read once) is claimed with an atomic, and a second owner is refused with a line,
   as the stdio backend does with the raw terminal.
+- **A handler of calls** ([`calls.md`](calls.md)) runs on its machine's thread: one `ctx` a machine.
 - **A line of output is written whole.** Log with `uam_log`, which writes one call per
   line. A line written to a shared stream in several calls holds the stream's lock across
   them (`flockfile`, `funlockfile`), or is built in a buffer and written once.

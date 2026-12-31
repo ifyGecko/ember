@@ -25,7 +25,7 @@ Contents: [quick start](#quick-start) · [what a recording is](#what-a-recording
 [the log](#what-a-log-holds) · [refusals and exit codes](#refusals-and-exit-codes) ·
 [tools](#the-monitor-gdb-and-the-other-tools) · [fuzzing](#fuzzing-and-recording) ·
 [in a program](#in-a-program) · [video](#video) · [audio](#audio) ·
-[input](#input-the-scripted-input-file) · [comparing runs](#comparing-two-runs) ·
+[input](#input-the-scripted-input-file) ([waits](#waiting-for-the-guest), [from a tool](#input-from-a-tool)) · [comparing runs](#comparing-two-runs) ·
 [not there](#what-is-not-there) · [API](#api-map)
 
 ## Quick start
@@ -37,6 +37,9 @@ build/uam-run -b rv32-ref --replay session.log fw.elf
 
 # keys from a script, to a board with a keyboard controller
 build/tests/uam-test-run -b rv32-test -o kbd=1 --input keys.txt kbd.elf
+
+# keys entered by hand from the monitor
+build/tests/uam-test-run -b rv32-test -o kbd=1 --input tool --monitor unix:mon.sock kbd.elf
 
 # a board's sound: a digest line at exit, or a WAV file
 build/tests/uam-test-run -b rv32-test -o tone=1 --max-time 100ms --audio digest tone.bin
@@ -403,6 +406,7 @@ part of the state.
 | `--record --threads` | before the run (exit 2) | `recording on threads is refused, as live input is (decision 9)` | record without `--threads`, replay with it |
 | `--replay` with a `--link` port that is not the log's | before the run (exit 2) | `the link node q's port net0 has latency 50 us in the log, 20 us in the world`; `the log's link node q is no node of machine main`; `the link node q of machine main, on a hub, is not in the log` | the recording's `--link` options with `none` for the hub, and its `--link-name`; see [links](#several-harts-several-machines-threads) |
 | `--record` with a node on a hub that keeps time, of several harts on cycle clocks or in a world of several machines | before the run (exit 2) | `the link node q is on a hub that keeps time, and machine main has several harts on cycle clocks: such a run is not recorded (a hub that keeps no time is)` | a hub that keeps no time (`free`) |
+| `--record` or `--replay` with a call handler that consults the host | before the run (exit 2) | `fit: /recorder (recorder): main/calls0 (calls-host) is nondeterministic, and determinism is needed` | a handler that uses backends and the machine's clock alone ([`calls.md`](calls.md)) |
 | `--record` or `--replay` with fuzzing | before the run (exit 2) | `a fuzz input changes the run, which then leaves the log's` | see [fuzzing](#fuzzing-and-recording) |
 | a tool's write during a replay | at the write; **exit 133** | `replay of session.log diverged: write: a memory write by the monitor` | none: the run is not the recording's from there on |
 | a digest that differs, or a stop by the guest short of the log's end (its status, a deadlock, a livelock) | at the end; **exit 133** | `replay of x.log disagrees: machine main's state digest 0x... differs from the log's 0x...`; `... stands at time 234, short of the log's end at 902` | the replay ran with something the recording did not have: an `--on` rule or a `--log-pc` (their counts are state), another option |
@@ -773,6 +777,10 @@ keyword, a space, its text; blank lines and lines starting with `#` skipped; the
 | `expect TEXT` | waits until the console's output, from the moment the step is reached, contains TEXT |
 | `wait TIME` | waits TIME from the moment the step is reached |
 | `at TIME` | waits until the machine's clock reads TIME (from power-on); a time past: at once |
+| `frame N` | waits until frame N begins ([frames](#frames)); one that has begun: at once |
+| `wait N frames` | waits until the N-th frame to begin after the step is reached |
+| `on WHERE[,hart=NAME][,space=NAME][,len=N][,if COND]...[,count=N]` | waits until a tick after a place was reached (the N-th time): `pc=ADDR`, `read=`, `write=` or `access=RANGE`, as a rule of `--on` with no action |
+| `poll TIME [hart=NAME] COND` | looks at a condition every TIME, and waits until it is not 0: for what no access of a hart shows, memory a device writes |
 | `down KEY...`, `up KEY...` | presses, releases the keys in turn |
 | `press KEY...` | presses and releases each key in turn |
 | `type TEXT` | each character's key pressed and released, left-shift held where a US layout types it shifted; `\n` is enter, `\t` tab, `\x08` backspace, `\x1b` escape |
@@ -865,13 +873,235 @@ offers no input stream (no device of it takes /input)`).
 **`--input` and the rest.** It records (named in the log, nothing recorded: `recorded 0
 entries`) and replays; it is taken with fuzzing, as a console script is; it is the world's
 stream `/input`, so on a board of several machines the board's code decides which device
-takes it, and the `expect` steps watch the console of the machine that took it.
+takes it, and the `expect` steps watch the console of the machine that took it. Frames, places and
+conditions are that machine's too.
 
 **On a board of one's own:** a device takes the stream in its seal op
 (`uam_input_set_frontend(in, can_receive, receive, dev)`), passes over events of other
 `device` numbers, and calls `uam_input_accept_input` when the guest frees room. An 8042
 takes it with `uam_i8042_take_input` (device 0's keys as scan codes, buttons and X/Y motion as
 mouse reports while the mouse reports; the wheel and axes left).
+
+### Frames
+
+What a frame is, the board says: `uam_machine_set_frames(m, first, period)` before sealing, in ticks of the
+machine's clock. Frame k begins at `first + k * period`. It is arithmetic alone, the same whether a
+presenter shows pictures or not; a board with one declares the presenter's period. A script with `frame` or
+`frames` on a board that declares none is refused. ember's test boards declare the VGA's and the scan-out's
+period, and `rv32-test -o frame=TICKS` one with no picture. For a guest that makes its own frames, `on` with
+`count=` counts them where it makes them.
+
+### Waiting for the guest
+
+`frame`, `on` and `poll` let a script follow what the guest does, not the console alone. Conditions are
+the expressions of `--on` rules (`include/uam/rules.h`), with the image's symbols:
+
+```
+# a at the third frame, b once the guest has printed two lines, c two frames on
+frame 3
+press a
+on write=p:0x10000000,if value==10,count=2
+press b
+wait 2 frames
+press c
+poll 500 [main]:4!=0
+press escape
+```
+
+```
+$ build/tests/uam-test-run -b rv32-test -o kbd=1 -o frame=4000 --console stdout --input waits.txt \
+    build/tests/firmware/kbdtest.elf
+kbd: ready
+a:fa
+k:1e
+k:9e
+k:30
+k:b0
+k:2e
+k:ae
+k:01
+kbd: 8 bytes
+uam-run: stop requested (status 0) at pc=0x800003e4 after 20703 instructions
+```
+
+- **Every wait passes at a tick the guest's run decides**, the same on the interpreter and the JIT, however the
+  run is cut by snapshots, on a world and on threads. A pc counts on arrival, an access as its instruction completes.
+- An `on` counts from when its step is reached. Its hook is in the machine from the script's beginning until the last
+  wait has passed, so one at a busy pc costs a little on every arrival of the whole script.
+- A virtual range is watched where the hart mapped it when the script began; write `p:` for a physical one.
+- What a condition cannot read counts as 0: an unmapped address, a device without a `peek` handler, memory behind a
+  window to another machine. A line at the level of information says so once.
+- `on` and `poll` in a script take no action, no `delay=` and no `name=`; that is a rule's (`--on`).
+
+Refused before the run, with the file and the line: `waits.txt:2: frame: machine main declares no frames
+(uam_machine_set_frames)`, `bad.txt:2: on: a wait takes no action (set)`, `bad2.txt:2: poll: a time of 0 between
+its looks`, a name that is neither a register nor a symbol.
+
+### Input from a tool
+
+`--input tool` opens `/input` with no script: what enters it is what the monitor's `event` ([`monitor.md`](monitor.md))
+or a program enters. An entry comes in a tick after it was given, the last thing of that tick. Together with the
+monitor's `until`, which takes the waits above, that is a way to play a guest by hand and keep the session:
+
+```
+$ build/tests/uam-test-run -b rv32-test -o kbd=1 -o frame=4000 --input tool --monitor unix:mon.sock \
+    --monitor-wait --record play.log build/tests/firmware/kbdtest.elf &
+$ build/uam-mon mon.sock -c 'until frame 3; event "press a" "move 10 -3"; until wait 2 frames'
+! running
+state: stopped
+reason: until
+pc: 0x800002d8
+icount: 12000
+! stopped reason=until pc=0x800002d8 icount=12000
+tick: 12001
+! running
+...
+$ build/uam-mon mon.sock -c 'event "press escape"; cont'
+```
+
+**Stop, then act.** An event given to a machine that runs comes in wherever the host had got to: repeatable through the
+log only. Given to one stopped by a wait, the same commands make the same run every time.
+
+The recording holds each entry (`recorded 2 entries to play.log`), and its replay takes the same options, `--input tool`
+among them; without it the replay is refused (`the log's input stream /input is not in the world`). While
+recording, a tool's event into a stream a script feeds is refused; without a recorder it is taken.
+
+**In a program:** `uam_input_tool_open` opens the stream, `uam_input_parse` reads an event line,
+`uam_input_enter` enters events, and `uam_machine_run_until` (`uam/wait.h`) runs the machine until a wait passes. A whole one,
+with a device that counts keys:
+
+```c
+/* turns.c - A program that plays a guest: runs until a wait passes, acts, runs on. */
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "uam/device.h"
+#include "uam/input.h"
+#include "uam/isa/riscv.h"
+#include "uam/wait.h"
+#include "uam/world.h"
+
+#define TRY(call) do { \
+        if ((call) != UAM_OK) { fprintf(stderr, "failed: %s\n", #call); exit(1); } \
+    } while (0)
+
+/* A keypad: its register reads how many keys were pressed. */
+typedef struct pad {
+    uam_device dev;
+    uam_input *in;
+    uint32_t   pressed;
+} pad;
+
+static pad *pad_of(uam_brick *b) { return UAM_CONTAINER_OF(uam_device_of(b), pad, dev); }
+
+static void pad_receive(void *ctx, const uam_input_event *ev, size_t n)
+{
+    pad *p = ctx;
+    for (size_t i = 0; i < n; i++)
+        p->pressed += ev[i].kind == UAM_INPUT_KEY && ev[i].value;
+}
+static void pad_seal(uam_brick *b) { uam_input_set_frontend(pad_of(b)->in, NULL, pad_receive, pad_of(b)); }
+static void pad_reset(uam_brick *b, uam_reset_kind kind) { (void)kind; pad_of(b)->pressed = 0; }
+static void pad_save(uam_brick *b, uam_state_writer *w) { uam_state_put_u32(w, pad_of(b)->pressed); }
+static void pad_restore(uam_brick *b, uam_state_reader *r) { pad_of(b)->pressed = uam_state_get_u32(r); }
+
+static uam_status pad_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)off, (void)size;
+    *val = UAM_CONTAINER_OF(dev, pad, dev)->pressed;
+    return UAM_OK;
+}
+static uam_status pad_write(uam_device *dev, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)dev, (void)off, (void)size, (void)val;
+    return UAM_OK;
+}
+static const uam_device_ops pad_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "guide,pad", .seal = pad_seal, .reset = pad_reset,
+               .save = pad_save, .restore = pad_restore },
+    .impl_min = 4, .impl_max = 4,                             /* a condition reads by the byte */
+    .read = pad_read, .peek = pad_read, .write = pad_write,
+};
+
+static void until(uam_machine *m, const char *wait)
+{
+    char why[200];
+    uam_stop_reason r = uam_machine_run_until(m, wait, 100000, why, sizeof(why));
+    if (r == UAM_STOP_NONE)
+        printf("tick %5u: %s\n", (unsigned)uam_clock_now(uam_machine_clock(m)), wait);
+    else
+        printf("            %s: %s\n", wait, r == UAM_STOP_ERROR ? why : "did not pass");
+}
+
+static void enter(uam_input *in, const char *line)
+{
+    uam_input_event ev[16];
+    size_t n;
+    char why[200];
+    uint64_t tick;
+    if (uam_input_parse(line, NULL, ev, 16, &n, why, sizeof(why)) != UAM_OK)
+        printf("%s: %s\n", line, why);
+    else if (uam_input_enter(in, ev, n, &tick) == UAM_OK)
+        printf("            %s, in at tick %u\n", line, (unsigned)tick);
+}
+
+int main(void)
+{
+    /* Counts in a1, stores the count at 0x80000100, reads the pad into a2. */
+    static const uint32_t guest[] = { 0x800002b7, 0x20000337, 0x00158593, 0x10b2a023,
+                                      0x00032603, 0xff5ff06f };
+    uam_world *w = uam_world_new();
+    uam_input *in = w ? uam_input_tool_open(w, "input") : NULL;
+    uam_machine *m = in ? uam_machine_new(w, "main") : NULL;
+    if (!m || !uam_machine_add_hart(m, "hart0", &uam_isa_rv32))
+        return 1;
+    pad *p = uam_device_new(m, "pad0", sizeof(*p), &pad_ops);
+    if (!p)
+        return 1;
+    p->in = in;
+    TRY(uam_space_map_ram(uam_machine_space(m), "ram", 0x80000000, 0x1000));
+    TRY(uam_space_map_device(uam_machine_space(m), &p->dev, 0x20000000, 0x100, NULL));
+    uam_machine_set_reset_pc(m, 0x80000000);
+    TRY(uam_machine_set_frames(m, 0, 5000));                  /* a frame every 5000 ticks */
+    TRY(uam_world_seal(w));
+    for (unsigned k = 0; k < sizeof(guest) / 4; k++)
+        TRY(uam_space_write(uam_machine_space(m), 0x80000000 + 4 * k, 4, UAM_ACC_LE, guest[k]));
+
+    until(m, "frame 2");
+    enter(in, "press a");
+    until(m, "on read=0x20000000,if value==1");               /* the guest has seen it */
+    until(m, "wait 2 frames");
+    enter(in, "type Hi");
+    until(m, "poll 100 [0x20000000]==4");                     /* a look every 100 ticks */
+    until(m, "on write=0x80000100,if value==6000");
+    until(m, "frame 2");                                      /* begun long ago: at once */
+    until(m, "on pc=main");
+    uam_world_free(w);
+    return 0;
+}
+```
+
+```
+$ ./turns
+tick 10000: frame 2
+            press a, in at tick 10001
+tick 10006: on read=0x20000000,if value==1
+tick 20000: wait 2 frames
+            type Hi, in at tick 20001
+tick 20100: poll 100 [0x20000000]==4
+tick 24001: on write=0x80000100,if value==6000
+tick 24001: frame 2
+            on pc=main: on: 'main' is neither a register of rv32imac nor a symbol
+```
+
+`uam_machine_run_until` returns `UAM_STOP_NONE` when the wait passed, `UAM_STOP_TIME_LIMIT` at its limit, `UAM_STOP_ERROR`
+with the reason in words where it is refused, else what ended the run. The guest cannot see a run that stopped
+for a wait: going on, it is the run that never stopped. An `on` with no limit on a machine that sleeps for good
+ends as a deadlock; a `poll` over one does as a livelock. Names in conditions need `uam_machine_set_wait_symbols`
+(`uam-run` gives the image's). It runs a machine that is alone in its world, on no threads; scripts wait on those too.
+
+(The program is built, run and compared with this page by `tests/guide-check.sh`:
+`cc -std=c11 -D_DEFAULT_SOURCE -Iinclude turns.c build/libuam.a -lm -lpthread -o turns`.)
 
 ## Comparing two runs
 
@@ -951,6 +1181,10 @@ the restore follow it.
   has sound or a keyboard.
 - **Recording on threads, tool writes in a log, logs as fuzz seeds:** deferred
   (`REDESIGN.md` 23.17).
+- **A script and a tool on one recorded stream**, and a tool's waits on a board of several machines or on
+  threads: refused (`REDESIGN.md` 26.14, 26.16).
+- **The answers of a handler that consults the host** ([`calls.md`](calls.md), `calls-host`): not logged, so such a
+  machine is neither recorded nor replayed.
 - **Input devices beyond the 8042** (a USB keyboard, a matrix keypad): a board's, through
   the same frontend; none in the tree. The test board's 8042 is polled, its interrupts not
   wired.
@@ -965,7 +1199,9 @@ the restore follow it.
 | `uam/dev/scanout.h` | `uam_scanout_presenter_create`, `uam_scanout_presenter_skipped`: a presenter of any surface in memory |
 | `uam/clock.h` | `uam_clock_arm_passive`, `uam_clock_cancel_passive`, `uam_machine_settled`: a presenter's timer |
 | `uam/audio.h` | `uam_audio_samples`, `uam_audio_chunks`, `_dropped`, `_frames`, `uam_audio_chunk_digest`, `uam_audio_open` and the sinks, `uam_audio_digest_get`, `_marks`, `uam_audio_wav_files`, `uam_audio_new` |
-| `uam/input.h` | the event and its kinds, `uam_key` and `uam_key_name`, `_from_name`, `uam_input_encode`, `_decode`, `uam_input_set_frontend`, `_accept_input`, `_push`, `_room`, `_hold`, `uam_input_new`; from a tool: `uam_input_tool_open`, `uam_input_enter`, `_asked`, `_refuses`, `_parse`; the scripted input file: `uam_input_script_open`, `_create`, `_watch`, `_left` |
+| `uam/input.h` | the event and its kinds, `uam_key` and `uam_key_name`, `_from_name`, `uam_input_encode`, `_decode`, `uam_input_set_frontend`, `_accept_input`, `_push`, `_room`, `_hold`, `uam_input_new`; from a tool: `uam_input_tool_open`, `uam_input_enter`, `_asked`, `_refuses`, `_parse`; the scripted input file: `uam_input_script_open`, `_create`, `_watch`, `_check`, `_left` |
+| `uam/wait.h` | `uam_machine_run_until`, `uam_machine_set_wait_symbols`: the waits, for a program |
+| `uam/machine.h` | `uam_machine_set_frames`, `uam_machine_frame_at`: what a frame is |
 | `uam/dev/i8042.h` | `uam_i8042_take_input` |
 | `uam/host.h` | `uam_host_add_input`, the host loop that polls live streams |
 | `uam/clock.h` | `UAM_TIMER_ORDER_INPUT`, the order class of a recorded or replayed entry's timer |
