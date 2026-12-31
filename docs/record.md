@@ -1177,8 +1177,8 @@ the restore follow it.
   `--quantum`, at a speed cost, or present from a guest event). This is the design
   (decided 2026-12-25), not a gap to be filled.
 - **Per-machine `--audio`, `--video` and `--input`** (`--audio MACHINE/SINK`): one stream
-  each, the world's (one presenter on `/video`); no board of several machines in the tree
-  has sound or a keyboard.
+  each, the world's (one presenter on `/video`): of several machines the board's options say whose
+  (`pair-test -o a/kbd=1`, `-o a/vga=1`).
 - **Recording on threads, tool writes in a log, logs as fuzz seeds:** deferred
   (`REDESIGN.md` 23.17).
 - **A script and a tool on one recorded stream**, and a tool's waits on a board of several machines or on
