@@ -14542,10 +14542,13 @@ Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
 - *For the owner:* what an answered call of S2's leaves undone (26.16, S2, 4): SYSCALL's RCX and R11, BRK's
   I flag, RST's WZ keep their values, as for a call that never entered anything. A guest that counts on
   RCX and R11 being lost sees no difference; one that reads them does. Each is a line in its helper. *(read)*
-- A steal that falls due inside an interrupt's entry, on a bus-timed hart whose stack stalls, is taken at the
-  end of the handler's first instruction by the interpreter and the JIT, and at that instruction's first access by
-  the stepped interpreter: two cycles' difference in where, none in how long. Older than this step, seen
-  with no instrument (26.16, S2, 8). *(seen)*
+- A steal that falls due inside the entry of an interrupt that wakes a waiting hart is cut to what is left
+  of it behind the entry, as if the hart had waited through it: a Z80 in HALT, every access waiting two
+  T-states, woken at 10, its entry to 14: a steal of 2 due at 11 or 12 takes nothing. Alike on every executor and
+  however the run is cut; older than this step (26.16, S2, 8). *(seen)*
+- A snapshot taken while a device holds a line into the machine's reset input high, restored on a fresh machine,
+  resets it again where the device's restore drives its line with a call (the test memory's does:
+  `tests/boards/busram.c`). Which of the library's devices do was not looked at. *(seen)*
 - *For the owner:* the trace of calls is not in `--trace all` (26.16, S1, 7), and an answered call loses
   the hart's reservation (S1, 5). Both can be turned round in a line. *(read)*
 - clang refuses three lines written before this step, which gcc takes: one in
@@ -14723,14 +14726,23 @@ unchanged).
    by the opcode found in memory at the end of the run, where a sequence had written over its
    handler. It keeps the opcode of the time. The sanitizers found the JIT's helper bridge asking
    a CPU without a hart whether a call was answered.
-8. *Found on the way, older, not fixed:* on a bus-timed hart whose stack stalls, a steal due
-   inside an interrupt's entry (between its accesses and the handler's first block) is taken at
-   the end of the handler's first instruction by the interpreter and the JIT, and at that
-   instruction's first access by the stepped interpreter. A Z80, IM 1, every access stalling one
-   cycle, a NOP during which /INT rises, a steal of 2 due at any of the T-states 5, 6, 9, 10, 13,
-   14, 17 and 18: that instruction's access is 2 cycles apart, the total the same. An RST with no
-   instrument shows it too. The cause is read in `run_loop.inc`, step 6: a deadline is set at a
-   steal only if the steal is still to come. In 26.15.
+8. *Found on the way, older, fixed since* (2026-12-30): on a bus-timed hart whose stack stalls, a
+   steal due inside an interrupt's entry (in the stalls of its accesses, or at the cycle the handler
+   begins) was taken at the end of the handler's first instruction by the interpreter and the JIT, and
+   at that instruction's first access by the stepped interpreter. A Z80, IM 1, every access waiting a
+   T-state, the entry from T-state 4 to 6, a steal of 2 due at 5 or 6: the handler's first read at 12, and
+   at 14 on the stepped interpreter, which 23.4 has right (the first access at or after the steal's
+   time). The cause was as read: after the entry the run loop goes straight on to the block, and
+   step 6 of `run_loop.inc` lowered the deadline to a steal only if it was still to come, so no
+   access looked. A run cut between the entry and the handler took it where the stepped interpreter
+   does, so the end depended on the cut too. Now a steal due by then puts the deadline at the hart's
+   own cycle: the next instruction's accesses look, and the block stops behind it. On a hart without
+   bus timing, whose steals are taken at boundaries, the cut showed too: it takes such a steal at the
+   boundary behind the entry. Not touched by it: the 6502 (its interrupt entry sets I, which requests
+   an exit, and accesses look under one), and resets, exceptions, BRK and RST (their entries end at
+   a boundary of the run loop, which takes what is due). `test_steal_in_entry` in `test_bus_z80` and
+   `test_bus_6502`: a steal at every cycle across IM 0, 1 and 2, /NMI, HALT woken, IRQ, NMI, BRK, a
+   reset and WAI woken, on the four executors, cut, run on and restored.
 9. *Tests.* `test_calls`: the three ISAs' forms, snapshots, records, charges cut at every cycle,
    an instrument placed and removed and the trace switched in the middle of a run, on the
    instruction clock, on a cycle clock and bus-timed; EFER.SCE; the number across a page, a bank
