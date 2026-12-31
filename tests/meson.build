@@ -822,12 +822,13 @@ test('cov_formats',
 # include/ alone, and a board-side program that names a machine's field does not.
 header_check = files('headers/header-check.sh')
 cc_cmd = meson.get_compiler('c').cmd_array()
-# The examples of docs/slots-buses-media.md: each program in it built and run, its output the
-# text's. Not where the library is instrumented or built for another host.
+# The programs of these guides: each built and run, its output the text's. Not where the library is instrumented or built for another host.
 if not meson.is_cross_build() and get_option('b_sanitize') == 'none'
-  test('guide-slots-buses-media', sh, args: [files('guide-check.sh'),
-      files('../docs/slots-buses-media.md'), src_root / 'include', libuam] + cc_cmd,
-    suite: 'unit', kwargs: std)
+  foreach guide : ['slots-buses-media', 'calls', 'dma-map', 'record']
+    test('guide-' + guide, sh, args: [files('guide-check.sh'),
+        files('../docs' / guide + '.md'), src_root / 'include', libuam] + cc_cmd,
+      suite: 'unit', kwargs: std)
+  endforeach
 endif
 # No floating point of the host in the software float core: its sources, the names
 # libuam-fp.a needs and its instructions; and in the x87 model and the SPU's floating point,
