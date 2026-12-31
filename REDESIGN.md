@@ -13925,7 +13925,7 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0 to S8 have landed (26.16); nothing else is built. The owner has taken the five
+library (26.1). S0 to S9 have landed (26.16); S10, the documents, is left. The owner has taken the five
 decisions, and three more on what the stages brought up (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
@@ -14300,9 +14300,12 @@ enters in the tick its wait passed, a tool's the tick after.
 
 **A fuzz route.** `--fuzz-input events:/STREAM[,every=TICKS]` on a tool stream. The input is records
 of 8 bytes, the stream's encoding, made valid instead of refused: kind 1 + (byte mod 4), a key's or
-a button's value mod 2. Record k enters k * `every` ticks after the begin, through one ordinary
-timer the restore takes back; without `every`, all at the begin. More than fit the queue then:
-verdict rejected. The monitor's `event` is refused during a campaign.
+a button's value mod 2, the bytes a last record lacks 0. So any bytes are events, one for every 8
+bytes or part of them (`uam_fuzz_events`; `docs/fuzz-formats.md`, "Event inputs"). Record k enters
+k * `every` ticks after the begin, through one ordinary timer, taken off as the iteration ends and
+by a restore; one that finds the queue full is lost, and the others keep their ticks. Without
+`every`, all enter at the begin. More than fit the queue then: verdict rejected. The monitor's
+`event` is refused during a campaign, as the monitor is.
 
 ### 26.7 Refusals
 
@@ -14332,7 +14335,12 @@ The lines are what the stages print, or a stage says here why not.
 | `poll 0 COND`, `wait 0 frames` | parsing | `keys.txt:5: poll: a time of 0 between its looks`; `frames: at least 1 of them` |
 | `uam_machine_run_until` on threads | the call, `m` not run | `a run until a wait passes is refused on threads` |
 | the same in a world of several machines | the call, `m` not run | `a run until a wait passes is for a world of one machine, and this has 2 (each one's scripted input can wait)` |
-| `events:` on a scripted stream | before the run (exit 2) | `--fuzz-input events:/input: a script feeds it; open it with --input tool` |
+| `events:` on a scripted stream | before the run (exit 2) | `--fuzz-input: events:/input: a script feeds it; open it with --input tool` |
+| on a stream that is not there | the same | `... there is no input stream of that name (--input tool opens /input)` |
+| on another source's | the same | `... a source of its own feeds it (TYPE); only a tool's stream takes a fuzz input (--input tool)` |
+| on one no device took, or another machine's | the same | `... no device of a machine takes it`; `... machine a takes it, not the machine under test (b): ...` |
+| on one a recorder or a replay has, or its owner holds | the same; if since the route was selected, the input, and the campaign stops | `... a recorder or a replay holds it: ...`; `... it is held (uam_input_hold): ...` |
+| `every=0`, or no number | the same | `expected events:/STREAM[,every=TICKS] (TICKS: at least 1 ...)` |
 
 ### 26.8 What is ember's and what is the board's
 
@@ -14441,7 +14449,9 @@ order of the two swapped every round, load below 1 at the start, all but the fuz
   the refusals. **`test_waits`:** each new step, cut everywhere and restored mid-wait; runs until a wait
   passes, recorded and replayed. `video-run`: `frame` with and without
   `--video`, digests equal. `test_record`: tool events at random polls, recorded and replayed.
-  `monitor-check.py`: `event`, `until frame`. The route: one input run twice gives one digest.
+  `monitor-check.py`: `event`, `until frame`.
+- **`fuzz-events`** (unit) and **`fuzz-events-run`**: the route: one input run twice gives one digest,
+  whatever ran between; the reading of any bytes; each event's tick; what is left over; the brain; the refusals.
 
 ### 26.11 Stages
 
@@ -14459,7 +14469,7 @@ takes one ABI version or none, numbered in the order landed. No format changes i
 | **S6** Coverage by group | `--cov-by`, the hash, markers, site lists, compare sites, the tools that turn a bucket into a pc | `test_cov_group`, `test_fuzz`; the fuzz bar | S5 | 113 |
 | **S7** Events from tools | the tool stream, `uam_input_enter`, `uam_input_parse`, the monitor's `event` | `test_input`, `test_record`, `monitor-check.py` | S0 | next |
 | **S8** Waits | frames, `frame`, `frames`, `on`, `poll`; `uam_machine_run_until`, the monitor's `until` | `test_waits`, which cuts scripts; `video-run`, `input-run`, `monitor` | S7 | 114 |
-| **S9** The fuzz route | `events:` | the route's digest; the fuzz suite | S7 | next |
+| **S9** The fuzz route | `events:`, `uam_fuzz_events` | `fuzz-events`, `fuzz-events-run`; the fuzz suite, the fuzz bar | S7 | 115 |
 | **S10** Documents, skills | below | review; the skills' tests | all | none |
 
 S1, S3, S5 and S7 start four lines that do not touch each other. If something must wait, S2, S4
@@ -14598,6 +14608,10 @@ Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
   the owner up to the time, as a hart's access does, is more than a look should do. *(chosen)*
 - No draw of the tester of worlds has a script in it. Scripts with waits on threads are held to the turn runner by
   one fixed world of two machines in `test_waits`. *(seen)*
+- *For the owner:* byte 1 of a fuzz input's record is not the encoding's kind but one less (0 a key; S9, 2), as 26.6
+  has it. So a stream's own bytes are no seed as they are. 1 + ((byte - 1) mod 4) would read them as
+  themselves and be as total; it changes what every saved input means, so before there are many. *(chosen)*
+- *For the owner:* an event the queue has no room for is lost in a fuzz run (S9, 4), where a tool's waits. *(chosen)*
 
 ### 26.16 As landed
 
@@ -15184,3 +15198,44 @@ unchanged).
    193 and 81, at the edge of what the runs differ by. The cost of a look does not grow with the wait. An `on` nobody
    reaches costs nothing measurable; one at a busy pc 25 ns an arrival on the JIT, 8 on the interpreter. A run
    without a wait against `3150671`, the best of three copies: 0.997 to 1.004 over four guests.
+
+**S9** (2026-12-31, ABI 115; snapshot format 6, record log format 4 and fuzz protocol 2 unchanged).
+
+1. *What is built.* The route `events:/STREAM[,every=TICKS]` in `fuzz/harness.c`, chosen by
+   `uam_fuzz_select_route` as `mem:` is, and `uam_fuzz_events` (`uam/fuzz.h`), the reading of an input as
+   events, for a program that wants to know what an input says. The format is in `docs/fuzz-formats.md`, "Event
+   inputs". The brain, the mutator, trimming, minimizing and the compare stage needed nothing: to them
+   an input is bytes.
+2. *The reading* is 26.6's: byte 1 modulo 4, 0 a key. The stream's own encoding has 1 there, so bytes a stream
+   carried are other events as an input (26.15).
+3. *Chosen: a last record that is not whole* is an event, the bytes it lacks 0. So no byte is ignored, and a length
+   that grows or shrinks by 8 is an event more or less, by 1 at most one.
+4. *Chosen: a full queue loses the event* that finds it full, in a spaced input. Record k then enters at k * `every` or not
+   at all, whatever the guest reads, and the timers end with the input. One that waited for room would need the
+   frontend to call the harness, or move every event behind it.
+5. *The ticks* are the root clock's of the machine under test, from the time the begin snapshot holds. The timer is an ordinary
+   one: it fires at the first boundary at or past its tick, and has among the timers of a tick the place its arming
+   gave it, as a script's has. It counts as a script's in `max_stall`. Record 0 enters before the guest goes on.
+   A machine's frames (S8) play no part: a board's user gives the period as TICKS.
+6. *Nothing is left behind.* The timer is taken off as the iteration ends, and a restore takes off every timer besides. So a
+   snapshot can be taken of what an iteration left. One taken inside an iteration, while events are still to come,
+   is refused by the check every timer nobody saves meets: it would lose them.
+7. *Refused:* 26.7's lines. A held stream too: a restore leaves what waits in one alone. The threaded runner, a recorder
+   and the monitor were refused beside fuzzing already.
+8. *Boards of several machines:* the stream has to be the machine under test's. The others run beside it as ever.
+9. *Tests.* `fuzz-events`: the reading against one written out apart from it; RV32, MIPS32 big-endian, a machine of both
+   under each grouping, one asleep between interrupts, a world of two, on both backends, spacings from none and 1 to past
+   the time horizon. Each input's end (verdict, map, state digest, the events with their ticks) on a harness that ran
+   nothing before is what it is among thousands of others, compares logged or not, the state looked at or not.
+   Each event's tick is held to the rule; the second runs of the uninitialised-memory check get the same events. `fuzz-events-run`,
+   with a guest of its own (`tests/firmware/eventtest.c`): replays, a begin snapshot, two machines, the brain finding three
+   keys in their order and a button under a held key from seeds with neither, each saved crash replayed as itself, refusals.
+10. *Gates.* `meson test` 1327 and the one expected failure (two tests more); one loaded round (forty times, twelve at once) of
+   nine tests, 360; three rounds of `fuzz` 207, `joined` 270 and `world` 27; every row `0bd3bd0` has identical in results (444
+   files) and in code (272); the skills' tests 217; nine tests of the harness, the input, the waits and the worlds under the address and
+   undefined-behaviour sanitizers. Thirteen faults planted one at a time: twelve were caught, one of them (a full queue that ended
+   the input) only after a check was added for it; the thirteenth, a route kept open behind another, changes nothing a run can show.
+11. *The cost.* Load 0.6 to 0.9, one core, medians of 25 runs in turn with `0bd3bd0`: executions a second on another
+   route havoc 0.999, input-to-state 1.007, trim 0.996 of the build before. The new route on a guest that polls its keyboard 400 times an input
+   (some 2500 instructions), eight events an input before mutation, the JIT, medians of seven at load 1.3 to 1.9: 93100 executions a
+   second with all at the begin, 88300 with `every=90`; the same guest given bytes it does not read 96200 by `mem:`, 98000 by `uart0`.

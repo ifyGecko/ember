@@ -1,8 +1,8 @@
 # Fuzz formats
 
 The files and the protocol of ember's fuzz layer: the **site list**, the **boundary file**,
-the **coverage region** and the **fuzz protocol**, and the **coverage bucket formula** their
-maps follow. The C definitions are in [`fuzz/formats.h`](../fuzz/formats.h). The writers are
+the **coverage region** and the **fuzz protocol**, the **coverage bucket formula** their
+maps follow, and how the `events:` route reads an input (**event inputs**). The C definitions are in [`fuzz/formats.h`](../fuzz/formats.h). The writers are
 ember's own tools in `fuzz/tools/`; `fuzz/site_list.c` reads the two files,
 `fuzz/cov_region.c` writes the region and `fuzz/frontend_net.c` speaks the protocol; [`fuzzing.md`](fuzzing.md#site-lists-boundary-files-and-the-brain)
 explains how to use them. The site list and the boundary file are opt-in: by default ember
@@ -382,6 +382,39 @@ self-edge appears. `--cov-mode every`, the default for the block model, counts e
 counts before the map is published and the history is reset. A BEGIN's hit therefore lands
 in the snapshot it closes (INIT, or the previous iteration in begin-only mode), and an
 iteration's first count is the next site after the marker, with an empty history.
+
+## Event inputs
+
+How `--fuzz-input events:/STREAM[,every=TICKS]` reads an input as events of an input stream
+(`uam/input.h`). `uam_fuzz_events` (`uam/fuzz.h`) does it for a program.
+
+An input is a row of records of 8 bytes, with no header. Any bytes are valid, and *n* bytes are
+`ceil(n / 8)` events: a last record that is not whole reads the bytes it lacks as 0. No bytes are no
+events.
+
+| Offset | Field | Type | |
+|---|---|---|---|
+| 0 | device | u8 | the input device of the board the event is for (a board with one has 0) |
+| 1 | kind | u8 | modulo 4: 0 key, 1 pointer button, 2 pointer motion, 3 absolute axis |
+| 2 | code | u16 LE | a key: ember's key code (`uam_key`: `a` is 1, `enter` 38); a button: 0 the primary, 1 the secondary, 2 the middle; a motion: 0 X, 1 Y, 2 the wheel; an axis: its number |
+| 4 | value | i32 LE | a key or a button: the lowest bit alone, 1 pressed, 0 released; a motion: how far; an axis: its position |
+
+The layout is the stream's encoding but for **kind**, which is one less than the encoding's
+(`uam_input_kind`: 1 key to 4 axis): in a seed a key is 0. A device or a code nothing knows is
+delivered, and the guest's input controller passes over it.
+
+**When.** With `every=TICKS` (at least 1; ticks of the clock of the machine under test) record *k*, from 0, enters
+*k* × TICKS after the begin, or at the first instruction boundary past that tick. A record that
+finds the stream's queue full (256 events the guest has not taken) is lost; the others keep their ticks.
+Records whose tick lies past the end of the iteration never enter. Without `every=` all enter at the
+begin, and an input with more than the queue and the controller then take is refused (verdict
+`rejected`).
+
+For example, `a` pressed and then released, 16 bytes:
+
+```
+00 00 01 00 01 00 00 00   00 00 01 00 00 00 00 00
+```
 
 ## Versioning
 
