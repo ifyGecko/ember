@@ -112,6 +112,20 @@ uam-run -b rv32-ref --cov-blocks --cov-ngram 3 --cov-rotate --cov-range net_rx-n
     --fuzz-input mem:0x80100000,max=1514 --fuzz-net 127.0.0.1:7000 fw.elf
 ```
 
+**Whose pcs are one code (`--cov-by isa|hart|shared`).** On a machine of several harts equal pcs may be
+different code. The harts whose pcs mean the same are a **group**, and each group counts in buckets of its own:
+
+| `--cov-by` | A group is | For |
+|---|---|---|
+| `isa` (the default) | the harts of one ISA | processors that share a program; two ISAs in one machine |
+| `hart` | each hart | harts of one ISA that run programs of their own |
+| `shared` | every hart | the one place for all, as before there were groups |
+
+Group 0 is the fuzz target's, so a machine of one group has the map it always had. The groups are part of a crash's
+identity too (below), of compare logging and of the `--fuzz-snapshot` key. A map does not say whose a bucket is.
+Refused: with `--cov-range ...,hart=`, where one hart counts alone; without anything that counts; by hart on a
+machine of more than 256.
+
 Without the stock extensions (an out-of-tree runner), `--cov-blocks` is plain edges between
 ember's blocks (`uam_coverage_create_blocks` with no options). In a program:
 `uam_fuzz_set_block_coverage_ex` (`uam_cov_block_opts`: mask, ranges, splits, contexts).
@@ -204,6 +218,7 @@ map. That is intended: it does not depend on the input.
 | `mem:ADDR[,len=ADDR][,max=N][,reject]` `[,before=N[:DIR]][,after[=N][:DIR]][,extent=@OFF:SZ[:le\|:be][+D\|-D]]` `[,hart=NAME][,space=NAME]` | the input written at virtual ADDR (truncated to N bytes, default 4096; with `reject`, a longer input is refused instead: verdict rejected), and optionally its length as a 32-bit word in the hart's byte order; redzones around the buffer (below). The hart is `hart=`, else the fuzz target (the hart `--fuzz-begin` names, else the first); with `space=` the bytes go to that space, a virtual ADDR translated through `hart=` or the space's first hart (a space no hart executes in takes physical addresses, the length in the fuzz target's byte order) |
 | `mmio` | the stream that `--mmio-rule ADDR=input` registers read |
 | a board input | anything a board published with `uam_machine_add_input`; the stock boards publish their console UART: `uart0`, `com1` on `x86_64-ref` (the receive FIFO; what does not fit is dropped) |
+| `events:/STREAM[,every=TICKS]` | keys, buttons and motion into an input stream a tool opened (`--input tool` opens `/input`): 8 bytes an event, all at the begin, or one each TICKS (below) |
 | a link port | the name of a `--link PORT=none` port ([`link.md`](link.md)): the input's bytes are records, each a 16-bit little-endian length and that many payload bytes, and each record is one message handed to the port's device in order (a record that runs past the end takes what is left; an input under two bytes, or one byte left behind the last record, is one message, so no byte goes unused). Nothing is dropped: what the device has no room for waits in the port |
 
 **Redzones.** The `mem:` route can guard the memory around its buffer `[ADDR, ADDR+max)`
@@ -232,6 +247,31 @@ name it, `--link bus0=none --fuzz-input bus0`. A run that fuzzes cannot be conne
 hub, because the emulation at the other end does not go back to the snapshot with each
 input; `uam-run` refuses it (exit 2). Fuzzing two live emulations together is not built
 (`TODO.md`).
+
+**Keys and a pointer as the input.** A guest driven by a keyboard or a pointer (a board with a device that takes
+`/input`) is fuzzed with `--input tool --fuzz-input events:/input`. Every 8 bytes are one event, any bytes are
+valid, and an input that ends inside a record has the missing bytes 0; the layout is in
+[`fuzz-formats.md`](fuzz-formats.md#event-inputs). `eventtest.elf` faults on three keys in their order and
+panics at a button under a held key:
+
+```
+$ python3 -c 'import struct, sys
+for device, kind, code, value in [(0, 0, 21, 1), (0, 0, 1, 1), (0, 0, 13, 1)]:   # u, a, m pressed
+    sys.stdout.buffer.write(struct.pack("<BBHi", device, kind, code, value))' > keys/1-word
+$ build/tests/uam-test-run -b rv32-test -o kbd=1 --console null --input tool --fuzz-begin event_iteration \
+    --fuzz-crash-pc event_panic --fuzz-input events:/input --fuzz-replay keys build/tests/firmware/eventtest.elf
+replay: keys/1-word: crash-fault pc=0x80000266 (store-fault cause 0x0 tval 0x30000000) insns=100 buckets=16
+replay: keys/2-shift-button: crash-oracle pc=0x80000270 insns=59 buckets=11
+replay: keys/3-other-order: ok insns=2496 buckets=18
+replay: keys/4-many: rejected (the route refused 16000 bytes; nothing ran) insns=0 buckets=0
+```
+
+Without `every=` all events enter at the begin, and an input with more than the stream's queue (256) and the device
+take is rejected. With `every=TICKS` event *k* enters *k* × TICKS after the begin: for a guest that polls once a
+frame or drops what comes too fast. An event that finds the queue full is lost then, and one due after the
+iteration's end never enters. In a seed a key's kind byte is 0, one less than in the stream's own encoding.
+Refused (exit 2): a stream that is not there or that a script feeds, and `--input tool` on a board with no device that
+takes it. The waits of a script cannot be written in an input.
 
 **No live input.** A fuzz run (`--fuzz-begin`, `--fuzz-replay`, `--fuzz-snapshot`), on a
 board of one machine as on a board of several, takes no stream that the host feeds as the
@@ -617,6 +657,9 @@ replay: in/1: crash-fault pc=0xf0 (trap cause 0x2 tval 0x0) insns=4863 buckets=2
 replay: in/3: timeout insns=200000 buckets=23 harts=hart0@0x32dc,spu0@0xd4,spu1@0x88
 ```
 
+Where the groups are not the ISAs (`--cov-by hart` or `shared`) a crash's line ends with its group too, which is
+part of the crash's identity: `... hart=spu0 (spu) group=1`.
+
 For triage, the traces work in replay too (`-t mmio,exc`, `--trace-file`): the boot's traces
 come first and end with `trace: the boot to the begin pc ends` and its summaries, then each
 input's begin with `trace: input ID` and end with its own summaries. `--history N` prints, for
@@ -699,7 +742,7 @@ gives the world's begin snapshot, and the stats count the machines restored and 
 ### Remaking `--fuzz-snapshot` files
 
 A `--fuzz-snapshot` file's fingerprint holds the library's ABI version: after an upgrade
-that moves it (this stage's 72, say), every such file is replaced by a fresh boot the first
+that moves it (`UAM_ABI_VERSION` in `include/uam/common.h`), every such file is replaced by a fresh boot the first
 time a worker meets it, and parallel workers sharing one boot once more. Nothing has to be
 deleted by hand.
 
@@ -720,7 +763,9 @@ for (each input)
 blocks, without what the runner's default adds. For the runner's model (splits, ranges,
 interrupt contexts, N-grams) use `uam_fuzz_set_block_coverage_ex` with `uam_cov_block_opts`
 (`uam/cov.h`) and the history shape in `cfg.history`; for a site list, `uam_fuzz_set_sites`.
-A map from one form is not comparable with a map from another.
+A map from one form is not comparable with a map from another. `cfg.group_by` is `--cov-by`
+(`UAM_GROUP_BY_ISA`, `_HART`, `_SHARED`); `r.hart` and `r.group` say whose a crash is. `uam_fuzz_events`
+reads an input as the `events:` route does.
 
 or hand the loop to a frontend (`uam_fuzz_run(f, &frontend, ctx)`: `hello`, an INIT report
 with id 0, then one report per input, `bye`).
@@ -751,7 +796,8 @@ as STAGE.
   sites, and TLB-mapped code (ASIDs) is not distinguished.
 - Several processors (`-o cpus=N`) share one map: each counts in its own history, so the map
   does not depend on where the slices end, and a result's pc is that of the processor that
-  ended the iteration (a guard hit also gives its hart's name, `uam_fuzz_result.guard.hart`). Edges
+  ended the iteration, which it names (`uam_fuzz_result.hart`, NULL for a hang or a timeout, and `.group`).
+  Harts of unlike ISAs count apart, others as `--cov-by` says. Edges
   between processors are not counted. `--fuzz-begin PC,hart=NAME` (and `--fuzz-end`) puts the
   boundaries on one hart, which is then the fuzz target (`uam_fuzz_config.hart`,
   `uam_fuzz_hart`: the input route's hart, the reported ISA, a fuzz peer's byte order);
@@ -925,7 +971,7 @@ and runs until stopped (`--iters N` caps the mutated executions). Its campaign l
   `minimized=` (`yes`; `no`: kept as found; `later`:
   waiting its turn; `peer`: another worker holds it minimized), `len=`, `sig=`, `hex=`, and
   — on a machine of several harts — `group=`, `hart=` and `isa=` (whose crash it is; harts of
-  one ISA are a group, the fuzz target's 0, and one crash in two groups is two: `_g<group>`
+  one ISA are a group unless `--cov-by` says otherwise, the fuzz target's 0, and one crash in two groups is two: `_g<group>`
   follows the status in the name of one above 0), and
   — when the crash came from an imported input — `src_peer=`, `src_id=` and `src_orig=` (the
   peer, its queue id and its `orig:` label), so a crash a helper's input found names it
@@ -957,8 +1003,8 @@ elsewhere is a find like any other: a new `(reason, status)`, or a known one rea
 way while it has saves left, is saved as found and sent again as an INPUT, so that ember
 records it.
 
-On a machine whose harts have several ISAs the crashing hart's group is a third part of
-`(reason, status)` wherever these pages name it: a pc means something in one ISA's code alone.
+On a machine of several groups of harts (`--cov-by`, by default those of one ISA) the crashing hart's group is a
+third part of `(reason, status)` wherever these pages name it: a pc means something in one program's code alone.
 
 **Which crash is minimized, and when.** What is saved and what is minimized are decided
 apart (`fuzz/tools/fuzz_crashes.py`). Every `(reason, status)` is saved, always, and the
@@ -1322,7 +1368,8 @@ setting is out of reach.
 
 `--range SYM|LO-HI|LO+LEN` (repeatable) narrows the analysis to the code under test (a bare
 symbol also matches the compiler's clones of it, `parse` → `parse.constprop.0`; a raw image
-has no symbol sizes, so use `LO-HI`/`LO+LEN` there); `--json` prints the records for a program
+has no symbol sizes, so use `LO-HI`/`LO+LEN` there); `--hart NAME` counts only what that hart ran, on a machine
+whose harts run several programs (give the image that hart runs); `--json` prints the records for a program
 to read; `--top N` caps the list; `--trace FILE` parses a block trace you already captured
 instead of replaying (from the same, unchanged corpus). Give the uam-run command after `--`
 without the firmware positional and without `-t`/`--fuzz-replay` (the tool adds those).
