@@ -350,8 +350,7 @@ map[idx & mask] = min(map[idx & mask] + 1, 255)
 if N ≥ 2: prev[W−1..1] = prev[W−2..0];  prev[0] = site model ? win : win >> 1
 ```
 
-For **N = 1** this holds for site lists. The block model does not do it today: it keeps a history of one block at
-least, so `--cov-ngram 1` gives the map of `--cov-ngram 2` (`REDESIGN.md` 26.15).
+So **N = 1** keeps no history: a site's or a block's bucket is its own, whatever ran before it.
 
 **Rotation** with `bits = log2(map_size)`: `step = max(1, (bits − 1) / W)`; slot *j*
 rotates by `r = 1 + j × step` (if `r ≥ bits`, `r = 1 + r mod (bits − 1)`), within the map

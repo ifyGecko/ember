@@ -57,12 +57,13 @@ typedef struct uam_runner_setup {
     uam_cov_namer_fn      namer;           /* optional, see uam_cov_pass_set_namer */
     void                 *namer_ctx;
     /* out: block coverage's scheme (with cov_blocks): scheme, map_size, history and
-     * skip_repeats as above, plus pc ranges (owned by the extension) and contexts
-     * (uam_cov_block_opts). Without it, --cov-blocks is plain block edges. */
+     * skip_repeats as above, plus pc ranges (owned by the extension), contexts and
+     * no_history (uam_cov_block_opts). Without it, --cov-blocks is plain block edges. */
     bool                  block_scheme;
     const uam_cov_range  *ranges;
     size_t                n_ranges;
     bool                  contexts;
+    bool                  no_history;
     uam_hart             *cov_hart;        /* coverage on this hart alone (NULL: every hart;
                                             * uam_fuzz_config.cov_hart) */
     /* out: what is a group of harts (uam_fuzz_config.group_by; a plain run's coverage counts

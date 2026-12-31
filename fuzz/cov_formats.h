@@ -16,6 +16,7 @@
  *   pc,   N=1:  A = hash_pc(offset, module)      B = 0
  *   pc,   N>=2: A = hash_pc(offset, module)      B = A >> 1
  *
+ * (a block's are the pass's, cov.h: its pc's hash, and B = A >> 1 or, for N=1, 0)
  * and the coverage state's history (uam_cov_history) does the rest: it folds the last N-1
  * B values (depth N-1), each rotated by its slot's amount when rotation is on
  * (cf_cov_history; docs/fuzz-formats.md "Coverage buckets").

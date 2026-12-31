@@ -61,7 +61,9 @@ typedef struct uam_cov_range {
  * at its next instruction not count: an ember block then stands for the whole basic
  * block, wherever ember had to cut it. contexts: every EXIT of kind EXC_RETURN is
  * preceded by a COV marked UAM_COV_ERET; see uam_cov_irq_ctx (cpu.h) and
- * uam_coverage_create_blocks (coverage.h).
+ * uam_coverage_create_blocks (coverage.h). no_history: B = 0, so that a block counts by
+ * its pc alone, whatever ran before it (N = 1; the state's history shape is then the
+ * plain one).
  */
 typedef struct uam_cov_block_opts {
     uint32_t             mask;
@@ -69,6 +71,7 @@ typedef struct uam_cov_block_opts {
     size_t               n_ranges;
     bool                 splits;
     bool                 contexts;
+    bool                 no_history;
 } uam_cov_block_opts;
 
 uam_status uam_cov_pass_create_blocks_ex(const uam_cov_block_opts *o, uam_cov_pass **out);

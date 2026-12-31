@@ -1657,7 +1657,8 @@ static int run_fuzz(uam_machine *m, const uam_fuzz_config *fz, bool cov_blocks, 
     int rc = 2;
     uam_fuzz_replay *r = NULL;
     const uam_cov_block_opts bo = { .ranges = xs->ranges, .n_ranges = xs->n_ranges,
-                                    .splits = true, .contexts = xs->contexts };
+                                    .splits = true, .contexts = xs->contexts,
+                                    .no_history = xs->no_history };
     if (cov_blocks && (xs->block_scheme ? uam_fuzz_set_block_coverage_ex(f, &bo, xs->scheme)
                                         : uam_fuzz_set_block_coverage(f)) != UAM_OK) {
         fprintf(stderr, "uam-run: cannot enable coverage\n");
@@ -5190,6 +5191,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             xs.block_scheme = true; xs.scheme = one.scheme; xs.history = one.history;
             xs.skip_repeats = one.skip_repeats; xs.map_size = one.map_size;
             xs.ranges = one.ranges; xs.n_ranges = one.n_ranges; xs.contexts = one.contexts;
+            xs.no_history = one.no_history;
             xs.cov_hart = one.cov_hart;
         }
         if (one.group_given) {
@@ -5251,7 +5253,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         cov_state.skip_repeat = xs.block_scheme && xs.skip_repeats;
         const uam_cov_block_opts bo = { .mask = (uint32_t)cov_map_size - 1, .ranges = xs.ranges,
                                         .n_ranges = xs.n_ranges, .splits = true,
-                                        .contexts = xs.contexts };
+                                        .contexts = xs.contexts,
+                                        .no_history = xs.no_history };
         uam_instrument *cov = !cov_map ? NULL
             : uam_coverage_create_blocks(m, "coverage",
                                          xs.cov_hart ? uam_hart_brick(xs.cov_hart) : NULL,

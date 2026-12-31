@@ -348,6 +348,7 @@ static uam_status setup_blocks(cli *c, uam_runner_setup *s, char *err, size_t er
     s->ranges = c->ranges;
     s->n_ranges = c->n_ranges;
     s->contexts = !c->irq_follow;
+    s->no_history = c->scheme.ngram < 2;
     uam_log(UAM_LOG_INFO, "cov", "block coverage, scheme %s, map %u bytes, %zu ranges%s",
             s->scheme, s->map_size, c->n_ranges, c->irq_follow ? ", interrupts follow" : "");
     return UAM_OK;
@@ -549,7 +550,8 @@ const uam_runner_ext uam_fuzz_lists_runner_ext = {
         "      --cov-module NAME=BASE  load base of the site-list module NAME (repeatable; default:\n"
         "                          the list's base table, then the image's link base for module 0)\n"
         "      --cov-scheme M      site (default: buckets from site ids) or pc (hashed pcs)\n"
-        "      --cov-ngram N       N-gram length 1..8 (default 2), for site lists and --cov-blocks\n"
+        "      --cov-ngram N       N-gram length 1..8 (default 2; 1: no history), for site lists\n"
+        "                          and --cov-blocks\n"
         "      --cov-rotate        rotate each history slot, so the order of sites counts\n"
         "      --cov-mode M        leapfrog (a site counts again only after another one: the\n"
         "                          default for site lists) or every (each execution counts:\n"

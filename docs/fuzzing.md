@@ -128,7 +128,7 @@ machine of more than 256.
 
 Without the stock extensions (an out-of-tree runner), `--cov-blocks` is plain edges between
 ember's blocks (`uam_coverage_create_blocks` with no options). In a program:
-`uam_fuzz_set_block_coverage_ex` (`uam_cov_block_opts`: mask, ranges, splits, contexts).
+`uam_fuzz_set_block_coverage_ex` (`uam_cov_block_opts`: mask, ranges, splits, contexts, `no_history` for N = 1).
 
 Every coverage op also records each bucket it sets first (`uam_cov_touched`), so the
 harness lists and clears an iteration's buckets in time proportional to what it set, not to
@@ -851,7 +851,7 @@ build/uam-run -b mips-ref --cov-sites fw.uams --cov-boundary fw.uamb --cov-stric
 |---|---|
 | `--cov-sites FILE` | coverage sites from a site list; record *i* is site id *i* |
 | `--cov-module NAME=BASE` | a module's load base (repeatable). Otherwise the list's module base table, then, for module 0, the image's link base (lowest ELF `PT_LOAD` vaddr, or `--raw-base`) |
-| `--cov-scheme site\|pc`, `--cov-ngram N`, `--cov-rotate` | the bucket model (site ids, or hashed pcs), N-gram length (1..8) and rotation (the order of sites counts); default site, N=2, no rotation. The brain suggests N=3 with rotation for fuzzing |
+| `--cov-scheme site\|pc`, `--cov-ngram N`, `--cov-rotate` | the bucket model (site ids, or hashed pcs), N-gram length (1..8; 1: no history, each site or block counts by itself) and rotation (the order of sites counts); default site, N=2, no rotation. The brain suggests N=3 with rotation for fuzzing |
 | `--cov-mode leapfrog\|every` | which executions count. `leapfrog` (the default for site lists): a site counts again only after another site did, so loops count visits and no self-edge appears. `every` (the default for block coverage): each execution counts |
 | `--cov-map-size N` | overrides the default map size (site model: from the site count and N; hashed-pc: 64 KiB) |
 | `--cov-strict` | each site's bytes in memory must equal the list's `orig[]`, checked at the first begin when fuzzing, else at the end of the run. Without it the check is only reported. A wrong base or byte order shows up here |

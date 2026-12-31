@@ -16,6 +16,7 @@ struct uam_cov_pass {
     uint32_t      mask;    /* block mode with options: the map's mask (0: plain) */
     bool          splits;  /* block mode: mark blocks cut by a limit (UAM_COV_SPLIT) */
     bool          erets;   /* block mode: mark exception returns (UAM_COV_ERET) */
+    bool          no_history;  /* block mode: B = 0 */
     uam_cov_range *range;  /* block mode: only blocks starting in these (sorted by lo) */
     size_t        n_range;
     uam_cov_site *site;    /* sorted by pc */
@@ -151,7 +152,7 @@ static uam_status run_blocks(const uam_cov_pass *cp, uam_block *blk)
         uint32_t h = uam_cov_block_hash(uam_cov_group_pc(blk->guest_pc, cp->group));
         if (cp->mask)
             h &= cp->mask;
-        ops[n] = cov_op(blk, h, h >> 1);
+        ops[n] = cov_op(blk, h, cp->no_history ? 0 : h >> 1);
         if (uam_ref_is_none(ops[n].a) || uam_ref_is_none(ops[n].b))
             st = UAM_ERR_NOMEM;
         at[n++] = 1;   /* right after the block's first IMARK */
@@ -316,6 +317,7 @@ uam_status uam_cov_pass_create_blocks_ex(const uam_cov_block_opts *o, uam_cov_pa
     cp->mask = o->mask;
     cp->splits = o->splits;
     cp->erets = o->contexts;
+    cp->no_history = o->no_history;
     if (o->n_ranges) {
         /* sorted, overlaps merged: covers() then needs one binary search */
         uam_cov_range *r = malloc(sizeof(*r) * o->n_ranges);

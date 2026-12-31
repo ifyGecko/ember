@@ -11,6 +11,8 @@ every hart runs. OPTIONs go to RUN.
     for the blocks each hart ran (-t blocks), in its group. A block that goes on where the one
     before was cut does not count, and a trace does not say which those are: a bucket may be
     missing only for a block that follows the one before it in memory.
+  - --cov-ngram 1 keeps no history: a block's bucket is its pc's in its group, whatever ran
+    before it.
   - A plain run (--cov-blocks) counts by the groups fuzzing does.
   - A begin snapshot shared under one grouping is not used under another.
   - The frontier tool's --hart counts what that hart ran and nothing of the others'.
@@ -71,9 +73,9 @@ with tempfile.TemporaryDirectory(prefix="cov-by.") as tmp:
         r = ember(*how, *args, "--cov-out", out)
         return r.returncode, open(out, "rb").read() if os.path.exists(out) else b"", r.stderr
 
-    def expected(trace, by, got):
+    def expected(trace, by, got, ngram):
         """(the buckets of the last input's blocks, those no cut explains the lack of): each hart
-        has its own history, of the default N = 2. got: the buckets set."""
+        has its own history, of one block for N = 2, of none for N = 1. got: the buckets set."""
         last, want, lacking = {}, set(), set()
         for line in open(trace, encoding="utf-8", errors="replace"):
             if line.startswith("trace: input "):
@@ -88,34 +90,41 @@ with tempfile.TemporaryDirectory(prefix="cov-by.") as tmp:
             if i in got or before is None or not 0 <= pc - before <= 4 * (n - n0):
                 want.add(i)
                 lacking |= {i} - got
-                prev = a >> 1
+                prev = a >> 1 if ngram == 2 else 0
             last[h] = (pc, n, prev)
         return want, lacking
 
-    maps = {}
-    for by in ("isa", "hart", "shared"):
+    maps, maps1 = {}, {}
+    for by, ngram in ((b, n) for n in (2, 1) for b in ("isa", "hart", "shared")):
+        opts = ["--cov-by", by] + ([] if ngram == 2 else ["--cov-ngram", "1"])
+        what = "by %s, N = %d" % (by, ngram)
         trace = os.path.join(tmp, "trace")
-        rc, m, err = cov(fuzz, "--cov-by", by, "--cov-irq", "follow", "-t", "blocks",
-                         "--trace-file", trace)
+        rc, m, err = cov(fuzz, *opts, "--cov-irq", "follow", "-t", "blocks", "--trace-file", trace)
         mask = len(m) - 1
         got = {i for i, v in enumerate(m) if v}
-        want, lacking = expected(trace, by, got)
+        want, lacking = expected(trace, by, got, ngram)
         ran = {l.split("hart=")[1].strip() for l in open(trace) if "hart=" in l}
         check(ran == set(harts[1:]), "every hart ran", ran)
-        check(got and got == want and not lacking, "by %s: the map is the formula's for the traced blocks" % by,
+        check(got and got == want and not lacking, "%s: the map is the formula's for the traced blocks" % what,
               (rc, len(got), len(want), len(got ^ want), lacking, err[-300:]))
-        status, maps[by], _ = cov(fuzz, "--cov-by", by)
-        check(status in (0, 23) and any(maps[by]), "by %s: an input that ran to its end or budget" % by, status)
+        status, m0, _ = cov(fuzz, *opts)
+        (maps if ngram == 2 else maps1)[by] = m0
+        check(status in (0, 23) and any(m0), "%s: an input that ran to its end or budget" % what, status)
         for jit in ([], ["--jit"], ["--jit", "--no-chain"]):
-            rc, m, err = cov(fuzz, "--cov-by", by, *jit)
-            check(rc == status and m == maps[by], "by %s %s: the same map" % (by, " ".join(jit)), (rc, err[-300:]))
+            rc, m, err = cov(fuzz, *opts, *jit)
+            check(rc == status and m == m0, "%s %s: the same map" % (what, " ".join(jit)), (rc, err[-300:]))
     check(cov(fuzz)[1] == maps["isa"], "by ISA is the default")
     one = len(set(by_isa.values())) == 1
     check((maps["shared"] == maps["isa"]) == one and maps["hart"] != maps["isa"],
           "the groupings differ where their groups do")
 
+    check(all(maps1[by] != maps[by] for by in maps), "N = 1 is not N = 2")
+
     # a plain run
     plain = ["--cov-blocks", "-n", "300000"]
+    p1 = cov(plain, "--cov-ngram", "1")[1]
+    check(any(p1) and p1 != cov(plain)[1] and cov(plain, "--cov-ngram", "1", "--jit")[1] == p1,
+          "a plain run with N = 1 is not one with N = 2")
     p = {by: cov(plain, "--cov-by", by)[1] for by in ("isa", "hart", "shared")}
     check(any(p["isa"]) and cov(plain)[1] == p["isa"] and (p["shared"] == p["isa"]) == one
           and p["hart"] != p["shared"] and cov(plain, "--cov-by", "hart", "--jit")[1] == p["hart"],

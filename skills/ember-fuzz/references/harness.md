@@ -720,7 +720,7 @@ for (each input)
 `uam_fuzz_set_block_coverage` gives plain edges between blocks. For the model `uam-run`
 uses by default (splits, ranges, interrupt contexts, N-grams) call
 `uam_fuzz_set_block_coverage_ex` with `uam_cov_block_opts` (`uam/cov.h`) and set
-`cfg.history`; maps from the two are not comparable.
+`cfg.history` (for N = 1 the option `no_history` instead); maps from the two are not comparable.
 
 Such a program is analysis code, not part of the board: keep it outside `emulation/` (e.g.
 `fuzz/driver.c` with its own `executable()` in the project's `meson.build`, linking
