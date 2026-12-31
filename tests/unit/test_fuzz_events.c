@@ -5,6 +5,8 @@
  *   decoding     every byte string is a sequence of events: random ones of every length against
  *                the documented reading, written out here again; a byte more never takes an
  *                event away, a byte less never adds one;
+ *   recorded     the bytes a stream's observer was told of a session, as a recorder logs them, are
+ *                an input that enters the same events, at once or spaced;
  *   ticks        each event the stream was given, against the rule: record k at the begin plus
  *                k * every, whatever the guest does, one the queue has no room for lost alone;
  *   determinism  guests on RV32, MIPS32 (big-endian), a machine of both, one asleep between
@@ -74,7 +76,8 @@ static void doc_record(const uint8_t *in, size_t len, size_t k, uint8_t out[8])
 {
     for (size_t i = 0; i < 8; i++)
         out[i] = 8 * k + i < len ? in[8 * k + i] : 0;
-    out[1] = (uint8_t)(out[1] % 4 + 1);
+    static const uint8_t kind[4] = { UAM_INPUT_AXIS, UAM_INPUT_KEY, UAM_INPUT_BUTTON, UAM_INPUT_MOTION };
+    out[1] = kind[out[1] % 4];
     if (out[1] <= 2) {
         out[4] %= 2;
         out[5] = out[6] = out[7] = 0;
@@ -106,6 +109,18 @@ static void test_decode(void)
         CHECK(!len || uam_fuzz_events(in, len - 1, NULL, 0) + 1 >= n, "a byte is an event at most");
     }
     CHECK(uam_fuzz_events(NULL, 0, NULL, 0) == 0, "no bytes, no events");
+    /* the kind byte: each value is one kind, the encoding's own numbers are themselves */
+    for (unsigned b = 0; b < 256; b++) {
+        const uint8_t in[8] = { 3, (uint8_t)b, 0x34, 0x12, 1 };
+        uam_input_event e, own;
+        CHECK(uam_fuzz_events(in, 8, &e, 1) == 1 && e.kind >= UAM_INPUT_KEY && e.kind <= UAM_INPUT_AXIS,
+              "kind byte %u", b);
+        if (uam_input_decode(in, 8, &own, 1) == 1)
+            CHECK(b == e.kind && own.kind == e.kind && own.device == e.device && own.code == e.code
+                  && own.value == e.value, "kind %u of the encoding is read as %u", b, e.kind);
+        else
+            CHECK(b < UAM_INPUT_KEY || b > UAM_INPUT_AXIS, "the encoding has kind %u", b);
+    }
 }
 
 /* ---- a device that takes a stream: a port a guest reads events from -------------------------- */
@@ -264,7 +279,7 @@ static void words(uint8_t *p, const uint32_t *w, size_t n, bool big)
 /* The planted bug on every guest: key 5 pressed, and later an event on axis 7 (device 0). */
 #define KEY5  0x00050100
 #define AXIS7 0x00070400
-static const uint8_t crash_input[] = { 0, 0, 5, 0, 1, 0, 0, 0, 0, 2, 0, 0, 1, 1, 1, 1, 0, 3, 7, 0 };
+static const uint8_t crash_input[] = { 0, 1, 5, 0, 1, 0, 0, 0, 0, 3, 0, 0, 1, 1, 1, 1, 0, 4, 7, 0 };
 
 static void rv_guest(uint8_t *ram, bool sleeps)
 {
@@ -681,6 +696,39 @@ static void test_leak(bool jit)
     rig_free(r);
 }
 
+/* What a session's stream was told, recorded, is a seed as it is: the same events once more. */
+static void test_recorded(bool jit)
+{
+    static const uam_input_event session[] = {
+        { 0, UAM_INPUT_KEY, UAM_KEY_A, 1 },    { 0, UAM_INPUT_KEY, UAM_KEY_A, 0 },
+        { 0, UAM_INPUT_BUTTON, 0, 1 },         { 0, UAM_INPUT_MOTION, UAM_MOTION_X, -5 },
+        { 0, UAM_INPUT_MOTION, UAM_MOTION_WHEEL, INT32_MIN }, { 0, UAM_INPUT_BUTTON, 0, 0 },
+        { 1, UAM_INPUT_AXIS, 3, 70000 },       { 0, UAM_INPUT_KEY, 5, 1 },
+        { 0, UAM_INPUT_KEY, 5, 0 },            { 0, UAM_INPUT_AXIS, 7, INT32_MAX },
+    };
+    enum { N = UAM_ARRAY_LEN(session) };
+    where = jit ? "recorded, jit" : "recorded, interp";
+    uint8_t bytes[N * UAM_INPUT_EVENT_SIZE];
+    const shape live = { .g = G_RV, .jit = jit };
+    rig *r = rig_make(&live);
+    CHECK(uam_input_push(r->in, session, N) == N && r->n_seen == N, "the session: %zu events", r->n_seen);
+    memcpy(bytes, r->ev, sizeof(bytes));
+    rig_free(r);
+    static const uint64_t every[] = { 0, 20 };
+    for (size_t e = 0; e < UAM_ARRAY_LEN(every); e++) {
+        const shape s = { .g = G_RV, .jit = jit, .every = every[e] };
+        r = rig_make(&s);
+        if (harness(r, &s)) {
+            const outcome o = run(r, &(input){ bytes, sizeof(bytes) }, false, false);
+            CHECK(r->n_seen == N && !memcmp(r->ev, bytes, sizeof(bytes)), "every %llu: %zu events, or others",
+                  ULL(every[e]), r->n_seen);
+            CHECK(o.verdict == UAM_FUZZ_CRASH_FAULT, "every %llu: the session's bug: %s", ULL(every[e]),
+                  uam_fuzz_verdict_str(o.verdict));
+        }
+        rig_free(r);
+    }
+}
+
 static unsigned g_other;
 static uam_status other_route(void *ctx, uam_machine *m, const uint8_t *data, size_t len)
 {
@@ -828,6 +876,7 @@ int main(void)
         test_shape(&(shape){ .g = G_RV, .jit = j, .uninit = true }, 200);
         test_shape(&(shape){ .g = G_RV, .jit = j, .every = 30, .uninit = true }, 200);
         test_leak(j);
+        test_recorded(j);
     }
     test_other_route();
     test_refusals();

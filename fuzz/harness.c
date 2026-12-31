@@ -1078,7 +1078,7 @@ size_t uam_fuzz_events(const uint8_t *data, size_t len, uam_input_event *ev, siz
         const size_t at = i * UAM_INPUT_EVENT_SIZE;
         uint8_t b[UAM_INPUT_EVENT_SIZE] = { 0 };   /* what a last record lacks reads as 0 */
         memcpy(b, data + at, len - at < sizeof(b) ? len - at : sizeof(b));
-        b[1] = (uint8_t)(UAM_INPUT_KEY + b[1] % 4);
+        b[1] = (uint8_t)(1 + (b[1] - 1u) % 4);   /* 1..4 are themselves, 0 is 4 */
         uam_input_decode(b, sizeof(b), &ev[i], 1);
         if (ev[i].kind == UAM_INPUT_KEY || ev[i].kind == UAM_INPUT_BUTTON)
             ev[i].value = b[4] & 1;

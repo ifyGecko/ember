@@ -175,13 +175,13 @@ and the console given is `null`, `stdout`, `file:`, `string:` or `script:`.
 | `mmio` | the stream `--mmio-rule ADDR=input,width=N` registers read (`--mmio-input` for a plain run) | firmware that reads its input straight from device registers |
 | a link port (`--link PORT=none`, then `--fuzz-input PORT`) | the input's records, each a 16-bit little-endian length and that many payload bytes, are handed to the port's device as messages, in order (a record that runs past the end takes what is left; an input under two bytes, or one byte left behind the last record, is one message, so no byte goes unused). Nothing is dropped: what the device has no room for waits | the input arrives over a link (ember-dev-build `references/links.md`): a bus controller or radio model of the board's own, a UART behind `--console link:PORT`, a NIC behind `--nic NAME=link:PORT`. One record is one frame, so the mutator varies frame boundaries too |
 
-| `events:/STREAM[,every=TICKS]` | keys, buttons and motion into an input stream a tool opened (`--input tool` opens `/input`), 8 bytes an event: device, kind (0 a key, 1 a button, 2 motion, 3 an axis), code (16 bits), value (32 bits), little-endian. Any bytes are valid. All at the begin pc, where more than the 256 the stream queues are rejected; with `every=TICKS` one each TICKS, and one that finds the queue full is lost | firmware driven by a keyboard or a pointer. Give a spacing when it polls slowly or drops what comes too fast |
+| `events:/STREAM[,every=TICKS]` | keys, buttons and motion into an input stream a tool opened (`--input tool` opens `/input`), 8 bytes an event: device, kind (1 a key, 2 a button, 3 motion, 4 an axis), code (16 bits), value (32 bits), little-endian. Any bytes are valid. All at the begin pc, where more than the 256 the stream queues are rejected; with `every=TICKS` one each TICKS, and one that finds the queue full is lost | firmware driven by a keyboard or a pointer. Give a spacing when it polls slowly or drops what comes too fast |
 
 An input for `events:` is written with a line of Python (key codes: `include/uam/input.h`), and tested as any other:
 
 ```bash
 python3 -c 'import struct, sys
-for d, kind, code, value in [(0, 0, 21, 1), (0, 0, 1, 1), (0, 0, 13, 1)]:       # u, a, m pressed
+for d, kind, code, value in [(0, 1, 21, 1), (0, 1, 1, 1), (0, 1, 13, 1)]:       # u, a, m pressed
     sys.stdout.buffer.write(struct.pack("<BBHi", d, kind, code, value))' > fuzz/seeds/word
 FUZZ --input tool --fuzz-input events:/input --fuzz-replay fuzz/seeds
 ```

@@ -32,7 +32,7 @@ bad() {
 python3 - "$tmp" << 'EOF'
 import os, random, struct, sys
 tmp = sys.argv[1]
-KEY, BUTTON, MOTION, AXIS = range(4)          # byte 1 of a record, mod 4
+KEY, BUTTON, MOTION, AXIS = range(1, 5)       # byte 1 of a record: the stream's own kinds
 U, A, M, SHIFT = 21, 1, 13, 54                # ember's key codes (uam/input.h)
 
 def ev(kind, code, value, device=0):
@@ -49,7 +49,7 @@ put("in", "01-empty", b"")
 put("in", "02-byte", b"\x01")
 put("in", "03-word", word)
 put("in", "04-word-other-bytes",              # the same events, written otherwise
-    ev(KEY + 4, U, 3) + ev(KEY + 252, A, -1) + ev(KEY + 8, M, 0x101)[:5])
+    ev(KEY + 4, U, 3) + ev(KEY + 248, A, -1) + ev(KEY + 8, M, 0x101)[:5])
 put("in", "05-shift-button", ev(KEY, SHIFT, 1) + ev(BUTTON, 0, 1))
 put("in", "06-order", ev(KEY, A, 1) + ev(KEY, U, 1) + ev(KEY, M, 1))
 put("in", "07-other-device", ev(KEY, U, 1, 1) + ev(KEY, A, 1, 1) + ev(KEY, M, 1, 1))
@@ -147,7 +147,7 @@ done
 # ---- a campaign ------------------------------------------------------------------------------
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 python3 "$here/../../fuzz/tools/fuzz_brain.py" --listen "127.0.0.1:$port" --seeds "$tmp/seeds" \
-    --out "$tmp/camp" --iters 20000 --seed-rng 2 --accept-timeout 300 --quiet > "$tmp/brain.log" 2>&1 &
+    --out "$tmp/camp" --iters 20000 --seed-rng 5 --accept-timeout 300 --quiet > "$tmp/brain.log" 2>&1 &
 brain_pid=$!
 rc=0
 # shellcheck disable=SC2086

@@ -397,12 +397,12 @@ events.
 | Offset | Field | Type | |
 |---|---|---|---|
 | 0 | device | u8 | the input device of the board the event is for (a board with one has 0) |
-| 1 | kind | u8 | modulo 4: 0 key, 1 pointer button, 2 pointer motion, 3 absolute axis |
+| 1 | kind | u8 | 1 key, 2 pointer button, 3 pointer motion, 4 absolute axis; any other byte *b* is read as 1 + ((*b* − 1) mod 4), so 0 is an axis |
 | 2 | code | u16 LE | a key: ember's key code (`uam_key`: `a` is 1, `enter` 38); a button: 0 the primary, 1 the secondary, 2 the middle; a motion: 0 X, 1 Y, 2 the wheel; an axis: its number |
 | 4 | value | i32 LE | a key or a button: the lowest bit alone, 1 pressed, 0 released; a motion: how far; an axis: its position |
 
-The layout is the stream's encoding but for **kind**, which is one less than the encoding's
-(`uam_input_kind`: 1 key to 4 axis): in a seed a key is 0. A device or a code nothing knows is
+The layout is the stream's encoding, **kind** too (`uam_input_kind`), so the bytes a stream was given (what its
+observer is told, what a recording's log holds) are an input that enters the same events. A device or a code nothing knows is
 delivered, and the guest's input controller passes over it.
 
 **When.** With `every=TICKS` (at least 1; ticks of the clock of the machine under test) record *k*, from 0, enters

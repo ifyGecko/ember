@@ -340,10 +340,11 @@ uam_status uam_fuzz_mmio_deliver(void *ctx, uam_machine *m, const uint8_t *data,
 /* The events of an input of the events: route: how many (a record every 8 bytes, and one for
  * what is left over), the first max of them in ev. Any bytes are events. A record is laid out
  * as the stream's encoding (UAM_INPUT_EVENT_SIZE: device, kind, code, value, little-endian), and
- * read so that each is of a kind: the kind is 1 + (byte 1 mod 4) - 0 a key, 1 a button, 2 a
- * motion, 3 an axis, so NOT the encoding's own number, which is one more - and a key's or a
- * button's value is the lowest bit of value (1 pressed, 0 released). The bytes a last record lacks
- * read as 0. Codes and devices are taken as they are: a frontend passes over what it does not
+ * read so that each is of a kind: the kind is 1 + ((byte 1 - 1) mod 4), so the encoding's own
+ * (uam_input_kind: 1 a key, 2 a button, 3 a motion, 4 an axis) is read as itself and 0 as 4,
+ * and a key's or a button's value is the lowest bit of value (1 pressed, 0 released). So the
+ * bytes a stream recorded are an input that enters the same events, its presses being 0 or 1.
+ * The bytes a last record lacks read as 0. Codes and devices are taken as they are: a frontend passes over what it does not
  * know. (docs/fuzz-formats.md) */
 size_t     uam_fuzz_events(const uint8_t *data, size_t len, uam_input_event *ev, size_t max);
 

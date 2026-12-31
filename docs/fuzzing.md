@@ -256,7 +256,7 @@ panics at a button under a held key:
 
 ```
 $ python3 -c 'import struct, sys
-for device, kind, code, value in [(0, 0, 21, 1), (0, 0, 1, 1), (0, 0, 13, 1)]:   # u, a, m pressed
+for device, kind, code, value in [(0, 1, 21, 1), (0, 1, 1, 1), (0, 1, 13, 1)]:   # u, a, m pressed
     sys.stdout.buffer.write(struct.pack("<BBHi", device, kind, code, value))' > keys/1-word
 $ build/tests/uam-test-run -b rv32-test -o kbd=1 --console null --input tool --fuzz-begin event_iteration \
     --fuzz-crash-pc event_panic --fuzz-input events:/input --fuzz-replay keys build/tests/firmware/eventtest.elf
@@ -269,7 +269,8 @@ replay: keys/4-many: rejected (the route refused 16000 bytes; nothing ran) insns
 Without `every=` all events enter at the begin, and an input with more than the stream's queue (256) and the device
 take is rejected. With `every=TICKS` event *k* enters *k* × TICKS after the begin: for a guest that polls once a
 frame or drops what comes too fast. An event that finds the queue full is lost then, and one due after the
-iteration's end never enters. In a seed a key's kind byte is 0, one less than in the stream's own encoding.
+iteration's end never enters. A record is the stream's own encoding, so the bytes a stream was given (its
+observer's, or the entries of a recording's log) are a seed as they are.
 Refused (exit 2): a stream that is not there or that a script feeds, and `--input tool` on a board with no device that
 takes it. The waits of a script cannot be written in an input.
 

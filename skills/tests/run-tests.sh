@@ -842,7 +842,7 @@ if [[ -x "$RR" && -x "$WR" && -f "$WF/echotest.elf" && -f "$WF/kbdtest.elf" && -
     if [[ -f "$WF/eventtest.elf" ]]; then
         mkdir -p "$T/ev"
         python3 -c 'import struct, sys
-for d, kind, code, value in [(0, 0, 21, 1), (0, 0, 1, 1), (0, 0, 13, 1)]:
+for d, kind, code, value in [(0, 1, 21, 1), (0, 1, 1, 1), (0, 1, 13, 1)]:
     sys.stdout.buffer.write(struct.pack("<BBHi", d, kind, code, value))' > "$T/ev/word"
         for e in "" ",every=90"; do
             rc=0; timeout 60 "$WR" -b rv32-test -o kbd=1 --console null --input tool --fuzz-begin event_iteration \
