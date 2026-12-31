@@ -6,7 +6,9 @@ of the default hart; the model of section 4, which is what the tree is built on;
 contracts of every kind, section 16; the register tables and the software float core,
 section 17; kept caches, several translations per pc and the refill path, section 18; the
 cycle clock, section 19; the F profile, section 20 (the V profile, deferred there, was built
-since: 20.18); boards of several machines, section 21; and the threaded runner, section 22. Sections 4.5 to 4.10
+since: 20.18); boards of several machines, section 21; and the threaded runner, section 22.
+Since then steps 10 and 11 (2026-12-26, 2026-12-29; sections 23 and 25) and step 16 (2026-12-31, ABI 115,
+section 26) are done too. Sections 4.5 to 4.10
 describe the model as it landed, sections 16 to 22 the contracts, libraries, caches,
 clocks, the F profile, worlds of several machines and the threaded runner as they landed
 (16.12, 17.23, 18.7, 19.17, 20.13, 21.12 and 22.13 say how).
@@ -1862,11 +1864,13 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
     service brick, the user-mode hart, thread contexts made at run time, and the rules that keep a service
     repeatable. Asked for by the owner on 2026-12-26; a study stage first. Independent of
     steps 12 to 14, though its user-mode hart shares step 12's host-mapped spaces. Its first
-    piece, a handler that answers one call, is step 16's.
+    piece, a handler that answers one call, landed with step 16 (`docs/calls.md`).
 16. **Calls answered, device address translation, fuzzing by hart, input from tools**: four
     generic additions with no home above, independent of each other and of steps 12 to 15.
-    Specified in section 26 (2026-12-29), stages S0 to S10; its five decisions are taken
-    (26.13).
+    Specified in section 26 (2026-12-29), stages S0 to S10; its decisions are taken
+    (26.13). **Done** (2026-12-31, ABI 106 to 115): the guides are `docs/calls.md`,
+    `docs/dma-map.md`, `docs/record.md` (waits, input from tools) and `docs/fuzzing.md` (whose pcs are
+    one code, the route `events:`); what is open is in 26.15, what is deferred in 26.14.
 
 New ISAs (3.2) are separate pieces of work that can start now that step 3 is done.
 
@@ -12554,7 +12558,8 @@ section). 23.13's row T7: `docs/clock.md`'s bus timing, the skills, this section
 ## 24. Step 15: high-level emulation (HLE) beside low-level (LLE)
 
 Asked for by the owner on 2026-12-26. Not started, not yet specified: this section is the
-brief for the study stage that specifies it. No machine is its target.
+brief for the study stage that specifies it. One piece of it exists since step 16 (2026-12-30): a call
+answered at once by one function of the board's (`uam/calls.h`, 26.3). No machine is its target.
 
 ### 24.1 What it is for
 
@@ -12575,6 +12580,7 @@ one device by HLE and model the rest, brick by brick.
 
 | Piece | State |
 |---|---|
+| A call instruction answered by host code, the hart going on behind it | Done: `uam/calls.h` (26.3, `docs/calls.md`), with charges, `--trace call`, and a handler that consults the host refused where a run must repeat |
 | Host code at a guest address | Done: board hooks, `--on` rules, continuation hooks |
 | A service's state in a snapshot | Done: named state parts |
 | The outside world (files, network, input, time) | Done: backends with recorded streams, the clock |
@@ -12586,7 +12592,7 @@ one device by HLE and model the rest, brick by brick.
    board names) to a host handler instead of raising the exception into the guest. The
    handler declares what it may do, as helpers do today (touch memory, fault, switch
    thread, pass time), so the limit rule, the JITs and bus timing can foresee it. Small per
-   ISA; one generic contract. *(One call answered at once by one function is step 16's, 26.3:
+   ISA; one generic contract. *(One call answered at once by one function landed with step 16, 26.3:
    the instrument, the ISAs' part and what such a call costs. Left here: the brick built on it,
    and a call that blocks or switches threads.)*
 2. **The user-mode hart.** A hart profile with no privileged side: a flat address space,
@@ -13925,7 +13931,7 @@ opt-in brick or call for any board, and none leans on a machine.
 
 Written on 2026-12-29 from the tree at `8ba6155` (ABI 105, snapshot format 6, record log format
 4, fuzz protocol 2) and a design study of it; three scratch programs were run against the built
-library (26.1). S0 to S9 have landed (26.16); S10, the documents, is left. The owner has taken the five
+library (26.1). All eleven stages have landed (26.16, ABI 115). The owner has taken the five
 decisions, and three more on what the stages brought up (26.13); the text below is written as they were taken.
 
 Words used throughout: a **call** is an instruction whose purpose is to enter other software (a
@@ -14470,7 +14476,7 @@ takes one ABI version or none, numbered in the order landed. No format changes i
 | **S7** Events from tools | the tool stream, `uam_input_enter`, `uam_input_parse`, the monitor's `event` | `test_input`, `test_record`, `monitor-check.py` | S0 | next |
 | **S8** Waits | frames, `frame`, `frames`, `on`, `poll`; `uam_machine_run_until`, the monitor's `until` | `test_waits`, which cuts scripts; `video-run`, `input-run`, `monitor` | S7 | 114 |
 | **S9** The fuzz route | `events:`, `uam_fuzz_events` | `fuzz-events`, `fuzz-events-run`; the fuzz suite, the fuzz bar | S7 | 115 |
-| **S10** Documents, skills | below | review; the skills' tests | all | none |
+| **S10** Documents, skills | below | the guides' programs, the skills' tests | all | none |
 
 S1, S3, S5 and S7 start four lines that do not touch each other. If something must wait, S2, S4
 and S9 can.
@@ -14568,13 +14574,11 @@ Three more on 2026-12-30, on what S3, S5 and S7 had left with the owner:
 
 ### 26.15 Open
 
-- No machine of two ISAs was fuzzed for this study. That their pcs share buckets follows from the
-  hash. *(read)*
 - WHO has 8 bits for the group, so by hart a machine of more than 256 harts is refused (S6). A later field of the
   frame could say the rest, if one is ever fuzzed. *(tested)*
 - Block coverage with `--cov-ngram 1` makes the map of `--cov-ngram 2`: the pass keeps a history of one block at
-  least, where `docs/fuzz-formats.md` says N = 1 has none. Older than this step; putting either right moves
-  maps or the document, so S6 left it. *(seen)*
+  least, where the formula says N = 1 has none. Older than this step, and putting it right moves maps, so S6 left
+  it; since S10 `docs/fuzz-formats.md` says what the code does. *(seen)* *For the owner.*
 - In a world whose machines nothing joins, the target can use up its budget before a peer that
   would have stopped earlier has its turn: a timeout, not `crash-peer`, unless the iteration's time
   is bounded too. *(seen)* S5 left it: it is about which machine has a turn, not about whose a verdict is.
@@ -15239,3 +15243,17 @@ unchanged).
    route havoc 0.999, input-to-state 1.007, trim 0.996 of the build before. The new route on a guest that polls its keyboard 400 times an input
    (some 2500 instructions), eight events an input before mutation, the JIT, medians of seven at load 1.3 to 1.9: 93100 executions a
    second with all at the begin, 88300 with `every=90`; the same guest given bytes it does not read 96200 by `mem:`, 98000 by `uart0`.
+
+**S10** (2026-12-31, ABI 115: no code of the library changed).
+
+1. *Two guides are new:* `docs/calls.md` (calls answered) and `docs/dma-map.md` (device addresses translated). Waits, frames and
+   input from a tool are in `docs/record.md`, beside the script they extend; `--cov-by` and the route `events:` in
+   `docs/fuzzing.md`; the ISA's two parts in `docs/uam-isa.md` 9 and 10a. The other documents of 26.11 name them where a
+   reader meets them.
+2. *Their programs are tests.* `calls.md`, `dma-map.md` and `record.md` hold a program each, built, run and compared with the
+   page (`guide-calls`, `guide-dma-map`, `guide-record`).
+3. *The skills* teach each piece at its step: a guest's calls and translated DMA while a board is written, waits and input
+   by hand where a run needs keys, whose pcs are one code before a campaign, whose crash it is in triage.
+4. *Corrected on the way:* `check-layering.sh` refused a device file `uam/input.h`, `uam/video.h` and `uam/audio.h`, which section 3
+   of `docs/architecture.md` allows and the skill told it to use; `uam/dma_map.h` is allowed with them.
+5. *Gates.* `meson test` 1330 and the one expected failure (three tests more, the guides'); the skills' tests 230 (13 new).

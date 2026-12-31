@@ -1,8 +1,8 @@
 # TODO
 
-What is left after step 11 of the redesign (2026-12-29, ABI 105). What was closed, and how, is
-in `REDESIGN.md`: 16.12, 18.7, 19.17, 20.13, 21.12, 22.13, 23.19 and 25.19 for steps 3 and 5 to
-11, 12.1 for the clean-up stage between steps 10 and 11;
+What is left after steps 1 to 11 and 16 of the redesign (2026-12-31, ABI 115). What was closed, and how, is
+in `REDESIGN.md`: 16.12, 18.7, 19.17, 20.13, 21.12, 22.13, 23.19, 25.19 and 26.16 for steps 3, 5 to
+11 and 16, 12.1 for the clean-up stage between steps 10 and 11;
 measurements in `docs/jit-perf.md`. The design work is in `REDESIGN.md`.
 
 Every item says how it is known:
@@ -304,7 +304,7 @@ chapters, which are a board's. Transfers do not overtake each other and take no 
 identifiers are ignored.
 
 **`ppc64-spu-test`** is a test board, no reference: its map of local stores and problem-state
-registers is its own. pcs of harts of two ISAs share the coverage map (`REDESIGN.md` 26.5, stage S6). With `--quantum 1` no reservation survives a turn.
+registers is its own. A coverage map does not say which group of harts a bucket is of. With `--quantum 1` no reservation survives a turn.
 
 **The 3D library.** Triangles only; no 3D textures, vertex-stage textures, depth-compare textures,
 anisotropy, logic operations, or targets of binary16, one or two components; one set of blend
@@ -326,19 +326,15 @@ loops can hold a GPU until its driver steps in.
 
 ## Redesign
 
-`REDESIGN.md` section 12 is the order of work. Steps 1 to 11 are done (step 7 for the F
+`REDESIGN.md` section 12 is the order of work. Steps 1 to 11 and 16 are done (step 7 for the F
 profile; the V profile came later, 20.18), and the clean-up stage before step 11 (12.1). What each left open: step 4 in 17.27,
 step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22.17, step
 10 in 23.18, step 11 in 25.18, with 23.17 and 25.17 for what is deferred and the rule that
 reopens each.
 
-Step 16 is under way (section 26). Landed (26.16): S0, a run's verdict names the hart that ended it,
-S1 and S2, a handler that answers a guest's call, where the call is a trap and where it is not, S3,
-the port through which a device has its addresses translated, with the SPU's memory flow controller
-its first user, S5, a fuzz verdict's hart and group, on the wire and in what the brain keeps, and S7,
-input events entered by the monitor and by programs. Left, stages S4, S6 and S8 to S10 of 26.11: a
-hart's own view as the answerer of that port, fuzz coverage by group, waits in a script and for a
-program, events as a fuzz input, and the guides. Its eight decisions are taken (26.13).
+Step 16 is done (section 26; ABI 115): calls answered, device address translation, fuzzing by hart, input events
+and waits for tools and programs. What is open is in 26.15, some of it for the owner to decide; what is deferred, with the rule
+that reopens each, in 26.14.
 
 Step 15, high-level emulation (section 24), begins with a study.
 
