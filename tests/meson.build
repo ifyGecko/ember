@@ -391,6 +391,12 @@ test('calls', executable('test_calls', 'unit/test_calls.c', dependencies: core_d
 # and the table of the test boards (boards/iomap.c).
 test('dma_map', executable('test_dma_map', 'unit/test_dma_map.c', 'boards/iomap.c', dependencies: core_dep),
   suite: ['unit', 'map'], kwargs: std)
+# A hart's own translation as the one who answers (unit/test_dma_view.c): against its own accesses
+# on every ISA that offers it, one file each in unit/view.
+test('dma_view', executable('test_dma_view', 'unit/test_dma_view.c', 'unit/view/view_arm.c',
+    'unit/view/view_mips.c', 'unit/view/view_ppc.c', 'unit/view/view_x86.c', 'unit/view/view_avr32.c',
+    'unit/view/view_xtensa.c', dependencies: core_dep),
+  suite: ['unit', 'map'], kwargs: std)
 
 # The floppy controller's disks (unit/test_fdc.c, uam/dev/fdc.h on uam/media.h): what declaring
 # refuses, changes at rest and under a transfer, snapshots, the bytes a drive with one saves.
