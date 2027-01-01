@@ -14573,7 +14573,8 @@ Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner too
     the stream encoding's own, 1 + ((byte - 1) mod 4). Done (26.16, *Rulings carried out*).
 23. **An event that finds the queue full, with `every=`** (S9, 4). *Taken:* kept. It is lost.
 24. **A snapshot inside a fuzz iteration with events due** (S9, 6). *Taken:* kept. It is refused.
-25. **An x86 address that is not canonical.** *Taken:* reproduced, then fixed, in a stage of its own (26.15).
+25. **An x86 address that is not canonical.** *Taken:* reproduced, then fixed, in a stage of its own. Done (26.16, *An
+    x86 address that is not canonical*).
 
 **Settled without a ruling,** by the priorities:
 
@@ -14620,9 +14621,16 @@ Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner too
 - Where a page of 4 KiB is not one mapping (26.16, *Mappings finer than a page*), every access to it goes through the
   JIT's bridge, and code fetched through it is translated anew after any change of a mapping. A guest that
   lives in pages of 1 KiB pays for that; none was at hand to measure. *(read)*
-- An x86 hart takes an address that is not canonical for its low 48 bits instead of raising an exception; the view does
-  as the hart. Older. *(read)*
-  *Ruled, to fix* (26.13, 25): reproduced first.
+- What an x86 hart still does otherwise about an address that is not canonical (26.16, *An x86 address that is not
+  canonical*):
+  - An indirect `JMP` or `CALL` and a `RET` of 64-bit code test their target, about a host cycle each: 0.8 % of the kernels'
+    time, 8 % of a loop of nothing else. The fault is the branch's, before it pushes or pops, so it does not fall out of the
+    fetch behind it. The owner's to decide: kept so, or the fault taken at the target, which costs nothing and is not
+    what the manuals say. *(tested)*
+  - `SYSRET` raises it at CPL 0, as Intel's manual has it; AMD's has it behind the change of level. *(read)*
+  - An access made in two parts (16 bytes of SSE, `CMPXCHG8B`) across the lower half's end may have written the first when the
+    second faults, as with a page fault there. *(read)*
+  - The EXT bit of an error code is 0, as for every fault of a delivery. *(read)*
 - clang refuses three lines written before this step, which gcc takes: one in
   `tests/firmware-spu/spuasm.c` (a variable it cannot see set) and two in `tools/gfx-view/render.c`
   (arithmetic on a null pointer). *(seen)*
@@ -15368,3 +15376,38 @@ formats): 26.13, 13.
    `test_record` under the address and undefined-behaviour sanitizers. Executions a second on `rv32-ref`, one core, against
    `484ea61` in turn, three times, at load 10: havoc 0.999, 0.999 and 1.004, input-to-state 0.972, 1.012 and 1.022, trim 0.992,
    0.992 and 0.993.
+
+**An x86 address that is not canonical** (2027-01-01, ABI 116 unchanged, as are the snapshot, record log and fuzz formats):
+26.13, 25.
+
+1. *Reproduced.* `test_canonical` has 134 cases, a few bytes of 64-bit code each. On the old code 117 did the wrong thing, the
+   interpreter and the JIT the same one: an access took the low 48 bits' page, a jump, a call or a return went to
+   the address and ran what its low bits are mapped to, `WRMSR`, `LGDT`, `LIDT`, `LLDT` and `LTR` took the value, a gate with such an
+   offset was entered. No case was refused for the address. The other 17 are right either way: 16 that complete, and an
+   `FXRSTOR` whose data raised the same #GP(0).
+2. *Accesses.* The walk refuses the address in front of the first table. The data TLB and the walk cache hold whole page
+   numbers, so it is never in them, and an access that hits is the code it was. The miss has a code of its own,
+   `UAM_X86_MISS_NOT_CANONICAL` (`uam/isa/x86.h`), and `x86_take_exception` makes it #GP(0), or #SS(0) for the stack segment: it
+   decodes the instruction again, as nothing on the way of an access keeps the segment. CR2 stays. An access across either end
+   of the hole moves nothing. What C reads and writes (`lin_access`) asks at once.
+3. *Transfers* fault at the branch, with RSP, RCX, the flags and the stack as they were. A fixed target is judged when
+   it is translated and costs nothing; an indirect `JMP` or `CALL` and a `RET` test theirs (`check_ind`); far ones, a gate's offset,
+   `IRET` and `SYSRET` ask in C before they change anything. Straight-line code that reaches the hole faults at the fetch.
+4. *Addresses kept for later.* `WRMSR` of FS_BASE, GS_BASE, KERNEL_GS_BASE, LSTAR, CSTAR, SYSENTER_ESP and SYSENTER_EIP, `LGDT`
+   and `LIDT`: #GP(0); `LLDT` and `LTR`: #GP(selector). `INVLPG`, `PREFETCH` and `LEA` raise nothing, as the manuals say.
+5. *Deliveries.* A gate's offset: #GP(0); a stack: #SS(0); in a page fault's delivery: a double fault. In IA-32e mode SS is set
+   behind the last push now: a push that faulted on the way to a lower CPL had left SS changed, a page fault too *(read)*.
+6. *The view* walks as the hart does and gives the same code; a device's transfer from the lower half's end stops at the hole.
+7. *Left:* 26.15. Paging has four levels at most here, whatever CPUID a board gives, so an address has 48 bits.
+8. *Tests.* `test_canonical`: vector, error code, RIP, CS, SS, RSP, registers, flags, CR2 and memory; on both backends, caches flushed
+   and kept, cut by a snapshot at each of the first ten instructions and run on in another machine. `test_dma_view` asks for such
+   addresses among the others and by hand.
+9. *Speed*, the JIT against `ff43bf2` in turn, processor time, medians of 30 pairs, four copies of each runner, load 3 to 7: the
+   kernels 1.008 (quartiles 1.006 to 1.010), a loop of indirect calls, returns and jumps alone 1.077, three operating-system images
+   1.001, 0.999 and 1.004. The same runner against itself 0.998 to 1.000. Another shape of the test, whose usual way takes no jump, was no
+   faster.
+10. *Gates.* `meson test` 1335 and the one expected failure (one test more); three rounds of `kept` 54, `places` 24, `cut` 1041,
+   `world` 27 and `map` 21; a loaded round (forty times, twelve at once) of the two tests, 80; `test_record 1000`; every row
+   `ff43bf2` has identical in results (444 files). In code 123 of 136 are identical; the 13 others are of x86, and every block
+   that differs has the test of 3 in it (0.2 to 1.5 % more bytes). The two tests, `test_x86` and `test_jitdiff` under the address
+   and undefined-behaviour sanitizers.
