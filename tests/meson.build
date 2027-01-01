@@ -256,6 +256,13 @@ world_srcs = { 'remote': ['boards/reset_peer.c'] }
 test('remote', executable('test_remote', 'unit/test_remote.c', world_srcs['remote'],
     include_directories: include_directories('boards'), dependencies: core_dep),
   suite: 'unit', kwargs: std)
+# A restore drives no line (unit/test_line_restore.c): a device that restores its output with
+# uam_signal_set (boards/busram.c) into a reset input, a domain's, an edge latch, across a
+# cross wire; cut at every tick, restored fresh and in place.
+world_srcs += { 'line_restore': ['boards/busram.c'] }
+test('line_restore', executable('test_line_restore', 'unit/test_line_restore.c', world_srcs['line_restore'],
+    include_directories: include_directories('boards'), dependencies: core_dep),
+  suite: 'unit', kwargs: std)
 # The AVR's instruction timing on a cycle clock (unit/test_cycles_avr.c), and an interrupt's
 # entry held at the time limit with its stack in a logging device that stalls (boards/busram.c).
 test('cycles_avr', executable('test_cycles_avr', 'unit/test_cycles_avr.c', 'boards/busram.c',
@@ -750,7 +757,7 @@ endforeach
 # step 9's T2): every world sealed with its crossing events between thread groups through
 # crossing queues, on the turn runner; the same logs, digests and records as on the
 # sender's path (dtester's reference among them).
-foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot']
+foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot', 'line_restore']
   test(n + '-queued', executable('test_' + n + '_queued', 'unit/test_' + n + '.c',
       world_srcs.get(n, []), include_directories: include_directories('boards'),
       c_args: '-DUAM_TEST_QUEUED', dependencies: core_dep),
@@ -778,7 +785,7 @@ test('threaded', executable('test_threaded', 'unit/test_threaded.c', dependencie
 # 9's T3): every world sealed without a runner of its own runs on the threaded runner, a
 # worker a thread group; and once more on perturbed schedules of a fixed seed. The same
 # logs, digests and records as on the turn runner.
-foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot']
+foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot', 'line_restore']
   test(n + '-threaded', executable('test_' + n + '_threaded', 'unit/test_' + n + '.c',
       world_srcs.get(n, []), include_directories: include_directories('boards'),
       c_args: '-DUAM_TEST_THREADED', dependencies: core_dep),

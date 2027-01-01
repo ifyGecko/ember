@@ -1476,17 +1476,13 @@ static void test_steal_in_entry(void)
             CHECK(seq_same(&x, &whole[EX_R]), "%s, cut at %u (%c, at %llu): the uncut run's end (cycles %llu/%llu)",
                   what, k, exec_letter[from], ULL(stood), ULL(x.cycles), ULL(whole[EX_R].cycles));
             rig_free(&a);
-            /* (a reset is not restored: the device's restore drives its line, still high, into a
-             * fresh machine's reset input, which asks for the reset again) */
-            if (c.entry != SE_RESET) {
-                se_make(&b, &c, to, 1);
-                CHECK(snap && uam_snapshot_restore(b.m, snap) == UAM_OK, "%s: restored", what);
-                se_to(&b, c0 + SE_W);
-                x = end_of(&b);
-                CHECK(seq_same(&x, &whole[EX_R]), "%s, cut at %u on %c, restored on %c: the uncut run's end", what, k,
-                      exec_letter[from], exec_letter[to]);
-                rig_free(&b);
-            }
+            se_make(&b, &c, to, 1);
+            CHECK(snap && uam_snapshot_restore(b.m, snap) == UAM_OK, "%s: restored", what);
+            se_to(&b, c0 + SE_W);
+            x = end_of(&b);
+            CHECK(seq_same(&x, &whole[EX_R]), "%s, cut at %u on %c, restored on %c: the uncut run's end", what, k,
+                  exec_letter[from], exec_letter[to]);
+            rig_free(&b);
             uam_snapshot_free(snap);
             n_se_cuts++;
         }
