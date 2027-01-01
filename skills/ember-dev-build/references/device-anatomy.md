@@ -259,7 +259,12 @@ more code; `examples/soc_uart.c` and `examples/soc_timer.c` show a device's own
   An armed timer nobody saves makes the snapshot fail.
 - **Output lines**: `uam_state_put_signal` / `uam_state_get_signal`. Restore sets the level
   without calling the sink, because the consumer restores its own view: an interrupt
-  controller therefore saves its *input* levels too (`examples/soc_intc.c`).
+  controller therefore saves its *input* levels too (`examples/soc_intc.c`), and what it
+  latched of their edges. A restore drives no line: `uam_signal_set` on a published output
+  inside `restore` sets the level and no more, so an `update_irq()` there raises nothing and
+  a line held high into `reset:system` resets nothing again. Never count on a restore to tell
+  a receiver its level. Publish every output (`uam_line_out`): one wired by hand with
+  `uam_signal_connect` is not covered.
 - Same order on both sides, fixed widths (`put_u32`, `put_u64`, `put_bytes`). Errors are
   sticky, so no error handling is needed; validate counts read back
   (`if (n > CAP) uam_state_fail(r, ...)`) before using them as lengths.

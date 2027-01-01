@@ -1269,7 +1269,12 @@ devices.
   `snap drop` call it); the tracking then stops (`uam_bus_dirty_stop`) unless the
   uninitialised-read check still needs it.
   Timers are saved by their owners with their position among equal deadlines, and re-armed in
-  that order, so restored runs are bit-identical. A device without `save`/`restore` (and not
+  that order, so restored runs are bit-identical. A restore drives no line: while the
+  components are restored the machine's published outputs have no sink (`uam_machine_lines_mute`,
+  `src/machine/wire.c`), so a device that sets its output again there raises no interrupt, latches no
+  edge and sends nothing over a cross wire, and a reset asked for then is not made; each receiver
+  has its inputs' levels and what it latched from its own state (`state.h`).
+  A device without `save`/`restore` (and not
   `UAM_BRICK_STATELESS`), or an armed timer nobody saved, makes taking a snapshot fail.
   A snapshot is of one sealed machine and carries its brick list as sealing made it (each
   brick's kind, type and name in the order placed: the harts, whose type is their ISA, the
