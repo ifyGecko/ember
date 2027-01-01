@@ -190,7 +190,7 @@ views under names of their own.
 |---|---|
 | ARM, AVR32, PowerPC (32- and 64-bit, Book E) | both privileges |
 | MIPS32, PIC32 | both; the supervisor view is the kernel's, the mode between cannot be named |
-| x86-64 | both; none while the hart is in SMM: a device that asks then stops the run |
+| x86-64 | both; none while the hart is in SMM: a device that asks then stops the run. With 4-level paging an address that is not canonical is a miss of code `UAM_X86_MISS_NOT_CANONICAL` (`uam/isa/x86.h`), not a page fault's |
 | Xtensa | the supervisor's; sealing refuses the user's, which the models here do not have |
 | RISC-V, SPU, 6502, Z80 | refused: they translate nothing here |
 | 8-bit AVR, 8-bit PIC, 8051 | refused: they only tell their memories apart |

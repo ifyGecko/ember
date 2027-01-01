@@ -1483,6 +1483,15 @@ The module is `isa/x86`.
   the parent has completed. When a block must end inside the shadow (a run of openers, or a
   pc hook on the shadowed instruction) the `X86_H_SHADOW` helper carries it in `cpu->priv`;
   a helper, because it follows the opener's own register writes (`MOV SS`).
+- **An address that is not canonical misses, and only a miss looks.** In IA-32e mode bits 63 to
+  48 of an address must be copies of bit 47. Both TLBs hold whole page numbers, so such an
+  address hits no entry, and the walk refuses it in front of the first table: an access that
+  hits pays nothing. The miss's `fault` is `UAM_X86_MISS_NOT_CANONICAL`, which
+  `take_exception` makes #GP(0), CR2 untouched, or #SS(0) where it decodes the instruction
+  again and finds an access to the stack segment. A branch to a fixed target is judged when it
+  is translated; an indirect `JMP` or `CALL` and a `RET` test theirs with a guarded `TRAP`, since
+  the fault is the branch's, with nothing pushed or popped. Far transfers, `IRET`, `SYSRET`, a
+  gate's offset, `WRMSR` of an address, `LGDT`, `LIDT`, `LLDT` and `LTR` ask in C.
 - **I/O ports are memory.** A port is the physical address `UAM_X86_PIO_BASE` + port. The string forms `INS` and `OUTS` are `PHYS` `LD`/`ST` there; plain `IN` and `OUT` are one helper, which makes the same bus access and also records the I/O state an SMI handler reads.
 - **128-bit division is a helper**, as is everything that touches descriptors or system state.
 - **SSE/SSE2 floating point is F ops on the software floating-point core** (§7.8, §10l;
