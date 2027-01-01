@@ -394,6 +394,16 @@ uam_status uam_wire_carry_out(uam_join *j);
 /* After a restore: each wire brick's outputs set from its restored drivers, no sink
  * called. Nothing to do in a machine without wire bricks. */
 void       uam_machine_wires_relevel(uam_machine *m);
+/* A restore drives no line (state.h). uam_machine_lines_mute, before the records are read:
+ * every output of m's bricks loses its sink, so that uam_signal_set sets the level and
+ * reaches nothing, in m or across a cross wire, and a request for a reset is passed over
+ * (machine.c, reset_domain.c); false: out of memory, nothing muted.
+ * uam_machine_lines_unmute, once the harts' restored ops have run: the sinks again, no sink
+ * called. Between the two no wire is drawn, dropped or tapped. uam_machine_mutes_drop: the
+ * list of outputs the first restore made (an end published, a brick taken off m). */
+bool       uam_machine_lines_mute(uam_machine *m);
+void       uam_machine_lines_unmute(uam_machine *m);
+void       uam_machine_mutes_drop(uam_machine *m);
 /* Device b is leaving machine m (uam_machine_remove_device): every wire to or from its
  * ends goes, and the wire bricks forget its signals and sinks. */
 void       uam_machine_wires_drop(uam_machine *m, uam_brick *b);
@@ -621,6 +631,12 @@ struct uam_machine {
     uint64_t           frame_first, frame_period;
     bool             (*wait_sym)(void *ctx, const char *name, uint64_t *value);
     void              *wait_sym_ctx;
+    /* Its outputs, with the sink each has while a restore mutes them (wire.c,
+     * uam_machine_lines_mute), listed by the first restore (mutes_made); and whether one
+     * does now: a reset asked for then is not. Last, likewise. */
+    struct uam_line_mute *mutes;
+    uint32_t           n_mutes;
+    bool               mutes_made, restoring;
 };
 
 /* Slots (slot.c). Sealing: once every join is carried out, the initial occupants' regions

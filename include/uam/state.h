@@ -45,7 +45,18 @@
  * Taking a snapshot fails if an armed timer is not saved by its owner.
  *
  * Signals: uam_state_get_signal restores an output's level without calling
- * its sink, since the consumer restores its own view of the line.
+ * its sink, since the consumer restores its own view of the line. A consumer
+ * therefore saves the levels of its inputs, and what it latched of them.
+ *
+ * A restore drives no line. While a machine's components are restored, its
+ * bricks' outputs (the line ends they publish, wire.h) have no sink:
+ * uam_signal_set in a restore sets the level, as uam_state_get_signal does, and
+ * no input of this machine or of another sees it. Nor does a restore ask for a
+ * reset: a high level into a reset input, a call of the machine's reset offers
+ * and uam_reset_domain_pulse do nothing then. Whether a reset was asked for, and
+ * what an edge before the snapshot did, is the snapshot's. What a restore calls
+ * by another way (a port's functions, a sink called directly) does arrive, and
+ * may find its receiver restored or not yet.
  *
  * Fixed-width runs: uam_state_put_raw writes bytes as they are and uam_state_take hands
  * the next bytes of the record over in place; a layout generated from a register table

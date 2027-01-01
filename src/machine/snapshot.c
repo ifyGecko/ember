@@ -1775,8 +1775,9 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
     streams_empty(m);
     for (uint32_t i = 0; i < m->nharts; i++)   /* a hart holds what its "bus/HART" says */
         uam_bus_clear(m->harts[i]->exec);
-    /* ... and only that: a device's record that drives its line again stamps no change (a
-     * restore is no rise in time), so the record's state is put back after every record */
+    /* ... and only that: a device's record that drives a hart's input itself (its outputs are
+     * muted) stamps no change (a restore is no rise in time), so the record's state is put back
+     * after every record */
     uam_bus_hart *bus_rec = calloc(m->nharts ? m->nharts : 1, sizeof *bus_rec);
     if (!bus_rec) {
         uam_state_reader_free(r);
@@ -2124,8 +2125,16 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
     }
     restore_memory(m, s);
     devs.cursor = 0;
+    /* Levels restored are no changes: what a component does to its outputs while it is
+     * restored reaches no sink, which restores its own view of the line (state.h). */
+    if (!uam_machine_lines_mute(m)) {
+        snap_err("out of memory");
+        m->snap_base = 0;
+        return UAM_ERR_NOMEM;
+    }
     bool ok = restore_components(m, s, &devs);
     if (!ok) {
+        uam_machine_lines_unmute(m);
         m->snap_base = 0;
         return UAM_ERR_INVALID;
     }
@@ -2135,6 +2144,7 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
         if (cpu->isa->restored)
             cpu->isa->restored(cpu);
     }
+    uam_machine_lines_unmute(m);
     /* The wire bricks save nothing: their outputs follow the drivers just restored. What
      * a tool held is let go: the inputs' sinks hold what the snapshot saved. */
     if (m->n_driven)

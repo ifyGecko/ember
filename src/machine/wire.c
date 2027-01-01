@@ -263,6 +263,7 @@ static uam_line *publish(uam_brick *b, const char *name, bool out)
     }
     *l = (uam_line){ .brick = b, .name = nm, .out = out };
     s->v[s->n++] = l;
+    uam_machine_mutes_drop(b->machine);
     return l;
 nomem:
     uam_log(UAM_LOG_ERROR, "machine", "publishing %s \"%s\" of %s: out of memory", what, name,
@@ -499,6 +500,61 @@ void uam_machine_wires_relevel(uam_machine *m)
         if (!moved)
             break;
     }
+}
+
+/* An output of the machine's, and its sink while it is muted. */
+typedef struct uam_line_mute {
+    uam_signal     *sig;
+    uam_signal_sink sink;
+} uam_line_mute;
+
+void uam_machine_mutes_drop(uam_machine *m)
+{
+    free(m->mutes);
+    m->mutes = NULL;
+    m->n_mutes = 0;
+    m->mutes_made = false;
+}
+
+/* List m's outputs: what its bricks publish. A fan-out's branches are behind its driver. */
+static bool mutes_make(uam_machine *m)
+{
+    uint32_t n = 0;
+    for (const uam_brick *b = m->bricks; b; b = b->next)
+        n += uam_brick_nlines(b);
+    uam_line_mute *v = n ? calloc(n, sizeof(*v)) : NULL;
+    if (n && !v)
+        return false;
+    n = 0;
+    for (const uam_brick *b = m->bricks; b; b = b->next)
+        for (unsigned i = 0; i < uam_brick_nlines(b); i++)
+            if (b->lines->v[i]->out && b->lines->v[i]->signal)
+                v[n++].sig = b->lines->v[i]->signal;
+    free(m->mutes);
+    m->mutes = v;
+    m->n_mutes = n;
+    m->mutes_made = true;
+    return true;
+}
+
+bool uam_machine_lines_mute(uam_machine *m)
+{
+    if (!m->mutes_made && !mutes_make(m))
+        return false;
+    for (uint32_t i = 0; i < m->n_mutes; i++) {
+        m->mutes[i].sink = m->mutes[i].sig->sink;
+        m->mutes[i].sig->sink = NULL;
+    }
+    m->restoring = true;
+    return true;
+}
+
+void uam_machine_lines_unmute(uam_machine *m)
+{
+    /* (the last first: a signal published under two names was muted twice) */
+    for (uint32_t i = m->n_mutes; i-- > 0;)
+        m->mutes[i].sig->sink = m->mutes[i].sink;
+    m->restoring = false;
 }
 
 /* Is s the signal of one of b's outputs; does sig sink into one of b's inputs? */

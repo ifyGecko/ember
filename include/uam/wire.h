@@ -30,7 +30,8 @@
  * placed and named like any brick, and hold no state of their own: each computes from
  * the levels its drivers hold, so a machine that uses one saves what it saved without it,
  * and after a snapshot restore the machine sets their outputs from the restored drivers
- * (without calling a sink: the sinks restored their own state).
+ * (without calling a sink: the sinks restored their own state). No wire carries a call
+ * while a machine is restored, whatever its devices do to their outputs (state.h).
  *
  *   uam_wire_or      ends "in" (takes any number of wires) and "out": out is high while
  *                    any output wired to in is high.

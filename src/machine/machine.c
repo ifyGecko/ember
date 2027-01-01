@@ -81,8 +81,8 @@ uam_brick *uam_machine_next(uam_machine *m, uam_brick *after)
     return after ? after->next : m->bricks;
 }
 
-/* The device table a snapshot restore keeps (snapshot.c) is the device list's: a device
- * removed (uam_machine_remove_device) drops it. */
+/* The device table a snapshot restore keeps (snapshot.c) is the device list's, and its list
+ * of outputs (wire.c) the bricks': a device removed (uam_machine_remove_device) drops both. */
 static void drop_snap_devs(uam_machine *m)
 {
     free(m->snap_devs);
@@ -91,6 +91,7 @@ static void drop_snap_devs(uam_machine *m)
     free(m->snap_places);
     m->snap_places = NULL;
     m->snap_places_n = 0;
+    uam_machine_mutes_drop(m);
 }
 
 void uam_machine_drop_restore_cache(uam_machine *m) { drop_snap_devs(m); }
@@ -185,11 +186,12 @@ static void machine_do_reset(void *ctx, uam_reset_kind kind)
     uam_machine_reset_requested(ctx, kind);
 }
 
-/* The reset brick's inputs: a high level requests a reset of the input's kind. */
+/* The reset brick's inputs: a high level requests a reset of the input's kind. Not one a
+ * restore sets or asks for (state.h): the request, made or not, is the snapshot's. */
 static void reset_sink(void *ctx, unsigned input, int level)
 {
     uam_machine *m = ctx;
-    if (level)
+    if (level && !m->restoring)
         uam_run_request_reset(&m->run, input == UAM_RESET_CPU ? UAM_RESET_CPU : UAM_RESET_SYSTEM);
 }
 
@@ -703,6 +705,7 @@ void uam_machine_destroy(uam_machine *m)
     uam_subs_free(&m->reset_hooks);
     free(m->snap_devs);
     free(m->snap_places);
+    free(m->mutes);
     free(m->seal_bases);
     /* The ends of the bricks that are not devices or wires (harts, the reset and stop
      * bricks, reset domains), then the devices with theirs. */

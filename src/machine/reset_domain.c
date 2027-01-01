@@ -95,7 +95,7 @@ static void domain_restore(void *ctx, uam_state_reader *r)
 void uam_reset_domain_pulse(uam_brick *b)
 {
     reset_domain *d = as_domain(b);
-    if (!d || !d->brick.machine)
+    if (!d || !d->brick.machine || d->brick.machine->restoring)   /* (a restore asks for none: state.h) */
         return;
     uam_machine_touch_(d->brick.machine);
     d->pending = true;
