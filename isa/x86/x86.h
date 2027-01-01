@@ -194,6 +194,10 @@ enum { MCG_RIPV = 1u << 0, MCG_EIPV = 1u << 1, MCG_MCIP = 1u << 2 };
  * returns UAM_ERR_FAULT with it, and take_exception turns it into a machine check */
 #define X86_XF_SMM_CODE    0x80000000u
 
+/* Is a 64-bit address canonical: bits 63 to 48 copies of bit 47? (Paging has four levels at
+ * most, x86_mmu.c.) */
+static inline bool x86_canonical(uint64_t va) { return ((va + (UINT64_C(1) << 47)) >> 48) == 0; }
+
 /* MSR numbers the core implements itself. */
 enum {
     MSR_TSC              = 0x00000010,
@@ -438,6 +442,7 @@ typedef struct x86_state {
     bool     pend_valid;
     uint8_t  pend_vec;
     bool     pend_has_err;
+    bool     pend_noncanon;       /* a #GP(0) of lin_access, for an address that is not canonical */
     uint32_t pend_err;
     /* ... raised after a task switch committed: it belongs to the new task,
      * whose instruction at pend_pc it is reported at */
@@ -526,6 +531,9 @@ uint64_t x86_h_sse_check(void *env, uint64_t a, uint64_t b, uint64_t c, uam_stat
 
 /* Record a fault for take_exception (helpers / sysreg handlers); returns UAM_ERR_FAULT. */
 uam_status x86_raise(uam_cpu *cpu, unsigned vec, bool has_err, uint32_t err);
+/* The status of an access to a stack from C, passed on: a #GP(0) for an address that is not
+ * canonical becomes #SS(0). */
+uam_status x86_stack_status(uam_cpu *cpu, uam_status st);
 
 /* exceptions and interrupts (x86_system.c) */
 void x86_deliver(uam_cpu *cpu, unsigned vec, bool has_err, uint32_t err,
@@ -539,7 +547,8 @@ uam_status x86_view(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv, uam
 /* Access `size` bytes at a linear address, translating each page. `kind` is LOAD,
  * STORE or DEBUG; `sup` forces a supervisor access (descriptor tables, the
  * interrupt stack frame). On a translation fault, records #PF (CR2 is set by
- * delivery) and returns UAM_ERR_FAULT. */
+ * delivery) and returns UAM_ERR_FAULT; for an address that is not canonical #GP(0), with
+ * pend_noncanon, before anything is written. */
 uam_status x86_lin_read(uam_cpu *cpu, uint64_t lin, unsigned size, uint64_t *val, bool sup);
 uam_status x86_lin_write(uam_cpu *cpu, uint64_t lin, unsigned size, uint64_t val, bool sup);
 void       x86_tlb_flush(uam_cpu *cpu);

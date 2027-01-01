@@ -318,10 +318,17 @@ static uam_status write_efer(uam_cpu *cpu, uint64_t v)
     return UAM_OK;
 }
 
+/* The MSRs that hold a linear address, to which WRMSR writes none that is not canonical. */
+static bool holds_address(uint32_t msr)
+{
+    return msr == MSR_LSTAR || msr == MSR_CSTAR || msr == MSR_FS_BASE || msr == MSR_GS_BASE ||
+           msr == MSR_KERNEL_GS_BASE || msr == MSR_SYSENTER_ESP || msr == MSR_SYSENTER_EIP;
+}
+
 uam_status x86_wrmsr(uam_cpu *cpu, uint32_t msr, uint64_t val)
 {
     x86_state *s = x86_st(cpu);
-    if (apic_msr_absent(s, msr))
+    if (apic_msr_absent(s, msr) || (holds_address(msr) && !x86_canonical(val)))
         return x86_raise(cpu, X86_EXC_GP, true, 0);
     switch (msr) {
     case MSR_TSC:             s->tsc_offset = val - x86_tsc_base(cpu); return UAM_OK;

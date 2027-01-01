@@ -223,6 +223,14 @@ void uam_x86_set_smm_map(uam_hart *hart, uam_x86_smm_map map);
 void uam_x86_preset_amd_smm(uam_hart *hart, uint64_t smm_addr, uint64_t smm_mask, bool lock);
 
 /*
+ * uam_xlate.fault, and so the cause of a UAM_EXC_*_XLATE and the code of a miss of a hart's
+ * view (uam/dma_map.h), where in IA-32e mode bits 63 to 48 of the address are not copies of
+ * bit 47: the hart raises #GP(0), or #SS(0) for an access to the stack segment, and not #PF.
+ * Every other code of a miss is a page fault's error code.
+ */
+#define UAM_X86_MISS_NOT_CANONICAL 0x40000000u
+
+/*
  * SMM code-fetch confinement, a check hardware does not make on every
  * processor: while in SMM, an instruction fetch from outside SMRAM (the SMRR
  * range, and with the AMD64 map the valid TSeg and ASeg) is handled like a

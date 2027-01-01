@@ -263,6 +263,29 @@ static uam_ref zimm(xl *x, unsigned w) { return simm(x, w, w == 16 ? 2 : 4); }
 
 /* ---- control transfer ---------------------------------------------------- */
 
+/* 64-bit code does not branch to an address that is not canonical: #GP(0) at the branch,
+ * before it has written anything (the commit rule). A fixed target is judged here, so a branch
+ * to one that is canonical costs nothing. */
+static bool not_canonical(const xl *x, uint64_t target)
+{
+    return x->code == X86_CODE64 && !x86_canonical(target);
+}
+
+static void gp0_if(xl *x, uam_ref cond)
+{
+    uam_trap(x->b, cond, UAM_TRAP_EXCEPTION, x_imm(x, X86_EXC_GP | X86_TRAP_ERR), x_imm(x, 0));
+}
+
+/* ... and one in a register or from memory, an rIP of width w. */
+static void check_ind(xl *x, unsigned w, uam_ref ip)
+{
+    if (x->code != X86_CODE64 || w < 64)
+        return;
+    /* bits 63 to 47 alike: shifted down they are 0 or -1 */
+    uam_ref s = x_bin(x, UAM_OP_ADD, 64, x_bin(x, UAM_OP_ASHR, 64, ip, x_imm(x, 47)), x_imm(x, 1));
+    gp0_if(x, x_bin(x, UAM_OP_ULT, 64, x_imm(x, 1), s));
+}
+
 /* Return address (rIP after this instruction) at width w. */
 static uam_ref ret_ip(xl *x, unsigned w)
 {
@@ -272,13 +295,19 @@ static uam_ref ret_ip(xl *x, unsigned w)
 lr x_jcc(xl *x, unsigned cc, int64_t rel)
 {
     uint64_t t = x_rel_target(x, rel, x->in.osz);
-    uam_exit(x->b, x_cond(x, cc), x_imm(x, t), UAM_EXIT_JUMP);
+    uam_ref take = x_cond(x, cc);
+    if (not_canonical(x, t))
+        gp0_if(x, take);
+    uam_exit(x->b, take, x_imm(x, t), UAM_EXIT_JUMP);
     return LR_CONT;
 }
 
 static lr jmp_rel(xl *x, int64_t rel)
 {
-    x_jump(x, x_imm(x, x_rel_target(x, rel, x->in.osz)), UAM_EXIT_JUMP);
+    uint64_t t = x_rel_target(x, rel, x->in.osz);
+    if (not_canonical(x, t))
+        return x_trap_err(x, X86_EXC_GP, 0);
+    x_jump(x, x_imm(x, t), UAM_EXIT_JUMP);
     return LR_END;
 }
 
@@ -286,6 +315,8 @@ static lr call_rel(xl *x, int64_t rel)
 {
     unsigned w = x->in.osz;
     uint64_t t = x_rel_target(x, rel, w);
+    if (not_canonical(x, t))
+        return x_trap_err(x, X86_EXC_GP, 0);
     x_push(x, w, ret_ip(x, w));
     x_commit_sp(x);
     x_jump(x, x_imm(x, t), UAM_EXIT_CALL);
@@ -295,6 +326,7 @@ static lr call_rel(xl *x, int64_t rel)
 static lr call_ind(xl *x, uam_ref ip)
 {
     unsigned w = x->in.osz;
+    check_ind(x, w, ip);
     x_push(x, w, ret_ip(x, w));
     x_commit_sp(x);
     x_jump(x, x_ind_target(x, ip), UAM_EXIT_CALL);
@@ -305,6 +337,7 @@ static lr ret_near(xl *x, unsigned imm16)
 {
     unsigned w = x->in.osz;
     uam_ref ip = x_pop(x, w);
+    check_ind(x, w, ip);
     if (imm16)
         x->sp = x_bin(x, UAM_OP_ADD, x->sw, x->sp, x_imm(x, imm16));
     x_commit_sp(x);
@@ -319,17 +352,24 @@ static lr loop(xl *x, unsigned op)
     uint64_t t = x_rel_target(x, (int64_t)x_sx(x->in.imm, 8), x->in.osz);
     uam_ref c = x_reg(x, X86_RCX, aw);
     uam_ref take;
+    const bool trap = not_canonical(x, t);   /* (then RCX is written behind the check) */
     if (op == 0xE3) {
         take = x_bin(x, UAM_OP_EQ, aw, c, x_imm(x, 0));
     } else {
         c = x_bin(x, UAM_OP_SUB, aw, c, x_imm(x, 1));
-        x_setreg(x, X86_RCX, aw, c);
+        if (!trap)
+            x_setreg(x, X86_RCX, aw, c);
         take = x_bin(x, UAM_OP_NE, aw, c, x_imm(x, 0));
         if (op != 0xE2) {
             uam_ref zf = x_flag(x, X86_F_ZF);
             if (op == 0xE0) zf = x_bin(x, UAM_OP_XOR, 1, zf, x_imm(x, 1));
             take = x_bin(x, UAM_OP_AND, 1, take, zf);
         }
+    }
+    if (trap) {
+        gp0_if(x, take);
+        if (op != 0xE3)
+            x_setreg(x, X86_RCX, aw, c);
     }
     uam_exit(x->b, take, x_imm(x, t), UAM_EXIT_JUMP);
     return LR_CONT;
@@ -858,7 +898,12 @@ static lr grp5(xl *x, unsigned bw)
     switch (sub) {
     case 0: case 1: incdec(x, sub == 1, bw, &o); return LR_CONT;
     case 2: return call_ind(x, x_rd(x, &o, w));
-    case 4: x_jump(x, x_ind_target(x, x_rd(x, &o, w)), UAM_EXIT_JUMP); return LR_END;
+    case 4: {
+        uam_ref ip = x_rd(x, &o, w);
+        check_ind(x, w, ip);
+        x_jump(x, x_ind_target(x, ip), UAM_EXIT_JUMP);
+        return LR_END;
+    }
     case 3: case 5: {
         if (!o.mem)
             return x_ud(x);

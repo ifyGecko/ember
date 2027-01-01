@@ -135,6 +135,8 @@ uam_status x86_lldt(uam_cpu *cpu, uint16_t sel)
         return x86_raise(cpu, X86_EXC_NP, true, sel & ~3u);
     if (lm)
         base |= hi << 32;
+    if (!x86_canonical(base))
+        return GP(sel);
     s->ldtr = (x86_sysseg){ base, limit, sel, attr };
     return UAM_OK;
 }
@@ -159,6 +161,8 @@ uam_status x86_ltr(uam_cpu *cpu, uint16_t sel)
         return x86_raise(cpu, X86_EXC_NP, true, sel & ~3u);
     if (lm)
         base |= hi << 32;
+    if (!x86_canonical(base))
+        return GP(sel);
     /* the descriptor becomes busy, in the GDT too (a task switch back checks it);
      * a GDT in ROM ignores the write, as on hardware, but a page fault is one */
     uint64_t at = s->gdtr.base + (sel & ~7u) + 5;
@@ -220,12 +224,12 @@ static uint64_t stk_lin(const stk *k)
 static uam_status spush(uam_cpu *cpu, stk *k, unsigned bytes, uint64_t v)
 {
     k->sp = (k->sp - bytes) & k->mask;
-    return x86_lin_write(cpu, stk_lin(k), bytes, v, false);
+    return x86_stack_status(cpu, x86_lin_write(cpu, stk_lin(k), bytes, v, false));
 }
 
 static uam_status spop(uam_cpu *cpu, stk *k, unsigned bytes, uint64_t *v)
 {
-    uam_status st = x86_lin_read(cpu, stk_lin(k), bytes, v, false);
+    uam_status st = x86_stack_status(cpu, x86_lin_read(cpu, stk_lin(k), bytes, v, false));
     k->sp = (k->sp + bytes) & k->mask;
     return st;
 }
@@ -242,7 +246,7 @@ static void stk_commit(uam_cpu *cpu, const stk *k)
 static uam_status kpush(uam_cpu *cpu, stk *k, unsigned bytes, uint64_t v)
 {
     k->sp = (k->sp - bytes) & k->mask;
-    return x86_lin_write(cpu, stk_lin(k), bytes, v, true);
+    return x86_stack_status(cpu, x86_lin_write(cpu, stk_lin(k), bytes, v, true));
 }
 
 void x86_null_outer_segs(uam_cpu *cpu)
@@ -273,6 +277,15 @@ static uam_status check_direct_code(uam_cpu *cpu, uint16_t sel, uint64_t lo, cde
     else if (rpl > cpl || dpl != cpl) return GP(sel);
     if (!(d->attr & SEGA_P))
         return x86_raise(cpu, X86_EXC_NP, true, sel & ~3u);
+    return UAM_OK;
+}
+
+/* #GP(0) for an offset `off` that is not canonical in the 64-bit code segment d: asked before
+ * the transfer changes anything. */
+static uam_status check_target(uam_cpu *cpu, const cdesc *d, uint64_t off)
+{
+    if (x86_priv_mode(cpu->priv) == X86_MODE_LONG && (d->attr & SEGA_L) && !x86_canonical(off))
+        return GP(0);
     return UAM_OK;
 }
 
@@ -362,6 +375,8 @@ static uam_status far_gate(uam_cpu *cpu, uint16_t sel, uint64_t lo, uint64_t hi,
         return GP(csel);
     if (!(d.attr & SEGA_P))
         return x86_raise(cpu, X86_EXC_NP, true, csel & ~3u);
+    if ((st = check_target(cpu, &d, goff)) != UAM_OK)
+        return st;
 
     if (!call) {
         *pc = set_cs(cpu, (uint16_t)((csel & ~3u) | cpl), &d, goff, gsz);
@@ -442,7 +457,7 @@ static uam_status far_transfer(uam_cpu *cpu, uint16_t sel, bool call, unsigned o
         return GP(sel);
     }
     cdesc d;
-    if ((st = check_direct_code(cpu, sel, lo, &d)) != UAM_OK)
+    if ((st = check_direct_code(cpu, sel, lo, &d)) != UAM_OK || (st = check_target(cpu, &d, off)) != UAM_OK)
         return st;
     if (call) {
         unsigned b = osz / 8;
@@ -525,12 +540,12 @@ uam_status x86_retf(uam_cpu *cpu, unsigned osz, unsigned imm16, uint64_t *pc)
     if ((st = check_return_cs(cpu, (uint16_t)cs, &d)) != UAM_OK)
         return st;
     bool outer = (cs & 3u) > x86_priv_cpl(cpu->priv);
-    if (outer) {
-        if ((st = spop(cpu, &k, b, &nsp)) != UAM_OK || (st = spop(cpu, &k, b, &nss)) != UAM_OK)
-            return st;
-    } else {
+    if (outer && ((st = spop(cpu, &k, b, &nsp)) != UAM_OK || (st = spop(cpu, &k, b, &nss)) != UAM_OK))
+        return st;
+    if ((st = check_target(cpu, &d, ip)) != UAM_OK)
+        return st;
+    if (!outer)
         stk_commit(cpu, &k);
-    }
     *pc = set_cs(cpu, (uint16_t)cs, &d, ip, osz);
     if (outer) {
         if ((st = x86_load_seg_nocheck(cpu, X86_SEG_SS, (uint16_t)nss)) != UAM_OK)
@@ -626,6 +641,8 @@ uam_status x86_iret(uam_cpu *cpu, unsigned osz, uint64_t next_lin, uint64_t *pc)
     bool outer = (cs & 3u) > cpl;
     bool pop_ss = outer || was64;
     if (pop_ss && ((st = spop(cpu, &k, b, &nsp)) != UAM_OK || (st = spop(cpu, &k, b, &nss)) != UAM_OK))
+        return st;
+    if ((st = check_target(cpu, &d, ip)) != UAM_OK)
         return st;
 
     if (cpl > 0) mask &= ~(uint32_t)RFLAGS_IOPL;

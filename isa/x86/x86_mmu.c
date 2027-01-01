@@ -8,6 +8,11 @@
  * not written back (firmware does not depend on them). Walks are cached in a
  * small direct-mapped TLB that is invalidated by every xlate_gen bump.
  *
+ * In IA-32e mode an address must be canonical (x86_canonical). The walk says so, in front of
+ * the first table: both TLBs hold whole page numbers, so an address that is not never hits
+ * an entry, and one that hits needs no check. Its fault is UAM_X86_MISS_NOT_CANONICAL with no
+ * access bits, which x86_take_exception turns into #GP(0) or #SS(0).
+ *
  * On a hart whose caches are kept (hart.h; x86_state.xmode), each answer names the part of
  * the state it depends on (uam_xlate.scope, REDESIGN 18.2.3): 0 for every answer but a
  * global one (the leaf has G, CR4.PGE set), which belongs to its region, the 1 GiB of
@@ -66,7 +71,8 @@ static bool rd_phys(uam_cpu *cpu, uint64_t pa, unsigned size, uint64_t *v)
  * Walk the page tables for linear address `va`. On success returns true with
  * the page's physical base, size shift and accumulated permissions, and (global not NULL)
  * whether the leaf has G. On a non-present entry or reserved-bit violation returns false
- * with *fault set to PFEC_P/PFEC_RSVD (the access-type bits are added by the caller).
+ * with *fault set to PFEC_P/PFEC_RSVD (the access-type bits are added by the caller, miss_code),
+ * on an address that is not canonical to UAM_X86_MISS_NOT_CANONICAL.
  * Inlined with global a constant, so the walk of a hart that does not keep reads no G.
  */
 static inline __attribute__((always_inline)) bool walk_g(uam_cpu *cpu, uint64_t va, uint64_t *pbase,
@@ -80,6 +86,10 @@ static inline __attribute__((always_inline)) bool walk_g(uam_cpu *cpu, uint64_t 
     *fault = 0;
 
     if (s->efer & EFER_LMA) {   /* 4-level */
+        if (!x86_canonical(va)) {
+            *fault = UAM_X86_MISS_NOT_CANONICAL;
+            return false;
+        }
         uint64_t table = s->cr3 & ADDR_MASK;
         for (int level = 3; level >= 0; level--) {
             unsigned sh = 12 + 9 * (unsigned)level;
@@ -166,6 +176,12 @@ static inline __attribute__((always_inline)) bool walk_g(uam_cpu *cpu, uint64_t 
     return true;
 }
 
+/* A failed walk's fault f with the bits of the access, which only a page fault has. */
+static inline uint32_t miss_code(uint32_t f, uint32_t how)
+{
+    return f == UAM_X86_MISS_NOT_CANONICAL ? f : f | how;
+}
+
 /* The walk of a hart that does not keep: as it was before scopes (xlate's own). */
 static bool walk(uam_cpu *cpu, uint64_t va, uint64_t *pbase, unsigned *shift, unsigned *perm,
                  uint32_t *fault)
@@ -216,8 +232,8 @@ static uam_status xlate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, bool use
             if (kind != UAM_XLATE_DEBUG)
                 cpu->isa_walks++;   /* statistics: the walk cache missed */
             if (!walk(cpu, va, &base, &shift, &perm, &f)) {
-                *fault = f | (kind == UAM_XLATE_STORE ? PFEC_W : 0) | (user ? PFEC_U : 0) |
-                         (kind == UAM_XLATE_FETCH && (s->efer & EFER_NXE) ? PFEC_I : 0);
+                *fault = miss_code(f, (kind == UAM_XLATE_STORE ? PFEC_W : 0) | (user ? PFEC_U : 0) |
+                                      (kind == UAM_XLATE_FETCH && (s->efer & EFER_NXE) ? PFEC_I : 0));
                 return UAM_ERR_XLATE;
             }
             ppage = base + (va & ((1ull << shift) - 1) & ~0xFFFull);
@@ -310,8 +326,8 @@ xlate_scoped(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, bool user, uint64_t
             if (kind != UAM_XLATE_DEBUG)
                 cpu->isa_walks++;   /* statistics: the walk cache missed */
             if (!walk_g(cpu, va, &base, &shift, &perm, &f, &global)) {
-                *fault = f | (kind == UAM_XLATE_STORE ? PFEC_W : 0) | (user ? PFEC_U : 0) |
-                         (kind == UAM_XLATE_FETCH && (s->efer & EFER_NXE) ? PFEC_I : 0);
+                *fault = miss_code(f, (kind == UAM_XLATE_STORE ? PFEC_W : 0) | (user ? PFEC_U : 0) |
+                                      (kind == UAM_XLATE_FETCH && (s->efer & EFER_NXE) ? PFEC_I : 0));
                 *scope = 0;
                 return UAM_ERR_XLATE;
             }
@@ -624,7 +640,7 @@ uam_status x86_view(uam_cpu *cpu, uint64_t vaddr, bool store, unsigned priv, uam
         uint32_t f;
         unsigned shift = 12, perm = 0;
         if (!walk_g(cpu, vaddr, &base, &shift, &perm, &f, NULL)) {
-            out->fault = f | how;
+            out->fault = miss_code(f, how);
             return UAM_ERR_XLATE;
         }
         if (!perm_ok_g(perm, kind, user, s)) {
@@ -649,6 +665,11 @@ static uam_status lin_access(uam_cpu *cpu, uint64_t lin, unsigned size, uint64_t
     uint64_t v = write ? *val : 0;
     uint64_t r = 0;
     unsigned done = 0;
+    if ((s->efer & EFER_LMA) && (!x86_canonical(lin) || !x86_canonical(lin + size - 1))) {
+        const uam_status st = x86_raise(cpu, X86_EXC_GP, true, 0);
+        s->pend_noncanon = true;
+        return st;
+    }
     while (done < size) {
         uint64_t va = lin + done;
         unsigned n = size - done;

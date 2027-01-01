@@ -261,6 +261,7 @@ static uint64_t h_sysret(void *env, uint64_t osz, uint64_t b, uint64_t c, uam_st
     uint64_t rip = x86_gpr(cpu, X86_RCX);
     const uint16_t dpl3 = 3u << 5;
     if (osz == 64) {
+        if (!x86_canonical(rip)) { *st = x86_raise(cpu, X86_EXC_GP, true, 0); return 0; }   /* still at CPL 0 */
         x86_seg_set(cpu, X86_SEG_CS, (uint16_t)((sel + 16) | 3), 0, 0xFFFFFFFFu, FLAT_CODE64 | dpl3);
     } else {
         rip &= 0xFFFFFFFFu;

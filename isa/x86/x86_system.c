@@ -9,7 +9,7 @@
 #include <string.h>
 
 #include "uam/bus.h"
-#include "x86.h"
+#include "x86_decode.h"
 #include "uam/port.h"
 #include "uam/calls.h"
 #include "uam/dma_map.h"
@@ -159,8 +159,14 @@ uam_status x86_raise(uam_cpu *cpu, unsigned vec, bool has_err, uint32_t err)
     s->pend_valid = true;
     s->pend_vec = (uint8_t)vec;
     s->pend_has_err = has_err;
+    s->pend_noncanon = false;
     s->pend_err = err;
     return UAM_ERR_FAULT;
+}
+
+uam_status x86_stack_status(uam_cpu *cpu, uam_status st)
+{
+    return st != UAM_OK && x86_st(cpu)->pend_noncanon ? x86_raise(cpu, X86_EXC_SS, true, 0) : st;
 }
 
 /* ---- lifecycle ----------------------------------------------------------- */
@@ -334,7 +340,7 @@ static uam_status fpush(uam_cpu *cpu, frame *f, unsigned bytes, uint64_t v)
     uint64_t lin = f->ss_base + nsp;
     if (f->sw != 64)
         lin &= 0xFFFFFFFFull;
-    uam_status st = x86_lin_write(cpu, lin, bytes, v, true);
+    uam_status st = x86_stack_status(cpu, x86_lin_write(cpu, lin, bytes, v, true));
     if (st == UAM_OK)
         f->sp = (f->sp & ~m) | nsp;
     return st;
@@ -441,6 +447,8 @@ static uam_status deliver_prot(uam_cpu *cpu, unsigned vec, bool has_err, uint32_
     unsigned ncpl = (cattr & 0x4) ? cpl : (unsigned)((cattr & SEGA_DPL) >> 5);   /* conforming keeps CPL */
     if (ncpl > cpl)
         return x86_raise(cpu, X86_EXC_GP, true, sel & ~3u);
+    if (lm && !x86_canonical(off))   /* the gate's offset (the EXT bit is not kept) */
+        return x86_raise(cpu, X86_EXC_GP, true, 0);
     /* out of virtual-8086 mode: only to a non-conforming CPL 0 handler */
     if (v86 && ncpl != 0)
         return x86_raise(cpu, X86_EXC_GP, true, sel & ~3u);
@@ -482,9 +490,6 @@ static uam_status deliver_prot(uam_cpu *cpu, unsigned vec, bool has_err, uint32_
             /* commit SS now: the frame is written relative to it */
             if ((st = x86_load_seg_nocheck(cpu, X86_SEG_SS, nss)) != UAM_OK)
                 return st;
-        } else if (ncpl < cpl) {
-            x86_seg_set(cpu, X86_SEG_SS, (uint16_t)ncpl, 0, 0xFFFFFFFFu,
-                        SEGA_P | SEGA_S | 0x3 | (uint16_t)(ncpl << 5) | SEGA_DB | SEGA_G);
         }
     } else if (lm) {
         f = (frame){ old_sp & ~0xFull, 0, 64 };
@@ -504,6 +509,9 @@ static uam_status deliver_prot(uam_cpu *cpu, unsigned vec, bool has_err, uint32_
         return st;
 
     set_sp(cpu, &f);
+    if (lm && ncpl < cpl)   /* behind the last push, which may fault */
+        x86_seg_set(cpu, X86_SEG_SS, (uint16_t)ncpl, 0, 0xFFFFFFFFu,
+                    SEGA_P | SEGA_S | 0x3 | (uint16_t)(ncpl << 5) | SEGA_DB | SEGA_G);
     if (lm && (cattr & SEGA_L))
         cbase = 0;
     x86_seg_set(cpu, X86_SEG_CS, (uint16_t)((sel & ~3u) | ncpl), cbase, climit, cattr);
@@ -598,6 +606,58 @@ void x86_deliver(uam_cpu *cpu, unsigned vec, bool has_err, uint32_t err,
     }
 }
 
+/* x86_fetch_fn: the bytes of the instruction at *ctx as a debugger reads them. */
+typedef struct insn_at { uam_cpu *cpu; uint64_t pc; } insn_at;
+static bool peek_byte(void *ctx, unsigned off, uint8_t *byte)
+{
+    const insn_at *at = ctx;
+    uam_xlate xl = { 0 };
+    uint64_t v = 0;
+    if (x86_translate(at->cpu, at->pc + off, UAM_XLATE_DEBUG, &xl) != UAM_OK
+        || uam_bus_read(at->cpu->bus, x86_smram_filter(at->cpu, xl.paddr, true), 1,
+                        UAM_ACC_LE | UAM_ACC_PHYS | UAM_ACC_DEBUG, &v) != UAM_OK)
+        return false;
+    *byte = (uint8_t)v;
+    return true;
+}
+
+/*
+ * Was an access of the 64-bit instruction at pc to an address that is not canonical one to the
+ * stack segment: #SS(0), not #GP(0)? The instruction is decoded again, as nothing on the way of
+ * an access that succeeds keeps its segment. Those are the pushes and pops, and operands based
+ * on rSP or rBP without an FS or GS override (the other overrides are ignored in 64-bit code).
+ * `helper`: a helper made the access. It is then the operand's only for SSE, the x87 and
+ * FXSAVE; the other helpers' are to descriptor tables, or to a stack and told by now
+ * (x86_stack_status).
+ */
+static __attribute__((cold)) bool in_stack_segment(uam_cpu *cpu, uint64_t pc, bool store, bool helper)
+{
+    x86_insn in;
+    insn_at at = { cpu, pc };
+    if (x86_priv_code(cpu->priv) != X86_CODE64 || x86_decode(&in, X86_CODE64, peek_byte, &at) != X86_DEC_OK)
+        return false;
+    const bool operand = in.has_modrm && in.mod != 3 && (in.seg >= 0 ? (unsigned)in.seg : in.ea_dseg) == X86_SEG_SS;
+    const unsigned op = in.op, sub = (in.modrm >> 3) & 7;
+    if (in.map == X86_MAP_0F) {
+        if (op == 0xA0 || op == 0xA1 || op == 0xA8 || op == 0xA9)   /* PUSH, POP FS and GS */
+            return true;
+        /* group 15 (FXSAVE), and the SSE map: not LLDT, LTR, LAR, LSL, LSS, LFS, LGS */
+        return operand && !(helper && (op < 0x10 || (op >= 0xB2 && op <= 0xB5)));
+    }
+    if (in.map != X86_MAP_1)
+        return operand;
+    if (helper)   /* the x87; not MOV Sreg, far transfers, IRET */
+        return operand && ((op >= 0xD8 && op <= 0xDF) || op == 0x9B);
+    if ((op >= 0x50 && op <= 0x5F) || op == 0x68 || op == 0x6A || op == 0x9C || op == 0x9D ||
+        op == 0xC2 || op == 0xC3 || op == 0xC8 || op == 0xC9 || op == 0xE8)
+        return true;
+    if (op == 0x8F)                          /* POP m: read from the stack, written to m */
+        return !store || operand;
+    if (op == 0xFF && (sub == 2 || sub == 6))   /* CALL m, PUSH m: read from m, pushed */
+        return store || operand;
+    return operand;
+}
+
 static void x86_take_exception(uam_cpu *cpu, const uam_exception *exc)
 {
     x86_state *s = x86_st(cpu);
@@ -622,6 +682,12 @@ static void x86_take_exception(uam_cpu *cpu, const uam_exception *exc)
         break;
     }
     case UAM_EXC_FETCH_XLATE: case UAM_EXC_LOAD_XLATE: case UAM_EXC_STORE_XLATE:
+        if (exc->cause == UAM_X86_MISS_NOT_CANONICAL) {
+            if (exc->kind != UAM_EXC_FETCH_XLATE
+                && in_stack_segment(cpu, exc->pc, exc->kind == UAM_EXC_STORE_XLATE, false))
+                vec = X86_EXC_SS;
+            break;
+        }
         vec = X86_EXC_PF;
         err = (uint32_t)exc->cause;
         s->cr2 = exc->tval;
@@ -629,6 +695,8 @@ static void x86_take_exception(uam_cpu *cpu, const uam_exception *exc)
     case UAM_EXC_HELPER: case UAM_EXC_SYSREG:
         if (s->pend_valid) {
             vec = s->pend_vec; has_err = s->pend_has_err; err = s->pend_err;
+            if (s->pend_noncanon && in_stack_segment(cpu, exc->pc, false, true))
+                vec = X86_EXC_SS;
             if (s->pend_in_task)   /* after a task switch committed: in the new task */
                 cpu->pc = ret = s->pend_pc;
             s->pend_in_task = false;
@@ -989,9 +1057,12 @@ uam_status x86_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
         if (id == X86_SR_STI)
             uam_cpu_request_exit(cpu);
         return UAM_OK;
-    case X86_SR_GDTR_BASE:  s->gdtr.base = val; return UAM_OK;
+    case X86_SR_GDTR_BASE: case X86_SR_IDTR_BASE:   /* (32 bits outside 64-bit code) */
+        if (!x86_canonical(val))
+            return x86_raise(cpu, X86_EXC_GP, true, 0);
+        *(id == X86_SR_GDTR_BASE ? &s->gdtr.base : &s->idtr.base) = val;
+        return UAM_OK;
     case X86_SR_GDTR_LIMIT: s->gdtr.limit = (uint32_t)val & 0xFFFF; return UAM_OK;
-    case X86_SR_IDTR_BASE:  s->idtr.base = val; return UAM_OK;
     case X86_SR_IDTR_LIMIT: s->idtr.limit = (uint32_t)val & 0xFFFF; return UAM_OK;
     case X86_SR_MSW:   /* LMSW: PE can be set but not cleared */
         return write_cr0(cpu, (s->cr0 & ~0xEull) | (val & 0xF) | (s->cr0 & CR0_PE));
