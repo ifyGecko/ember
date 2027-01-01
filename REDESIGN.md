@@ -14559,7 +14559,8 @@ Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner too
 12. **The reservation** (S1, 5). *Taken:* kept. An answered call drops it.
 13. **A steal due inside the entry of an interrupt that wakes a halted hart** (S2, 8). *Taken:* it must be taken. To
     be fixed, the reference included, in a stage of its own. Done: 26.16, *A steal inside the entry that wakes a hart*.
-14. **A reset input held high across a snapshot.** *Taken:* studied, then fixed, in a stage of its own (26.15).
+14. **A reset input held high across a snapshot.** *Taken:* studied, then fixed, in a stage of its own. Done: 26.16,
+    *A restore drives no line*.
 15. **An x86 hart in SMM** (S4, 4). *Taken:* kept. It has no view; the run stops with a line.
 16. **A view of a MIPS hart** (S4). *Taken:* kept. It is the kernel's or the user's.
 17. **A table edit** (S4). *Taken:* kept. A view sees it at once.
@@ -14612,10 +14613,10 @@ Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner too
   behind it where it ran, at it and 2 behind it where HALT was woken; the handler starts alike. Older, alike on every
   executor and however the run is cut; left as it was (26.16, *A steal inside the entry that wakes a hart*, 3). *(seen)*
   The owner's to decide: leave it, or take it first there too.
-- A snapshot taken while a device holds a line into the machine's reset input high, restored on a fresh machine,
-  resets it again where the device's restore drives its line with a call (the test memory's does:
-  `tests/boards/busram.c`). Which of the library's devices do was not looked at. *(seen)*
-  *Ruled, to fix* (26.13, 14): first which devices do, then the fix.
+- A restore drives no line (26.16, *A restore drives no line*), but for what reaches a receiver by another way than a
+  published output: a signal a board connects by hand (`uam_signal_connect`) and does not publish, a sink or a port's
+  function a restore calls itself. Nothing in the library has the first; a device and a hart call a port, each telling a
+  level the receiver takes as it is (26.16, the table). A board's own may do harm with it; `state.h` says so. *(read)*
 - Where a page of 4 KiB is not one mapping (26.16, *Mappings finer than a page*), every access to it goes through the
   JIT's bridge, and code fetched through it is translated anew after any change of a mapping. A guest that
   lives in pages of 1 KiB pays for that; none was at hand to measure. *(read)*
@@ -15313,3 +15314,57 @@ formats): 26.13, 13.
    280; `threads-long` 24; `test_record 1000`; `test_bus_6502 --long` and `test_bus_z80 --long`; every row `eee3f8b` has
    identical in results (444 files) and in code (272); the two tests, `test_bus_offsets`, `test_entry_held`, `test_turn_cut`,
    `test_record` and `test_calls` under the address and undefined-behaviour sanitizers.
+
+**A restore drives no line** (2026-12-31, ABI 116 unchanged, as are the snapshot, record log and fuzz formats): 26.13, 14.
+
+1. *The cause.* A device that restores its output with `uam_signal_set` calls the line's sink where the level is another than the
+   machine had: always so on a fresh machine with the line high, and in place wherever the levels differ. The machine's reset
+   input is no state but an action, so the call asked for the reset again, though the snapshot says whether one is asked for.
+2. *Not only the reset input.* The same call did this, each but where marked seen in a test that failed before:
+   - the CPU's, the system's and a domain's reset asked for again, fresh and in place;
+   - a controller that latches an edge, restored after the device: it took the edge in its old state and raised its own output
+     into the hart, which was restored already; then its record put its output low without a call, and the hart's input stayed
+     high with nobody driving it: an interrupt the run not cut never had;
+   - a cross wire: the restored sender put a change in flight into the other machine. With the receiver restored first it
+     stayed there, and would with one left as it stood by `uam_world_snapshot_restore_changed` *(read)*; with the receiver
+     restored later it went, but was counted as late;
+   - a tool on the lines was told of a change that no wire carried.
+   A hart's own inputs, NMI among them, were right: a hart is restored before every device and holds its inputs' levels, so the
+   call changed nothing. That is the order of the records and not a rule.
+3. *Which devices.* Every restore was read, what it calls included:
+
+   | Where | What its restore does to its outputs |
+   | --- | --- |
+   | `devices/`: acpi_pm, avr32_intc, clint, fdc, gic, gptimer, i8042, i8254, i8259, ide, ipi, lapic, mc146818, mcs51_serial, mcs51_timer, pc_misc's A20 gate, plic, uart16550, virtio_net, z80_ctc | `uam_state_get_signal`: no call |
+   | `devices/`: hpet, pci (INTx), pc_misc's port 92 (A20) | the level set in place from the restored state: no call |
+   | `devices/`: the reset of pc_misc's port 92 and of i8042, pc_misc's SMI port, lpt | a pulse, low between two instructions: nothing to restore |
+   | `devices/mcs51_port` | calls its port `value` with the latch: the receiver takes it as a level |
+   | the other devices | have no line |
+   | `isa/`: arm, avr32, mips32 (timer and software interrupt outputs) | the level set in place, or `uam_state_get_signal`: no call |
+   | `isa/x86` (`restored`) | calls its `smm` port and the APIC base's register where they changed: told as levels |
+   | slots, wired-ORs, fan-outs, cross wires | their levels from the record or the drivers: no call |
+   | `boards/`, the skills' examples | `uam_state_get_signal`, or no line |
+   | `tests/boards/busram.c`, `tests/boards/stamp.c` | `uam_signal_set`: **a call**, into whatever the test wires: a hart's IRQ or NMI, its reset |
+   | the other devices of `tests/boards/` | `uam_state_get_signal` or the level in place: no call |
+
+   So no device of the library did it; a board's may, and nothing told its author.
+4. *Now* it is the machine's rule and not each device's. While the components of a machine are restored its published outputs have
+   no sink (`uam_machine_lines_mute`, `_unmute`, `wire.c`; `restore_apply`, `snapshot.c`), so `uam_signal_set` sets the level and
+   reaches nothing, here or across a cross wire, and a reset asked for then, by a line, by the machine's reset offers or by
+   `uam_reset_domain_pulse`, is not made. The two test devices are as they were, and are the test. `uam_signal_set` is the code
+   it was: a run pays nothing, a restore two stores an output.
+5. *Tests.* `line_restore`: the test memory's line into the system's, the CPU's and a domain's reset, into an edge latch placed
+   before it and after it, and through a fan-out and a wired-OR into both; cut at every tick before, while and after it is
+   high; restored fresh on either executor and in place over a machine with the line low and one with it high: each holds what was
+   saved (the digest) and ends as the run not cut. Two machines with a cross wire into a CPU reset and into an edge latch,
+   created in either order, restored fresh, in place and where changed; the same on the crossing queues and on threads (`-queued`,
+   `-threaded`, `-threaded-seeded`). A tool's observer and a held input across a restore; a device whose restore asks for resets.
+   816 of its 36524 checks failed before. `test_steal_in_entry` of `test_bus_6502` restores its cuts of a reset too, which it
+   had left out for this.
+6. *Gates.* `meson test` 1334 and the one expected failure (four tests more); three rounds of `kept` 54, `places` 24, `cut` 1041,
+   `world` 27 and `fuzz` 207; a loaded round (forty times, twelve at once) of the four and `bus_6502`, 200; `test_record 1000`;
+   `test_bus_6502 --long`; every row `484ea61` has identical in results (444 files) and in code (272); the skills' tests 230; the
+   four, `test_bus_6502`, `test_snapshot`, `test_wire`, `test_cross_wire`, `test_world_snapshot`, `test_domain`, `test_slot` and
+   `test_record` under the address and undefined-behaviour sanitizers. Executions a second on `rv32-ref`, one core, against
+   `484ea61` in turn, three times, at load 10: havoc 0.999, 0.999 and 1.004, input-to-state 0.972, 1.012 and 1.022, trim 0.992,
+   0.992 and 0.993.

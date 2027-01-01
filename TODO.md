@@ -333,8 +333,8 @@ step 5 in 18.12, step 6 in 19.22, step 7 in 20.17, step 8 in 21.17, step 9 in 22
 reopens each.
 
 Step 16 is done (section 26; ABI 116 with the rulings of 2026-12-31): calls answered, device address translation, fuzzing
-by hart, input events and waits for tools and programs. What is open is in 26.15, two of it ruled and to be fixed (26.13, 14
-and 25); what is deferred, with the rule that reopens each, in 26.14.
+by hart, input events and waits for tools and programs. What is open is in 26.15, one of it ruled and to be fixed (26.13,
+25); what is deferred, with the rule that reopens each, in 26.14.
 
 Step 15, high-level emulation (section 24), begins with a study.
 
