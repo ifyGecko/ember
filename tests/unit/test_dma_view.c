@@ -10,6 +10,7 @@
  *     changes nothing: the machine's digest, the count of table walks
  *   - tables edited without telling the hart are seen at once, and by a machine restored
  *     from a snapshot taken there
+ *   - x86 addresses that are not canonical: a code of their own, the hart's
  *   - x86 in system-management mode; a transfer through uam_dma_move
  *   - what is refused: the ISAs without a view, a name, a privilege, a device of another
  *     machine, an offer after sealing
@@ -338,6 +339,35 @@ static void test_x86_smm(void)
     tm_free(r.m);
 }
 
+/* An address that is not canonical is a miss of its own code, whatever its low 48 bits are
+ * mapped to; the code is the one the hart raises (compare, whose handler hook sees it). A
+ * transfer from the lower half's end stops at the hole. */
+static void test_x86_canonical(bool jit)
+{
+    static const uint64_t at[] = { UINT64_C(0x0000800000000000), UINT64_C(0xFFFF7FFFFFFFF000), UINT64_C(0x0001000040400000),
+                                   UINT64_C(0x8000000040400000), UINT64_C(0xFFFE800000000000) };
+    rig r = rig_new(&view_x86_64, jit);
+    uam_dma_answer a;
+    view_put(r.cpu, VIEW_TABLES + 0x1008, 8, 0x87);   /* 1 GiB at 0x40000000: the RAM */
+    /* 1 GiB at either end of the hole, the RAM's start above it and its end below */
+    view_put(r.cpu, VIEW_TABLES + 8 * 255, 8, (VIEW_TABLES + 0x1000) | 7);
+    view_put(r.cpu, VIEW_TABLES + 8 * 256, 8, (VIEW_TABLES + 0x1000) | 7);
+    view_put(r.cpu, VIEW_TABLES + 0x1000 + 8 * 511, 8, 0x87);
+    for (unsigned i = 0; i < 2; i++)
+        for (unsigned w = 0; w < 2; w++) {
+            CHECK(ask(&r, i, 0x40400000u, 4, w, &a) && a.paddr == 0x400000, "view %u: what lies below the hole", i);
+            compare(&r, i, w, 0x40400000u, true, 0x400000, 0, "canonical");
+            for (unsigned k = 0; k < UAM_ARRAY_LEN(at); k++) {
+                CHECK(!ask(&r, i, at[k], 4, w, &a) && a.fault == UAM_X86_MISS_NOT_CANONICAL, "view %u: 0x%" PRIx64
+                      " is not canonical: code 0x%x", i, at[k], a.fault);
+                compare(&r, i, w, at[k], false, 0, UAM_X86_MISS_NOT_CANONICAL, "not canonical");
+            }
+            CHECK(ask(&r, i, UINT64_C(0x00007FFFFFFFF800), 0x1000, w, &a) && a.len == 0x800 && a.paddr == 0x3FFFF800,
+                  "view %u: the last bytes below the hole: %u at 0x%" PRIx64, i, a.len, a.paddr);
+        }
+    tm_free(r.m);
+}
+
 /* ---- refusals ---------------------------------------------------------------------------------------- */
 
 static void refused_isa(const uam_isa *isa)
@@ -506,6 +536,8 @@ int main(int argc, char **argv)
                 fprintf(stderr, "%s, %s: %d failed\n", isas[i]->name, jit ? "JIT" : "interpreter", n_failed - before);
         }
     test_x86_smm();
+    test_x86_canonical(false);
+    test_x86_canonical(true);
     test_refusals();
     printf("test_dma_view: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;

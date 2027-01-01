@@ -1,5 +1,5 @@
 /* view_x86.c - test_dma_view on x86-64: 32-bit, PAE and 4-level paging, pages of every size,
- * the permissions of every level, CR0.WP. */
+ * the permissions of every level, CR0.WP, addresses that are not canonical. */
 #include "view.h"
 #include "uam/isa/x86.h"
 
@@ -62,11 +62,17 @@ static void shuffle(uam_cpu *cpu)
     uam_cpu_xlate_changed(cpu);
 }
 
-static uint64_t pick(void)
+/* (with 4 levels one in six is an address that would be mapped, were it canonical) */
+static uint64_t pick_low(void)
 {
     if (paging == LONG && view_chance(8))
         return 0x40000000u + VIEW_DATA + view_rnd(0x100000) * 4;
     return FIRST + view_rnd(0x400000) * 4;
+}
+static uint64_t pick(void)
+{
+    const uint64_t va = pick_low();
+    return paging == LONG && view_chance(6) ? va | (uint64_t)(1 + view_rnd(0xFFFF)) << 48 : va;
 }
 
 static void to_level(uam_cpu *cpu, unsigned cpl)

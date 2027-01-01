@@ -418,6 +418,11 @@ test('dma_view', executable('test_dma_view', 'unit/test_dma_view.c', 'unit/view/
     'unit/view/view_xtensa.c', dependencies: core_dep),
   suite: ['unit', 'map'], kwargs: std)
 
+# x86 addresses that are not canonical (unit/test_canonical.c): each access and transfer on each
+# backend, the exception and what it leaves as it was, cut by a snapshot at every instruction.
+test('canonical', executable('test_canonical', 'unit/test_canonical.c', dependencies: core_dep),
+  suite: ['unit', 'x86'], kwargs: std)
+
 # The floppy controller's disks (unit/test_fdc.c, uam/dev/fdc.h on uam/media.h): what declaring
 # refuses, changes at rest and under a transfer, snapshots, the bytes a drive with one saves.
 test('fdc', executable('test_fdc', 'unit/test_fdc.c', dependencies: core_dep),
