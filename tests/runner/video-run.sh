@@ -195,7 +195,8 @@ dcut() {   # dcut NAME WHOLE STATE ARGS...
 dcut dcut d1 "$s"
 dcut drcut r1 "$rs" $rounds
 
-# pair-test, a VGA on machine a: on the turn runner and on two threads, the same frames and
+# pair-test, its machines not joined (two thread groups; joined by b's window they are one, on
+# one thread), a VGA on machine a: on the turn runner and on two threads, the same frames and
 # states at a time budget, before a's firmware stops (it does not touch the VGA: the frames'
 # times and count are compared).
 pair() {
@@ -206,12 +207,13 @@ pair() {
         </dev/null >/dev/null 2>"$tmp/$name.err"
     echo $? >"$tmp/$name.rc"
 }
-pair turn
-pair thr --threads=2
+pair turn -o join=none
+pair thr -o join=none --threads=2 -s
 pstate() { grep -E '^uam-run: (a: |b: )?state digest ' "$tmp/$1.err"; }
 if [ "$(cat "$tmp/turn.rc")" = "$(cat "$tmp/thr.rc")" ] && line turn | grep -q 'frames' \
     && [ "$(line turn)" = "$(line thr)" ] && [ -n "$(pstate turn)" ] \
-    && [ "$(pstate turn)" = "$(pstate thr)" ]; then
+    && [ "$(pstate turn)" = "$(pstate thr)" ] \
+    && grep -q '^stats: threads: workers=2 ' "$tmp/thr.err"; then
     ok "pair-test: the turn runner and --threads, one line: $(line turn)"
 else
     fail "pair-test: turn '$(line turn)' exit $(cat "$tmp/turn.rc"), threads '$(line thr)'" \

@@ -94,8 +94,10 @@ for back in "" --jit; do
     same "$o" "changes from outside replayed ${back:-interp}"
 done
 
+# The board of two without a join between them: two thread groups, so two threads (with the
+# joins b's window makes them one, and --threads runs them by turns).
 w() {      # ARG...: a run on the board of two
-    "$run" -b pair-test -o a/spi=1 -o b/spi=1 --plug a/spislot=@8000 --plug b/spislot=smem2@8001 \
+    "$run" -b pair-test -s -o join=none -o a/spi=1 -o b/spi=1 --plug a/spislot=@8000 --plug b/spislot=smem2@8001 \
         "$@" </dev/null >"$tmp/out" 2>"$tmp/err"
     rc=$?
 }
@@ -108,6 +110,7 @@ for how in "--jit" "--threads=2" "--threads=2 --jit"; do
     # shellcheck disable=SC2086
     w $how --image a="$elf" --image b="$elf" --max-time 600us --state-digest
     [ "$(digest)" = "$t" ] && [ -n "$t" ] && ok "a world, $how" || fail "a world, $how"
+    case $how in *threads*) want 124 "^stats: threads: workers=2 " "a world, $how: two threads" ;; esac
     # shellcheck disable=SC2086
     w $how --image a="$elf" --image b="$elf" --max-time 90us --save-snapshot "$tmp/w.snap"
     # shellcheck disable=SC2086

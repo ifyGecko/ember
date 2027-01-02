@@ -79,8 +79,10 @@ g=$(digest)
 r --jit --replay "$tmp/g.log" --state-digest "$elf"
 same "$g" "the guest's changes alone, recorded and replayed"
 
+# The board of two without a join between them: two thread groups, so two threads (with the
+# joins b's window makes them one, and --threads runs them by turns).
 w() {      # ARG...: a run on the board of two
-    "$run" -b pair-test -o a/slot=1 -o b/slot=1 --plug a/slot0=@1500 --plug a/slot0=card2@7000 \
+    "$run" -b pair-test -s -o join=none -o a/slot=1 -o b/slot=1 --plug a/slot0=@1500 --plug a/slot0=card2@7000 \
         --plug b/slot0=card2@1501 --plug b/slot0=@30000 "$@" </dev/null >"$tmp/out" 2>"$tmp/err"
     rc=$?
 }
@@ -93,6 +95,7 @@ for how in "--jit" "--threads=2" "--threads=2 --jit"; do
     # shellcheck disable=SC2086
     w $how --image a="$elf" --image b="$cons" --max-time 600us --state-digest
     [ "$(digest)" = "$t" ] && [ -n "$t" ] && ok "a world, $how" || fail "a world, $how"
+    case $how in *threads*) want 124 "^stats: threads: workers=2 " "a world, $how: two threads" ;; esac
     # shellcheck disable=SC2086
     w $how --image a="$elf" --image b="$cons" --max-time 45us --save-snapshot "$tmp/w.snap"
     # shellcheck disable=SC2086

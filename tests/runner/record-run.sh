@@ -232,6 +232,14 @@ rep sig -b rv32-test "$elf"
 sigint sigpair $pair
 rep sigpair $pair
 rep sigpair $pair --threads
+# the same with no window between the machines, which makes the two one thread group, but a bus:
+# two threads. (The bus ends a's turns: with no join at all a, always busy, never has b's input
+# asked for.) The log bounds the run, so every machine ends where it was recorded
+apart="$pair -o join=none -o a/net0.bus=wire -o a/net0.latency=50us -o b/net0.bus=wire -o b/net0.latency=50us"
+sigint sigapart $apart
+rep sigapart $apart
+rep sigapart $apart --threads=2 -s
+want 124 '^stats: threads: workers=2 ' "sigapart: two threads"
 
 if [ -n "$smp" ]; then
     # two busy harts in rounds on unit-cost cycle clocks, paced so that the signal comes

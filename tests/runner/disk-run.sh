@@ -109,8 +109,10 @@ same "$b" "--plug and --medium in one run"
 rc=$?
 same "$b" "the same on the JIT"
 
+# The board of two without a join between them: two thread groups, so two threads (with the
+# joins b's window makes them one, and --threads runs them by turns).
 w() {      # ARG...: a run on the board of two
-    "$run" -b pair-test -o a/disk=1 -o b/disk=1 --medium a/disk0.a=a.blue@8000 \
+    "$run" -b pair-test -s -o join=none -o a/disk=1 -o b/disk=1 --medium a/disk0.a=a.blue@8000 \
         --medium b/disk0.a=@8001 "$@" </dev/null >"$tmp/out" 2>"$tmp/err"
     rc=$?
 }
@@ -121,6 +123,7 @@ for how in "--jit" "--threads=2" "--threads=2 --jit"; do
     # shellcheck disable=SC2086
     w $how --image a="$elf" --image b="$elf" --max-time 600us --state-digest
     [ "$(digest)" = "$t" ] && [ -n "$t" ] && ok "a world, $how" || fail "a world, $how"
+    case $how in *threads*) want 124 "^stats: threads: workers=2 " "a world, $how: two threads" ;; esac
     # shellcheck disable=SC2086
     w $how --image a="$elf" --image b="$elf" --max-time 90us --save-snapshot "$tmp/w.snap"
     # shellcheck disable=SC2086
