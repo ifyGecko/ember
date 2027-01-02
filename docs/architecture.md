@@ -398,6 +398,7 @@ tools/            uam-run.c uam-link-hub.c (a link hub as a process) uam-mon.c (
                   gfx-view/ (uam-gfx-view: draws one with the host's OpenGL, where there is one)
                   xbench.sh (timing; --os, --float) jitbench.sh jitprof.py (native-code profiles,
                   docs/jit-perf.md) identity.sh (the identity gate: runs of two commits compared)
+                  tsan.sh (what runs on threads, under the thread sanitizer: docs/threads.md)
 examples/         external-board/ (an out-of-tree board project in the prescribed layout, built
                   with ember as its meson subproject)
 skills/           ember-dev-recon/ ember-dev-build/ ember-fuzz/ (agent skills: SKILL.md, scripts,
@@ -1141,7 +1142,7 @@ devices.
   result at every pause point bounded in world time (the determinism tester checks it).
   What the process shares (the log, the board registry, the raw terminal), what may be
   called from another thread or a signal handler, what a brick's author must not do, the
-  tester, the bench and how to run the threads tests under the thread sanitizer:
+  tester, the bench and the thread sanitizer over all that runs on threads (`tools/tsan.sh`):
   [`threads.md`](threads.md).
 - **Hosts**: nothing a guest sees depends on the machine ember runs on. The interpreter is
   plain C11. The JIT is one host-independent core (`src/exec/jit.c`: the runtime context and C

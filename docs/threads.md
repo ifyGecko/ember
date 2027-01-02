@@ -489,7 +489,7 @@ meson test -C build --suite threads-long
 
 a test a world (`tester-long-WORLD`: `dtester threaded 200 --long --draws --world WORLD`),
 200 seeds a world on every route, one run in eight restored, about a minute and a quarter in
-all. Run it, and the sanitizer recipe below, after any change to the runner, the queues,
+all. Run it, and `tools/tsan.sh` (below), after any change to the runner, the queues,
 the link node's or cross wire's ordering, or the run loop's idle.
 
 `tester-cycle-costs` (`dtester check --world cycle-costs`) pinned a defect as an expected
@@ -525,38 +525,45 @@ only under user-mode emulation on an x86-64 host.
 
 ## The thread sanitizer and the threaded runner
 
-```
-meson setup build-tsan -Db_sanitize=thread
-ninja -C build-tsan tests/test_threaded tests/dtester tests/test_xq \
-    tests/test_world_threaded tests/test_cross_wire_threaded tests/test_link_threaded \
-    tests/test_remote_threaded tests/test_world_snapshot_threaded \
-    tests/firmware/pairtest-a.elf tests/firmware/pairtest-b.elf \
-    tests/firmware-mips/pairtest-mips.elf
-I="--image-a build-tsan/tests/firmware/pairtest-a.elf \
-   --image-b build-tsan/tests/firmware/pairtest-b.elf \
-   --image-mips build-tsan/tests/firmware-mips/pairtest-mips.elf"
-build-tsan/tests/test_threaded
-build-tsan/tests/dtester check $I
-build-tsan/tests/dtester threaded 8 $I          # short mode, about a minute
-build-tsan/tests/dtester planted 16
-build-tsan/tests/dtester draws 4 $I
-build-tsan/tests/dtester threaded 40 --long --world relays $I   # long mode, a world at a time
-build-tsan/tests/test_xq
-build-tsan/tests/test_world_threaded   # and the other -threaded world tests
+`tools/tsan.sh` builds the tree with `-Db_sanitize=thread` and runs under the sanitizer
+everything of ember's that starts a thread:
+
+```sh
+tools/tsan.sh                     # build-tsan, each once: some ten minutes
+tools/tsan.sh --long              # before a push that touched the runner: over an hour
+tools/tsan.sh --only options      # one part: tests, tester or options
 ```
 
-`uam-run --threads` itself: `ninja -C build-tsan tests/uam-test-run
-tests/firmware/linktest.elf`, then the command of
-[uam-run --threads](#running-it-uam-run---threads) with `build-tsan` for `build` (and
-`--jit`, or without).
+| Part | What runs |
+|---|---|
+| `tests` | each test of the suite that starts threads: the runner's own, the world tests on threads and on perturbed schedules, turn cuts, bus timing, waits, the audio, video and input streams, the recorder's replays, the tester's short modes, and the scripts that give `uam-run` `--threads` (slots, I2C, SPI, media, video, records, link ports, two machines of joined harts) |
+| `tester` | every world of the tester's long mode, by the JIT and by the interpreter; its draws by both |
+| `options` | `uam-run --threads=2` on two machines that talk, by both, with each option that hooks into a run: traces to stderr and to a file, `--history`, `--log-pc`, `--on`, `--watch`, `--mmio-rule`, `--break`, consoles on one stdout, a snapshot, the JIT's files, a run ended by a stop |
 
-A clean run prints no `WARNING: ThreadSanitizer` line and exits 0 (a report makes the
-program exit 66). The sanitizer slows the tester by ten to forty times, the board worlds
-most (short mode about a minute; `pair`'s long mode, 40 seeds in about 80 s); give long mode
-a world and a few dozen seeds at a time. Run with the interpreter as well as the JIT where a
-test switches (the sanitizer does not see the loads and stores of JIT-emitted code). The
-asymmetric fence's pairs are seen by the sanitizer as relaxed atomics: it checks them for
-data races, not for the store-load order the fence gives.
+`--long` runs each test and option ten times, the tester 40 seeds a world, and the two tests
+that take ten minutes each (`record`, `bus_z80`). Any other directory can be named in place of
+`build-tsan`; a build without the sanitizer is refused. It exits 0 with no report and every run
+ended as it should, 1 otherwise, naming each program and its report's file. The reports are
+counted from files of their own, as a test that expects its program to fail, or keeps what it
+prints, would hide one.
+
+There is no suppressions file: nothing ember does on threads is reported. Keep it so. A
+report is a defect of the library or of the test, and where a race is meant it is written as
+an atomic.
+
+**What starts threads** was found by counting `pthread_create` over the whole default suite, not
+by name. A new test that starts threads is added to the script's list. Two things a count
+cannot tell: a world of machines that one thread group holds runs on one worker, whatever
+`--threads` says (`pair-test` is one group by its window; `-o join=none` makes it two), and a
+perturbation seed without `threads` may draw one worker. Check `stats: threads: workers=` or
+`uam_world_workers`.
+
+**What the sanitizer does not see.** The loads and stores of JIT-emitted code: hence the
+tester by the interpreter too. The asymmetric fence's pairs are relaxed atomics to it: it
+checks them for data races, not for the store-load order the fence gives. A race that no run
+took: it reports what a run's own order left unsynchronized, on schedules that differ from
+an uninstrumented run's (it slows the tester by ten to forty times). An order that is wrong and
+yet synchronized, as the planted race is: that is the tester's to find.
 
 ## The rule
 
@@ -614,6 +621,7 @@ may be written:
 | the snapshot id counter | `src/machine/snapshot.c` | atomic |
 | the last snapshot refusal (`uam_snapshot_error`) | `src/machine/snapshot.c` | one per thread |
 | the JIT's answer to `UAM_JIT_NOFLAGS` | `src/exec/jit.c` | read once, atomic |
+| whether the host has the asymmetric fence | `src/core/hostwait.c` | asked once, at the first threaded world sealed, atomic |
 | the runner program's own state | `src/runner/runner.c` | one `uam_run_main` per process, below |
 
 Nothing else under `src/`, `isa/`, `devices/`, `boards/`, `fuzz/` and `analysis/` is
@@ -680,18 +688,12 @@ with stderr captured, and worlds sealed and freed at once; then the board regist
 refusal and the raw terminal's second owner. The parts that run guest code run again under
 the JIT. `tests/unit/test_instruments.c` checks the origin provider per thread. As plain
 tests they check results; under the thread sanitizer they report any state the threads
-share:
+share. `tools/tsan.sh` ([above](#the-thread-sanitizer-and-the-threaded-runner)) runs them
+with the rest.
 
-```
-meson setup build-tsan -Db_sanitize=thread
-ninja -C build-tsan tests/test_threads tests/test_instruments
-build-tsan/tests/test_threads
-build-tsan/tests/test_instruments
-```
-
-Use a build directory of its own; it is only for these tests. gcc warns at each fence that
-the sanitizer does not model it, so `meson.build` turns that warning off in such a build
-(`-Wno-tsan`): the fuzz library's shared coverage region publishes its counters to another
+A sanitizer build has a directory of its own; it is only for these tests. gcc warns at each
+fence that the sanitizer does not model it, so `meson.build` turns that warning off in such a
+build (`-Wno-tsan`): the fuzz library's shared coverage region publishes its counters to another
 process with a release fence, and the asymmetric fence of the host wait has a full one.
 
 Under the JIT the sanitizer sees what the run loop, the helpers, the devices and the JIT

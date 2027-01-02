@@ -156,7 +156,8 @@ one: the toolchain prefixes of the test firmware (below), `buildtype`, `b_saniti
 length of `jitdiff-soak`), `-Dthroughput_ref=` (empty: the fuzz-throughput test only
 reports), `-Dlink_throughput_ref=` (the same for link-throughput). The whole suite runs in a
 `-Db_sanitize=address,undefined` build too (`meson test --timeout-multiplier 5`; the two
-throughput tests then only report); for `-Db_sanitize=thread` see `docs/threads.md`.
+throughput tests then only report); for `-Db_sanitize=thread` there is
+`tools/tsan.sh` (`docs/threads.md`).
 `-Dgfx_view=auto|enabled|disabled` says whether `uam-gfx-view` is built (it needs the EGL and
 OpenGL headers, and SDL2 for its window). The
 tests are registered one per check (`rv32-ref` self-test on the interpreter,
@@ -1319,7 +1320,8 @@ tools/uam-gfx-replay.c  uam-gfx-replay: draws a stream of 3D calls (docs/gfx.md)
 tools/gfx-view/    uam-gfx-view: draws one with the host's GPU (docs/gfx-view.md)
 tools/             also xbench.sh / jitbench.sh (timing),
                    jitprof.py (native-code profiles; docs/jit-perf.md), identity.sh
-                   (whether a change leaves what a guest sees on the reference boards as it was)
+                   (whether a change leaves what a guest sees on the reference boards as it was),
+                   tsan.sh (what runs on threads, under the thread sanitizer; docs/threads.md)
 meson.build        the build (meson_options.txt: its options; tests/meson.build: the tests;
                    cross/: cross files for other hosts)
 examples/          external-board: an out-of-tree board project in the prescribed layout

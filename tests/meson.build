@@ -788,7 +788,7 @@ test('threaded', executable('test_threaded', 'unit/test_threaded.c', dependencie
 
 # The world tests again on the threaded runner (tests/unit/threaded.h, REDESIGN 22.12, step
 # 9's T3): every world sealed without a runner of its own runs on the threaded runner, a
-# worker a thread group; and once more on perturbed schedules of a fixed seed. The same
+# worker a thread group; and once more on perturbed schedules of fixed seeds. The same
 # logs, digests and records as on the turn runner.
 foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot', 'line_restore']
   test(n + '-threaded', executable('test_' + n + '_threaded', 'unit/test_' + n + '.c',
