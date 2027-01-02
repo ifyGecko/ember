@@ -1293,6 +1293,20 @@ static void arena_sync(void *p, size_t n)
 
 /* ---- public interface -------------------------------------------------- */
 
+/* --jit-code's or --jit-opmap's file, named by the environment variable `var` (NULL: none). Every
+ * machine's JIT appends to the one file, on threads at once, and flushes at a block's end: with a
+ * buffer larger than any block's record each goes out in one write, and two machines' never mix.
+ * (setvbuf's own buffer keeps its usual size in glibc, so it is given one.) */
+#define DUMP_BUF (1u << 20)
+static FILE *dump_open(const char *var, char **buf)
+{
+    const char *path = getenv(var);
+    FILE *f = path && *path ? fopen(path, "a") : NULL;
+    if (f && (*buf = malloc(DUMP_BUF)))
+        setvbuf(f, *buf, _IOFBF, DUMP_BUF);
+    return f;
+}
+
 uam_jit *uam_jit_create(uam_exec *x)
 {
     /* UAM_JIT_ARENA=bytes sizes the code arena (at least ARENA_MIN): a small one is
@@ -1364,12 +1378,8 @@ uam_jit *uam_jit_create(uam_exec *x)
             fprintf(j->perf_map, "%llx %zx uam:code-store-stubs\n",
                     (unsigned long long)(uintptr_t)j->arena, j->arena_base);
     }
-    const char *om = getenv("UAM_JIT_OPMAP");
-    if (om && *om)
-        j->opmap = fopen(om, "a");
-    const char *co = getenv("UAM_JIT_CODE");
-    if (co && *co)
-        j->code_out = fopen(co, "a");
+    j->opmap = dump_open("UAM_JIT_OPMAP", &j->opmap_buf);
+    j->code_out = dump_open("UAM_JIT_CODE", &j->code_buf);
     return j;
 }
 
@@ -1473,6 +1483,8 @@ void uam_jit_destroy(uam_jit *j)
         fclose(j->opmap);
     if (j->code_out)
         fclose(j->code_out);
+    free(j->opmap_buf);
+    free(j->code_buf);
     free(j->relocs);
     free(j->marks);
     free(j->sites);

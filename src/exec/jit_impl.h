@@ -388,6 +388,8 @@ struct uam_jit {
         uint64_t  halves[4];
         unsigned long n_native, n_called;   /* V ops compiled each way (uam_jit_vops) */
     } v;
+    /* opmap's and code_out's stdio buffers (dump_open) */
+    char        *opmap_buf, *code_buf;
 };
 
 #define OFF(f)  ((int32_t)offsetof(uam_jit_ctx, f))

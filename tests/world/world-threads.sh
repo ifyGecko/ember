@@ -17,6 +17,7 @@
 #              turn runner's in their order, every line there (sorted), and from the first
 #              closing line on every line in place; -d, the digests and the saved snapshot
 #              the same; a snapshot of the turn runner's run loaded and run on threads
+#              --jit-code and --jit-opmap: the two machines' blocks whole in the one file
 #   input      --input FILE: a scripted input file into a's 8042 (-o a/kbd=1, kbdtest.elf
 #              polling it), waits by time and on a's console among its steps, beside b
 #              (linktest.elf, always running) on one bus with a: with --threads, five times on
@@ -207,6 +208,13 @@ expect l0 124
 frames l1 -d --state-digest --load-snapshot "$T/f0.snap" --max-time 1500us --threads
 expect l1 124
 same l0 l1 a b
+# what the two machines' JITs write to one file: every block's record whole
+frames jc --jit --jit-code "$T/jc" --jit-opmap "$T/jo" --max-time 3ms --threads=2
+expect jc 124
+if [ -s "$T/jc" ]; then   # (empty where the host has no JIT)
+    ! grep -q '.block ' "$T/jc" || fail "jit-code: two machines' blocks mixed"
+    ! grep -qv '^[BMR]' "$T/jo" || fail "jit-opmap: two machines' blocks mixed"
+fi
 
 # ---- input: a scripted input file on threads ---------------------------------------------
 cat >"$T/keys" <<'EOF'
