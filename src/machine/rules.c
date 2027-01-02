@@ -1765,7 +1765,7 @@ bool uam_wait_rules_stand(uam_wait_rules *rs, const uam_wait_pieces *at, size_t 
     size_t v = 0;
     for (uint32_t i = 0; i < rs->n; i++) {
         rule *r = rs->r[i];
-        const uam_wait_pieces *p = virt_access(r) && v < n_at ? &at[v] : NULL;
+        const uam_wait_pieces *p = at && virt_access(r) && v < n_at ? &at[v] : NULL;
         v += virt_access(r);
         bool ok = true;
         if (r->on_access) {

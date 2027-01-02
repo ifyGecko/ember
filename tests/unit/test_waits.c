@@ -504,6 +504,20 @@ static void test_scripts(void)
     }
 }
 
+/* A script with more than one `on` of a virtual range, begun and not restored. */
+static void test_ranges(void)
+{
+    where = "three ranges";
+    static const shape s = { "", G_RV, K_INSN, 1, false };
+    rig g;
+    if (!rig_make(&g, &s, &(with){ .script = "on write=0x200\npress a\non write=0x200,count=2\n"
+                                             "press a\non write=0x200,if value>30\npress a\n" }))
+        return;
+    run_to(g.m, END);
+    CHECK(g.p->n == 6 && uam_input_script_left(g.in) == 0, "%u events, want 6", g.p->n);
+    rig_free(&g);
+}
+
 /* Two harts: `on` takes any hart's arrivals, hart= one's, and the harts count together. */
 static void test_harts(void)
 {
@@ -964,6 +978,7 @@ int main(void)
     }
     uam_log_set_threshold(UAM_LOG_ERROR);   /* (a script closed with a wait left is no news here) */
     test_scripts();
+    test_ranges();
     test_harts();
     test_remapped();
     test_until();
