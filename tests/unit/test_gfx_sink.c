@@ -13,6 +13,7 @@
  */
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,7 +85,7 @@ typedef struct reader {
     size_t      stop;       /* after so many bytes: it closes, or with `hold` stays and reads no more */
     bool        slow, hold;
     int         late_ms;    /* it opens so late */
-    volatile bool leave;
+    atomic_bool leave;      /* set by the main thread while it waits */
     size_t      n;
     bool        same;
 } reader;

@@ -85,7 +85,9 @@
 
 #include "../boards/card.h"
 
-static int n_checks, n_failed;
+/* atomic: a handler of calls (caller_serve) checks on its machine's thread, two at once in a
+ * replay on threads */
+static atomic_int n_checks, n_failed;
 static const char *where = "";
 
 #define CHECK(cond, ...) do {                                              \
