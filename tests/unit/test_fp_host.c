@@ -120,7 +120,13 @@ static uint64_t h_host_float(void *env, uint64_t a, uint64_t b, uint64_t c, uam_
     helper_mxcsr();
     volatile double x = (double)(int64_t)a * 1.1, y = (double)b / 3.0;
     volatile float z = (float)(x * y);
-    return (uint64_t)(int64_t)(x + y) ^ (uint64_t)(int64_t)z;
+    const double sum = x + y;
+    const float half = z;
+    uint64_t r = 0;   /* their bits: most are beyond what an integer holds */
+    memcpy(&r, &half, sizeof(half));
+    uint64_t t;
+    memcpy(&t, &sum, sizeof(t));
+    return r ^ t;
 }
 /* A helper that faults: the block exits through it. */
 static uint64_t h_fault(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
