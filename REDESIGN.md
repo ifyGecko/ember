@@ -14636,9 +14636,6 @@ Two on 2027-01-01, on what the stages of 13 and 25 had left (26.16). The owner k
   - An access made in two parts (16 bytes of SSE, `CMPXCHG8B`) across the lower half's end may have written the first when the
     second faults, as with a page fault there. *(read)*
   - The EXT bit of an error code is 0, as for every fault of a delivery. *(read)*
-- clang refuses three lines written before this step, which gcc takes: one in
-  `tests/firmware-spu/spuasm.c` (a variable it cannot see set) and two in `tools/gfx-view/render.c`
-  (arithmetic on a null pointer). *(seen)*
 - No draw of the tester of worlds has a script in it. Scripts with waits on threads are held to the turn runner by
   one fixed world of two machines in `test_waits`. *(seen)*
 
@@ -15484,3 +15481,59 @@ A subsection a stage.
      arrives. Any join ends the turns. It is the turn runner's, not a matter of threads, and kin to 26.15's second item. Left for the owner:
      a bound on such a turn would cure it, and would cost an unjoined world turns it does not need. *(seen)*
    - The sanitizer samples, as the tester does; it ran on x86-64 only, and 22.17's two orders stay out of its sight. *(read)*
+
+### 27.2 A second compiler
+
+(2027-01-02, ABI 116 unchanged, as are the snapshot, record log and fuzz formats. clang 19.1.7 beside gcc, x86-64.)
+
+1. *Why.* The gates had all run on gcc's build. Stages before this one built parts with clang and compared nothing.
+2. *The build.* Warnings as errors, no warning switched off for clang. Three lines were refused, those 26.15 had: a variable clang cannot
+   see set (`spuasm.c`) and two buffer offsets made by arithmetic on a null pointer (`gfx-view/render.c`). `36c4580`.
+   Read beside it: what the JIT takes for granted of the C it calls. Every bridge, core entry and V function takes and gives
+   32 bits or more, so nothing rests on who extends a narrow argument, where the two compilers differ. The hot group is together in clang's
+   executable too. The interpreter's layout attribute is gcc's alone, as it was.
+3. *The suite on clang's build:* 1335 passed and the one expected failure, as gcc's. The first run had `fuzz-throughput` over its
+   bound (trim 1.58 times the recorded cost, 1.5 allowed); five runs of it by each build in turn gave the two the same cost, within the
+   bound (10438 to 11354 instructions a run by gcc's, 10877 to 11195 by clang's), and it passed in the last whole run. Put down to the load of the
+   host, which is not proved.
+4. *The order of arguments.* C leaves it to the compiler: gcc goes from the last, clang from the first. The sources were searched by their
+   syntax trees for calls and operators whose operands both have effects, or where one reads what another writes. Four places mattered:
+   - *The 6502's pointer and vector* without bus timing (`JMP (abs)`, `JMP (abs,X)`, `BRK`) were read high byte first by gcc's build and low
+     byte first by clang's. A device under the pointer can tell. The processor and the bus-timed form read the low byte first, and so
+     does every build now; `test_m6502` holds it. `9101676`, with the Z80's IM 2 vector, which both compilers had right by luck.
+   - *The binary64 quotient* read its remainder in the expression that had it written; both compilers called first. `a712070`.
+5. *What stays in the compiler's order.* Some 980 calls in the lifters have two arguments that emit IR: reads of registers and
+   arithmetic, no two accesses to memory. So the IR, and the code the JIT emits, come in another order: 10 of 136 runs have the
+   same code by both. That this is the whole difference was tried: with those calls rewritten by a script, in a copy, to take their
+   arguments from the last, clang's build emits gcc's code in all 136 runs, byte for byte.
+   **For the owner:** left as it is. Making the code the same as well means a local variable for an argument at some 980 places; it would buy
+   a comparison of code across compilers and no result. `docs/architecture.md` ("Compilers") has the rule for a lifter.
+6. *Results* are the same. `identity.sh builds` (new) compares two builds of one commit: console, hart state and digest of the table's 222 runs
+   (444 files), and a snapshot and a record log of each run's first 50000 instructions (888 files), all identical. Compare logs and coverage of
+   six inputs on seven boards, by hand: identical.
+7. *clang's sanitizers, address and undefined behaviour:* the whole suite as a sanitizer build has it, 1332 tests (the four `guide-` tests, which
+   compile the documents' examples, are not in one): 1331 passed, one expected failure, no report. That is the run after
+   the fixes. The run before them had one failure and reports from four lines, which were:
+   - *A crash.* An input script with two `on` steps on virtual ranges died when it began: with no restored place the list of
+     pieces is NULL and its length is not 0, so the first range got `&NULL[0]` (the report) and the second the address 16,
+     read through. gcc's build crashed as well; no test had such a script. `d2af099`, and `test_waits` has one.
+   - The JIT took the address of an entry in a list that was not there (NULL plus 0; never read). `11b7de3`.
+   - `test_fp_host` converted numbers to integers that do not hold them. `c335088`.
+   - `no-host-float` (the failure) took a segment prefix in the padding of sanitized code for an x87 instruction. `31233ae`.
+8. *clang's thread sanitizer* (`CC=clang tools/tsan.sh`, which needed no change): 38 of 38 tests, 76 runs of the tester and of `uam-run`, no report. The short form, not `--long`.
+9. *Speed,* as information, processor time, in turn: clang's build against gcc's, medians of pairs on a host that others were loading:
+   `os-x86` under the JIT 0.99 (quartiles 0.96 to 1.12, a run of 0.1 s), `os-x86-h4` under the JIT 1.15 (1.12 to 1.18; 1.15 in an earlier
+   round as well), `os-x86` interpreted 1.05, the rv32 kernels 1.00 under the JIT and 1.10 interpreted. Above 1 clang's is slower. There is no rv32
+   image of the small OS, so its kernels stand in. Why `h4` differs was not looked into.
+10. *The script.* `tools/clang.sh`: the build and the suite; `--sanitize`; `--against BUILD` for 6.
+11. *Gates on gcc's build.* The suite 1335 and the one expected failure; `kept` 54, `places` 24, `cut` 1041 and `world` 27, each three times over;
+    `test_record 1000`, 22038375 checks, none failed. Against `eb98f46`: `identity.sh base` identical (444 files). `identity.sh code` differs in
+    seven runs, all of the 6502, and in no other: `6502-calls`, `6502-calls-cycle`, `6502-selftest-nmos`, `-65c02` and `-cycles-nmos`, `-cycles-2a03`,
+    `-cycles-65c02`. It is 4's change, two loads in the other order; the blocks that differ in the self tests have a `JMP (abs)`, a `JMP (abs,X)` or a
+    `BRK` in them.
+12. *Open.*
+    - 5's question, the owner's.
+    - The order of `BRK`'s vector reads has no test with a device under it; `JMP`'s has. *(read)*
+    - Only x86-64 was run with clang. The AArch64 generator was neither built nor run by it here. *(read)*
+    - A new lifter line can bring 4's defect back, and no gate looks for it but `identity.sh builds`, which sees it only where a run of the table
+      does. The search by syntax tree was a script of this stage and is not kept. *(read)*

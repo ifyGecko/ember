@@ -691,7 +691,8 @@ tests they check results; under the thread sanitizer they report any state the t
 share. `tools/tsan.sh` ([above](#the-thread-sanitizer-and-the-threaded-runner)) runs them
 with the rest.
 
-A sanitizer build has a directory of its own; it is only for these tests. gcc warns at each
+A sanitizer build has a directory of its own; it is only for these tests. `CC=clang` before
+`tools/tsan.sh`, with a new directory, makes it with clang's sanitizer. gcc warns at each
 fence that the sanitizer does not model it, so `meson.build` turns that warning off in such a
 build (`-Wno-tsan`): the fuzz library's shared coverage region publishes its counters to another
 process with a release fence, and the asymmetric fence of the host wait has a full one.

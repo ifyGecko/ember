@@ -40,6 +40,9 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 - **Host input starves in a world whose machines nothing joins:** a machine that is always busy
   has a turn without end there, and the console or network port of one that waits is never asked
   for input. Any join ends the turns (`REDESIGN.md` 27.1). *(seen)*
+- **The JIT's code is not the same from two compilers,** though every result is: some 980 calls in
+  the lifters have two arguments that emit IR, and C leaves their order to the compiler
+  (`REDESIGN.md` 27.2). Left for the owner: locals at each of them would make it the same. *(seen)*
 - **`fres`/`frsqrte` flags and the invalid flag of ∞×0 with a NaN addend** were fixed from
   memory of the architecture text, not from a hardware trace: confirm against one. *(not
   re-checked)*
