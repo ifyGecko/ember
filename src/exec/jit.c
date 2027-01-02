@@ -544,8 +544,10 @@ void jit_stub_add(uam_jit *j, const uam_block *blk, size_t pos, uint64_t pc, uin
  * twice, the second time in reverse (a temp may repeat), restores the allocation. */
 void jit_stub_regs(uam_jit *j, uint32_t k, bool enter)
 {
-    jit_snap *sn = &j->snaps[j->stubs[k].snap];
     const uint32_t n = j->stubs[k].n_snap;
+    if (!n)
+        return;   /* (and j->snaps may not be there yet) */
+    jit_snap *sn = &j->snaps[j->stubs[k].snap];
     for (uint32_t c = 0; c < n; c++) {
         const uint32_t e = enter ? c : n - 1 - c;
         const int8_t r = j->reg_of[sn[e].t];
