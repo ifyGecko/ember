@@ -34,13 +34,26 @@
 #   identity.sh code-record RBUILD DIR [BUILD]   the same with the runners built in RBUILD,
 #                                           results into DIR (compare two with `compare`)
 #
+# One commit, two builds (another compiler, other flags: tools/clang.sh): no result may
+# depend on what compiled the sources.
+#
+#   identity.sh builds RBUILD [BUILD]       the table as above by the runners built in
+#                                           RBUILD and by BUILD's, over BUILD's images; and
+#                                           each row's first instructions with
+#                                           --save-snapshot and --record, the files equal
+#                                           byte for byte. Exit 0: identical. The emitted
+#                                           code is compared as well and only reported: a
+#                                           lifter's call with two arguments that emit IR
+#                                           emits them in its compiler's order (REDESIGN
+#                                           27.2), which changes no result.
+#
 # REF must hold --state-digest (any commit from the one that added this script on), and
 # for `code` --jit-code (any commit from the one that added `code` on).
 # What the gate does not see: speed (tools/xbench.sh, the fuzz-throughput suite); boards and
 # options no row uses; the fuzz harness, monitor, gdb stub and links (their own suites).
 set -eu
 
-usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,53p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -ge 1 ] || usage
 cmd=$1
 shift
@@ -205,6 +218,47 @@ build_ref() {
     cut -f1 "$3/tests/identity.list" >"$work/rows.head"
 }
 
+# files_record RBUILD DIR BUILD: every row's first instructions, by both backends, with a
+# snapshot at the stop (NAME.BACKEND.snap) and the run's record log (NAME.BACKEND.log): what
+# the runners write, padding and all. Run in DIR, so that no line names it.
+files_record() {
+    rbuild=$(cd "$1" && pwd) ibuild=$(cd "$3" && pwd)
+    rm -rf "$2"
+    mkdir -p "$2"
+    jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+    n=0
+    while IFS= read -r row; do
+        for backend in interp jit; do
+            (
+                cd "$2"
+                set -f
+                IFS=$tab
+                # shellcheck disable=SC2086
+                set -- $row
+                out=$1.$backend run="$rbuild${2#"$ibuild"}" board=$3 image=$4
+                shift 4
+                jit=""
+                [ "$backend" = jit ] && jit=--jit
+                rc=0
+                # shellcheck disable=SC2086
+                "$run" -b "$board" $jit "$@" -n 50000 --save-snapshot "$out.snap" \
+                    --record "$out.log" "$image" </dev/null >"$out.out" 2>"$out.err" || rc=$?
+                echo "exit $rc" >>"$out.err"
+                # no snapshot: the two sides would agree on nothing
+                [ -s "$out.snap" ] && [ -s "$out.log" ] || echo "$out" >>missing
+            ) &
+            n=$((n + 1))
+            [ $((n % jobs)) -ne 0 ] || wait
+        done
+    done <"$ibuild/tests/identity.list"
+    wait
+    if [ -f "$2/missing" ]; then
+        echo "identity: no snapshot or no log from:" $(sort "$2/missing")
+        rm -f "$2/missing"
+    fi
+    echo "identity: $n runs' snapshots and logs recorded in $2"
+}
+
 # row_of FILE: the row a recorded file is of (NAME.interp.out, NAME.jit.err, NAME.code, ...).
 row_of() {
     f=${1##*/}
@@ -310,6 +364,29 @@ code)
     code_record "$work/build" "$work/base" "$build"
     code_record "$build" "$work/head" "$build"
     compare "$work/base" "$work/head" "$work/rows.ref" "$work/rows.head"
+    ;;
+builds)
+    [ $# -ge 1 ] || usage
+    build=${2:-build}
+    work="$(cd "$build" && pwd)/identity-builds"
+    rm -rf "$work"
+    mkdir -p "$work"
+    bad=0
+    for what in record files_record; do
+        "$what" "$1" "$work/$what.other" "$build"
+        "$what" "$build" "$work/$what.build" "$build"
+        compare "$work/$what.other" "$work/$what.build" || bad=1
+    done
+    code_record "$1" "$work/code.other" "$build"
+    code_record "$build" "$work/code.build" "$build"
+    same=0 all=0
+    for f in "$work"/code.build/*.code; do
+        all=$((all + 1))
+        ! cmp -s "$f" "$work/code.other/${f##*/}" || same=$((same + 1))
+    done
+    echo "identity: the emitted code of $same of $all runs is the same (reported only)"
+    [ $bad -eq 0 ] || exit 1
+    rm -rf "$work"
     ;;
 *) usage ;;
 esac

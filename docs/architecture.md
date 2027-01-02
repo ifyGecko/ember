@@ -399,6 +399,7 @@ tools/            uam-run.c uam-link-hub.c (a link hub as a process) uam-mon.c (
                   xbench.sh (timing; --os, --float) jitbench.sh jitprof.py (native-code profiles,
                   docs/jit-perf.md) identity.sh (the identity gate: runs of two commits compared)
                   tsan.sh (what runs on threads, under the thread sanitizer: docs/threads.md)
+                  clang.sh (the second compiler: build, suite, sanitizers, results compared)
 examples/         external-board/ (an out-of-tree board project in the prescribed layout, built
                   with ember as its meson subproject)
 skills/           ember-dev-recon/ ember-dev-build/ ember-fuzz/ (agent skills: SKILL.md, scripts,
@@ -1166,6 +1167,14 @@ devices.
   the core, never reading or writing the host's MXCSR (REDESIGN 20.4; held by
   `test_fp_host`; `UAM_JIT_FNATIVE=0` turns it off). The AArch64 JIT calls the core for
   every F op.
+- **Compilers**: gcc and clang build the tree without a warning and pass the whole suite
+  (`tools/clang.sh`), and nothing a guest, a snapshot, a record log or a digest shows depends
+  on which. The code the JIT emits may be in another order: C leaves the order of a call's
+  arguments to the compiler (gcc goes from the last, clang from the first), and a lifter's
+  `add(L, get(L, a), get(L, b))` emits its two reads in that order. Keep to reads of
+  registers, constants and arithmetic there. Two accesses to memory, two helpers, or one of
+  them and a write of what the other reads go into locals first, in the order the guest's
+  processor has (REDESIGN 27.2).
 - **JIT block chaining** (`src/exec/jit.h`): a compiled block whose EXIT leads to another compiled
   block jumps straight into it instead of returning to the run loop, for as long as the run loop
   would have nothing to do in between: no exit request, deadline not reached, links current.

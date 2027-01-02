@@ -158,6 +158,11 @@ reports), `-Dlink_throughput_ref=` (the same for link-throughput). The whole sui
 `-Db_sanitize=address,undefined` build too (`meson test --timeout-multiplier 5`; the two
 throughput tests then only report); for `-Db_sanitize=thread` there is
 `tools/tsan.sh` (`docs/threads.md`).
+`tools/clang.sh` does the same with the second compiler, in a build directory of its own:
+the tree without a warning and the whole suite (`tools/clang.sh`), the suite under the
+address and undefined-behaviour sanitizers (`--sanitize`), and with `--against build` the
+results, snapshots and record logs of the two builds compared. Run it after a change to the
+build, to shared headers or to anything that leans on what a compiler does.
 `-Dgfx_view=auto|enabled|disabled` says whether `uam-gfx-view` is built (it needs the EGL and
 OpenGL headers, and SDL2 for its window). The
 tests are registered one per check (`rv32-ref` self-test on the interpreter,
@@ -1321,7 +1326,9 @@ tools/gfx-view/    uam-gfx-view: draws one with the host's GPU (docs/gfx-view.md
 tools/             also xbench.sh / jitbench.sh (timing),
                    jitprof.py (native-code profiles; docs/jit-perf.md), identity.sh
                    (whether a change leaves what a guest sees on the reference boards as it was),
-                   tsan.sh (what runs on threads, under the thread sanitizer; docs/threads.md)
+                   tsan.sh (what runs on threads, under the thread sanitizer; docs/threads.md),
+                   clang.sh (the whole suite on a build by clang, its sanitizers, and that
+                   build's results against another's)
 meson.build        the build (meson_options.txt: its options; tests/meson.build: the tests;
                    cross/: cross files for other hosts)
 examples/          external-board: an out-of-tree board project in the prescribed layout
