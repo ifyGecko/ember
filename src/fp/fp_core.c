@@ -781,7 +781,8 @@ UAM_FPI_INLINE bool div_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t 
     }
     const uint64_t A = uam_fpi_msig(f, x) << 11, B = uam_fpi_msig(f, y) << 11;
     uint64_t rem;
-    const uint64_t q = uam_fpi_div128(A >> 1, A << 63, B, &rem) | (rem != 0);
+    uint64_t q = uam_fpi_div128(A >> 1, A << 63, B, &rem);
+    q |= rem != 0;
     const unsigned n = (unsigned)(q >> 63) ^ 1u;
     return uam_fpi_round_short(c, f, neg, e - (int32_t)n, q << n, out);
 }
