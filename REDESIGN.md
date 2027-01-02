@@ -8,7 +8,7 @@ section 17; kept caches, several translations per pc and the refill path, sectio
 cycle clock, section 19; the F profile, section 20 (the V profile, deferred there, was built
 since: 20.18); boards of several machines, section 21; and the threaded runner, section 22.
 Since then steps 10 and 11 (2026-12-26, 2026-12-29; sections 23 and 25) and step 16 (2026-12-31, ABI 115,
-section 26) are done too. Sections 4.5 to 4.10
+section 26) are done too; section 27 is the hardening pass after them. Sections 4.5 to 4.10
 describe the model as it landed, sections 16 to 22 the contracts, libraries, caches,
 clocks, the F profile, worlds of several machines and the threaded runner as they landed
 (16.12, 17.23, 18.7, 19.17, 20.13, 21.12 and 22.13 say how).
@@ -9131,7 +9131,8 @@ among them, each compared with the turn runner at common pause points.
   `tester-cycle-costs` was an expected failure until 22.17's fix.
 - **The thread sanitizer.** `test_threaded`, the tester's modes, `test_xq`, the world tests'
   threaded builds and `uam-run --threads` over the pair boards ran with no report in a
-  sanitizer build (`docs/threads.md` has the recipe). The sanitizer does not see the loads
+  sanitizer build (`docs/threads.md`; since 27.1 a script, over
+  all that runs on threads). The sanitizer does not see the loads
   and stores of emitted code, and models the asymmetric fence's pairs as relaxed atomics
   (it checks them for races, not for the store-load order); the digests see the first.
 - **What it found.** Two defects of the runner and one of the run loop, each fixed with a
@@ -9654,7 +9655,7 @@ and the tests refer to. Gone through again on 2026-12-27; *(not re-checked)* as 
   worlds' long mode, `world-threads` and `world-run` only under user-mode emulation on an
   x86-64 host, which keeps x86-64's stronger ordering. The protocol uses only release,
   acquire and sequentially consistent operations and the fences as written, but its weaker
-  orders have never met real AArch64 hardware: run `threads-long` and the sanitizer recipe
+  orders have never met real AArch64 hardware: run `threads-long` and `tools/tsan.sh`
   there when a host is at hand.
 
 **Refused on threads** (each runs on the turn runner with the same result; drop
@@ -14995,7 +14996,7 @@ unchanged).
    `tester-reference` forty times, twelve at once: 1160; `spu` 220 in five rounds, `world` 45 in five, `threads-long` 24;
    every row `0ba0d6c` has identical in results and in code, `arm-viewtest` and `mips-viewtest` the new ones; the skills'
    tests 217. The stage's rows and `views` under the address and undefined-behaviour sanitizers; not under the thread
-   sanitizer. Fifteen faults planted one at a time (a privilege not applied or not put back, ERL counted, an answer
+   sanitizer then (since: 27.1). Fifteen faults planted one at a time (a privilege not applied or not put back, ERL counted, an answer
    too long, the software TLB asked, the miss's code lost, the check at sealing gone, and others) were each caught by
    `test_dma_view`.
 9. *The cost.* Load 0.5, medians of 41, ns; `test_dma_view bench`. A transfer of 128 bytes with the need open takes
@@ -15416,3 +15417,70 @@ formats): 26.13, 13.
    `ff43bf2` has identical in results (444 files). In code 123 of 136 are identical; the 13 others are of x86, and every block
    that differs has the test of 3 in it (0.2 to 1.5 % more bytes). The two tests, `test_x86` and `test_jitdiff` under the address
    and undefined-behaviour sanitizers.
+
+---
+
+## 27. Hardening pass
+
+Steps 1 to 11 and 16 are built. This pass adds nothing a board can place: it runs what is there under checks
+it has not met, mends what they find, and leaves each check as a command that can be run again.
+A subsection a stage.
+
+### 27.1 The thread sanitizer over all that runs on threads
+
+(2027-01-01, ABI 116 unchanged, as are the snapshot, record log and fuzz formats.)
+
+1. *Why.* The sanitizer's recipe was of step 9. What came since and runs on the threaded runner had met it in parts, a
+   stage's own tests at a time: the recorder's replays, passive timers and turn cuts, bus timing, slots, I2C, SPI and media,
+   the link node's record, waits in a script, a restore's muted lines, `views`. Nobody had run all of it at once.
+2. *The recipe as it stood,* at `bf11e40`: no report.
+3. *What starts threads* was counted and not looked up: the whole default suite with `pthread_create` counted, a line a call.
+   30 tests started threads of ember's, 40 do after item 4, and `tools/tsan.sh` lists them; the others that do run a program
+   that is not ember's (a disassembler, a debugger) or the host's graphics driver. The libraries' writable static objects were listed from the symbol
+   tables: each is in `docs/threads.md`'s table, where one was missing (the host's fence, asked once; it is atomic).
+4. *What the count showed first: tests that said threads and ran on one.*
+   - `link-`, `remote-`, `world_snapshot-` and `line_restore-threaded-seeded` never started a thread, and `world-` and `cross_wire-`
+     did for some worlds only: a seed without `threads` draws the workers too, every world took the same
+     seed, and that one draws one worker for two thread groups. Now each world has a seed of its own and three in
+     four run on as many workers as they have groups; a program none of whose worlds ran on two fails, as the tests that are
+     not seeded did already. `4f9a1d4`.
+   - `slot-run`, `i2c-run`, `spi-run`, `disk-run`, `video-run` and `record-run` gave `--threads=2` to `pair-test`, whose window
+     makes its two machines one thread group: the turn runner's code on one thread. They leave the joins out now (`-o join=none`;
+     `record-run` keeps its old rows and adds one with a bus) and check that two workers ran. `139f7db`.
+   So the I2C and SPI buses had been on two threads in no test, slots and drives only in the recorder's replays and the tester's
+   `slots` world, and a restore's muted lines on no perturbed schedule of two. All of them passed there at once.
+5. *Reports.* Two, both of a test, neither of the library. `test_record` counted its checks in a plain `int`, and a handler of
+   calls checks on its machine's thread, two at once in a replay on threads (109 reports in one run; a count could
+   come out short, a failure hardly go missing). `test_gfx_sink` told a reader's thread to leave by a `volatile` flag. Both are
+   atomics (`fc8f811`). Nothing was benign, and there is no suppressions file. No test was added for them: the sanitizer is the
+   test, as neither shows in a result.
+6. *Found beside them,* not by the sanitizer: `--jit-code` and `--jit-opmap` on two threads. Every machine's JIT appends to the one
+   file through a stream of its own, in pieces of 4 KiB, and two machines' blocks came out mixed (6 of 50 in one run). Each block is
+   one write now. On one thread, and for a board of one machine, the files are what they were. `world-threads` checks it;
+   it is a matter of timing (the check failed in 2 of 5 runs without the fix; 30 passed with it). `061f889`.
+7. *The script.* `tools/tsan.sh` sets up the build, runs the 40 tests, the tester's worlds by the JIT and by the interpreter (the
+   sanitizer does not see what emitted code loads and stores), and `uam-run --threads` with each option that hooks into a run.
+   That it sees a race was tried in a copy of the tree: with the crossing queue's release store made relaxed, `test_xq`, the
+   tester and `test_line_restore_threaded` each report one.
+8. *The two failures on record that nobody had explained.* No race explains either. The `tester-draws` mismatch of 2026-12-21 has
+   been explained since (22.17, "A run ended with a machine short of its bound"): an order that was wrong with every access
+   atomic, which the sanitizer cannot see. The other is one failed test in one run of the whole suite on 2026-12-20, at the end of
+   step 8, its name not kept (21.17 does not list it). The threaded runner came after that; the tests that started threads then, `threads` and
+   `instruments`, are among the 40 and report nothing. It stays unexplained.
+9. *What ran.* `tools/tsan.sh --long`, 72 minutes on 12 processors, eight at once, no report and no failure:
+
+   | What | Runs |
+   |---|---|
+   | 38 tests, ten times each | 380 |
+   | `record`, `bus_z80`, twice each | 4 |
+   | the tester's 24 worlds, 40 seeds each, by the JIT and by the interpreter | 48 |
+   | the tester's draws of 32 seeds, by both | 2 |
+   | `uam-run --threads=2` with 13 sets of options, by both, ten times | 260 |
+10. *Gates.* `meson test` 1335 and the one expected failure (no test more); three rounds of `world` 27, `kept` 54, `places` 24, `cut` 1041
+   and `threads-long` 72; `test_record 1000`; every row `bf11e40` has identical in results (444 files) and in code (272).
+11. *Open.*
+   - In a world whose machines nothing joins, a machine that is always busy has a turn without end, and the host input of one
+     that waits is never asked for: with `pair-test -o join=none`, one console echoing and the other machine busy, nothing typed
+     arrives. Any join ends the turns. It is the turn runner's, not a matter of threads, and kin to 26.15's second item. Left for the owner:
+     a bound on such a turn would cure it, and would cost an unjoined world turns it does not need. *(seen)*
+   - The sanitizer samples, as the tester does; it ran on x86-64 only, and 22.17's two orders stay out of its sight. *(read)*

@@ -37,6 +37,9 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 
 ## Defects met on the way, not fixed
 
+- **Host input starves in a world whose machines nothing joins:** a machine that is always busy
+  has a turn without end there, and the console or network port of one that waits is never asked
+  for input. Any join ends the turns (`REDESIGN.md` 27.1). *(seen)*
 - **`fres`/`frsqrte` flags and the invalid flag of ∞×0 with a NaN addend** were fixed from
   memory of the architecture text, not from a hardware trace: confirm against one. *(not
   re-checked)*
