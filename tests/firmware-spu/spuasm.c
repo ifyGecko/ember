@@ -228,7 +228,7 @@ static int reg(void)
     need('$');
     if (!strncmp(p, "lr", 2)) { p += 2; return 0; }
     if (!strncmp(p, "sp", 2)) { p += 2; return 1; }
-    char *end;
+    char *end = NULL;
     const long n = isdigit((unsigned char)*p) ? strtol(p, &end, 10) : -1;
     if (n < 0 || n > 127)
         fail("a register expected at '$%s'", p);

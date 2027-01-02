@@ -715,7 +715,7 @@ static bool bind_vertices(gv_render *r, const uam_gfx_state *s, const uam_gfx_dr
             if (!own)
                 gl.BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(b->count * stride), d->inputs, GL_STREAM_DRAW);
             own = true;
-            gl.VertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, (GLsizei)stride, (const char *)0 + i * 16u);
+            gl.VertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, (GLsizei)stride, (const void *)(uintptr_t)(i * 16u));
             gl.EnableVertexAttribArray(i);
             continue;
         } else if (d->fixed) {
@@ -1189,7 +1189,7 @@ static void draw(gv_render *r, const uam_gfx_state *s, const uam_gfx_program *vp
     gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, list->buf);
     for (uint32_t i = 0; i < ntri; i += each) {
         const uint32_t n = ntri - i < each ? ntri - i : each;
-        gl.DrawElements(GL_TRIANGLES, (GLsizei)(n * 3), GL_UNSIGNED_INT, (const char *)0 + i * (size_t)12);
+        gl.DrawElements(GL_TRIANGLES, (GLsizei)(n * 3), GL_UNSIGNED_INT, (const void *)(i * (uintptr_t)12));
         if (heavy) {
             gl.Finish();
             if (now() - start > r->limits.draw_seconds && n < ntri - i) {
