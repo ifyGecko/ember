@@ -14576,6 +14576,20 @@ Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner too
 25. **An x86 address that is not canonical.** *Taken:* reproduced, then fixed, in a stage of its own. Done (26.16, *An
     x86 address that is not canonical*).
 
+Two on 2027-01-01, on what the stages of 13 and 25 had left (26.16). The owner kept both as the code is:
+
+26. **An indirect `JMP` or `CALL` and a `RET` to an x86 address that is not canonical** (*An x86 address that is not
+    canonical*, 3 and 9). *Taken:* kept. The branch tests its target (`check_ind`) and the fault is its own, before it
+    pushes or pops, as the manuals say. The cost is accepted: about a host cycle each, 0.8 % of the kernels' time
+    under the JIT, 8 % of a loop of nothing else.
+    - Not taken: the fault at the target, by the fetch there. It costs nothing and is not what the manuals say.
+27. **A steal due by the cycle a waiting hart is woken at** (*A steal inside the entry that wakes a hart*, 3).
+    *Taken:* kept. It is taken behind the interrupt's entry, whose accesses stay where they were; a hart that ran takes
+    one due at that boundary before the entry, whose accesses move. A Z80, every access waiting two T-states, a steal
+    of 2 due at the interrupt's boundary: the pushes 2 and 4 T-states behind it where it ran, at it and 2 behind it
+    where HALT was woken. The handler starts at the same time either way.
+    - Not taken: the steal first there too.
+
 **Settled without a ruling,** by the priorities:
 
 - An answered call is no exception: no count, no history line, no observer.
@@ -14608,12 +14622,6 @@ Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner too
   would have stopped earlier has its turn: a timeout, not `crash-peer`, unless the iteration's time
   is bounded too. *(seen)* S5 left it: it is about which machine has a turn, not about whose a verdict is.
 - Why the plain guest loop measures 1.0 to 1.7 % faster after S0 is not known (26.16, 6).
-- A steal due by the cycle an interrupt wakes a waiting hart at is taken behind the entry, its accesses
-  where they were; a hart that ran takes one due at that boundary before the entry, whose accesses move.
-  A Z80, every access waiting two T-states, a steal of 2 due at the interrupt's boundary: the pushes 2 and 4 T-states
-  behind it where it ran, at it and 2 behind it where HALT was woken; the handler starts alike. Older, alike on every
-  executor and however the run is cut; left as it was (26.16, *A steal inside the entry that wakes a hart*, 3). *(seen)*
-  The owner's to decide: leave it, or take it first there too.
 - A restore drives no line (26.16, *A restore drives no line*), but for what reaches a receiver by another way than a
   published output: a signal a board connects by hand (`uam_signal_connect`) and does not publish, a sink or a port's
   function a restore calls itself. Nothing in the library has the first; a device and a hart call a port, each telling a
@@ -14623,10 +14631,6 @@ Seventeen on 2026-12-31, on what S0 to S9 had left (26.15, 26.16). The owner too
   lives in pages of 1 KiB pays for that; none was at hand to measure. *(read)*
 - What an x86 hart still does otherwise about an address that is not canonical (26.16, *An x86 address that is not
   canonical*):
-  - An indirect `JMP` or `CALL` and a `RET` of 64-bit code test their target, about a host cycle each: 0.8 % of the kernels'
-    time, 8 % of a loop of nothing else. The fault is the branch's, before it pushes or pops, so it does not fall out of the
-    fetch behind it. The owner's to decide: kept so, or the fault taken at the target, which costs nothing and is not
-    what the manuals say. *(tested)*
   - `SYSRET` raises it at CPL 0, as Intel's manual has it; AMD's has it behind the change of level. *(read)*
   - An access made in two parts (16 bytes of SSE, `CMPXCHG8B`) across the lower half's end may have written the first when the
     second faults, as with a page fault there. *(read)*
@@ -15308,7 +15312,7 @@ formats): 26.13, 13.
    whole, and taken as on a hart that ran: on a bus-timed hart from the handler's first access on, on one without bus timing at
    the boundary behind the entry. The read above is at 22. One due before the wake is cut to what was left at the wake: due at
    9, a T-state, the read at 21. It is cut before the interrupt's hooks are called, as one may stop the run behind the entry.
-3. *Left as it was:* one due by the wake is taken behind the entry, not before it (26.15).
+3. *Left as it was:* one due by the wake is taken behind the entry, not before it (kept: 26.13, 27).
 4. *Which harts.* Every one on a cycle clock whose entry takes time, bus-timed or not. Of the bus-timed ISAs the Z80 waits in HALT
    and the 65C02 in WAI; a WAI woken by a masked line makes no entry and was right. A hart on the instruction clock has no
    steals, and its run loop is the code it was.
@@ -15398,7 +15402,8 @@ formats): 26.13, 13.
 5. *Deliveries.* A gate's offset: #GP(0); a stack: #SS(0); in a page fault's delivery: a double fault. In IA-32e mode SS is set
    behind the last push now: a push that faulted on the way to a lower CPL had left SS changed, a page fault too *(read)*.
 6. *The view* walks as the hart does and gives the same code; a device's transfer from the lower half's end stops at the hole.
-7. *Left:* 26.15. Paging has four levels at most here, whatever CPUID a board gives, so an address has 48 bits.
+7. *Left:* 26.15; the test of 3 is kept (26.13, 26). Paging has four levels at most here, whatever CPUID a board gives,
+   so an address has 48 bits.
 8. *Tests.* `test_canonical`: vector, error code, RIP, CS, SS, RSP, registers, flags, CR2 and memory; on both backends, caches flushed
    and kept, cut by a snapshot at each of the first ten instructions and run on in another machine. `test_dma_view` asks for such
    addresses among the others and by hand.
