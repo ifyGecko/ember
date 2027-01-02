@@ -190,7 +190,8 @@ static bool z80_irq_take(uam_cpu *cpu)
     switch (s->im) {
     case 2: {
         const uint16_t v = (uint16_t)(cpu->regfile[Z80_I] << 8 | inta(s, 0));
-        enter(cpu, (uint16_t)(bus_byte(cpu, v) | bus_byte(cpu, (uint16_t)(v + 1)) << 8));
+        const unsigned lo = bus_byte(cpu, v);   /* first, as the processor reads them */
+        enter(cpu, (uint16_t)(lo | bus_byte(cpu, (uint16_t)(v + 1)) << 8));
         break;
     }
     case 1:

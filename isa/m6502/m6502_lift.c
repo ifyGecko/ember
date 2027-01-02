@@ -261,7 +261,8 @@ static void dummy(m65_lifter *L, uam_ref a16, unsigned off, uam_ref guard)
     (void)uam_ld(L->b, 8, LE, zext(L, 32, a16), guard);
 }
 
-/* A 16-bit value from two bytes. */
+/* A 16-bit value from two bytes. Two that are read are read before the call, the low one
+ * first as the processor does: two reads as its arguments come in the compiler's order. */
 static uam_ref word(m65_lifter *L, uam_ref lo, uam_ref hi)
 {
     return bin(L, UAM_OP_OR, 16, zext(L, 16, lo), bin(L, UAM_OP_SHL, 16, zext(L, 16, hi), imm(L, 8)));
@@ -673,7 +674,8 @@ static lift_result lift_insn(m65_lifter *L)
                 uam_ref lo = rd_at(L, imm(L, p), at3);
                 a = word(L, lo, rd_at(L, imm(L, p1), at3 + 1));
             } else {
-                a = word(L, rd(L, imm(L, p)), rd(L, imm(L, p1)));
+                uam_ref lo = rd(L, imm(L, p));
+                a = word(L, lo, rd(L, imm(L, p1)));
             }
         } else {   /* (abs,X) */
             uam_ref p = bin(L, UAM_OP_ADD, 16, imm(L, abs16(L)), zext(L, 16, get8(L, M6502_X)));
@@ -681,7 +683,8 @@ static lift_result lift_insn(m65_lifter *L)
                 uam_ref lo = rd_at(L, p, 4);
                 a = word(L, lo, rd_at(L, bin(L, UAM_OP_ADD, 16, p, imm(L, 1)), 5));
             } else {
-                a = word(L, rd(L, p), rd(L, bin(L, UAM_OP_ADD, 16, p, imm(L, 1))));
+                uam_ref lo = rd(L, p);
+                a = word(L, lo, rd(L, bin(L, UAM_OP_ADD, 16, p, imm(L, 1))));
             }
         }
         uam_exit(L->b, NONE, zext(L, 32, a), UAM_EXIT_JUMP);
@@ -732,7 +735,8 @@ static lift_result lift_insn(m65_lifter *L)
             uam_ref lo = rd_at(L, imm(L, UAM_M6502_VEC_IRQ), 5);
             t = word(L, lo, rd_at(L, imm(L, UAM_M6502_VEC_IRQ + 1), 6));
         } else {
-            t = word(L, rd(L, imm(L, UAM_M6502_VEC_IRQ)), rd(L, imm(L, UAM_M6502_VEC_IRQ + 1)));
+            uam_ref lo = rd(L, imm(L, UAM_M6502_VEC_IRQ));
+            t = word(L, lo, rd(L, imm(L, UAM_M6502_VEC_IRQ + 1)));
         }
         uam_ref px = or8(L, get8(L, M6502_PX), imm(L, UAM_M6502_P_I));
         if (L->cfg->cmos)

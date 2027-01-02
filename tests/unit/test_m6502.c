@@ -44,18 +44,22 @@ enum { SYS_P, SYS_P_NOW };
 #define PROBE 0xD000u
 enum { NMI_H = 0x2000, IRQ_H = 0x3000 };
 
-/* The probe: records the writes it gets (offset 0 reads back the last one). */
+/* The probe: records the writes it gets (a read gives the last one back, or, where `counts`
+ * is set, 0x20 and one more each time: which read came first). */
 typedef struct probe {
     uam_device dev;
     uint8_t    last;
     unsigned   n_writes;
     uint8_t    writes[8];
+    bool       counts;
+    unsigned   n_reads;
 } probe;
 
 static uam_status probe_read(uam_device *d, uint64_t off, unsigned size, uint64_t *v)
 {
     (void)off; (void)size;
-    *v = ((probe *)d)->last;
+    probe *p = (probe *)d;
+    *v = p->counts ? 0x20 + p->n_reads++ : p->last;
     return UAM_OK;
 }
 
@@ -417,6 +421,19 @@ static void test_jmp_ind(void)
         step(m, 1);
         EQ64(uam_machine_cpu(m, 0)->pc, cmos ? 0x5634 : 0x1234, cmos ? "65C02: the pointer crosses the page"
                                                     : "NMOS: the pointer wraps within its page");
+        done(m);
+    }
+    /* the pointer's low byte is read first, which a device can tell */
+    for (unsigned i = 0; i < 6; i++) {
+        const bool cmos = i >= 2, indexed = i >= 4;
+        uam_machine *m = machine(cmos ? &uam_m6502_w65c02 : &uam_m6502_nmos, i & 1);
+        const uint8_t code[] = { indexed ? 0x7C : 0x6C, PROBE & 0xFF, PROBE >> 8 };
+        wr(m, 0x1000, code, sizeof(code));
+        g_probe.counts = true;
+        step(m, 1);
+        EQ64(g_probe.n_reads, 2, "the pointer: two reads");
+        EQ64(uam_machine_cpu(m, 0)->pc, 0x2120, indexed ? "JMP (abs,X): the low byte first"
+                                                        : "JMP (abs): the low byte first");
         done(m);
     }
 }
